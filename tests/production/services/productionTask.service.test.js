@@ -24,6 +24,7 @@ jest.mock('../../../src/modules/order/public', () => ({
   findItemById: jest.fn(),
   findItemsByIds: jest.fn(),
   findItemIds: jest.fn(),
+  findItemListingRefs: jest.fn(),
   transitionItemStatus: jest.fn(),
   updateOrderWorkbenchItem: jest.fn(),
 }));
@@ -70,6 +71,7 @@ jest.mock('../../../src/modules/hr/public', () => ({
 }));
 
 jest.mock('../../../src/modules/organization/public', () => ({
+  listRoleAssignmentSource: jest.fn(),
   listAccountOrganizationSummaries: jest.fn(),
   listTeamMembers: jest.fn(),
 }));
@@ -106,6 +108,7 @@ jest.mock('../../../src/modules/production/repositories/productionTask.repositor
   listByOrderItemIds: jest.fn(),
   listPsdBlockedByExternalOrderId: jest.fn(),
   listPsdBlockedByListingId: jest.fn(),
+  listPsdBlockedByListingIds: jest.fn(),
   listPsdBlockedByOrderItemIds: jest.fn(),
   listSummariesByOrderItemIds: jest.fn(),
   listQcPassedForWorkScore: jest.fn(),
@@ -140,6 +143,77 @@ const notificationPublic = require('../../../src/modules/notification/public');
 const workScorePublic = require('../../../src/modules/workScore/public');
 const repository = require('../../../src/modules/production/repositories/productionTask.repository');
 const service = require('../../../src/modules/production/services/productionTask.service');
+
+describe('syncOrderItemQuantity', () => {
+  const orderItemId = '660000000000000000000401';
+  const task = {
+    _id: '660000000000000000100001', orderId: '660000000000000000000301', orderItemId,
+    status: 'NEED_SCALE', fulfillQty: 1, updatedAt: new Date('2026-11-27T00:00:00Z'),
+    orderItemSnapshot: { quantity: 1, sku: 'CUSTOM-SKU' },
+    fileChecks: [{ id: 'file-check', sourceAssetId: 'asset' }],
+  };
+
+  beforeEach(() => jest.clearAllMocks());
+
+  test('updates only quantity and its snapshot with CAS and projects in the caller session', async () => {
+    repository.findByOrderItem.mockResolvedValueOnce(task);
+    repository.updateByIdIf.mockResolvedValueOnce({
+      ...task, fulfillQty: 2, orderItemSnapshot: { ...task.orderItemSnapshot, quantity: 2 },
+    });
+    const result = await service.syncOrderItemQuantity(orderItemId, 2, { session: mockSession });
+    expect(repository.findByOrderItem).toHaveBeenCalledWith(orderItemId, { session: mockSession });
+    expect(repository.updateByIdIf).toHaveBeenCalledWith(task._id,
+      { status: task.status, updatedAt: task.updatedAt },
+      { fulfillQty: 2, 'orderItemSnapshot.quantity': 2 }, { session: mockSession });
+    expect(result).toMatchObject({ fulfillQty: 2, status: 'NEED_SCALE' });
+    expect(orderPublic.updateOrderWorkbenchItem).toHaveBeenCalledWith(task.orderId, orderItemId,
+      { production: expect.objectContaining({ fulfillQty: 2, productionStatus: 'NEED_SCALE' }) },
+      { source: 'PRODUCTION', session: mockSession });
+  });
+
+  test.each(['READY_TO_SEND_VENDOR', 'SENT_TO_VENDOR', 'CANCELLED', 'UNKNOWN'])('rejects %s tasks without changing them', async (status) => {
+    repository.findByOrderItem.mockResolvedValueOnce({ ...task, status });
+    await expect(service.syncOrderItemQuantity(orderItemId, 2, { session: mockSession }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.updateByIdIf).not.toHaveBeenCalled();
+  });
+
+  test('rejects concurrent changes and does not project', async () => {
+    repository.findByOrderItem.mockResolvedValueOnce(task);
+    repository.updateByIdIf.mockResolvedValueOnce(null);
+    await expect(service.syncOrderItemQuantity(orderItemId, 2, { session: mockSession }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(orderPublic.updateOrderWorkbenchItem).not.toHaveBeenCalled();
+  });
+
+  test('returns null when no production task exists', async () => {
+    repository.findByOrderItem.mockResolvedValueOnce(null);
+    await expect(service.syncOrderItemQuantity(orderItemId, 2, { session: mockSession })).resolves.toBeNull();
+    expect(repository.updateByIdIf).not.toHaveBeenCalled();
+  });
+
+  test('propagates projection failure so the caller can roll back its transaction', async () => {
+    repository.findByOrderItem.mockResolvedValueOnce(task);
+    repository.updateByIdIf.mockResolvedValueOnce({ ...task, fulfillQty: 2 });
+    orderPublic.updateOrderWorkbenchItem.mockRejectedValueOnce(new Error('projection failed'));
+    await expect(service.syncOrderItemQuantity(orderItemId, 2, { session: mockSession }))
+      .rejects.toThrow('projection failed');
+  });
+
+  test('does not create a partial snapshot on legacy tasks without one', async () => {
+    repository.findByOrderItem.mockResolvedValueOnce({ ...task, orderItemSnapshot: null });
+    repository.updateByIdIf.mockResolvedValueOnce({ ...task, fulfillQty: 2 });
+    await service.syncOrderItemQuantity(orderItemId, 2, { session: mockSession });
+    expect(repository.updateByIdIf).toHaveBeenCalledWith(task._id,
+      { status: task.status, updatedAt: task.updatedAt }, { fulfillQty: 2 }, { session: mockSession });
+  });
+
+  test.each([0, -1, 1.5, '2', NaN])('rejects invalid quantity %s', async (quantity) => {
+    await expect(service.syncOrderItemQuantity(orderItemId, quantity, { session: mockSession }))
+      .rejects.toMatchObject({ statusCode: 400 });
+    expect(repository.findByOrderItem).not.toHaveBeenCalled();
+  });
+});
 
 describe('productionTask.service', () => {
   test('Seller cannot open a production task for another SKU owner', async () => {
@@ -309,11 +383,19 @@ describe('productionTask.service', () => {
     organizationPublic.listAccountOrganizationSummaries.mockImplementation(async (accountIds = []) => (
       accountIds.map((accountId) => ({
         accountId,
+        department: String(accountId) === designerId
+          ? { code: 'DES', status: 'active' }
+          : { code: 'QC', status: 'active' },
         team: String(accountId) === designerId
           ? { id: '660000000000000000000102', code: 'DES', name: 'Design Team' }
           : { id: '660000000000000000000103', code: 'QC', name: 'QC Team' },
       }))
     ));
+    organizationPublic.listRoleAssignmentSource.mockResolvedValue({
+      departments: [{ id: 'design-department', code: 'DES', status: 'active' }],
+      teams: [{ id: 'design-team', departmentId: 'design-department', status: 'active' }],
+      memberships: [{ accountId: designerId, teamId: 'design-team', status: 'active' }],
+    });
     organizationPublic.listTeamMembers.mockResolvedValue({
       leaders: [{ accountId: qcUserId }],
       members: [{ accountId: designerId }],
@@ -390,6 +472,63 @@ describe('productionTask.service', () => {
     expect(result.designType).toBe(expected);
     expect(repository.upsertByOrderItemWithResult).toHaveBeenCalledWith(orderItemId,
       expect.objectContaining({ designType: expected, designTypeSource: 'AUTO' }), expect.anything());
+  });
+
+  test.each(['NORMAL', 'CUSTOM_IMAGE'])('uses listing design type %s for new tasks', async (designType) => {
+    catalogPublic.getListingById.mockResolvedValue({ ...listing, designType });
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result).toMatchObject({ designType, designTypeSource: 'LISTING' });
+  });
+
+  test.each([template, { ...template, artworkSlots: [] }])('blocks custom-image listings without buyer assets (%j)', async (configuredTemplate) => {
+    catalogPublic.getListingById.mockResolvedValue({ ...listing, designType: 'CUSTOM_IMAGE' });
+    catalogPublic.getInternalTemplateById.mockResolvedValue(configuredTemplate);
+    customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [] } });
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'BLOCKED' });
+    expect(result.blockers).toContain('CUSTOMER_IMAGE_MISSING');
+  });
+
+  test('keeps accepted-key image matching when making an optional slot required', async () => {
+    catalogPublic.getListingById.mockResolvedValue({ ...listing, designType: 'CUSTOM_IMAGE' });
+    catalogPublic.getInternalTemplateById.mockResolvedValue({ ...template, artworkSlots: [{ key: 'FRONT', required: false, acceptedFieldKeys: ['PHOTO'] }] });
+    customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [
+      { key: 'OTHER', assetId: '660000000000000000000998' },
+      { key: 'PHOTO', assetId: mediaAssetId },
+    ] } });
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result.fileChecks.find((check) => check.slotKey === 'FRONT')).toMatchObject({ inputAssetId: mediaAssetId, required: true });
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+  });
+
+  test('replaces an empty fallback slot when a real template and buyer image become available', async () => {
+    const current = { _id: taskId, designType: 'CUSTOM_IMAGE', designTypeSource: 'LISTING', status: 'BLOCKED', fileChecks: [
+      { slotKey: 'CUSTOMER_IMAGE', sourceType: 'CUSTOMER_IMAGE', required: true, inputAssetId: null, outputAssetId: null, blockers: ['CUSTOMER_IMAGE_MISSING'] },
+    ] };
+    repository.findByOrderItem.mockResolvedValue(current);
+    repository.updateById.mockImplementation(async (id, patch) => ({ ...current, ...patch }));
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result.fileChecks.some((check) => check.slotKey === 'CUSTOMER_IMAGE')).toBe(false);
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+  });
+
+  test('preserves listing classification when the listing changes after task creation', async () => {
+    catalogPublic.getListingById.mockResolvedValue({ ...listing, designType: 'NORMAL' });
+    const current = { _id: taskId, designType: 'CUSTOM_IMAGE', designTypeSource: 'LISTING', status: 'NEED_SCALE', fileChecks: [] };
+    repository.findByOrderItem.mockResolvedValue(current);
+    repository.updateById.mockImplementation(async (id, patch) => ({ ...current, ...patch }));
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', designTypeSource: 'LISTING' });
+    expect(repository.updateByIdIf.mock.calls[0][2]).not.toHaveProperty('designType');
+  });
+
+  test('does not apply new listing configuration to an existing AUTO task', async () => {
+    catalogPublic.getListingById.mockResolvedValue({ ...listing, designType: 'CUSTOM_IMAGE' });
+    customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [], texts: [{ value: 'Name' }] } });
+    repository.findByOrderItem.mockResolvedValue({ _id: taskId, designType: 'NORMAL', designTypeSource: 'AUTO', status: 'NEED_SCALE', fileChecks: [] });
+    repository.updateById.mockImplementation(async (id, patch) => ({ _id: id, ...patch }));
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result).toMatchObject({ designType: 'NORMAL', designTypeSource: 'AUTO' });
   });
 
   test('recheck preserves a manual design type', async () => {
@@ -672,6 +811,15 @@ describe('productionTask.service', () => {
     repository.findByOrderItem.mockResolvedValueOnce(null);
     const result = await service.cancelTaskByOrderItem(orderItemId, {}, { system: true });
     expect(result).toBeNull();
+  });
+
+  test('local order cancellation cancels an already sent production task', async () => {
+    repository.findByOrderItem.mockResolvedValueOnce({ _id: taskId, orderId, orderItemId, shopId, status: 'SENT_TO_VENDOR' });
+    vendorSubmissionPublic.getByProductionTaskId.mockResolvedValueOnce({ id: vendorSubmissionId, status: 'CANCELLED' });
+    repository.cancelTask.mockResolvedValueOnce({ _id: taskId, orderId, orderItemId, shopId, status: 'CANCELLED' });
+    const result = await service.cancelTaskByOrderItem(orderItemId, {}, { system: true, localOrderCancellation: true });
+    expect(result.status).toBe('CANCELLED');
+    expect(repository.cancelTask).toHaveBeenCalledWith(taskId, expect.objectContaining({ allowSentToVendor: true }));
   });
 
   test('cancelTaskByOrderItem is idempotent when task is already cancelled', async () => {
@@ -2595,11 +2743,43 @@ describe('productionTask.service', () => {
       search: 'J26',
       limit: 10,
       requiredPermission: 'DESIGN:WORK',
+      accountIds: [designerId],
     });
     expect(organizationPublic.listAccountOrganizationSummaries).toHaveBeenCalledWith([designerId, qcUserId]);
     expect(result).toEqual({
       items: [{ id: designerId, fullName: 'Scale User', employeeCode: 'J2605' }],
     });
+  });
+
+  test('design assignment accepts any team in Design and rejects a Design-named team outside it', async () => {
+    hrPublic.listAssignableProfiles.mockResolvedValue([{ accountId: designerId }]);
+    organizationPublic.listAccountOrganizationSummaries.mockResolvedValue([{
+      accountId: designerId, team: { code: 'EMBROIDERY' },
+      department: { code: 'DES', status: 'active' },
+    }]);
+    mockTaskUpdate({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
+    await expect(service.assignDesignTask(taskId, { assignedDesignUserId: designerId }, {
+      permissions: ['PRODUCTION:WRITE'],
+    })).resolves.toMatchObject({ assignedDesignUserId: designerId });
+
+    repository.updateById.mockClear();
+    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
+    organizationPublic.listAccountOrganizationSummaries.mockResolvedValue([{
+      accountId: designerId, team: { code: 'DES' },
+      department: { code: 'SALE', status: 'active' },
+    }]);
+    const result = await service.bulkAssignDesignTasks({ taskIds: [taskId], assignedDesignUserId: designerId }, {
+      permissions: ['PRODUCTION:WRITE'],
+    });
+    expect(result.assigned).toEqual([]);
+    expect(result.failed).toEqual([expect.objectContaining({ code: 'VALIDATION_ERROR' })]);
+    expect(repository.updateById).not.toHaveBeenCalled();
+  });
+
+  test('empty Design department does not fall back to all employees', async () => {
+    organizationPublic.listRoleAssignmentSource.mockResolvedValue({ departments: [], teams: [], memberships: [] });
+    await expect(service.getScaleAssignees({}, { permissions: ['PRODUCTION:READ'] })).resolves.toEqual({ items: [] });
+    expect(hrPublic.listAssignableProfiles).not.toHaveBeenCalled();
   });
 
   test('getCsAssignees returns active production-write employee refs', async () => {
@@ -4956,5 +5136,43 @@ describe('productionTask.service', () => {
 
     expect(result).toMatchObject({ items: [], total: 0 });
     expect(repository.list).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('batched PSD listing context', () => {
+  beforeEach(() => jest.clearAllMocks());
+
+  test('50 listings still use only three bulk reads and deduplicate matching tasks', async () => {
+    const ids = Array.from({ length: 50 }, (_, index) => (index + 1).toString(16).padStart(24, '0'));
+    const tasks = ids.map((listingId) => ({ _id: listingId, orderItemId: listingId,
+      listingSnapshot: { id: listingId }, orderItemSnapshot: { externalOrderId: listingId } }));
+    orderPublic.findItemListingRefs.mockResolvedValue(ids.map((id) => ({ _id: id, listingId: id })));
+    repository.listPsdBlockedByListingIds.mockResolvedValue(tasks);
+    repository.listPsdBlockedByOrderItemIds.mockResolvedValue(tasks);
+    expect(await service.listPsdBlockedTasksByListings(ids)).toHaveLength(50);
+    expect(orderPublic.findItemListingRefs).toHaveBeenCalledTimes(1);
+    expect(repository.listPsdBlockedByListingIds).toHaveBeenCalledTimes(1);
+    expect(repository.listPsdBlockedByOrderItemIds).toHaveBeenCalledTimes(1);
+  });
+
+  test('uses three bulk reads and preserves snapshot and current-listing membership', async () => {
+    const a = '660000000000000000000501', b = '660000000000000000000502';
+    const itemId = '660000000000000000000601';
+    const task = { _id: '660000000000000000000701', orderItemId: itemId,
+      listingSnapshot: { id: a }, orderItemSnapshot: { externalOrderId: 'ORDER-1' }, blockers: ['PSD_MISSING'] };
+    orderPublic.findItemListingRefs.mockResolvedValue([{ _id: itemId, listingId: b }]);
+    repository.listPsdBlockedByListingIds.mockResolvedValue([task]);
+    repository.listPsdBlockedByOrderItemIds.mockResolvedValue([task]);
+    const rows = await service.listPsdBlockedTasksByListings([a, b, a]);
+    expect(rows.map(r => [r.listingId, r.externalOrderId])).toEqual([[a, 'ORDER-1'], [b, 'ORDER-1']]);
+    expect(orderPublic.findItemListingRefs).toHaveBeenCalledWith([a, b]);
+    expect(repository.listPsdBlockedByListingIds).toHaveBeenCalledWith([a, b]);
+    expect(repository.listPsdBlockedByOrderItemIds).toHaveBeenCalledWith([itemId]);
+  });
+  test('empty input performs no work', async () => {
+    repository.listPsdBlockedByListingIds.mockClear();
+    expect(await service.listPsdBlockedTasksByListings([])).toEqual([]);
+    expect(repository.listPsdBlockedByListingIds).not.toHaveBeenCalled();
   });
 });

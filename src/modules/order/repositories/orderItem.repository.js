@@ -70,9 +70,21 @@ async function findById(orderItemId, { session } = {}) {
   return query.lean();
 }
 
+async function findItemListingRefs(listingIds = []) {
+  if (!listingIds.length) return [];
+  return OrderItem.find({ listingId: { $in: listingIds.map(toObjectId) } })
+    .select('_id listingId').lean();
+}
+
 async function findByIds(orderItemIds = []) {
   if (!orderItemIds.length) return [];
   return OrderItem.find({ _id: { $in: orderItemIds.map(toObjectId) } }).lean();
+}
+
+async function pageIds(after, limit) {
+  const rows = await OrderItem.find(after ? { _id: { $gt: after } } : {})
+    .select('_id').sort({ _id: 1 }).limit(limit).lean();
+  return rows.map((row) => row._id);
 }
 
 async function findIds(query = {}) {
@@ -149,10 +161,23 @@ function buildAtomicUpdate({ set = {}, addToSet = {} } = {}) {
 }
 
 async function updateFromExternalImport(orderItemId, payload) {
-  return OrderItem.findByIdAndUpdate(
-    orderItemId,
+  const imported = await OrderItem.findOneAndUpdate(
+    { _id: orderItemId, quantityOverride: null },
     buildAtomicUpdate(payload),
     { returnDocument: 'after', runValidators: true },
+  ).lean();
+  if (imported) return imported;
+  // Keep manual quantity edits when the marketplace report is imported again.
+  const { quantity, ...set } = payload.set || {};
+  return OrderItem.findByIdAndUpdate(orderItemId, buildAtomicUpdate({ ...payload, set }),
+    { returnDocument: 'after', runValidators: true }).lean();
+}
+
+async function updateQuantity(orderItemId, quantity, { session, expectedQuantity, expectedUpdatedAt, marketplaceQuantity } = {}) {
+  return OrderItem.findOneAndUpdate(
+    { _id: orderItemId, quantity: expectedQuantity, updatedAt: expectedUpdatedAt },
+    { $set: { quantity, quantityOverride: quantity, marketplaceQuantity } },
+    { returnDocument: 'after', runValidators: true, session },
   ).lean();
 }
 
@@ -451,6 +476,8 @@ async function findIdsBySellerCode(employeeCode) {
 }
 
 module.exports = {
+  findItemListingRefs,
+  updateQuantity,
   findIdsBySellerCode,
   hasSellerSku,
   attachListingImage,
@@ -459,6 +486,7 @@ module.exports = {
   findByIdWithOrder,
   findByIds,
   findIds,
+  pageIds,
   findListingIdsByOrderIds,
   findDistinctAsins,
   findDistinctAsinsByListingId,

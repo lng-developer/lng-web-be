@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const httpStatus = require('../../../../shared/constants/httpStatus');
 const errorCodes = require('../../../../shared/constants/errorCodes');
 const AppError = require('../../../../shared/errors/appError');
+const { assertValidObjectId } = require('../../../../shared/utils/objectId');
 const authPublic = require('../../../auth/public');
 const shipmentPublic = require('../../../shipment/public');
 const orderPublic = require('../../../order/public');
@@ -113,7 +114,7 @@ function buildTsvFeed(feedRows) {
 
 async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
   const orderItemIds = [...new Set(shipments.map((s) => s.orderItemId).filter(Boolean).map(String))];
-  const orderItems = orderItemIds.length ? await orderPublic.findItemsByIds(orderItemIds) : [];
+  const orderItems = orderItemIds.length ? await orderPublic.findItemsForMarketplaceConfirmation(orderItemIds) : [];
   const orderItemById = new Map(orderItems.map((i) => [String(i._id || i.id), i]));
 
   const normalizedList = await Promise.all(
@@ -173,6 +174,11 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
 
     const carrierName = carrierCode === 'Other' ? (resolvedCarrier || 'Other') : '';
     const item = shipment.orderItemId ? orderItemById.get(String(shipment.orderItemId)) : null;
+    const marketplaceQuantity = item?.marketplaceQuantity;
+    if (shipment.orderItemId && (!Number.isSafeInteger(marketplaceQuantity) || marketplaceQuantity < 1)) {
+      if (strict) throw badRequest(`Original marketplace quantity is unavailable for item ${shipment.orderItemId}; reimport the source order before uploading tracking`);
+      issues.push('missing_marketplace_quantity');
+    }
 
     const row = {
       shipmentId: shipment._id,
@@ -180,7 +186,7 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
       orderItemId: shipment.orderItemId || null,
       externalOrderId: shipment.externalOrderId || '',
       externalItemId: item?.externalItemId || null,
-      quantity: item?.quantity || null,
+      quantity: marketplaceQuantity || null,
       shipDate,
       carrier: resolvedCarrier,
       carrierCode,
@@ -216,7 +222,7 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
     const hasSubmitted = orderRows.some((r) => r.marketplaceConfirmationStatus === 'SUBMITTED');
     const groupStatus = allConfirmed ? 'CONFIRMED' : hasSubmitted ? 'SUBMITTED' : (orderRows[0].marketplaceConfirmationStatus || 'PENDING');
 
-    if (trackingNumbers.size === 1) {
+    if (trackingNumbers.size === 1 && !skippedRows.some(row => row.externalOrderId === orderRows[0].externalOrderId)) {
       feedRows.push({
         ...orderRows[0],
         itemCount: orderRows.length,
@@ -233,7 +239,7 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
           itemCount: 1,
           shipmentIds: [r.shipmentId],
           externalItemId: r.externalItemId || '',
-          quantity: r.quantity ? String(r.quantity) : '1',
+          quantity: r.quantity ? String(r.quantity) : '',
         });
       }
     }
@@ -256,6 +262,50 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
     feedRows,
     allDisplayRows,
   };
+}
+
+async function createManualDraft(payload = {}, authContext) {
+  assertValidObjectId(payload.shopId, 'shopId');
+  assertUserShopAccess(authContext, payload.shopId, 'ORDERS:WRITE');
+  const ids = payload.shipmentIds;
+  if (!Array.isArray(ids) || !ids.length || ids.length > 200 || new Set(ids.map(String)).size !== ids.length) {
+    throw badRequest('Provide 1 to 200 unique shipment IDs');
+  }
+  ids.forEach(id => assertValidObjectId(id, 'shipmentId'));
+  const shipments = await shipmentPublic.findByIds(ids);
+  if (shipments.length !== ids.length) throw badRequest('Some requested shipments were not found');
+  const { validRows, validShipmentIds } = await prepareFeedRows(shipments, { shopId: payload.shopId, strict: true });
+  if (!validRows.length || validRows.length !== ids.length) throw badRequest('Every requested shipment must produce a valid feed row');
+  const itemKeys = new Set();
+  for (const row of validRows) {
+    if (!/^\d{3}-\d{7}-\d{7}$/.test(row.externalOrderId)) throw badRequest('An Amazon order ID is required');
+    if (!/^\d+$/.test(row.externalItemId || '') || !Number.isInteger(Number(row.quantity)) || Number(row.quantity) < 1) {
+      throw badRequest('Order item ID and positive quantity are required for manual drafts');
+    }
+    const key = `${row.externalOrderId}:${row.externalItemId}`;
+    if (itemKeys.has(key)) throw badRequest('Duplicate order item in manual draft');
+    itemKeys.add(key);
+    if ([row.carrier, row.carrierCode, row.trackingNumber, row.shipMethod].some(value => /[\t\r\n]/.test(value))) {
+      throw badRequest('Tracking feed fields cannot contain tabs or newlines');
+    }
+  }
+  // Item-specific rows avoid replacing tracking for unselected items on the same order.
+  validRows.sort((a, b) => `${a.externalOrderId}:${a.externalItemId}`.localeCompare(`${b.externalOrderId}:${b.externalItemId}`));
+  const { tsv, checksum, filename } = buildTsvFeed(validRows);
+  const existing = await repository.findDraftByChecksum(payload.shopId, checksum);
+  if (existing) return toSubmissionDto(existing);
+  return toSubmissionDto(await repository.create({
+    shopId: payload.shopId,
+    agentId: null,
+    commandId: null,
+    shipmentIds: validShipmentIds,
+    rows: validRows,
+    filename,
+    tsv,
+    checksum,
+    rowCount: validRows.length,
+    status: amazonTrackingSubmissionStatuses.DRAFT,
+  }));
 }
 
 async function createSubmission(payload, authContext) {
@@ -384,7 +434,34 @@ async function getLeasedPayload(commandId, body, authContext) {
   const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
   const submission = await repository.findByCommandId(command._id);
   if (!submission) throw notFound('Tracking submission not found for command');
+  await assertStoredMarketplaceQuantities(submission);
   return toLeasedPayloadDto(submission);
+}
+
+async function assertStoredMarketplaceQuantities(submission) {
+  const [header = '', ...lines] = String(submission.tsv || '').split(/\r?\n/);
+  const columns = header.split('\t');
+  const itemColumn = columns.indexOf('order-item-id');
+  const orderColumn = columns.indexOf('order-id');
+  const quantityColumn = columns.indexOf('quantity');
+  const itemRows = lines.filter(Boolean).map(line => line.split('\t')).filter(row => itemColumn >= 0 && row[itemColumn]);
+  if (!itemRows.length) return;
+  const rows = submission.rows || [];
+  const shipmentIds = [...new Set(rows.filter(row => !row.orderItemId).map(row => row.shipmentId).filter(Boolean).map(String))];
+  const shipments = shipmentIds.length ? await shipmentPublic.findByIds(shipmentIds) : [];
+  const itemIdByShipment = new Map(shipments.map(shipment => [String(shipment._id || shipment.id), shipment.orderItemId]));
+  const rowItemId = row => row?.orderItemId || itemIdByShipment.get(String(row?.shipmentId));
+  const ids = [...new Set(rows.map(rowItemId).filter(Boolean).map(String))];
+  const items = ids.length ? await orderPublic.findItemsForMarketplaceConfirmation(ids) : [];
+  const byId = new Map(items.map(item => [String(item._id || item.id), item]));
+  for (const row of itemRows) {
+    const snapshot = rows.find(entry => String(entry.externalOrderId) === row[orderColumn]
+      && String(entry.externalItemId) === row[itemColumn]);
+    const quantity = byId.get(String(rowItemId(snapshot)))?.marketplaceQuantity;
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || Number(row[quantityColumn]) !== quantity) {
+      throw conflict('Tracking file quantity does not match the original marketplace quantity. Reimport the source order if needed and recreate this tracking batch.');
+    }
+  }
 }
 
 async function markSubmitted(commandId, submissionId, body, authContext) {
@@ -477,15 +554,32 @@ async function markTerminal(commandId, submissionId, body, authContext) {
   return toSubmissionDto(updated);
 }
 
+function canReadSubmission(authContext, scope) {
+  if (authContext?.tokenType === 'EXTENSION') return false;
+  return authContext?.system || ['ORDERS:READ', 'ORDERS:WRITE', 'SHIPMENTS:READ', 'SHIPMENTS:WRITE']
+    .some((permission) => authPublic.canAccessScope(authContext, permission, scope));
+}
+
 async function listSubmissions(query, authContext) {
-  const shopIds = authPublic.listAccessibleScopeIds(authContext, 'ORDERS:READ', 'shop');
-  return repository.listSubmissions({ shopIds, page: query.page, limit: query.limit });
+  let shopIds;
+  if (query.shopId) {
+    if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: query.shopId })) throw forbidden();
+    shopIds = [query.shopId];
+  } else if (!canReadSubmission(authContext, { scopeType: 'global', scopeId: null })) {
+    shopIds = [...new Set((authContext?.scopes || [])
+      .filter((scope) => scope.scopeType === 'shop' && scope.scopeId && canReadSubmission(authContext, scope))
+      .map((scope) => String(scope.scopeId)))];
+    if (!shopIds.length) return { items: [], total: 0, page: query.page, limit: query.limit };
+  }
+  const result = await repository.listSubmissions({ shopIds, page: query.page, limit: query.limit });
+  return { ...result, items: result.items.map(toSubmissionDto) };
 }
 
 async function getSubmission(submissionId, authContext) {
   const submission = await repository.findById(submissionId);
   if (!submission) throw notFound('Submission not found');
-  assertUserShopAccess(authContext, submission.shopId, 'ORDERS:READ');
+  if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: String(submission.shopId) })) throw forbidden();
+  await assertStoredMarketplaceQuantities(submission);
   return toSubmissionDetailDto(submission);
 }
 
@@ -505,6 +599,7 @@ async function failSubmissionByCommandId(commandId, errorMessage) {
 }
 
 module.exports = {
+  createManualDraft,
   createSubmission,
   previewSubmission,
   failSubmissionByCommandId,

@@ -70,3 +70,20 @@ describe('design task listing image', () => {
     });
   });
 });
+
+describe('design task listing design type', () => {
+  test.each(['CUSTOM_IMAGE', 'NORMAL', null])('reads current listing type %s without changing priority', (designType) => {
+    const dto = toDesignTaskDto({
+      _id: 'task', listingId: 'listing', taskType: 'PSD_TEMPLATE', priority: 'NORMAL',
+    }, { listingsById: { listing: { designType } } });
+    expect(dto.asinType).toBe(designType || 'NORMAL');
+    expect(dto.priority).toBe('NORMAL');
+  });
+});
+test('table responses omit history while default and detail contracts preserve it', () => {
+  const { toDesignTaskDto } = require('../../../src/modules/design/dtos/designTask.dto');
+  const task = { _id: 'task', taskType: 'PSD_TEMPLATE', createdAt: new Date(), submissions: [] };
+  expect(toDesignTaskDto(task, { table: true })).not.toHaveProperty('history');
+  expect(toDesignTaskDto(task)).toHaveProperty('history');
+  expect(toDesignTaskDto(task, { table: true, detail: true }).history).toHaveLength(1);
+});

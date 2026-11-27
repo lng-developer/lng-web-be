@@ -78,8 +78,9 @@ async function findActiveImportBatch({ shopId, sourceType }) {
   }).lean();
 }
 
-async function initializeImportBatchRecalculation(batchId, total) {
-  return FinanceImportBatch.findOneAndUpdate({ _id: batchId }, {
+async function initializeImportBatchRecalculation(batchId, total, options) {
+  const filter = { _id: batchId, ...(options?.session ? { recalculationStatus: 'NOT_REQUIRED' } : {}) };
+  return FinanceImportBatch.findOneAndUpdate(filter, {
     $set: {
       recalculationStatus: total > 0 ? 'PROCESSING' : 'NOT_REQUIRED',
       recalculationTotal: total,
@@ -87,25 +88,27 @@ async function initializeImportBatchRecalculation(batchId, total) {
       recalculationFailed: 0,
       recalculationErrors: [],
     },
-  }, { returnDocument: 'after', runValidators: true }).lean();
+  }, { returnDocument: 'after', runValidators: true, ...options }).lean();
 }
 
-async function markImportBatchRecalculationCompleted(batchId, orderItemId) {
-  const batch = await FinanceImportBatch.findOneAndUpdate({ _id: batchId }, {
+async function markImportBatchRecalculationCompleted(batchId, orderItemId, options) {
+  const batch = await FinanceImportBatch.findOneAndUpdate({ _id: batchId, recalculationFinishedItemIds: { $ne: String(orderItemId) } }, {
+    $addToSet: { recalculationFinishedItemIds: String(orderItemId) },
     $inc: { recalculationCompleted: 1 },
-  }, { returnDocument: 'after', runValidators: true }).lean();
-  return finalizeImportBatchRecalculation(batch);
+  }, { returnDocument: 'after', runValidators: true, ...options }).lean();
+  return finalizeImportBatchRecalculation(batch, options);
 }
 
-async function markImportBatchRecalculationFailed(batchId, orderItemId, error) {
-  const batch = await FinanceImportBatch.findOneAndUpdate({ _id: batchId }, {
+async function markImportBatchRecalculationFailed(batchId, orderItemId, error, options) {
+  const batch = await FinanceImportBatch.findOneAndUpdate({ _id: batchId, recalculationFinishedItemIds: { $ne: String(orderItemId) } }, {
+    $addToSet: { recalculationFinishedItemIds: String(orderItemId) },
     $inc: { recalculationFailed: 1 },
     $push: { recalculationErrors: { orderItemId: String(orderItemId), message: error?.message || String(error) } },
-  }, { returnDocument: 'after', runValidators: true }).lean();
-  return finalizeImportBatchRecalculation(batch);
+  }, { returnDocument: 'after', runValidators: true, ...options }).lean();
+  return finalizeImportBatchRecalculation(batch, options);
 }
 
-async function finalizeImportBatchRecalculation(batch) {
+async function finalizeImportBatchRecalculation(batch, options) {
   if (!batch || batch.recalculationStatus === 'NOT_REQUIRED') return batch;
   const processed = (batch.recalculationCompleted || 0) + (batch.recalculationFailed || 0);
   if (processed < (batch.recalculationTotal || 0)) return batch;
@@ -114,7 +117,7 @@ async function finalizeImportBatchRecalculation(batch) {
     recalculationStatus: 'PROCESSING',
   }, {
     $set: { recalculationStatus: batch.recalculationFailed ? 'PARTIAL_FAILED' : 'COMPLETED' },
-  }, { returnDocument: 'after', runValidators: true }).lean();
+  }, { returnDocument: 'after', runValidators: true, ...options }).lean();
 }
 
 async function claimQueuedImportBatch(batchId) {
@@ -171,14 +174,14 @@ async function listSourceReferencesByOrderItem(orderItemId) {
   const [ledgerLines, feeLines, refunds] = await Promise.all([
     MarketplaceSettlementLedgerLine.find(filter)
       .select('sourceRef importBatchId sourceType postedAt settlementId amount').sort({ postedAt: -1, _id: -1 }).lean(),
-    MarketplaceFeeLine.find(filter)
-      .select('sourceRef importBatchId sourceType postedAt settlementId feeType totalFeeAmount').sort({ postedAt: -1, _id: -1 }).lean(),
+    MarketplaceFeeLine.find({ $or: [filter, { 'allocations.orderItemId': toObjectId(orderItemId) }] })
+      .select('sourceRef importBatchId sourceType postedAt settlementId feeType totalFeeAmount allocationMethod allocations').sort({ postedAt: -1, _id: -1 }).lean(),
     RefundRecord.find(filter)
       .select('sourceRef importBatchId sourceType refundedAt externalRefundId totalRefundAmount').sort({ refundedAt: -1, _id: -1 }).lean(),
   ]);
   return [
     ...ledgerLines.map((row) => ({ sourceKind: 'LEDGER', sourceRef: row.sourceRef || null, importBatchId: toId(row.importBatchId), occurredAt: row.postedAt || null, settlementId: row.settlementId || null, amount: row.amount || 0 })),
-    ...feeLines.map((row) => ({ sourceKind: 'FEE', sourceRef: row.sourceRef || null, importBatchId: toId(row.importBatchId), occurredAt: row.postedAt || null, settlementId: row.settlementId || null, category: row.feeType || null, amount: row.totalFeeAmount || 0 })),
+    ...feeLines.map((row) => ({ sourceKind: 'FEE', sourceRef: row.sourceRef || null, importBatchId: toId(row.importBatchId), occurredAt: row.postedAt || null, settlementId: row.settlementId || null, category: row.feeType || null, allocationMethod: row.allocationMethod || null, amount: row.allocations?.length ? row.allocations.filter(entry => toId(entry.orderItemId) === String(orderItemId)).reduce((sum, entry) => sum + entry.amount, 0) : row.totalFeeAmount || 0 })),
     ...refunds.map((row) => ({ sourceKind: 'REFUND', sourceRef: row.sourceRef || null, importBatchId: toId(row.importBatchId), occurredAt: row.refundedAt || null, externalReference: row.externalRefundId || null, amount: row.totalRefundAmount || 0 })),
   ];
 }
@@ -195,7 +198,7 @@ async function linkUnlinkedFinanceRowsForOrderItem({
   const update = { $set: { orderId, orderItemId, listingId: listingId || null } };
   const results = await Promise.all([
     MarketplaceSettlementLedgerLine.updateMany(identity, update),
-    MarketplaceFeeLine.updateMany(identity, update),
+    MarketplaceFeeLine.updateMany({ ...identity, 'allocations.0': { $exists: false } }, update),
     RefundRecord.updateMany(identity, update),
   ]);
   return { linkedCount: results.reduce((sum, result) => sum + (result.matchedCount ?? result.n ?? 0), 0) };
@@ -577,8 +580,8 @@ async function upsertRefundRecord(payload) {
   }, payload, Boolean(payload.rawReference?.dedupKey));
 }
 
-async function findRefundById(refundId) {
-  return RefundRecord.findById(refundId).lean();
+async function findRefundById(refundId, options) {
+  return RefundRecord.findById(refundId, null, options).lean();
 }
 
 async function setRefundAllocations(refundId, allocations, { session } = {}) {
@@ -629,13 +632,62 @@ async function listUnassignedSellerAdsRows(query = {}) {
   return toPaginatedResult({ items, total, page, limit });
 }
 
+async function latestFinancialInputTimes(orderItemIds) {
+  const ids = orderItemIds.map(toObjectId);
+  const [fees, refunds] = await Promise.all([
+    MarketplaceFeeLine.aggregate([
+      { $match: { $or: [{ orderItemId: { $in: ids } }, { 'allocations.orderItemId': { $in: ids } }] } },
+      { $project: { updatedAt: 1, affectedItems: { $cond: [
+        { $gt: [{ $size: { $ifNull: ['$allocations', []] } }, 0] },
+        { $setIntersection: ['$allocations.orderItemId', ids] },
+        ['$orderItemId'],
+      ] } } },
+      { $unwind: '$affectedItems' },
+      { $group: { _id: '$affectedItems', updatedAt: { $max: '$updatedAt' } } },
+    ]),
+    RefundRecord.aggregate([
+      { $match: { $or: [{ orderItemId: { $in: ids } }, { 'allocations.orderItemId': { $in: ids } }] } },
+      { $project: { updatedAt: 1, affectedItems: { $cond: [
+        { $gt: [{ $size: { $ifNull: ['$allocations', []] } }, 0] },
+        { $setIntersection: ['$allocations.orderItemId', ids] },
+        ['$orderItemId'],
+      ] } } },
+      { $unwind: '$affectedItems' },
+      { $group: { _id: '$affectedItems', updatedAt: { $max: '$updatedAt' } } },
+    ]),
+  ]);
+  return [...fees, ...refunds].map((row) => ({ orderItemId: row._id, updatedAt: row.updatedAt }));
+}
+
 async function sumFeesByOrderItem(orderItemId) {
   const _id = new mongoose.Types.ObjectId(String(orderItemId));
   const result = await MarketplaceFeeLine.aggregate([
-    { $match: { orderItemId: _id } },
-    { $group: { _id: null, total: { $sum: '$totalFeeAmount' } } },
+    {
+      $match: {
+        $or: [
+          { orderItemId: _id, 'allocations.0': { $exists: false } },
+          { 'allocations.orderItemId': _id },
+        ],
+      },
+    },
+    {
+      $project: {
+        allocatedAmount: {
+          $cond: [
+            { $gt: [{ $size: { $ifNull: ['$allocations', []] } }, 0] },
+            { $sum: { $map: { input: { $filter: { input: '$allocations', as: 'allocation', cond: { $eq: ['$$allocation.orderItemId', _id] } } }, as: 'allocation', in: '$$allocation.amount' } } },
+            '$totalFeeAmount',
+          ],
+        },
+      },
+    },
+    { $group: { _id: null, total: { $sum: '$allocatedAmount' } } },
   ]);
   return result.length ? result[0].total : null;
+}
+
+async function hasAllocatedFeesByOrderItem(orderItemId) {
+  return Boolean(await MarketplaceFeeLine.exists({ 'allocations.orderItemId': toObjectId(orderItemId) }));
 }
 
 async function sumRefundsByOrderItem(orderItemId) {
@@ -693,7 +745,9 @@ module.exports = {
   listUnassignedSellerAdsRows,
   markImportBatchRecalculationCompleted,
   markImportBatchRecalculationFailed,
+  latestFinancialInputTimes,
   sumFeesByOrderItem,
+  hasAllocatedFeesByOrderItem,
   sumRefundsByOrderItem,
   upsertAdsSpend,
   upsertFeeLine,

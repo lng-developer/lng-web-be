@@ -11,9 +11,12 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: deploy-lng-web-be-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   release-source:
@@ -88,7 +91,85 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - run: node --test .github/scripts/verify-pr-ci.check.cjs
       - run: npm run smoke:startup
+
+  package-pr:
+    needs: [core-test, windows-powershell-test, startup-smoke]
+    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: source
+        run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+      - run: git archive --format=tar HEAD -o source.tar
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backend-develop-${{ steps.source.outputs.tree }}
+          path: source.tar
+          retention-days: 14
+          overwrite: true
+
+  verify-pr-ci:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      run-id: ${{ steps.verify.outputs.run-id }}
+      artifact-id: ${{ steps.verify.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/github-script@v7
+        id: verify
+        with:
+          script: |
+            const verify = require('./.github/scripts/verify-pr-ci.cjs');
+            const result = await verify({ github, context,
+              workflow: 'develop.yml', artifactPrefix: 'backend-develop',
+              requiredJobs: ["Core test 0/2","Core test 1/2","Windows PowerShell test","Startup smoke","package-pr"] });
+            core.setOutput('run-id', result.runId);
+            core.setOutput('artifact-id', result.artifactId);
+            core.info(`Using PR #${result.prNumber}, run ${result.runId}, tree ${result.tree}`);
+
+  deploy-develop:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    needs: verify-pr-ci
+    permissions:
+      contents: read
+      actions: read
+    runs-on: [self-hosted, Linux, X64]
+    timeout-minutes: 15
+    concurrency:
+      group: lng-web-be-develop-server
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+          artifact-ids: ${{ needs.verify-pr-ci.outputs.artifact-id }}
+          run-id: ${{ needs.verify-pr-ci.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/be-develop-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install -g npm@11.6.2
+      - name: Deploy isolated API-only develop release
+        env:
+          DEPLOY_SHA: ${{ github.sha }}
+          ARTIFACT_DIR: ${{ runner.temp }}/be-develop-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          script=$(mktemp)
+          trap 'rm -f "$script"' EXIT
+          tar -xOf "$ARTIFACT_DIR/source.tar" tools/scripts/deploy/develop.sh > "$script"
+          bash "$script" "$ARTIFACT_DIR/source.tar"
 
   deploy:
     name: Deploy to VPS
@@ -123,6 +204,22 @@ jobs:
           ssh "$ECOMATRIX_USER@$ECOMATRIX_HOST" "DEPLOY_SHA=$DEPLOY_SHA bash -s" <<'REMOTE'
           set -euo pipefail
           cd /srv/lng-web-be
+          export APP_ENV=production
+
+          sudo -n /usr/bin/pm2 jlist | node -e '
+            const { readFileSync } = require("node:fs");
+            const apps = JSON.parse(readFileSync(0, "utf8"));
+            const split = apps.some(({ name, pm2_env }) => {
+              const role = pm2_env.env?.RUNTIME_ROLE ?? pm2_env.RUNTIME_ROLE;
+              return name === "lng-web-be-worker"
+                || name === "lng-web-be-scheduler"
+                || (name === "lng-web-be" && role === "api");
+            });
+            if (split) {
+              console.error("Split backend requires the coordinated deployment procedure.");
+              process.exitCode = 1;
+            }
+          '
 
           previous_sha=$(git rev-parse HEAD)
           rollback() {
@@ -140,7 +237,7 @@ jobs:
           git fetch --depth=1 origin main
           git cat-file -e "$DEPLOY_SHA^{commit}"
           git checkout --detach --force "$DEPLOY_SHA"
-          git clean -ffd -e .env
+          git clean -ffd -e .env -e .env.production
           npm ci --omit=dev
           npm run smoke:startup
           npm run indexes:finance-import

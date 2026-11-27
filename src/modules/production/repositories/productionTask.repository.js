@@ -117,6 +117,63 @@ function sellerCodeRegex(value) {
   return sellerCode ? new RegExp(`^${escapeRegex(sellerCode)}(?:-|$)`, 'i') : null;
 }
 
+async function summarizeScaleFilesByListings(groups = [], { sellerCode } = {}) {
+  if (!groups.length || sellerCode === '') return [];
+  const branches = groups.flatMap((group) => group.listings.map(({ listingId, shopId }) => ({
+    asin: group.asin,
+    match: { shopId: toObjectId(shopId), $or: [
+      { 'listingSnapshot.id': String(listingId) },
+      { 'listingSnapshot._id': String(listingId) },
+      { 'listingSnapshot._id': toObjectId(listingId) },
+    ] },
+    condition: { $and: [
+      { $eq: ['$shopId', toObjectId(shopId)] },
+      { $or: [
+        { $eq: ['$listingSnapshot.id', String(listingId)] },
+        { $eq: [{ $toString: '$listingSnapshot._id' }, String(listingId)] },
+      ] },
+    ] },
+  })));
+  if (!branches.length) return [];
+  const hasAsset = (field) => ({ $ne: [{ $ifNull: [field, null] }, null] });
+  return ProductionTask.aggregate([
+    { $match: { status: { $ne: productionTaskStatuses.CANCELLED },
+      'orderSnapshot.status': { $ne: 'CANCELLED' },
+      ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
+      $or: branches.map((branch) => branch.match) } },
+    { $project: { scaleStatus: 1, asin: { $switch: { branches: branches.map((branch) => ({
+      case: branch.condition, then: branch.asin,
+    })), default: null } }, checks: { $filter: {
+      input: { $ifNull: ['$fileChecks', []] }, as: 'check', cond: { $and: [
+        { $eq: ['$$check.sourceType', 'CUSTOMER_IMAGE'] },
+        { $or: [{ $eq: ['$$check.required', true] }, hasAsset('$$check.inputAssetId'),
+          hasAsset('$$check.outputAssetId'), { $in: ['$$check.scaleStatus', ['NEED_SCALE', 'SCALED']] }] },
+      ] },
+    } } } },
+    { $group: { _id: '$asin', productionTaskCount: { $sum: 1 },
+      // shortcut: unknown output slots count as one minimum; use exact slots when checks are populated.
+      totalFileCount: { $sum: { $cond: [
+        { $and: [{ $eq: [{ $size: '$checks' }, 0] }, { $eq: ['$scaleStatus', 'NEED_SCALE'] }] },
+        1, { $size: '$checks' },
+      ] } },
+      scaledFileCount: { $sum: { $size: { $filter: { input: '$checks', as: 'check',
+        cond: { $and: [hasAsset('$$check.outputAssetId'), { $ne: ['$$check.qcStatus', 'REJECTED'] },
+          { $not: [{ $in: ['QC_REJECTED', { $ifNull: ['$$check.blockers', []] }] }] }] },
+      } } } } } },
+    { $project: { _id: 0, asin: '$_id', productionTaskCount: 1, totalFileCount: 1, scaledFileCount: 1 } },
+  ]);
+}
+
+async function listPsdBlockedByListingIds(listingIds = []) {
+  if (!listingIds.length) return [];
+  const strings = listingIds.map(String);
+  const mixed = [...strings, ...strings.filter((id) => mongoose.Types.ObjectId.isValid(id))
+    .map((id) => new mongoose.Types.ObjectId(id))];
+  return ProductionTask.find({ blockers: 'PSD_MISSING', $or: [
+    { 'listingSnapshot.id': { $in: strings } }, { 'listingSnapshot._id': { $in: mixed } },
+  ] }).select('_id orderItemId shopId blockers orderItemSnapshot listingSnapshot').lean();
+}
+
 async function listPsdBlockedByListingId(listingId) {
   const listingObjectId = mongoose.Types.ObjectId.isValid(listingId)
     ? new mongoose.Types.ObjectId(listingId)
@@ -337,12 +394,30 @@ function mapCountRows(rows = []) {
   }, {});
 }
 
+function urgencyPipeline(filter, skip, limit) {
+  return [
+    { $match: filter },
+    { $set: {
+      queueClosed: { $cond: [{ $in: ['$status', ['SENT_TO_VENDOR', 'CANCELLED']] }, 1, 0] },
+      queueDeadline: { $ifNull: ['$orderSnapshot.shipByDate', new Date('9999-12-31T00:00:00Z')] },
+      queueOrderedAt: { $ifNull: ['$orderSnapshot.orderedAt', '$createdAt'] },
+    } },
+    { $sort: { queueClosed: 1, queueDeadline: 1, queueOrderedAt: 1, _id: 1 } },
+    { $skip: skip },
+    { $limit: limit },
+    { $unset: ['queueClosed', 'queueDeadline', 'queueOrderedAt'] },
+  ];
+}
+
 async function list(query = {}) {
   const filter = buildFilter(query);
 
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit: 100 });
   const [items, total] = await Promise.all([
-    ProductionTask.find(filter)
+    query.sort === 'urgency'
+      ? ProductionTask.aggregate([...urgencyPipeline(filter, getPaginationOffset({ page, limit }), limit),
+        { $project: Object.fromEntries(LIST_SELECT.split(' ').map(field => [field, 1])) }])
+      : ProductionTask.find(filter)
       .select(LIST_SELECT)
       .sort(parseSort(query.sort))
       .skip(getPaginationOffset({ page, limit }))
@@ -501,6 +576,10 @@ async function summarizeQueueCounts(query = {}) {
             }, 1, 0],
           },
         },
+        hasUnassigned: { $max: { $cond: [{ $and: [
+          { $eq: [{ $ifNull: ['$assignedDesignUserId', null] }, null] },
+          { $in: ['$status', ['NEED_SCALE', 'QC_REJECTED']] },
+        ] }, 1, 0] } },
         hasNeedScale: {
           $max: {
             $cond: [{
@@ -561,6 +640,7 @@ async function summarizeQueueCounts(query = {}) {
         total: { $sum: 1 },
         blocked: { $sum: '$hasBlocked' },
         scaleQueue: { $sum: '$hasScaleQueue' },
+        unassigned: { $sum: '$hasUnassigned' },
         needScale: { $sum: '$hasNeedScale' },
         qcRejected: { $sum: '$hasQcRejected' },
         qcPending: { $sum: '$hasQcPending' },
@@ -576,6 +656,7 @@ async function summarizeQueueCounts(query = {}) {
     total: result.total || 0,
     blocked: result.blocked || 0,
     scaleQueue: result.scaleQueue || 0,
+    unassigned: result.unassigned || 0,
     needScale: result.needScale || 0,
     qcRejected: result.qcRejected || 0,
     qcPending: result.qcPending || 0,
@@ -588,6 +669,7 @@ async function summarizeQueueCounts(query = {}) {
 }
 
 async function listForExport(query = {}) {
+  if (query.sort === 'urgency') return ProductionTask.aggregate(urgencyPipeline(buildFilter(query), 0, Math.min(Number(query.limit || 1000), 5000)));
   return ProductionTask.find(buildFilter(query))
     .sort(parseSort(query.sort))
     .limit(Math.min(Number(query.limit || 1000), 5000))
@@ -786,6 +868,7 @@ async function removeFileCheckIfMutable(taskId, fileCheckId, { session } = {}) {
 }
 
 module.exports = {
+  summarizeScaleFilesByListings,
   findSellerTaskReferencingAsset,
   findAssignedTaskReferencingInputAsset,
   findById,
@@ -795,6 +878,7 @@ module.exports = {
   listQcPassedForWorkScore,
   listByOrderId,
   listPsdBlockedByListingId,
+  listPsdBlockedByListingIds,
   listPsdBlockedByOrderItemIds,
   listPsdBlockedByExternalOrderId,
   listByOrderItemIds,

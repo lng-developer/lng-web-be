@@ -183,7 +183,7 @@ const productionTaskSchema = new mongoose.Schema(
     vendorCostCenterSnapshot: { type: vendorCostCenterSnapshotSchema, default: null },
     customizationSnapshot: { type: customizationSnapshotSchema, default: null },
     designType: { type: String, enum: ['NORMAL', 'CUSTOM_IMAGE'], default: null },
-    designTypeSource: { type: String, enum: ['AUTO', 'MANUAL'], default: 'AUTO' },
+    designTypeSource: { type: String, enum: ['AUTO', 'MANUAL', 'LISTING'], default: 'AUTO' },
     fulfillQty: {
       type: Number,
       min: 1,
@@ -246,5 +246,6 @@ const productionTaskSchema = new mongoose.Schema(
 productionTaskSchema.index({ shopId: 1, status: 1, updatedAt: -1 });
 productionTaskSchema.index({ status: 1, updatedAt: -1 });
 productionTaskSchema.index({ qcStatus: 1, updatedAt: -1 });
+productionTaskSchema.index({ updatedAt: -1 });
 
 module.exports = mongoose.model('ProductionTask', productionTaskSchema);

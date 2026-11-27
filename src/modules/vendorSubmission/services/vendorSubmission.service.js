@@ -13,6 +13,7 @@ const mediaPublic = require('../../media/public');
 const vendorPublic = require('../../vendor/public');
 const financePublic = require('../../finance/public');
 const submitRegistry = require('./submitAdapters/registry');
+const vendorOrderId = require('./vendorOrderId.service');
 const {
   vendorSubmissionPermissions,
   vendorSubmissionStatuses,
@@ -66,15 +67,6 @@ function extractVendorCost(provider, response) {
     source: 'MANGOTEE_ORDER_RESPONSE',
     capturedAt: new Date(),
   };
-}
-
-function merchizeExternalOrderId(submission = {}) {
-  const snapshot = submission.payloadSnapshot || {};
-  const base = snapshot.orderItem?.externalOrderId
-    || snapshot.orderItemSnapshot?.externalOrderId
-    || snapshot.externalOrderId;
-  const attempt = Number(submission.submitAttemptCount) || 1;
-  return attempt > 1 ? `${base}-R${attempt}` : base;
 }
 
 function forbidden() {
@@ -195,12 +187,27 @@ async function refreshSubmissionOrderSnapshot(submission) {
 
 async function refreshSubmissionVendorCostCenter(submission) {
   const snapshot = submission.payloadSnapshot || {};
-  const costCenterId = snapshot.vendorCostCenter?.id || snapshot.vendorCostCenter?._id;
-  if (!costCenterId || snapshot.vendorCostCenter?.sku) return submission;
-  const rows = await vendorPublic.listActiveVendorCostCentersByIds([String(costCenterId)]);
-  const costCenter = rows?.[0];
-  if (!costCenter) return submission;
-  const nextSnapshot = { ...snapshot, vendorCostCenter: stripUnsafe(costCenter) };
+  const snapshots = [snapshot, ...(snapshot.bundledItems || [])];
+  const ids = [...new Set(snapshots
+    .filter((item) => !item.vendorCostCenter?.sku)
+    .map((item) => item.vendorCostCenter?.id || item.vendorCostCenter?._id)
+    .filter(Boolean).map(String))];
+  if (!ids.length) return submission;
+  const rows = await vendorPublic.listActiveVendorCostCentersByIds(ids);
+  const byId = new Map((rows || []).map((row) => [String(row.id || row._id), row]));
+  const refresh = (item) => {
+    const current = item.vendorCostCenter;
+    if (current?.sku) return item;
+    const row = byId.get(String(current?.id || current?._id));
+    if (!row) return item;
+    return { ...item, vendorCostCenter: {
+      ...stripUnsafe(row), id: String(row.id || row._id), _id: String(row.id || row._id),
+    } };
+  };
+  const nextSnapshot = {
+    ...refresh(snapshot),
+    ...(snapshot.bundledItems ? { bundledItems: snapshot.bundledItems.map(refresh) } : {}),
+  };
   const refreshed = await repository.updateById(submission._id || submission.id, { payloadSnapshot: nextSnapshot });
   return refreshed || { ...submission, payloadSnapshot: nextSnapshot };
 }
@@ -423,6 +430,12 @@ async function listSubmittedForTracking(query = {}, authContext) {
     provider: row.provider || null,
     vendorExternalOrderId: row.vendorExternalOrderId || null,
   }));
+}
+
+function listTrackingDiscoveryPage(query, authContext) {
+  if (!authContext?.system) throw forbidden();
+  const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 100);
+  return repository.listTrackingDiscoveryPage({ provider: query.provider, afterId: query.afterId, limit });
 }
 
 async function assertCanReadSubmission(submission, authContext) {
@@ -979,12 +992,13 @@ async function cancel(submissionId, payload = {}, authContext) {
   if (submission.status === vendorSubmissionStatuses.CANCELLED) {
     return toVendorSubmissionDto(submission, { detail: true });
   }
-  if (submission.status === vendorSubmissionStatuses.SUBMITTED) {
-    throw conflict('Submitted vendor submission cannot be cancelled', { status: submission.status });
+  if (!(authContext?.system && authContext.localOrderCancellation === true)
+    && ![vendorSubmissionStatuses.DRAFT, vendorSubmissionStatuses.READY, vendorSubmissionStatuses.FAILED].includes(submission.status)) {
+    throw conflict('Vendor submission must be reconciled before cancellation', { status: submission.status });
   }
 
   const reason = payload.cancelReason ? String(payload.cancelReason).trim() : null;
-  const updated = await repository.updateById(submissionId, {
+  const updated = await repository.transitionStatus(submissionId, [submission.status], {
     status: vendorSubmissionStatuses.CANCELLED,
     cancelledBy: authContext?.accountId || null,
     cancelledAt: new Date(),
@@ -996,6 +1010,7 @@ async function cancel(submissionId, payload = {}, authContext) {
       reason,
     ),
   });
+  if (!updated) throw conflict('Vendor submission state changed before cancellation');
   await recordSubmissionOperation({
     action: 'VENDOR_SUBMISSION_CANCELLED', submission: updated, authContext,
     changes: {
@@ -1056,7 +1071,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
 
   if (!bundledSubmissionIds.length) return;
 
-  const vendorCost = extractVendorCost(adapter.provider, submitResult.response);
+  const vendorCost = submitResult.response ? extractVendorCost(adapter.provider, submitResult.response) : null;
 
   for (const siblingId of bundledSubmissionIds) {
     try {
@@ -1075,8 +1090,11 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             status: vendorSubmissionStatuses.SUBMITTED,
             provider: adapter.provider,
             vendorExternalOrderId: submitResult.externalId || null,
+            ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
+              payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId },
+            } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
-            vendorCost,
+            ...(vendorCost ? { vendorCost } : {}),
             submittedBy: authContext?.accountId || null,
             submittedAt: new Date(),
             statusHistory: appendStatusHistory(
@@ -1192,10 +1210,10 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   }
 
   submission = await refreshSubmissionOrderSnapshot(submission);
-  submission = await refreshSubmissionVendorCostCenter(submission);
   if (!submission.payloadSnapshot?.bundledItems?.length) {
     submission = await bundleReadySiblingSubmissions(submission, authContext);
   }
+  submission = await refreshSubmissionVendorCostCenter(submission);
   const fulfillmentOrder = await refreshLngFulfillmentOrder(submission, authContext);
   if (fulfillmentOrder) {
     submission = await repository.updateById(submissionId, {
@@ -1225,26 +1243,35 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   });
   if (!claimed) throw conflict('Vendor submission is already being processed');
 
-  if (adapter.provider === 'MERCHIZE') {
-    claimed = await repository.updateById(submissionId, {
-      payloadSnapshot: {
-        ...(claimed.payloadSnapshot || {}),
-        merchizeExternalOrderId: merchizeExternalOrderId(claimed),
-      },
-    });
-  }
-
   let submitResult;
+  let dispatchStarted = false;
   try {
+    if (['MANGOTEE', 'PRINTWAY', 'MERCHIZE'].includes(provider)) {
+      const vendorClientOrderId = await vendorOrderId.allocate(claimed, provider, vendorId);
+      const reserved = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
+        payloadSnapshot: {
+          ...claimed.payloadSnapshot,
+          vendorClientOrderId,
+          ...(provider === 'MERCHIZE' ? { merchizeExternalOrderId: vendorClientOrderId } : {}),
+        },
+      });
+      if (!reserved) throw conflict('Vendor submission changed before dispatch');
+      claimed = reserved;
+    }
     const readySubmission = await refreshSubmissionVendorUrls(claimed);
     const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey });
     adapter.validatePayload(submitPayload);
     const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor credentials are not configured');
     await orderPublic.assertMarketplaceAllowsFulfillment(claimed.orderId, claimed.orderItemId);
+    dispatchStarted = true;
     submitResult = await adapter.submitPayload(submitPayload, { credential, idempotencyKey: operationKey });
   } catch (error) {
-    if (error?.details?.response || error?.statusCode === 400) {
+    const vendorHttpStatus = Number(error?.details?.statusCode);
+    const ambiguousResponse = ['MANGOTEE', 'PRINTWAY'].includes(provider)
+      && (vendorHttpStatus >= 500 || vendorHttpStatus === 408);
+    const knownUnsent = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE'].includes(provider) && !dispatchStarted;
+    if (knownUnsent || (!ambiguousResponse && (error?.details?.response || error?.statusCode === 400))) {
       const failed = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         status: vendorSubmissionStatuses.FAILED,
         provider: adapter.provider,
@@ -1263,7 +1290,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
           },
           metadata: { provider: adapter.provider },
         });
-        await syncBundledSiblingSubmissionsOnFailure(claimed, error, adapter, authContext);
+        if (!knownUnsent) await syncBundledSiblingSubmissionsOnFailure(claimed, error, adapter, authContext);
       }
     } else {
       const needsReview = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
@@ -1332,7 +1359,14 @@ async function reconcile(submissionId, payload = {}, authContext) {
     changes: { status: { from: submission.status, to: nextStatus } },
     metadata: { outcome: payload.outcome },
   });
-  if (remoteFound) await repairProductionHandoff(updated, authContext);
+  if (remoteFound) {
+    await repairProductionHandoff(updated, authContext);
+    if (['MANGOTEE', 'PRINTWAY'].includes(updated.provider)) {
+      await syncBundledSiblingSubmissionsOnSuccess(updated, {
+        externalId: updated.vendorExternalOrderId,
+      }, { provider: updated.provider }, authContext);
+    }
+  }
   return toVendorSubmissionDto(updated, { detail: true });
 }
 
@@ -1380,6 +1414,7 @@ module.exports = {
   getSubmission,
   listSubmissions,
   listSubmittedForTracking,
+  listTrackingDiscoveryPage,
   listLatestByProductionTaskIds,
   markFailed,
   markSubmitted,

@@ -10,7 +10,7 @@ const {
 
 const objectId = Joi.string().hex().length(24);
 const psdStatuses = Object.freeze(['MISSING', 'PRESENT']);
-const taskSortFields = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status']);
+const taskSortFields = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status', 'urgency']);
 
 function validate(schema, payload) {
   const result = schema.validate(payload, {
@@ -63,9 +63,15 @@ const taskFilterQuery = {
 
 const listTasksQuerySchema = Joi.object({
   ...taskFilterQuery,
+  view: Joi.string().valid('table'),
+  sortBy: Joi.string().trim().valid(...taskSortFields, 'totalFileCount'),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
 }).custom(normalizeSellerAlias);
+
+const asinSummaryQuerySchema = listTasksQuerySchema.keys({
+  sortBy: Joi.string().trim().valid('asin', 'taskCount', 'productionTaskCount', 'totalFileCount', 'scaledFileCount', 'pendingFileCount', 'urgency'),
+});
 
 const exportTasksQuerySchema = Joi.object({
   ...taskFilterQuery,
@@ -269,6 +275,7 @@ const voidSubmissionScoreSchema = Joi.object({
 });
 
 module.exports = {
+  asinSummaryQuerySchema,
   approveTaskSchema,
   assigneesQuerySchema,
   assignTaskSchema,

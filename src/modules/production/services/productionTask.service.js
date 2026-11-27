@@ -708,8 +708,9 @@ function baseFileCheck({
   };
 }
 
-function buildFileChecks({ listing, template, customization }) {
-  const images = customerImages(customization);
+function buildFileChecks({ listing, template, customization, requireCustomerImage = false }) {
+  const images = customerImages(customization).filter((image) => !requireCustomerImage
+    || !normalizedInputKeys(image).some((key) => genericImageInputKeys.has(key)));
   const psdReadiness = listing?.psdReadiness || null;
   const psdAssetId = psdReadiness && Object.hasOwn(psdReadiness, 'effectivePsdAssetId')
     ? psdReadiness.effectivePsdAssetId
@@ -746,6 +747,22 @@ function buildFileChecks({ listing, template, customization }) {
     }));
   });
 
+  if (requireCustomerImage && !checks.some((check) => (
+    check.sourceType === productionSourceTypes.CUSTOMER_IMAGE && check.required
+  ))) {
+    const check = checks.find((entry) => entry.sourceType === productionSourceTypes.CUSTOMER_IMAGE);
+    const image = images[0];
+    const requiredImage = baseFileCheck({
+      slotKey: check?.slotKey || 'CUSTOMER_IMAGE',
+      slotLabel: check?.slotLabel || 'Customer image',
+      sourceType: productionSourceTypes.CUSTOMER_IMAGE,
+      inputAssetId: image?.assetId || null,
+      ...check,
+      required: true,
+    });
+    if (check) Object.assign(check, requiredImage);
+    else checks.push(requiredImage);
+  }
   return checks;
 }
 
@@ -928,20 +945,21 @@ function orderItemStatusForProductionAggregate(aggregate, mode = 'task') {
   return 'NEED_PRODUCTION';
 }
 
-async function filterDesignTeamProfiles(profiles = []) {
+async function filterDesignDepartmentProfiles(profiles = []) {
   const accountIds = profiles.map((profile) => toId(profile.accountId)).filter(Boolean);
   if (!accountIds.length) {
     return [];
   }
 
   const organizations = await organizationPublic.listAccountOrganizationSummaries(accountIds);
-  const designTeamAccountIds = new Set(
+  const designDepartmentAccountIds = new Set(
     organizations
-      .filter((organization) => /^DES(?:IGN)?$/i.test(String(organization.team?.code || '')))
+      .filter((organization) => organization.department?.status === 'active'
+        && /^DES(?:IGN)?$/i.test(String(organization.department?.code || '')))
       .map((organization) => toId(organization.accountId)),
   );
 
-  return profiles.filter((profile) => designTeamAccountIds.has(toId(profile.accountId)));
+  return profiles.filter((profile) => designDepartmentAccountIds.has(toId(profile.accountId)));
 }
 
 async function transitionOrderItemStatus(orderItemId, targetStatus, session) {
@@ -1287,6 +1305,33 @@ async function syncOrderAddressSnapshot(order) {
   await repository.updateOrderAddressSnapshot(toId(order._id || order.id), order);
 }
 
+async function syncOrderItemQuantity(orderItemId, quantity, { session } = {}) {
+  assertValidObjectId(orderItemId, 'orderItemId');
+  if (!Number.isSafeInteger(quantity) || quantity < 1) {
+    throw appError('Quantity must be a positive integer', httpStatus.BAD_REQUEST, errorCodes.VALIDATION_ERROR);
+  }
+  const task = await repository.findByOrderItem(orderItemId, { session });
+  if (!task) return null;
+  if (![
+    productionTaskStatuses.BLOCKED,
+    productionTaskStatuses.NEED_SCALE,
+    productionTaskStatuses.QC_PENDING,
+    productionTaskStatuses.QC_REJECTED,
+  ].includes(task.status)) {
+    throw conflict('Production task quantity cannot be changed in its current status', { status: task.status });
+  }
+  const updated = await repository.updateByIdIf(toId(task), {
+    status: task.status,
+    updatedAt: task.updatedAt || null,
+  }, {
+    fulfillQty: quantity,
+    ...(task.orderItemSnapshot ? { 'orderItemSnapshot.quantity': quantity } : {}),
+  }, { session });
+  if (!updated) throw conflict('Production task changed concurrently');
+  await syncWorkbenchProduction(updated, session);
+  return toProductionTaskDto(updated);
+}
+
 async function syncCustomizationSnapshot(orderItemId, customization) {
   if (!orderItemId) return null;
   const task = await repository.findByOrderItem(orderItemId);
@@ -1364,6 +1409,7 @@ async function restartForVendorChange(orderItemId, authContext = {}) {
 }
 
 async function cancelTaskByOrderItem(orderItemId, { reason } = {}, authContext = {}) {
+  const localCancellation = authContext.system === true && authContext.localOrderCancellation === true;
   assertValidObjectId(orderItemId, 'orderItemId');
   const task = await repository.findByOrderItem(orderItemId);
   if (!task) return null;
@@ -1373,7 +1419,7 @@ async function cancelTaskByOrderItem(orderItemId, { reason } = {}, authContext =
   if (task.status === productionTaskStatuses.CANCELLED) {
     return toProductionTaskDto(task);
   }
-  if (task.status === productionTaskStatuses.SENT_TO_VENDOR) {
+  if (task.status === productionTaskStatuses.SENT_TO_VENDOR && !localCancellation) {
     throw conflict('Production task already sent to vendor', {
       productionTaskId: toId(task),
       status: task.status,
@@ -1385,7 +1431,7 @@ async function cancelTaskByOrderItem(orderItemId, { reason } = {}, authContext =
     ? await vendorSubmissionPublic.getByProductionTaskId(toId(task))
     : null;
   if (submission && submission.status !== 'CANCELLED' && typeof vendorSubmissionPublic.cancel === 'function') {
-    if (submission.status === 'SUBMITTED') {
+    if (submission.status === 'SUBMITTED' && !localCancellation) {
       throw conflict('Submitted vendor submission cannot be cancelled', {
         productionTaskId: toId(task),
         vendorSubmissionId: submission.id,
@@ -1402,7 +1448,7 @@ async function cancelTaskByOrderItem(orderItemId, { reason } = {}, authContext =
   }
 
   const updated = await withProductionOperation(async (session) => {
-    const cancelled = await repository.cancelTask(toId(task), { session });
+    const cancelled = await repository.cancelTask(toId(task), { session, ...(localCancellation ? { allowSentToVendor: true } : {}) });
     if (!cancelled) {
       throw conflict('Production task changed concurrently or is already sent to vendor');
     }
@@ -1525,14 +1571,24 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext) {
   const customization = item.customizationRawSummary?.hasCustomization === false
     ? null
     : await customizationPublic.getOrderItemCustomizationView(orderItemId, authContext);
-  const derivedFileChecks = buildFileChecks({
-    listing: listing ? { ...listing, psdReadiness } : listing,
-    template,
-    customization,
-  });
   const operation = await withProductionOperation(async (session) => {
     const current = await repository.findByOrderItem(orderItemId, { session });
-    const fileChecks = preserveExistingScaledOutputs(derivedFileChecks, current?.fileChecks);
+    const listingDesignType = current ? null : listing?.designType;
+    const requireCustomerImage = (current?.designTypeSource === 'LISTING'
+      ? current.designType : listingDesignType) === 'CUSTOM_IMAGE';
+    const derivedFileChecks = buildFileChecks({
+      listing: listing ? { ...listing, psdReadiness } : listing,
+      template,
+      customization,
+      requireCustomerImage,
+    });
+    // Replace the empty fallback slot once a real template supplies print positions.
+    const existingFileChecks = requireCustomerImage && template?.artworkSlots?.length
+      ? (current?.fileChecks || []).filter((check) => !(check.slotKey === 'CUSTOMER_IMAGE'
+        && check.sourceType === productionSourceTypes.CUSTOMER_IMAGE
+        && !check.inputAssetId && !check.outputAssetId))
+      : current?.fileChecks;
+    const fileChecks = preserveExistingScaledOutputs(derivedFileChecks, existingFileChecks);
     const aggregate = aggregateStatus(fileChecks, orderCaseBlockers(order));
     const {
       fileChecks: initialFileChecks,
@@ -1542,7 +1598,10 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext) {
       blockers: initialBlockers,
       ...readinessSnapshots
     } = snapshotPayload({ item, order, plan, listing, template, customization, fileChecks, aggregate });
-    if (current?.designTypeSource !== 'MANUAL') {
+    if (listingDesignType) {
+      readinessSnapshots.designType = listingDesignType;
+      readinessSnapshots.designTypeSource = 'LISTING';
+    } else if (!['MANUAL', 'LISTING'].includes(current?.designTypeSource)) {
       // Extracted ZIP previews are not evidence of a buyer-uploaded image.
       const buyerImages = customerImageInputs(customization).filter((image) => (
         !normalizedInputKeys(image).some((key) => genericImageInputKeys.has(key))
@@ -1697,6 +1756,34 @@ async function getTaskByOrderItem(orderItemId, authContext) {
     ]))),
   ])));
   return toProductionTaskDto(task);
+}
+
+async function listPsdBlockedTasksByListings(listingIds = []) {
+  const ids = [...new Set(listingIds.map(String))];
+  ids.forEach((id) => assertValidObjectId(id, 'listingId'));
+  if (!ids.length) return [];
+  const [snapshotTasks, itemRefs] = await Promise.all([
+    repository.listPsdBlockedByListingIds(ids), orderPublic.findItemListingRefs(ids),
+  ]);
+  const itemListing = new Map(itemRefs.map((item) => [String(item._id), String(item.listingId)]));
+  const itemTasks = await repository.listPsdBlockedByOrderItemIds(itemRefs.map((item) => item._id));
+  const rows = new Map();
+  const add = (task, listingId) => {
+    rows.set(`${listingId}:${toId(task)}`, { id: toId(task), orderItemId: toId(task.orderItemId),
+      externalOrderId: task.orderItemSnapshot?.externalOrderId || null, listingId,
+      productImageUrl: taskProductImageUrl(task), shopId: toId(task.shopId), blockers: task.blockers || [] });
+  };
+  // Preserve both memberships when historical snapshots differ from current order mappings.
+  for (const task of snapshotTasks) {
+    for (const id of new Set([toId(task.listingSnapshot?.id), toId(task.listingSnapshot?._id)])) {
+      if (ids.includes(id)) add(task, id);
+    }
+  }
+  for (const task of itemTasks) {
+    const id = itemListing.get(toId(task.orderItemId));
+    if (id) add(task, id);
+  }
+  return [...rows.values()];
 }
 
 async function listPsdBlockedTasksByListing(listingId) {
@@ -2481,7 +2568,7 @@ async function assignDesignTask(taskId, payload = {}, authContext) {
     payload.assignedDesignUserId,
     DESIGN_WORK_PERMISSION,
     'Assigned user is not eligible for scale design tasks',
-    filterDesignTeamProfiles,
+    filterDesignDepartmentProfiles,
   );
   const patch = {
     assignedDesignUserId: payload.assignedDesignUserId,
@@ -3153,14 +3240,26 @@ async function getScaleAssignees(query = {}, authContext) {
   if (!canReadProductionQueue(authContext)) {
     throw forbidden();
   }
+  const source = await organizationPublic.listRoleAssignmentSource();
+  const departmentIds = new Set(source.departments
+    .filter((department) => /^DES(?:IGN)?$/i.test(department.code))
+    .map((department) => department.id));
+  const teamIds = new Set(source.teams
+    .filter((team) => departmentIds.has(team.departmentId))
+    .map((team) => team.id));
+  const accountIds = unique(source.memberships
+    .filter((membership) => teamIds.has(membership.teamId))
+    .map((membership) => membership.accountId));
+  if (!accountIds.length) return { items: [] };
   const profiles = await hrPublic.listAssignableProfiles({
+    accountIds,
     search: query.search,
     limit: Math.min(Number(query.limit || 50), 100),
     requiredPermission: DESIGN_WORK_PERMISSION,
   });
-  const designTeamProfiles = await filterDesignTeamProfiles(profiles || []);
+  const designDepartmentProfiles = await filterDesignDepartmentProfiles(profiles || []);
   return {
-    items: designTeamProfiles.map((profile) => ({
+    items: designDepartmentProfiles.map((profile) => ({
       id: toId(profile.accountId),
       fullName: profile.fullName || null,
       employeeCode: profile.employeeCode || null,
@@ -3209,6 +3308,7 @@ const productionTaskService = {
   getTaskByOrderItem,
   getScaleAssignees,
   listPsdBlockedTasksByListing,
+  listPsdBlockedTasksByListings,
   listPsdBlockedTasksByExternalOrderId,
   listTasks,
   listWorkScoreCandidates,
@@ -3231,6 +3331,7 @@ const productionTaskService = {
   uploadScaledFile,
   uploadScaledOutputFile,
   syncOrderAddressSnapshot,
+  syncOrderItemQuantity,
 };
 
 if (process.env.NODE_ENV === 'test') {
@@ -3253,4 +3354,6 @@ async function assertCanReadTasks(tasks, authContext) {
 }
 
 productionTaskService.canReadSellerTaskAsset = canReadSellerTaskAsset;
+productionTaskService.summarizeScaleFilesByListings = async (groups, options) =>
+  repository.summarizeScaleFilesByListings(groups, options);
 module.exports = productionTaskService;

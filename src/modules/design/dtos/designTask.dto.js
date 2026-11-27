@@ -133,6 +133,7 @@ function toSubmissionDto(submission = {}, assetsById = {}, scoresBySubmissionId 
 function toDesignTaskDto(task, {
   assetsById = {},
   detail = false,
+  table = false,
   profilesByAccountId = {},
   profilesByEmployeeCode = {},
   shopsById = {},
@@ -140,6 +141,7 @@ function toDesignTaskDto(task, {
   orderContextByListingId = {},
   scoresBySubmissionId = {},
   includeScores = false,
+  scaleFileSummariesByChannel = {},
 } = {}) {
   if (!task) return null;
   const assignedDesignerId = toId(task.assignedDesignerId);
@@ -226,7 +228,7 @@ function toDesignTaskDto(task, {
     seller: sellerDto,
     externalOrderId: orderContext.externalOrderId || null,
     blockedOrderCount: orderContext.blockedOrderCount || 0,
-    asinType: 'NORMAL',
+    asinType: matchedListing?.designType || 'NORMAL',
     thumbnailAsset: toAssetDto(assetsById[thumbnailAssetId]),
     submittedAssetCount: (task.submittedAssetIds || []).length,
     submissionCount: submissions.filter((submission) => submission.status !== 'REMOVED').length,
@@ -238,7 +240,7 @@ function toDesignTaskDto(task, {
     hasActivePsdTask: task.taskType === designTaskTypes.PSD_TEMPLATE
       && activeDesignTaskStatuses.includes(task.status),
     note: task.note || null,
-    history: buildHistory(task, submissions),
+    ...(!table || detail ? { history: buildHistory(task, submissions) } : {}),
     createdAt: task.createdAt,
     updatedAt: task.updatedAt,
   };
@@ -267,6 +269,9 @@ function toDesignTaskDto(task, {
       : null;
   }
 
+  const identifier = listing?.salesChannelCode === 'ETSY' ? listing.etsyListingId : listing?.asin;
+  const scaleFileSummary = scaleFileSummariesByChannel[listing?.salesChannelCode]?.[identifier];
+  if (task.taskType === 'PSD_TEMPLATE' && scaleFileSummary) dto.scaleFileSummary = scaleFileSummary;
   return dto;
 }
 
@@ -281,7 +286,16 @@ function toPaginatedResponse(result = {}) {
   };
 }
 
+function toAsinSummaryDto(group, counts = {}) {
+  const totalFileCount = counts.totalFileCount || 0;
+  const scaledFileCount = counts.scaledFileCount || 0;
+  return { asin: group._id, taskCount: group.taskCount,
+    productionTaskCount: counts.productionTaskCount || 0,
+    totalFileCount, scaledFileCount, pendingFileCount: totalFileCount - scaledFileCount };
+}
+
 module.exports = {
+  toAsinSummaryDto,
   toDesignTaskDto,
   toId,
   toPaginatedResponse,

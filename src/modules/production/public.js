@@ -1,6 +1,7 @@
 const productionTaskService = require('./services/productionTask.service');
 
 const publicPort = {
+  summarizeScaleFilesByListings: productionTaskService.summarizeScaleFilesByListings,
   canReadSellerTaskAsset: productionTaskService.canReadSellerTaskAsset,
   assignCsTask: productionTaskService.assignCsTask,
   assignDesignTask: productionTaskService.assignDesignTask,
@@ -16,6 +17,7 @@ const publicPort = {
   getTasksByOrderId: productionTaskService.getTasksByOrderId,
   getTaskByOrderItem: productionTaskService.getTaskByOrderItem,
   listPsdBlockedTasksByListing: productionTaskService.listPsdBlockedTasksByListing,
+  listPsdBlockedTasksByListings: productionTaskService.listPsdBlockedTasksByListings,
   listPsdBlockedTasksByExternalOrderId: productionTaskService.listPsdBlockedTasksByExternalOrderId,
   listTasks: productionTaskService.listTasks,
   listWorkScoreCandidates: productionTaskService.listWorkScoreCandidates,
@@ -33,6 +35,7 @@ const publicPort = {
   updateCsStatus: productionTaskService.updateCsStatus,
   summarizeTasks: productionTaskService.summarizeTasks,
   syncOrderAddressSnapshot: productionTaskService.syncOrderAddressSnapshot,
+  syncOrderItemQuantity: productionTaskService.syncOrderItemQuantity,
   updateDesignNote: productionTaskService.updateDesignNote,
   uploadScaledFile: productionTaskService.uploadScaledFile,
 };

@@ -14,6 +14,7 @@ jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
 
 jest.mock('../../../src/modules/order/services/orderTimeline.service', () => ({
   appendTimeline: jest.fn(),
+  appendTimelineOnce: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/order/services/orderWorkbenchProjection.service', () => ({
@@ -29,6 +30,10 @@ const service = require('../../../src/modules/order/services/orderItemStatusTran
 const orderPublic = require('../../../src/modules/order/public');
 
 describe('orderItemStatusTransition.service', () => {
+  test.each(['SENT_TO_VENDOR', 'TRACKING_PENDING', 'SHIPPED', 'FAILED', 'REFUNDED'])('allows explicit local cancellation from %s', (status) => {
+    expect(service.canTransition(status, 'CANCELLED', { localOrderCancellation: true })).toBe(true);
+    expect(service.canTransition(status, 'CANCELLED')).toBe(false);
+  });
   const orderItemId = '660000000000000000000401';
   const orderId = '660000000000000000000301';
 
@@ -268,6 +273,17 @@ describe('orderItemStatusTransition.service', () => {
       deliveredAt: expect.any(Date),
       'order.deliveredAt': expect.any(Date),
     }, { source: 'ORDER_DELIVERED' });
+  });
+
+  test('uses one order delivery timeline key when a tracking worker replays the delivery', async () => {
+    const idempotencyKey = `ORDER_DELIVERED:${orderId}`;
+    const deliveredAt = new Date();
+    for (let i = 0; i < 2; i += 1) {
+      await service.markOrderDelivered(orderId, deliveredAt, { source: 'SHIPMENT', idempotencyKey });
+    }
+    expect(orderTimelineService.appendTimelineOnce.mock.calls[0][0]).toMatchObject({ orderId, idempotencyKey });
+    expect(orderTimelineService.appendTimelineOnce.mock.calls[1]).toEqual(orderTimelineService.appendTimelineOnce.mock.calls[0]);
+    expect(orderTimelineService.appendTimeline).not.toHaveBeenCalled();
   });
 
   test('syncs parent order to shipped when all items are shipped', async () => {

@@ -19,6 +19,7 @@ jest.mock('../../../src/modules/media/public', () => ({
 }));
 
 jest.mock('../../../src/modules/vendor/public', () => ({
+  listActiveVendorCostCentersByIds: jest.fn(),
   getVendorIntegrationAssignment: jest.fn(),
   getVendorIntegrationCredential: jest.fn(),
 }));
@@ -26,6 +27,8 @@ jest.mock('../../../src/modules/vendor/public', () => ({
 jest.mock('../../../src/modules/shipment/public', () => ({
   ensureFromVendorSubmission: jest.fn(),
 }));
+
+jest.mock('../../../src/modules/finance/public', () => ({ updateActualVendorCost: jest.fn() }));
 
 jest.mock('../../../src/modules/notification/public', () => ({
   notify: jest.fn(),
@@ -55,6 +58,9 @@ jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.r
 jest.mock('../../../src/modules/vendorSubmission/services/submitAdapters/registry', () => ({
   getAdapter: jest.fn(),
 }));
+
+jest.mock('../../../src/modules/vendorSubmission/services/vendorOrderId.service', () => ({ allocate: jest.fn() }));
+const vendorOrderId = require('../../../src/modules/vendorSubmission/services/vendorOrderId.service');
 
 const productionPublic = require('../../../src/modules/production/public');
 const authPublic = require('../../../src/modules/auth/public');
@@ -133,6 +139,7 @@ describe('vendorSubmission.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER');
     productionPublic.getTaskById.mockResolvedValue(readyTask);
     productionPublic.listTasks.mockResolvedValue({
       items: [{ id: productionTaskId }],
@@ -637,7 +644,7 @@ describe('vendorSubmission.service', () => {
       accountId: actorId,
     });
 
-    expect(repository.updateById).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['READY'], expect.objectContaining({
       status: 'CANCELLED',
       cancelledBy: actorId,
       cancelReason: 'Duplicate',
@@ -656,6 +663,16 @@ describe('vendorSubmission.service', () => {
     }), {});
   });
 
+  test.each(['SUBMITTED', 'SUBMITTING', 'NEEDS_REVIEW'])('local order cancellation stops %s without dispatching to vendor', async (status) => {
+    repository.findById.mockResolvedValueOnce({ ...submission, status });
+    const result = await service.cancel(submissionId, { cancelReason: 'Local cancellation' }, {
+      system: true, localOrderCancellation: true,
+    });
+    expect(result.status).toBe('CANCELLED');
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, [status], expect.objectContaining({ status: 'CANCELLED' }));
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
+  });
+
   test('preserves a valid long cancel reason in domain history while bounding only its audit copy', async () => {
     const reason = 'x'.repeat(1000);
 
@@ -664,7 +681,7 @@ describe('vendorSubmission.service', () => {
       accountId: actorId,
     });
 
-    expect(repository.updateById).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['READY'], expect.objectContaining({
       cancelReason: reason,
       statusHistory: [expect.objectContaining({ reason })],
     }));
@@ -682,7 +699,7 @@ describe('vendorSubmission.service', () => {
       accountId: actorId,
     });
 
-    expect(repository.updateById).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['READY'], expect.objectContaining({
       cancelReason: reason,
       statusHistory: [expect.objectContaining({ reason })],
     }));
@@ -703,6 +720,30 @@ describe('vendorSubmission.service', () => {
       code: 'CONFLICT_ERROR',
     });
     expect(repository.updateById).not.toHaveBeenCalled();
+  });
+
+
+  test('refreshes missing SKUs inside an existing bundle even when the primary has a SKU', async () => {
+    const snapshot = {
+      ...submission.payloadSnapshot,
+      vendorCostCenter: { id: vendorCostCenterId, sku: 'CCBTH700M' },
+      bundledItems: [
+        { vendorCostCenter: { id: vendorCostCenterId, code: 'INTERNAL_M' }, fulfillQty: 1 },
+        { vendorCostCenter: { id: '660000000000000000120018', code: 'INTERNAL_S' }, fulfillQty: 2 },
+        { vendorCostCenter: { id: vendorCostCenterId, code: 'INTERNAL_M' }, fulfillQty: 1 },
+      ],
+    };
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot: snapshot });
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([
+      { _id: vendorCostCenterId, sku: 'CCBTH700M', code: 'INTERNAL_M' },
+      { _id: '660000000000000000120018', sku: 'CCBTH700S', code: 'INTERNAL_S' },
+    ]);
+    await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+    const adapter = submitRegistry.getAdapter.mock.results[0].value;
+    const sent = adapter.buildPayload.mock.calls[0][0].payloadSnapshot;
+    expect(sent.bundledItems.map(i => i.vendorCostCenter.sku)).toEqual(['CCBTH700M', 'CCBTH700S', 'CCBTH700M']);
+    expect(sent.bundledItems.map(i => i.fulfillQty)).toEqual([1, 2, 1]);
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
   });
 
   test('submit to vendor defaults to dry run and does not mutate submission', async () => {
@@ -729,6 +770,93 @@ describe('vendorSubmission.service', () => {
     })).rejects.toMatchObject({ statusCode: 400, code: 'VALIDATION_ERROR' });
 
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+  });
+
+  test.each(['MANGOTEE', 'PRINTWAY', 'MERCHIZE'])('%s persists its client ID before dispatch and retains it on timeout', async (provider) => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
+    vendorOrderId.allocate.mockResolvedValue('113-ORDER-R3');
+    const adapter = {
+      provider,
+      buildPayload: jest.fn((row) => ({ order_id: row.payloadSnapshot.vendorClientOrderId })),
+      validatePayload: jest.fn(),
+      submitPayload: jest.fn(async (payload) => {
+        expect(payload.order_id).toBe('113-ORDER-R3');
+        expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], {
+          payloadSnapshot: expect.objectContaining({ vendorClientOrderId: '113-ORDER-R3' }),
+        });
+        throw new Error('socket hang up');
+      }),
+    };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('socket hang up');
+    expect(vendorOrderId.allocate).toHaveBeenCalledTimes(1);
+    expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'NEEDS_REVIEW' }));
+    repository.findById.mockResolvedValue({ ...submission, status: 'NEEDS_REVIEW' });
+    await expect(service.retry(submissionId, {}, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['MANGOTEE', 'PRINTWAY'])('%s dry run does not reserve an ID', async (provider) => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
+    submitRegistry.getAdapter.mockReturnValue({ provider, buildPayload: jest.fn(() => ({ order_id: '113-ORDER' })), validatePayload: jest.fn() });
+    await service.submitToVendor(submissionId, {}, { system: true });
+    expect(vendorOrderId.allocate).not.toHaveBeenCalled();
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+  });
+
+  test('never sends if the allocated client ID cannot be persisted', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorOrderId.allocate.mockResolvedValue('113-ORDER-R2');
+    repository.transitionStatus.mockRejectedValueOnce(new Error('database unavailable'));
+    const adapter = { provider: 'MANGOTEE', submitPayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('database unavailable');
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
+  });
+
+  test('a blocked sibling remains known-unsent and does not change the unresolved primary', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorOrderId.allocate.mockRejectedValue(Object.assign(new Error('primary needs reconciliation'), { statusCode: 409 }));
+    const adapter = { provider: 'MANGOTEE', submitPayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('primary needs reconciliation');
+    expect(repository.transitionStatus).toHaveBeenCalledTimes(1);
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'FAILED' }));
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
+  });
+
+  test('remote-found reconciliation marks bundle siblings submitted with the same client ID', async () => {
+    const siblingId = '660000000000000000120088';
+    const primary = { ...submission, provider: 'MANGOTEE', status: 'NEEDS_REVIEW', payloadSnapshot: {
+      ...submission.payloadSnapshot, vendorClientOrderId: '113-ORDER-R2', bundledSubmissionIds: [submissionId, siblingId],
+    } };
+    repository.findById.mockResolvedValueOnce(primary).mockResolvedValueOnce({ ...submission, _id: siblingId });
+    repository.transitionStatus.mockImplementation(async (id, _from, patch) => ({ ...(id === submissionId ? primary : submission), _id: id, ...patch }));
+    await service.reconcile(submissionId, { outcome: 'REMOTE_FOUND', vendorExternalOrderId: '113-ORDER-R2' }, { system: true });
+    expect(repository.transitionStatus).toHaveBeenCalledWith(siblingId, expect.any(Array), expect.objectContaining({
+      status: 'SUBMITTED', vendorExternalOrderId: '113-ORDER-R2', payloadSnapshot: expect.objectContaining({ vendorClientOrderId: '113-ORDER-R2' }),
+    }));
+  });
+
+  test.each(['MANGOTEE', 'PRINTWAY'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
+    vendorOrderId.allocate.mockResolvedValue('113-ORDER-R2');
+    const error = Object.assign(new Error('gateway timeout'), { details: { statusCode: 504, response: { message: 'timeout' } } });
+    submitRegistry.getAdapter.mockReturnValue({ provider, buildPayload: jest.fn(() => ({ order_id: '113-ORDER-R2' })), validatePayload: jest.fn(), submitPayload: jest.fn().mockRejectedValue(error) });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('gateway timeout');
+    expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'NEEDS_REVIEW' }));
+  });
+
+  test.each(['SUBMITTING', 'NEEDS_REVIEW'])('cannot cancel %s to bypass reconciliation and create a new ID', async (status) => {
+    repository.findById.mockResolvedValue({ ...submission, status });
+    await expect(service.cancel(submissionId, {}, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
+  });
+
+  test('cancellation loses safely to a concurrent submission claim', async () => {
+    repository.transitionStatus.mockResolvedValueOnce(null);
+    await expect(service.cancel(submissionId, {}, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(auditPublic.record).not.toHaveBeenCalled();
   });
 
   test('does not dispatch a submission when the vendor has no integration', async () => {
@@ -888,7 +1016,8 @@ describe('vendorSubmission.service', () => {
     expect(JSON.stringify(auditPublic.record.mock.calls[0][0])).not.toContain('MZ-ORDER-1');
   });
 
-  test('persists an R2 reference before retrying a Merchize submission', async () => {
+  test('persists an R2 reference for a new Merchize submission after reset', async () => {
+    vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER-R2');
     const retrySubmission = {
       ...submission,
       submitAttemptCount: 1,
@@ -902,7 +1031,7 @@ describe('vendorSubmission.service', () => {
       ...retrySubmission,
       status: 'SUBMITTING',
       provider: 'MERCHIZE',
-      submitAttemptCount: 2,
+      submitAttemptCount: 1,
     });
     repository.updateById.mockImplementation(async (_id, patch) => ({ ...retrySubmission, ...patch }));
 
@@ -910,7 +1039,7 @@ describe('vendorSubmission.service', () => {
       permissions: ['VENDOR_SUBMISSIONS:WRITE'], accountId: actorId,
     });
 
-    expect(repository.updateById).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({
       payloadSnapshot: expect.objectContaining({ merchizeExternalOrderId: '113-TEST-ORDER-R2' }),
     }));
   });
@@ -1017,7 +1146,7 @@ describe('vendorSubmission.service', () => {
       accountId: actorId,
     });
 
-    const patch = repository.transitionStatus.mock.calls[0][2];
+    const patch = repository.transitionStatus.mock.calls.find(([, , update]) => update.status === 'SUBMITTED')[2];
     expect(patch.submittedResponse).toEqual({ success: true });
   });
 });

@@ -105,6 +105,7 @@ function assertKnownStatus(status) {
 
 function canTransition(fromStatus, toStatus, context = {}) {
   if (fromStatus === toStatus) return true;
+  if (toStatus === orderItemStatuses.CANCELLED && context.localOrderCancellation === true) return true;
   if (toStatus === orderItemStatuses.MAPPING_PENDING && context.allowVendorRematchRecovery === true) return true;
   if (toStatus === orderItemStatuses.REFUNDED && context.allowFinancialRefundConfirmation === true) return true;
   return (transitions[fromStatus] || []).includes(toStatus);
@@ -212,7 +213,9 @@ async function markOrderDelivered(orderId, deliveredAt = new Date(), context = {
       deliveredAt: updated.deliveredAt,
       'order.deliveredAt': updated.deliveredAt,
     }, { source: 'ORDER_DELIVERED' });
-    await orderTimelineService.appendTimeline({
+    const append = context.idempotencyKey ? orderTimelineService.appendTimelineOnce : orderTimelineService.appendTimeline;
+    await append({
+      ...(context.idempotencyKey && { idempotencyKey: context.idempotencyKey }),
       orderId,
       shopId: updated.shopId,
       salesChannelCode: updated.salesChannelCode,
@@ -301,7 +304,7 @@ async function transitionItemStatus(orderItemId, targetStatus, context = {}) {
     await financePublic.requestSnapshotRecalculation({
       orderItemId: String(orderItemId),
       reason: `ORDER_ITEM_${targetStatus}`,
-    });
+    }, ...(context.session ? [{ session: context.session }] : []));
   }
   return updated;
 }

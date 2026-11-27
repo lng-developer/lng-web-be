@@ -56,25 +56,39 @@ async function update(input, authContext) {
   return config;
 }
 
-async function recordRun(result, authContext) {
+async function recordRun(result, authContext, timing = {}) {
   const now = new Date();
-  const current = await get();
+  const defaults = environmentDefaults();
   const summary = {
+    ...(result?.queued !== undefined && { queued: result.queued, failedProviders: result.failedProviders || [] }),
     checked: Number(result?.checked) || 0,
     applied: Number(result?.applied) || 0,
     skipped: Number(result?.skipped) || 0,
     failed: Number(result?.failed) || 0,
+    durationMs: timing.startedAt && timing.finishedAt
+      ? Math.max(0, timing.finishedAt - timing.startedAt) : null,
   };
   const config = toTrackingSyncConfigDto(await repository.upsert({
-    enabled: current.enabled,
-    intervalMinutes: current.intervalMinutes,
-    batchSize: current.batchSize,
-    lastRunAt: now,
-    lastRunFinishedAt: now,
+    lastRunAt: timing.startedAt || now,
+    lastRunFinishedAt: timing.finishedAt || now,
     lastRunSummary: summary,
-  }));
+  }, { enabled: defaults.enabled, batchSize: defaults.batchSize, intervalMinutes: defaults.intervalMinutes }));
   await record('SHIPMENT_TRACKING_SYNC_RUN_COMPLETED', config, authContext, summary);
   return config;
 }
 
 module.exports = { get, recordRun, update };
+
+async function getWithMonitoring(authContext = {}) {
+  const settings = await get();
+  const config = require('../../../config');
+  const queueEnabled = Boolean(config.shipment.trackingQueueEnabled);
+  if (!queueEnabled || !authContext.permissions?.includes(require('../constants/shipment.constants').shipmentPermissions.WRITE)) return { ...settings, queueEnabled };
+  try {
+    const rows = await require('../repositories/vendorTrackingPoll.repository').summarizeByProvider();
+    return { ...settings, queueEnabled, monitoring: require('../dtos/trackingSyncConfig.dto').toTrackingMonitoringDto(rows) };
+  } catch {
+    return { ...settings, queueEnabled, monitoring: { available: false, providers: [] } };
+  }
+}
+module.exports.getWithMonitoring = getWithMonitoring;
