@@ -1038,7 +1038,7 @@ function toListingSnapshot(listing, fallbackEtsyListingId = null) {
     etsyListingId: listing.etsyListingId || fallbackEtsyListingId || null,
     title: listing.title || null,
     printMethod: listing.printMethod || null,
-    productImageUrl: listing.productImageUrl || listing.thumbnailUrl || listing.thumbnailAsset?.secureUrl || null,
+    productImageUrl: listing.previewImageUrl || listing.productImageUrl || listing.thumbnailUrl || listing.thumbnailAsset?.secureUrl || null,
     scaleDifficulty: listing.scaleDifficulty || null,
   };
 }
@@ -1079,7 +1079,7 @@ function toOrderSnapshot(order) {
 }
 
 function productImageUrlFrom(item = {}, listing = {}, customization = {}) {
-  return listing?.productImageUrl
+  return listing?.previewImageUrl || listing?.productImageUrl
     || listing?.thumbnailUrl
     || listing?.thumbnailAsset?.secureUrl
     || item.productImageUrl
@@ -3286,6 +3286,7 @@ async function getCsAssignees(query = {}, authContext) {
 }
 
 const productionTaskService = {
+  syncListingDisplayImage: repository.syncListingDisplayImage,
   addManualFileCheck,
   removeFileCheck,
   addManualScaledOutputFile,

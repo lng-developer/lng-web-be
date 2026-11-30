@@ -60,6 +60,7 @@ jest.mock('../../../src/modules/design/public', () => ({
 
 jest.mock('../../../src/modules/production/public', () => ({
   recheckPsdBlockedTasksByListing: jest.fn(),
+  syncListingDisplayImage: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/order/public', () => ({
@@ -70,6 +71,7 @@ jest.mock('../../../src/modules/order/public', () => ({
   listTopSalesByListing: jest.fn(),
   updatePsdStatusesForListing: jest.fn(),
   syncOrderWorkbenchListingPsd: jest.fn(),
+  syncOrderWorkbenchListingImage: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/organization/public', () => ({
