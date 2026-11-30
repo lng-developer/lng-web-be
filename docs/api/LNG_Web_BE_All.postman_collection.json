@@ -12943,6 +12943,50 @@
               }
             }
           ]
+        },
+        {
+          "name": "Upload Policy",
+          "item": [
+            {
+              "name": "GET /api/media/upload-policy",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): MEDIA:WRITE, PRODUCTION:WRITE, DESIGN:WORK, CHAT:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/media/upload-policy?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "media",
+                    "upload-policy"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
         }
       ]
     },
@@ -15600,6 +15644,63 @@
               }
             },
             {
+              "name": "PATCH /api/production/tasks/:taskId/file-checks/:fileCheckId/scaled-output-asset",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, DESIGN:WORK.",
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/production/tasks/{{taskId}}/file-checks/{{fileCheckId}}/scaled-output-asset",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "production",
+                    "tasks",
+                    "{{taskId}}",
+                    "file-checks",
+                    "{{fileCheckId}}",
+                    "scaled-output-asset"
+                  ],
+                  "variable": [
+                    {
+                      "key": "taskId",
+                      "value": "{{taskId}}"
+                    },
+                    {
+                      "key": "fileCheckId",
+                      "value": "{{fileCheckId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mediaAssetId\": \"{{assetId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
               "name": "POST /api/production/tasks/:taskId/file-checks/:fileCheckId/scaled-output-file",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, DESIGN:WORK.",
@@ -15696,6 +15797,59 @@
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"slotKey\": \"FRONT_PRINT\",\n  \"slotLabel\": \"Front print\",\n  \"sourceType\": \"CUSTOMER_IMAGE\",\n  \"inputAssetId\": \"{{assetId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/production/tasks/:taskId/file-checks/manual/scaled-output-asset",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, DESIGN:WORK.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/production/tasks/{{taskId}}/file-checks/manual/scaled-output-asset",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "production",
+                    "tasks",
+                    "{{taskId}}",
+                    "file-checks",
+                    "manual",
+                    "scaled-output-asset"
+                  ],
+                  "variable": [
+                    {
+                      "key": "taskId",
+                      "value": "{{taskId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"mediaAssetId\": \"{{assetId}}\",\n  \"slotKey\": \"FRONT\",\n  \"slotLabel\": \"Front\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
