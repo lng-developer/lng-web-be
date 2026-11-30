@@ -29,6 +29,30 @@ function createTestServer() {
   return http.createServer(app);
 }
 
+test('attaches a verified multipart asset through the guarded production service', async () => {
+  const taskId = '660000000000000000000901';
+  const fileCheckId = '660000000000000000000902';
+  const mediaAssetId = '660000000000000000000903';
+  const response = await request(createTestServer(), {
+    method: 'PATCH', path: `/tasks/${taskId}/file-checks/${fileCheckId}/scaled-output-asset`,
+    body: { mediaAssetId },
+  });
+  expect(response.statusCode).toBe(200);
+  expect(service.uploadScaledFile).toHaveBeenCalledWith(taskId, fileCheckId, mediaAssetId, expect.any(Object), true);
+});
+
+test('creates a manual slot and attaches its asset in one service operation', async () => {
+  const taskId = '660000000000000000000901';
+  const mediaAssetId = '660000000000000000000903';
+  const response = await request(createTestServer(), {
+    method: 'POST', path: `/tasks/${taskId}/file-checks/manual/scaled-output-asset`,
+    body: { mediaAssetId, slotKey: 'FRONT' },
+  });
+  expect(response.statusCode).toBe(201);
+  expect(service.addManualFileCheck).toHaveBeenCalledWith(taskId,
+    expect.objectContaining({ outputAssetId: mediaAssetId, slotKey: 'FRONT' }), expect.any(Object));
+});
+
 function request(server, {
   method, path, body, headers = {}, rawBody,
 }) {

@@ -704,6 +704,12 @@ async function assertMediaAssetReady(assetId) {
 }
 
 module.exports = {
+  async bindProductionOutput(assetId, ownership, session) {
+    if (!ownership.accountId) throw new AppError('Forbidden', 403, true, errorCodes.AUTHORIZATION_ERROR);
+    const asset = await repository.bindProductionOutput(assetId, ownership, session);
+    if (!asset) throw new AppError('Upload is not ready or does not belong to this task and account', 409, true, 'MEDIA_ASSET_NOT_READY');
+    return asset;
+  },
   discardUnattachedAsset,
   findAssetIdsByOriginalFilename,
   listAssets,

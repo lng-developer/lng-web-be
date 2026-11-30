@@ -114,6 +114,16 @@ async function markDiscardedIfMetadataMatches(assetId, expectedMetadata, reason)
 }
 
 module.exports = {
+  bindProductionOutput(assetId, { accountId, taskId, shopId }, session) {
+    return MediaAsset.findOneAndUpdate({
+      _id: assetId, provider: 'wasabi', assetPurpose: 'PRINT_READY',
+      uploadStatus: 'READY', discardedAt: null,
+      'metadata.uploadedBy': String(accountId),
+      'metadata.verifiedAt': { $ne: null },
+      $or: [{ ownerType: null, ownerId: null }, { ownerType: 'PRODUCTION_TASK', ownerId: taskId }],
+    }, { $set: { ownerType: 'PRODUCTION_TASK', ownerId: taskId, shopId } },
+    { session, returnDocument: 'after', runValidators: true }).lean();
+  },
   findListingImage: (identity) => MediaAsset.findOne(identity).lean(),
   upsertListingImage: (identity, payload) => MediaAsset.findOneAndUpdate(identity, { $setOnInsert: payload }, { upsert: true, returnDocument: 'after', runValidators: true }).lean(),
   findEtsyListingImage: findListingImage,

@@ -52,6 +52,7 @@ jest.mock('../../../src/modules/customization/public', () => ({
 }));
 
 jest.mock('../../../src/modules/media/public', () => ({
+  bindProductionOutput: jest.fn(),
   assertMediaAssetExists: jest.fn(),
   discardUnattachedAsset: jest.fn(),
   getStorageProvider: jest.fn(),
@@ -4774,7 +4775,7 @@ describe('productionTask.service', () => {
     expect(JSON.stringify(event)).not.toMatch(/private (design|customer|QC) note/);
   });
 
-  test('appends a manual file check atomically instead of replacing a stale array', async () => {
+  test.each([false, true])('appends a manual file check atomically with multipart=%s', async (multipart) => {
     const task = {
       _id: taskId, shopId, orderItemId, status: 'NEED_SCALE', qcStatus: 'NOT_READY',
       fileChecks: [{ _id: '660000000000000000100003', slotKey: 'BACK' }],
@@ -4797,7 +4798,15 @@ describe('productionTask.service', () => {
       fileChecks: [{ _id: fileCheckId, required: true, blockers: [], ...patch }],
     }));
 
-    await service.addManualFileCheck(taskId, { slotKey: 'FRONT' }, { permissions: ['PRODUCTION:WRITE'] });
+    await service.addManualFileCheck(taskId, { slotKey: 'FRONT', ...(multipart ? { outputAssetId } : {}) },
+      { permissions: ['PRODUCTION:WRITE'], accountId: designerId });
+    if (multipart) {
+      expect(mediaPublic.bindProductionOutput).toHaveBeenCalledWith(outputAssetId,
+        { accountId: designerId, taskId, shopId }, mockSession);
+      expect(repository.appendFileCheckIfMutable).toHaveBeenCalledWith(taskId,
+        expect.objectContaining({ outputAssetId, outputWorkerId: designerId, scaleStatus: 'SCALED' }),
+        { session: mockSession });
+    }
 
     expect(repository.appendFileCheckIfMutable).toHaveBeenCalledWith(
       taskId, expect.objectContaining({ slotKey: 'FRONT' }), { session: mockSession },
@@ -4805,7 +4814,7 @@ describe('productionTask.service', () => {
     expect(repository.updateScaledOutputIfMutable).not.toHaveBeenCalled();
   });
 
-  test('updates one output using its authoritative same-status snapshot', async () => {
+  test('updates one multipart output and binds ownership in the same transaction', async () => {
     const task = {
       _id: taskId, shopId, orderItemId, status: 'QC_PENDING', qcStatus: 'NOT_READY',
       fileChecks: [{
@@ -4820,7 +4829,9 @@ describe('productionTask.service', () => {
       ...task, fileChecks: [{ ...task.fileChecks[0], outputAssetId }], ...patch,
     }));
 
-    await service.uploadScaledFile(taskId, fileCheckId, outputAssetId, { permissions: ['PRODUCTION:WRITE'] });
+    await service.uploadScaledFile(taskId, fileCheckId, outputAssetId, { permissions: ['PRODUCTION:WRITE'], accountId: designerId }, true);
+    expect(mediaPublic.bindProductionOutput).toHaveBeenCalledWith(outputAssetId,
+      { taskId, shopId, accountId: designerId }, mockSession);
 
     expect(repository.updateFileCheckOutputIfMutable).toHaveBeenCalledWith(
       taskId,

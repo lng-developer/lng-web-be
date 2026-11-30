@@ -39,6 +39,7 @@ async function storeUploadedFile(file, metadata = {}, ownership = {}) {
 }
 
 const publicPort = {
+  bindProductionOutput: mediaAssetService.bindProductionOutput,
   ...require('./services/listingImage.service'),
   storeEtsyListingImage: require('./services/etsyListingImage.service').storeEtsyListingImage,
   storeImportAsset: require('./services/etsyImportAsset.service').storeImportAsset,
