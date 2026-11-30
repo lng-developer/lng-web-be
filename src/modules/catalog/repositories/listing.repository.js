@@ -85,7 +85,7 @@ async function findByAsins(asins = []) {
 async function findSummariesByIds(listingIds = []) {
   if (!listingIds.length) return [];
   return Listing.find({ _id: { $in: listingIds } })
-    .select('sku asin etsyListingId title productImageUrl defaultPsdTemplateAssetId')
+    .select('sku asin etsyListingId title productImageUrl previewImageUrl defaultPsdTemplateAssetId')
     .lean();
 }
 

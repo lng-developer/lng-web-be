@@ -24,7 +24,7 @@ function toListingDto(listing, {
     asin: listing.asin || null,
     etsyListingId: listing.etsyListingId || null,
     title: listing.title,
-    productImageUrl: listing.productImageUrl || null,
+    productImageUrl: listing.previewImageUrl || listing.productImageUrl || null,
     previewImageUrl: listing.previewImageUrl || null,
     seller: listing.seller ? {
       employeeCode: listing.seller.employeeCode || null,
