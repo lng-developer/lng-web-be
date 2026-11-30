@@ -381,7 +381,7 @@ async function findByOrderId(orderId) {
 }
 
 async function setListingImageByListingId(listingId, productImageUrl) {
-  if (!listingId || !productImageUrl) return { modifiedCount: 0 };
+  if (!listingId) return { modifiedCount: 0 };
   const normalizedListingId = toObjectId(listingId);
   return OrderWorkbenchProjection.updateMany(
     { 'items.item.listingId': normalizedListingId },

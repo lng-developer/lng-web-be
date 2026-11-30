@@ -718,7 +718,11 @@ async function updateListing(listingId, patch, authContext = {}) {
   assertCanAccessShop(existing.shopId, CATALOG_WRITE, authContext);
   await assertReadyPsdAsset(updatePatch.defaultPsdTemplateAssetId);
   try {
-    return listingDetailResponseWithoutSales(await listingRepository.update(listingId, updatePatch));
+    const updated = await listingRepository.update(listingId, updatePatch);
+    if (['previewImageUrl', 'productImageUrl'].some(field => Object.prototype.hasOwnProperty.call(updatePatch, field))) {
+      await require('./listingImage.service').syncListingDisplayImage(updated);
+    }
+    return listingDetailResponseWithoutSales(updated);
   } catch (error) {
     await mapDuplicate(error, 'Listing SKU already exists for this shop, channel, and marketplace');
   }
