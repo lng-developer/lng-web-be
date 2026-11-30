@@ -38,8 +38,8 @@ describe('multipartUpload service', () => {
     }));
   });
 
-  test.each(['scaled.jpg', 'scaled.jpeg', 'scaled.jfif', 'scaled.png', 'scaled.webp'])(
-    'rejects print-ready image %s because images must use Cloudinary upload',
+  test.each(['scaled.jfif', 'scaled.webp', 'scaled.zip'])(
+    'rejects unsupported print-ready file %s',
     async (filename) => {
       await expect(service.initiateUpload({
         filename,
@@ -48,6 +48,15 @@ describe('multipartUpload service', () => {
         assetPurpose: 'PRINT_READY',
       }, auth)).rejects.toMatchObject({ code: 'MEDIA_FILE_TYPE_INVALID' });
       expect(wasabi.createMultipartUpload).not.toHaveBeenCalled();
+    },
+  );
+
+  test.each(['scaled.jpg', 'scaled.jpeg', 'scaled.png', 'scaled.pdf', 'scaled.psd'])(
+    'initiates print-ready file %s up to the configured limit', async (filename) => {
+      wasabi.createMultipartUpload.mockResolvedValue({ uploadId: 'upload-1' });
+      repository.create.mockImplementation(async (asset) => ({ _id: 'asset-1', ...asset }));
+      await expect(service.initiateUpload({ filename, size: 2 * 1024 ** 3, assetPurpose: 'PRINT_READY' }, auth))
+        .resolves.toMatchObject({ assetId: 'asset-1' });
     },
   );
 
@@ -90,6 +99,7 @@ describe('multipartUpload service', () => {
     ['package-rar5.rar', Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x01, 0x00])],
     ['scaled.jpg', Buffer.from([0xff, 0xd8, 0xff, 0xdb])],
     ['scaled.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+    ['scaled.pdf', Buffer.from('%PDF-1.7')],
     ['scaled.webp', Buffer.from('RIFF0000WEBP')],
   ])('completes and verifies %s without downloading the object', async (filename, signature) => {
     const asset = {
