@@ -75,3 +75,38 @@ test('index preflight is read-only and index installation is idempotent', async 
   await ensureAdsCampaignIdentityIndex({ apply: true });
   expect((await AdsSpendDaily.collection.indexes()).some((index) => index.name === 'ads_campaign_identity')).toBe(true);
 });
+
+test('reconcileMissingAdsSpendToZero zeroes omitted campaigns for the target date without touching other dates', async () => {
+  const base = row();
+  await repository.upsertAdsSpend({ ...base, campaignId: 'c1', campaignName: 'J2608-c1', spendAmount: 1500 });
+  await repository.upsertAdsSpend({ ...base, campaignId: 'c2', campaignName: 'J2608-c2', spendAmount: 800 });
+  await repository.upsertAdsSpend({ ...base, reportDate: new Date('2026-11-09'), campaignId: 'c2', campaignName: 'J2608-c2', spendAmount: 900 });
+
+  const modified = await repository.reconcileMissingAdsSpendToZero({
+    shopId: base.shopId,
+    salesChannelCode: base.salesChannelCode,
+    marketplaceCode: base.marketplaceCode,
+    reportDate: base.reportDate,
+    presentCampaignIds: ['c1'],
+    sourceRef: 'ads-report-2026-11-08',
+  });
+  expect(modified).toBe(1);
+
+  const c1 = await AdsSpendDaily.findOne({ campaignId: 'c1', reportDate: base.reportDate }).lean();
+  const c2 = await AdsSpendDaily.findOne({ campaignId: 'c2', reportDate: base.reportDate }).lean();
+  const c2NextDay = await AdsSpendDaily.findOne({ campaignId: 'c2', reportDate: new Date('2026-11-09') }).lean();
+  expect(c1.spendAmount).toBe(1500);
+  expect(c2.spendAmount).toBe(0);
+  expect(c2NextDay.spendAmount).toBe(900);
+
+  const zeroedAll = await repository.reconcileMissingAdsSpendToZero({
+    shopId: base.shopId,
+    salesChannelCode: base.salesChannelCode,
+    marketplaceCode: base.marketplaceCode,
+    reportDate: base.reportDate,
+    presentCampaignIds: [],
+    sourceRef: 'ads-report-2026-11-08',
+  });
+  expect(zeroedAll).toBe(1);
+  expect((await AdsSpendDaily.findOne({ campaignId: 'c1', reportDate: base.reportDate }).lean()).spendAmount).toBe(0);
+});
