@@ -642,6 +642,43 @@ async function upsertAdsSpend(payload) {
   }
 }
 
+async function reconcileMissingAdsSpendToZero({
+  shopId,
+  salesChannelCode,
+  marketplaceCode,
+  reportDate,
+  presentCampaignIds = [],
+  presentCampaignNames = [],
+  sourceRef = null,
+  importBatchId = null,
+}) {
+  const filter = {
+    shopId,
+    salesChannelCode,
+    marketplaceCode,
+    reportDate,
+    spendAmount: { $gt: 0 },
+  };
+  const exclusions = [];
+  if (presentCampaignIds.length) {
+    exclusions.push({ campaignId: { $in: presentCampaignIds } });
+  }
+  if (presentCampaignNames.length) {
+    exclusions.push({ campaignId: null, campaignName: { $in: presentCampaignNames } });
+  }
+  if (exclusions.length) {
+    filter.$nor = exclusions;
+  }
+  const result = await AdsSpendDaily.updateMany(filter, {
+    $set: {
+      spendAmount: 0,
+      sourceRef: sourceRef || null,
+      importBatchId: importBatchId || null,
+    },
+  });
+  return result?.modifiedCount || 0;
+}
+
 async function listUnassignedSellerAdsRows(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit: 100 });
   const filter = { sellerAttributionSource: 'UNASSIGNED' };
@@ -772,6 +809,7 @@ module.exports = {
   hasAllocatedFeesByOrderItem,
   sumRefundsByOrderItem,
   upsertAdsSpend,
+  reconcileMissingAdsSpendToZero,
   upsertFeeLine,
   upsertLedgerLine,
   upsertRefundRecord,
