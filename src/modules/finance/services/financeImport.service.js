@@ -26,6 +26,7 @@ const financeAccess = require('./financeAccess.service');
 const adsShopMappingService = require('./adsShopMapping.service');
 const {
   parseAdsCsv,
+  parseDate,
   parseSettlementTxt,
   parseTransactionCsv,
 } = require('./financeImport.parser');
