@@ -64,7 +64,7 @@ const financeImportContextSchema = Joi.object({
   marketplaceCode: Joi.string().trim().uppercase().required(),
   sourceRef: Joi.string().trim().max(255).default('finance-import'),
   dryRun: Joi.boolean().default(true),
-  reconcileMissingToZero: Joi.boolean().default(false),
+  reconcileMissingToZero: Joi.boolean().optional(),
   reportDate: Joi.string().trim().pattern(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
