@@ -48,6 +48,10 @@ const adsSpendDailySchema = new mongoose.Schema({
 adsSpendDailySchema.index({ shopId: 1, salesChannelCode: 1, marketplaceCode: 1, reportDate: -1 });
 adsSpendDailySchema.index({ shopId: 1, campaignName: 1, reportDate: -1 });
 adsSpendDailySchema.index(
+  { shopId: 1, salesChannelCode: 1, marketplaceCode: 1, reportDate: 1, advertiserAccountId: 1, campaignId: 1 },
+  { unique: true, partialFilterExpression: { campaignId: { $type: 'string' } }, name: 'ads_campaign_identity' },
+);
+adsSpendDailySchema.index(
   { shopId: 1, salesChannelCode: 1, marketplaceCode: 1, reportDate: 1, campaignName: 1 },
   { unique: true, partialFilterExpression: { campaignName: { $type: 'string' } } },
 );

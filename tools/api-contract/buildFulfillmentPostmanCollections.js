@@ -17,6 +17,8 @@ const variables = [
 ];
 
 const bodyByRoute = {
+  'POST /api/production/tasks/:taskId/file-checks/manual/scaled-output-asset': { mediaAssetId: oid('assetId'), slotKey: 'FRONT', slotLabel: 'Front' },
+  'PATCH /api/production/tasks/:taskId/file-checks/:fileCheckId/scaled-output-asset': { mediaAssetId: oid('assetId') },
   'POST /api/design/tasks': { listingId: oid('listingId'), taskType: 'IDEA', brief: 'Create a new personalized hoodie design.', expectedOutputs: ['PSD_TEMPLATE', 'MOCKUP'], priority: 'NORMAL' },
   'POST /api/design/tasks/from-listings/:listingId/variants/:variantId/psd-template': {},
   'PATCH /api/design/tasks/bulk-assign': { taskIds: [oid('taskId')], assignedDesignerId: oid('designerId') },

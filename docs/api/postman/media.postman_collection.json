@@ -432,6 +432,50 @@
           }
         }
       ]
+    },
+    {
+      "name": "Upload Policy",
+      "item": [
+        {
+          "name": "GET /api/media/upload-policy",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): MEDIA:WRITE, PRODUCTION:WRITE, DESIGN:WORK, CHAT:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/media/upload-policy?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "media",
+                "upload-policy"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
     }
   ]
 }

@@ -1,4 +1,6 @@
 const Joi = require('joi');
+const path = require('path');
+const { getUploadPolicy } = require('../services/uploadPolicy');
 
 const listSchema = Joi.object({
   q: Joi.string().trim().empty('').max(180),
@@ -14,10 +16,16 @@ const listSchema = Joi.object({
 });
 
 const initiateMultipartSchema = Joi.object({
-  filename: Joi.string().trim().max(255).pattern(/\.(psd|zip|rar)$/i).required(),
+  filename: Joi.string().trim().max(255).required(),
   mimeType: Joi.string().trim().max(120).default('application/octet-stream'),
-  size: Joi.number().integer().min(1).max(2 * 1024 * 1024 * 1024).required(),
+  size: Joi.number().integer().min(1).required(),
   assetPurpose: Joi.string().uppercase().valid('PSD_TEMPLATE', 'DESIGN_PACKAGE', 'PRINT_READY').required(),
+}).custom((value, helpers) => {
+  const policy = getUploadPolicy();
+  if (value.size > policy.maxBytes || !policy.extensionsByPurpose[value.assetPurpose]?.includes(path.extname(value.filename).toLowerCase())) {
+    return helpers.error('any.invalid');
+  }
+  return value;
 });
 
 const presignPartsSchema = Joi.object({
