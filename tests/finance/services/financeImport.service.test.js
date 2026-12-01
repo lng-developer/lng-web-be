@@ -598,6 +598,24 @@ describe('financeImport.service', () => {
     expect(repository.upsertAdsSpend).toHaveBeenCalledWith(expect.objectContaining({ shopId }));
   });
 
+  test('ads import reconciles missing campaigns to zero using reportDate when CSV has header only', async () => {
+    repository.reconcileMissingAdsSpendToZero = jest.fn().mockResolvedValue(2);
+    const result = await service.importAds(
+      'Date,Campaign ID,Campaign Name,Status,Spend',
+      { ...context, sourceRef: 'ads-report-2026-12-01', dryRun: false, reconcileMissingToZero: true, reportDate: '2026-12-01' },
+      { permissions: ['FINANCE:WRITE'] },
+    );
+
+    expect(result.processedRows).toBe(0);
+    expect(repository.reconcileMissingAdsSpendToZero).toHaveBeenCalledWith(expect.objectContaining({
+      shopId,
+      reportDate: new Date('2026-12-01'),
+      presentCampaignIds: [],
+      presentCampaignNames: [],
+      sourceRef: 'ads-report-2026-12-01',
+    }));
+  });
+
   test('ads import rejects shop-scoped FINANCE:WRITE for another shop', async () => {
     await expect(service.importAds([
       'Date,Campaign Name,Spend',
