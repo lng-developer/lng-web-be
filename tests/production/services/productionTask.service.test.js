@@ -1744,6 +1744,32 @@ describe('productionTask.service', () => {
     expect(repository.updateById).not.toHaveBeenCalled();
   });
 
+  test('uploads a manual output to the existing empty slot', async () => {
+    const check = { _id: fileCheckId, slotKey: 'FRONT', required: false, sourceType: 'CUSTOMER_IMAGE',
+      inputAssetId: null, outputAssetId: null, scaleStatus: 'NOT_REQUIRED', qcStatus: 'NOT_READY', blockers: [] };
+    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE', fileChecks: [check] });
+    repository.updateFileCheckOutputIfMutable.mockImplementationOnce(async (_task, _check, _expected, patch) => ({
+      _id: taskId, shopId, orderItemId, fileChecks: [{ ...check, ...patch }],
+    }));
+
+    const result = await service.addManualFileCheck(taskId, { slotKey: 'front', outputAssetId },
+      { permissions: ['PRODUCTION:WRITE'], accountId: designerId });
+
+    expect(result.fileChecks[0].outputAssetId).toBe(outputAssetId);
+    expect(mediaPublic.bindProductionOutput).toHaveBeenCalledWith(outputAssetId, { taskId, shopId, accountId: designerId }, mockSession);
+    expect(repository.updateFileCheckOutputIfMutable).toHaveBeenCalledWith(taskId, fileCheckId,
+      expect.objectContaining({ outputAssetId: null }), expect.objectContaining({ outputAssetId }), { session: mockSession });
+    expect(repository.appendFileCheckIfMutable).not.toHaveBeenCalled();
+  });
+
+  test('rejects manual upload over an existing output', async () => {
+    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE',
+      fileChecks: [{ _id: fileCheckId, slotKey: 'FRONT', outputAssetId: mediaAssetId }] });
+    await expect(service.addManualFileCheck(taskId, { slotKey: 'FRONT', outputAssetId },
+      { permissions: ['PRODUCTION:WRITE'], accountId: designerId })).rejects.toMatchObject({ statusCode: 409 });
+    expect(mediaPublic.bindProductionOutput).not.toHaveBeenCalled();
+  });
+
   test('rejects direct scaled output replacement after QC passed without side effects', async () => {
     repository.findById.mockResolvedValueOnce({
       _id: taskId,
