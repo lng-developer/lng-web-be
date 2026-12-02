@@ -18,6 +18,10 @@ function getProductionPublic() {
   return require('../../production/public');
 }
 
+function getDesignPublic() {
+  return require('../../design/public');
+}
+
 function notFound(message) {
   return new AppError(message, httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
 }
@@ -73,6 +77,22 @@ async function cancelOrderItem(orderItemId, payload = {}, authContext = {}) {
   const productionPublic = getProductionPublic();
   if (typeof productionPublic?.cancelTaskByOrderItem === 'function') {
     await productionPublic.cancelTaskByOrderItem(orderItemId, { reason: payload.reason }, cancellationContext);
+  }
+  if (item.listingId && typeof orderItemRepository.hasActiveByListingId === 'function') {
+    const hasActiveSiblingItems = await orderItemRepository.hasActiveByListingId(
+      item.listingId,
+      { excludeOrderItemId: orderItemId },
+    );
+    if (!hasActiveSiblingItems) {
+      const designPublic = getDesignPublic();
+      if (typeof designPublic?.cancelAutoRequestedPsdTasksForListing === 'function') {
+        await designPublic.cancelAutoRequestedPsdTasksForListing(
+          item.listingId,
+          { cancelReason: payload.reason || 'Order item cancelled' },
+          cancellationContext,
+        );
+      }
+    }
   }
 
   const shipment = await shipmentPublic.getShipmentByOrderItem(orderItemId, cancellationContext);
