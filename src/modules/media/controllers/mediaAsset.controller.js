@@ -150,6 +150,12 @@ async function downloadPublicAsset(req, res) {
 }
 
 module.exports = {
+  getUploadPolicy(req, res) {
+    res.status(httpStatus.OK).json({
+      success: true,
+      data: require('../services/uploadPolicy').getUploadPolicy(),
+    });
+  },
   abortMultipartUpload,
   completeMultipartUpload,
   downloadAsset,

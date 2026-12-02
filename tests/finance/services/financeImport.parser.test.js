@@ -6,6 +6,12 @@ const {
 } = require('../../../src/modules/finance/services/financeImport.parser');
 
 describe('financeImport.parser', () => {
+  test('accepts extension campaign IDs without numeric precision loss and keeps zero corrections', () => {
+    const result = parseAdsCsv('Date,Campaign ID,Campaign Name,Status,Spend\n2026-11-08,"12345678901234567890","J2608-""new"",name","PAUSED",0.00');
+    expect(result.errors).toEqual([]);
+    expect(result.rows).toHaveLength(1);
+    expect(result.rows[0]).toMatchObject({ campaignId: '12345678901234567890', campaignName: 'J2608-"new",name', spendAmount: 0 });
+  });
   test('settlement TXT returns a row error instead of coercing a missing settlement id', () => {
     const result = parseSettlementTxt([
       'settlement-id\tsettlement-start-date\tsettlement-end-date\ttransaction-type\tamount',

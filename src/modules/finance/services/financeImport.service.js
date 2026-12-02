@@ -26,6 +26,7 @@ const financeAccess = require('./financeAccess.service');
 const adsShopMappingService = require('./adsShopMapping.service');
 const {
   parseAdsCsv,
+  parseDate,
   parseSettlementTxt,
   parseTransactionCsv,
 } = require('./financeImport.parser');
@@ -79,6 +80,8 @@ function normalizeContext(context = {}, authContext) {
     marketplaceCode: String(context.marketplaceCode || '').trim().toUpperCase(),
     sourceRef: String(context.sourceRef || 'finance-import').trim(),
     dryRun: isDryRun(context.dryRun),
+    reconcileMissingToZero: context.reconcileMissingToZero === true || context.reconcileMissingToZero === 'true',
+    reportDate: context.reportDate ? parseDate(context.reportDate) : null,
     importBatchId: context.importBatchId || null,
     allowedAdsImportKeys: Array.isArray(context.allowedAdsImportKeys) ? context.allowedAdsImportKeys : null,
   };
@@ -495,6 +498,29 @@ async function importAds(text, rawContext = {}, authContext) {
 
   for (const row of rows) {
     await processAdsRow(row, context, summary);
+  }
+
+  if (context.reconcileMissingToZero && !context.dryRun && !allowedImportKeys && summary.errors.length === 0) {
+    const datesByTime = new Map();
+    for (const row of rows) {
+      if (row.reportDate) datesByTime.set(row.reportDate.getTime(), row.reportDate);
+    }
+    if (datesByTime.size === 0 && context.reportDate) {
+      datesByTime.set(context.reportDate.getTime(), context.reportDate);
+    }
+    for (const [time, reportDate] of datesByTime.entries()) {
+      const dateRows = rows.filter((row) => row.reportDate && row.reportDate.getTime() === time);
+      await repository.reconcileMissingAdsSpendToZero({
+        shopId: context.shopId,
+        salesChannelCode: context.salesChannelCode,
+        marketplaceCode: context.marketplaceCode,
+        reportDate,
+        presentCampaignIds: [...new Set(dateRows.map((row) => row.campaignId).filter(Boolean))],
+        presentCampaignNames: [...new Set(dateRows.filter((row) => !row.campaignId).map((row) => row.campaignName).filter(Boolean))],
+        sourceRef: context.sourceRef,
+        importBatchId: context.importBatchId || null,
+      });
+    }
   }
 
   return summary;

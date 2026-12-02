@@ -386,7 +386,7 @@ function listingSnapshot(listing) {
     salesChannelCode: listing.salesChannelCode || null,
     asin: listing.asin || null,
     etsyListingId: listing.etsyListingId || null,
-    productImageUrl: listing.productImageUrl || listing.thumbnailUrl || listing.thumbnailAsset?.secureUrl || null,
+    productImageUrl: listing.previewImageUrl || listing.productImageUrl || listing.thumbnailUrl || listing.thumbnailAsset?.secureUrl || null,
   };
 }
 

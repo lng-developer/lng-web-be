@@ -212,6 +212,11 @@ router.patch(
   asyncHandler(controller.uploadScaledFile),
 );
 
+router.post('/tasks/:taskId/file-checks/manual/scaled-output-asset',
+  authPublic.authenticate, requireScaleWork, asyncHandler(controller.addManualScaledAsset));
+router.patch('/tasks/:taskId/file-checks/:fileCheckId/scaled-output-asset',
+  authPublic.authenticate, requireScaleWork, asyncHandler(controller.attachScaledAsset));
+
 router.post(
   '/tasks/:taskId/file-checks/:fileCheckId/scaled-output-file',
   authPublic.authenticate,
