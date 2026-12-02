@@ -2264,7 +2264,13 @@ async function addManualFileCheck(taskId, payload = {}, authContext) {
       field: 'slotKey',
     });
   }
-  if ((task.fileChecks || []).some((check) => normalizeSlotKey(check.slotKey) === slotKey)) {
+  const existing = (task.fileChecks || []).find((check) => normalizeSlotKey(check.slotKey) === slotKey);
+  if (existing) {
+    if (payload.outputAssetId && !existing.required && !existing.inputAssetId && !existing.outputAssetId
+      && existing.sourceType !== productionSourceTypes.PSD_TEMPLATE && existing.scaleStatus === productionScaleStatuses.NOT_REQUIRED) {
+      assertValidObjectId(payload.outputAssetId, 'mediaAssetId');
+      return uploadScaledFileForTask(task, toId(existing), payload.outputAssetId, authContext, true);
+    }
     throw conflict('Production file check already exists for slotKey', { slotKey });
   }
 
