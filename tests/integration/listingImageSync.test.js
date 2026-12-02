@@ -141,6 +141,17 @@ test.each([false, true])('manual jobs exclude synced ASINs with explicit selecti
   expect(batch.batch.items.map(item => item.asin).sort()).toEqual([pending.asin, failed.asin]);
 });
 
+test('resyncs an unchanged listing from an old Cloudinary cloud', async () => {
+  const hash = require('crypto').createHash('sha256').update(image.buffer).digest('hex');
+  const row = await listing({ productImageUrl: 'https://res.cloudinary.com/old-cloud/image/upload/old.png', imageSync: { source: 'AMAZON_SYNC', hash } });
+  await sync.createJob({ shopId: String(shopId), agentId: String(agent._id), asins: [row.asin] }, admin);
+  const batch = await claim();
+  expect(await acknowledge(batch, batch.batch.items[0])).toEqual({ status: 'SUCCEEDED' });
+  const updated = await Listing.findById(row._id).lean();
+  expect(updated.productImageUrl).toMatch(/^https:\/\/res\.cloudinary\.com\/test\//);
+  expect(cloudinary.uploader.upload_stream).toHaveBeenCalledTimes(1);
+});
+
 test('manual request with only synced listings creates no job or command', async () => {
   await listing({ imageSync: { source: 'AMAZON_SYNC' }, productImageUrl: sourceUrl });
   await expect(request()).rejects.toThrow('NO_ELIGIBLE_LISTINGS');

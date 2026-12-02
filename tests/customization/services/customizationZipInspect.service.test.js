@@ -3,11 +3,13 @@ jest.mock('../../../src/modules/customization/repositories/customizationPayload.
   findByOrderItem: jest.fn(),
   updateAssets: jest.fn(),
   updateParsedData: jest.fn(),
+  updateParsedDataIfUnchanged: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/media/public', () => ({
   withAssetLocalReadFile: jest.fn(),
   storeAsset: jest.fn(),
+  discardUnattachedAsset: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/order/public', () => ({
@@ -67,6 +69,9 @@ describe('customizationZipInspect.service', () => {
       status: customizationStatuses.PARSED,
       parsedData,
       assets: patch.assets || [],
+    }));
+    repository.updateParsedDataIfUnchanged.mockImplementation(async (id, updatedAt, parsedData, patch = {}) => ({
+      _id: id, orderItemId, shopId, parsedData, assets: patch.assets || [],
     }));
     mediaPublic.withAssetLocalReadFile.mockImplementation(async (id, callback) => callback({
       localPath: 'C:\\media\\file.zip',
@@ -237,6 +242,14 @@ describe('customizationZipInspect.service', () => {
 
     await expect(service.inspectDownloadedZipForOrderItem(orderItemId))
       .rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+  });
+
+  test('extracts from the stored ZIP when its source URL is no longer available', async () => {
+    repository.findByOrderItem.mockResolvedValue(payload());
+    mockZip([{ fileName: 'front.png', compressedSize: 5, uncompressedSize: 5, generalPurposeBitFlag: 0, externalFileAttributes: 0 }]);
+    await service.extractZipImagesForOrderItem(orderItemId);
+    expect(mediaPublic.withAssetLocalReadFile).toHaveBeenCalledWith(assetId, expect.any(Function));
+    expect(safeRemoteFetchStream).not.toHaveBeenCalled();
   });
 
   test('extractZipImagesForOrderItem uploads only jpg and png entries through media public', async () => {
@@ -595,6 +608,70 @@ describe('customizationZipInspect.service', () => {
         }),
       ],
     }));
+  });
+
+  test('recovers an image from the old cloud only when the original bytes match', async () => {
+    repository.findByOrderItem.mockResolvedValue(payload({ assetId: null, metadata: { extractedImages: [{
+      normalizedPath: 'front.png', filename: 'front.png', assetId: 'old-asset',
+      provider: 'cloudinary', secureUrl: 'https://res.cloudinary.com/old-cloud/image/upload/front.png', sha256: 'b'.repeat(64),
+    }] } }));
+    mediaPublic.storeAsset.mockResolvedValue({ _id: 'new-asset', provider: 'wasabi', providerAssetId: 'new-key', size: 5, sha256: 'b'.repeat(64) });
+    mockZip([{ fileName: 'front.png', compressedSize: 5, uncompressedSize: 5, generalPurposeBitFlag: 0, externalFileAttributes: 0 }]);
+    const result = await service.extractZipImagesForOrderItem(orderItemId, { recoverCloudName: 'old-cloud' });
+    expect(result.extractedImages).toEqual([expect.objectContaining({ assetId: 'new-asset', provider: 'wasabi' })]);
+    expect(mediaPublic.storeAsset).toHaveBeenCalledTimes(1);
+    expect(orderPublic.updateItemAsin).not.toHaveBeenCalled();
+  });
+
+  test('preserves existing images missing from the recovery ZIP', async () => {
+    repository.findByOrderItem.mockResolvedValue(payload({ assetId: null, metadata: { extractedImages: [{
+      normalizedPath: 'missing.png', assetId: 'old-asset', provider: 'cloudinary',
+      secureUrl: 'https://res.cloudinary.com/old-cloud/image/upload/missing.png', sha256: 'a'.repeat(64),
+    }] } }));
+    mockZip([]);
+    const result = await service.extractZipImagesForOrderItem(orderItemId, { recoverCloudName: 'old-cloud' });
+    expect(result.extractedImages).toEqual([expect.objectContaining({ assetId: 'old-asset' })]);
+    expect(result.failedCount).toBe(1);
+  });
+
+  test('keeps manually edited customer inputs during image recovery', async () => {
+    const original = payload({ assetId: null, metadata: { extractedImages: [] } });
+    original.parsedData = { amazonCustomization: { customerInputs: { texts: [{ label: 'Name', value: 'Manual correction' }], images: [] } } };
+    repository.findByOrderItem.mockResolvedValue(original);
+    mockZip([{ fileName: 'data.json', compressedSize: 20, uncompressedSize: 200, generalPurposeBitFlag: 0, externalFileAttributes: 0,
+      content: JSON.stringify({ customizationData: { children: [{ type: 'TextCustomization', label: 'Name', inputValue: 'Original' }] } }) }]);
+    const result = await service.extractZipImagesForOrderItem(orderItemId, { recoverCloudName: 'old-cloud' });
+    expect(result.payload.parsedData.amazonCustomization.customerInputs.texts).toEqual([{ label: 'Name', value: 'Manual correction' }]);
+  });
+
+  test('does not overwrite a concurrent customization update during recovery', async () => {
+    const original = payload({ assetId: null, metadata: { extractedImages: [{
+      normalizedPath: 'front.png', assetId: 'old-asset', provider: 'cloudinary',
+      secureUrl: 'https://res.cloudinary.com/old-cloud/image/upload/front.png', sha256: 'b'.repeat(64),
+    }] } });
+    original.updatedAt = new Date('2026-12-01T00:00:00Z');
+    repository.findByOrderItem.mockResolvedValue(original);
+    repository.updateParsedDataIfUnchanged.mockResolvedValue(null);
+    mediaPublic.storeAsset.mockResolvedValue({ _id: 'new-asset', provider: 'wasabi', sha256: 'b'.repeat(64) });
+    mediaPublic.discardUnattachedAsset.mockResolvedValue({});
+    mockZip([{ fileName: 'front.png', compressedSize: 5, uncompressedSize: 5, generalPurposeBitFlag: 0, externalFileAttributes: 0 }]);
+    await expect(service.extractZipImagesForOrderItem(orderItemId, { recoverCloudName: 'old-cloud' })).rejects.toMatchObject({ code: 'CONFLICT_ERROR' });
+    expect(repository.updateParsedData).not.toHaveBeenCalled();
+    expect(mediaPublic.discardUnattachedAsset).toHaveBeenCalledWith('new-asset', expect.any(Object), 'RECOVERY_CONFLICT');
+  });
+
+  test('keeps the prior image reference when recovery bytes differ', async () => {
+    repository.findByOrderItem.mockResolvedValue(payload({ assetId: null, metadata: { extractedImages: [{
+      normalizedPath: 'front.png', filename: 'front.png', assetId: 'old-asset',
+      provider: 'cloudinary', secureUrl: 'https://res.cloudinary.com/old-cloud/image/upload/front.png', sha256: 'a'.repeat(64),
+    }] } }));
+    mediaPublic.storeAsset.mockResolvedValue({ _id: 'new-asset', provider: 'wasabi', sha256: 'b'.repeat(64) });
+    mediaPublic.discardUnattachedAsset.mockResolvedValue({});
+    mockZip([{ fileName: 'front.png', compressedSize: 5, uncompressedSize: 5, generalPurposeBitFlag: 0, externalFileAttributes: 0 }]);
+    const result = await service.extractZipImagesForOrderItem(orderItemId, { recoverCloudName: 'old-cloud' });
+    expect(result.extractedImages).toEqual([expect.objectContaining({ assetId: 'old-asset' })]);
+    expect(result.failedCount).toBe(1);
+    expect(mediaPublic.discardUnattachedAsset).toHaveBeenCalledWith('new-asset', expect.any(Object), expect.any(String));
   });
 
   test('extractZipImagesForOrderItem reuses already extracted images on rerun', async () => {

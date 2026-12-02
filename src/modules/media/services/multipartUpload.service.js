@@ -55,6 +55,7 @@ async function initiateUpload(input, auth = {}) {
     assetPurpose: input.assetPurpose,
     uploadStatus: 'UPLOADING',
     metadata: {
+      privateStorage: true,
       uploadedBy: String(auth.accountId),
       multipartUploadId: uploadId,
       expectedSize: input.size,

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const https = require('https');
+const os = require('os');
 const path = require('path');
 const { Transform } = require('stream');
 const { pipeline } = require('stream/promises');
@@ -162,25 +163,21 @@ async function uploadToWasabi({ stream, originalFilename, mimeType, maxBytes, ow
     : (ownerType === 'CUSTOMIZATION_PAYLOAD' ? 'customization-assets' : 'media-assets');
   const key = `${folder}/${crypto.randomUUID()}${extension}`;
 
-  const chunks = [];
-  for await (const chunk of stream.pipe(hashAndLimit)) {
-    chunks.push(chunk);
+  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'media-wasabi-'));
+  const tempPath = path.join(tempDir, 'upload');
+  try {
+    await pipeline(stream, hashAndLimit, fs.createWriteStream(tempPath, { flags: 'wx' }));
+    const { size, sha256 } = hashAndLimit.getResult();
+    await wasabi.putObject({
+      key,
+      body: fs.createReadStream(tempPath),
+      contentType: mimeType || 'application/octet-stream',
+      contentLength: size,
+    });
+    return { providerAssetId: key, size, sha256 };
+  } finally {
+    await fs.promises.rm(tempDir, { recursive: true, force: true });
   }
-  const buffer = Buffer.concat(chunks);
-  const { size, sha256 } = hashAndLimit.getResult();
-
-  await wasabi.putObject({
-    key,
-    body: buffer,
-    contentType: mimeType || 'application/octet-stream',
-    contentLength: size,
-  });
-
-  return {
-    providerAssetId: key,
-    size,
-    sha256,
-  };
 }
 
 function downloadHttpsToFile(url, filePath, maxBytes = DEFAULT_MAX_BYTES) {
@@ -225,6 +222,7 @@ async function storeAsset({
   ownerType = null,
   ownerId = null,
   maxBytes = DEFAULT_MAX_BYTES,
+  storageProvider = getStorageProvider(),
 } = {}) {
   if (!stream || typeof stream.pipe !== 'function') {
     throw serviceError('stream is required', 'MEDIA_ASSET_STREAM_REQUIRED');
@@ -234,8 +232,8 @@ async function storeAsset({
 
   const isScaledOutput = ownerType === 'PRODUCTION_TASK';
   const isOverCloudinaryLimit = Number(maxBytes) > 10 * 1024 * 1024;
-  const isWasabiProvider = getStorageProvider() === 'wasabi'
-    || String(process.env.PRODUCTION_SCALED_OUTPUT_STORAGE_PROVIDER || '').toLowerCase() === 'wasabi';
+  const isWasabiProvider = storageProvider === 'wasabi'
+    || (isScaledOutput && String(process.env.PRODUCTION_SCALED_OUTPUT_STORAGE_PROVIDER || '').toLowerCase() === 'wasabi');
 
   if (isWasabiProvider || (isScaledOutput && isOverCloudinaryLimit) || isOverCloudinaryLimit) {
     const wasabiResult = await uploadToWasabi({
@@ -260,7 +258,7 @@ async function storeAsset({
       secureUrl: null,
       sourceUrlRedacted,
       sourceUrlHash,
-      metadata,
+      metadata: { ...metadata, privateStorage: true },
       shopId,
       ownerType,
       ownerId,
@@ -274,7 +272,7 @@ async function storeAsset({
     });
   }
 
-  if (getStorageProvider() === 'cloudinary') {
+  if (storageProvider === 'cloudinary') {
     const { uploadResult, resourceType, size, sha256 } = await uploadToCloudinary({
       stream,
       originalFilename,
@@ -584,7 +582,7 @@ async function getPublicAssetUrl(assetId, options = {}) {
     const publicBaseUrl = process.env.API_PUBLIC_BASE_URL
       ? String(process.env.API_PUBLIC_BASE_URL).replace(/\/+$/, '')
       : null;
-    if (publicBaseUrl) {
+    if (publicBaseUrl && !asset.metadata?.privateStorage) {
       return `${publicBaseUrl}/api/media/public/assets/${asset._id || asset.id}/download`;
     }
     const expiresIn = options.expiresIn || (7 * 24 * 3600);
@@ -601,6 +599,7 @@ async function getPublicAssetUrl(assetId, options = {}) {
 async function getPublicDownloadUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
   if (!asset || asset.isDiscarded) return null;
+  if (asset.metadata?.privateStorage) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
   if (asset.provider === 'cloudinary') return asset.secureUrl || null;
   if (asset.provider === 'wasabi') {
