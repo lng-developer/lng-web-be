@@ -7,6 +7,8 @@ jest.mock('../../../src/modules/media/repositories/mediaAsset.repository', () =>
   markDiscardedIfMetadataMatches: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/media/services/wasabiStorage.service', () => ({ putObject: jest.fn(), deleteObject: jest.fn(), presignDownload: jest.fn() }));
+
 jest.mock('cloudinary', () => ({
   v2: {
     config: jest.fn(),
@@ -46,6 +48,7 @@ const os = require('os');
 const path = require('path');
 const { PassThrough, Readable, Writable } = require('stream');
 const cloudinary = require('cloudinary').v2;
+const wasabi = require('../../../src/modules/media/services/wasabiStorage.service');
 const authPublic = require('../../../src/modules/auth/public');
 const chatPublic = require('../../../src/modules/chat/public');
 const productionPublic = require('../../../src/modules/production/public');
@@ -92,6 +95,75 @@ describe('mediaAsset.service', () => {
     }
 
     await fs.promises.rm(root, { recursive: true, force: true });
+  });
+
+  test('streams a Wasabi upload with the correct length and digest', async () => {
+    process.env.MEDIA_STORAGE_PROVIDER = 'wasabi';
+    let body;
+    wasabi.putObject.mockImplementation(async (input) => {
+      expect(input.body).toBeInstanceOf(Readable);
+      expect(input.contentLength).toBe(11);
+      const chunks = [];
+      for await (const chunk of input.body) chunks.push(chunk);
+      body = Buffer.concat(chunks).toString();
+    });
+    const asset = await service.storeAsset({
+      stream: Readable.from(['hello ', 'world']), filename: 'original.psd',
+      mimeType: 'application/octet-stream', ownerType: 'PRODUCTION_TASK', maxBytes: 1024,
+    });
+    expect(body).toBe('hello world');
+    expect(asset).toMatchObject({ provider: 'wasabi', size: 11, metadata: { privateStorage: true } });
+    expect(asset.sha256).toBe('b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9');
+  });
+
+  test('removes the temporary Wasabi upload when the upload fails', async () => {
+    process.env.MEDIA_STORAGE_PROVIDER = 'wasabi';
+    const makeTemp = jest.spyOn(fs.promises, 'mkdtemp');
+    wasabi.putObject.mockRejectedValueOnce(new Error('upload failed'));
+    try {
+      await expect(service.storeAsset({
+        stream: Readable.from(['original']), filename: 'original.psd',
+        ownerType: 'PRODUCTION_TASK', maxBytes: 1024,
+      })).rejects.toThrow('upload failed');
+      const tempDir = await makeTemp.mock.results[0].value;
+      await expect(fs.promises.stat(tempDir)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(repository.create).not.toHaveBeenCalled();
+    } finally {
+      makeTemp.mockRestore();
+    }
+  });
+
+  test('a listing preview can use Cloudinary when originals use Wasabi', async () => {
+    process.env.MEDIA_STORAGE_PROVIDER = 'wasabi';
+    process.env.CLOUDINARY_CLOUD_NAME = 'cloud-name';
+    process.env.CLOUDINARY_API_KEY = 'api-key';
+    process.env.CLOUDINARY_API_SECRET = 'api-secret';
+    cloudinary.uploader.upload_stream.mockImplementation((options, callback) => new Writable({
+      write(chunk, encoding, done) { done(); },
+      final(done) { callback(null, { public_id: 'listing', resource_type: 'image', secure_url: 'https://res.cloudinary.com/cloud-name/image/upload/listing.png' }); done(); },
+    }));
+    const asset = await service.storeAsset({
+      stream: Readable.from([Buffer.from('preview')]), filename: 'preview.png',
+      mimeType: 'image/png', ownerType: 'ETSY_LISTING_IMAGE', maxBytes: 1024,
+      storageProvider: 'cloudinary',
+    });
+    expect(asset.provider).toBe('cloudinary');
+  });
+
+  test('scaled output provider does not redirect unrelated uploads to Wasabi', async () => {
+    process.env.PRODUCTION_SCALED_OUTPUT_STORAGE_PROVIDER = 'wasabi';
+    try {
+      const asset = await service.storeAsset({
+        stream: Readable.from([Buffer.from('preview')]),
+        filename: 'preview.png',
+        mimeType: 'image/png',
+        ownerType: 'ETSY_LISTING_IMAGE',
+        maxBytes: 1024,
+      });
+      expect(asset.provider).toBe('local');
+    } finally {
+      delete process.env.PRODUCTION_SCALED_OUTPUT_STORAGE_PROVIDER;
+    }
   });
 
   test('storeAsset writes stream, computes metadata, and stores redacted URL only', async () => {
@@ -404,6 +476,18 @@ describe('mediaAsset.service', () => {
       '660000000000000000000123',
       { accountId: 'reader' },
     );
+  });
+
+  test('private Wasabi originals reject the public route and use expiring vendor links', async () => {
+    const asset = { _id: '660000000000000000000903', provider: 'wasabi', providerAssetId: 'original/key', uploadStatus: 'READY', metadata: { privateStorage: true } };
+    repository.findById.mockResolvedValue(asset);
+    wasabi.presignDownload.mockResolvedValue('https://signed.example/link');
+    await expect(service.getPublicDownloadUrl(asset._id)).rejects.toMatchObject({ statusCode: 403 });
+    process.env.API_PUBLIC_BASE_URL = 'https://api.example.test';
+    try {
+      await expect(service.getPublicAssetUrl(asset._id, { expiresIn: 3600 })).resolves.toBe('https://signed.example/link');
+      expect(wasabi.presignDownload).toHaveBeenCalledWith(expect.objectContaining({ key: 'original/key', expiresIn: 3600 }));
+    } finally { delete process.env.API_PUBLIC_BASE_URL; }
   });
 
   test('getPublicAssetUrl returns only vendor-visible provider URLs', async () => {

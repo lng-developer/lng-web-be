@@ -45,6 +45,7 @@ async function storeEtsyListingImage({ sourceUrl, shopId }) {
     const asset = await storage.storeAsset({
       stream: Readable.from(buffer), filename, mimeType, shopId,
       ownerType: 'ETSY_LISTING_IMAGE', sourceUrlHash, sourceUrlRedacted: redactUrl(url.href), maxBytes: MAX_BYTES,
+      ...(storage.getStorageProvider() === 'wasabi' ? { storageProvider: 'cloudinary' } : {}),
     });
     return { mediaAssetId: String(asset._id) };
   } catch (error) {

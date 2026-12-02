@@ -457,6 +457,16 @@ async function extractImagesFromZipFile(localPath, targetAsset, payload = {}, op
       if (done) return;
       done = true;
       zipfile.close();
+      if (options.recoverCloudName) {
+        const found = new Set(extractedImages.map((image) => image.normalizedPath));
+        for (const image of existingImages.values()) {
+          if (!found.has(image.normalizedPath)) {
+            extractedImages.push(image);
+            failedImages.push({ normalizedPath: image.normalizedPath, filename: image.filename, errorCode: 'RECOVERY_IMAGE_MISSING', errorMessage: 'Original image is missing from the ZIP' });
+            failedCount += 1;
+          }
+        }
+      }
       resolve({
         extractedImages,
         failedImages,
@@ -501,7 +511,11 @@ async function extractImagesFromZipFile(localPath, targetAsset, payload = {}, op
         }
 
         const existingImage = existingImages.get(entryManifest.normalizedPath);
-        if (existingImage) {
+        const recoverPrefix = options.recoverCloudName
+          ? `https://res.cloudinary.com/${options.recoverCloudName}/` : null;
+        const recover = Boolean(existingImage?.sha256 && existingImage.provider === 'cloudinary'
+          && recoverPrefix && existingImage.secureUrl?.startsWith(recoverPrefix));
+        if (existingImage && !recover) {
           extractedImages.push(existingImage);
           zipfile.readEntry();
           return;
@@ -531,6 +545,12 @@ async function extractImagesFromZipFile(localPath, targetAsset, payload = {}, op
             zipEntryPath: entryManifest.normalizedPath,
           },
         });
+        if (recover && mediaAsset.sha256 !== existingImage.sha256) {
+          await mediaPublic.discardUnattachedAsset(mediaAsset._id || mediaAsset.id, {
+            source: 'CUSTOMIZATION_ZIP_ENTRY', zipEntryPath: entryManifest.normalizedPath,
+          }, 'RECOVERY_HASH_MISMATCH');
+          throw appError('Recovered image does not match the original', httpStatus.CONFLICT, 'RECOVERY_HASH_MISMATCH');
+        }
         extractedImages.push({
           index: entryManifest.index,
           originalPath: entryManifest.originalPath,
@@ -547,6 +567,8 @@ async function extractImagesFromZipFile(localPath, targetAsset, payload = {}, op
           sha256: mediaAsset.sha256,
         });
       } catch (error) {
+        const existingImage = existingImages.get(entryManifest.normalizedPath);
+        if (existingImage) extractedImages.push(existingImage);
         failedCount += 1;
         failedImages.push({
           index: entryManifest.index,
@@ -742,10 +764,14 @@ async function extractImagesForPayload(payload, options = {}, authContext) {
     throw notFound('Customization ZIP URL asset not found');
   }
 
-  const temp = await downloadZipToTempFile(targetAsset.sourceUrl, options);
+  const temp = targetAsset.assetId ? null : await downloadZipToTempFile(targetAsset.sourceUrl, options);
 
   try {
-    const result = await extractImagesFromZipFile(temp.localPath, targetAsset, payload, options);
+    const result = temp
+      ? await extractImagesFromZipFile(temp.localPath, targetAsset, payload, options)
+      : await mediaPublic.withAssetLocalReadFile(targetAsset.assetId, ({ localPath }) => (
+        extractImagesFromZipFile(localPath, targetAsset, payload, options)
+      ));
     const extractedAt = new Date();
     const updatedAsset = setInspectionMetadata(targetAsset, {
       zipImageExtractionStatus: result.failedCount > 0 ? 'PARTIAL_FAILED' : 'EXTRACTED',
@@ -768,20 +794,36 @@ async function extractImagesForPayload(payload, options = {}, authContext) {
         ? updatedAsset
         : asset
     ));
-    const updatedPayload = await repository.updateParsedData(
-      payload._id,
-      buildParsedDataWithCustomerInputs(payload, result),
-      { assets },
-    );
+    const parsedData = options.recoverCloudName ? {
+      ...(payload.parsedData || {}),
+      amazonCustomization: {
+        ...(payload.parsedData?.amazonCustomization || {}),
+        ...(payload.parsedData?.amazonCustomization?.customerInputs ? {
+          customerInputs: linkCustomerImages(payload.parsedData.amazonCustomization.customerInputs, result.extractedImages),
+        } : {}),
+      },
+    } : buildParsedDataWithCustomerInputs(payload, result);
+    const updatedPayload = options.recoverCloudName
+      ? await repository.updateParsedDataIfUnchanged(payload._id, payload.updatedAt, parsedData, { assets })
+      : await repository.updateParsedData(payload._id, parsedData, { assets });
 
     if (!updatedPayload) {
+      if (options.recoverCloudName) {
+        const oldIds = new Set(((targetAsset.metadata || {}).extractedImages || []).map((image) => String(image.assetId)));
+        for (const image of result.extractedImages.filter((item) => item.assetId && !oldIds.has(String(item.assetId)))) {
+          await mediaPublic.discardUnattachedAsset(image.assetId, { source: 'CUSTOMIZATION_ZIP_ENTRY', zipEntryPath: image.normalizedPath }, 'RECOVERY_CONFLICT');
+        }
+        throw appError('Customization changed during recovery', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+      }
       throw notFound('Customization payload not found');
     }
 
-    await syncOrderItemAsin(
-      payload.orderItemId,
-      updatedPayload.parsedData?.amazonCustomization?.customerInputs,
-    );
+    if (!options.recoverCloudName) {
+      await syncOrderItemAsin(
+        payload.orderItemId,
+        updatedPayload.parsedData?.amazonCustomization?.customerInputs,
+      );
+    }
     await require('./customizationPayload.service').syncWorkbenchCustomization(updatedPayload);
 
     return {
@@ -795,7 +837,7 @@ async function extractImagesForPayload(payload, options = {}, authContext) {
       payload: updatedPayload,
     };
   } finally {
-    await temp.cleanup();
+    if (temp) await temp.cleanup();
   }
 }
 

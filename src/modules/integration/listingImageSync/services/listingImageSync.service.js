@@ -15,6 +15,14 @@ const conflict = (message) => new AppError(message, 409, true, errorCodes.CONFLI
 const forbidden = () => new AppError('Forbidden', 403, true, errorCodes.AUTHORIZATION_ERROR);
 const notFound = () => new AppError('Image sync job or agent not found', 404, true, errorCodes.RESOURCE_NOT_FOUND);
 const scope = (shopId) => ({ scopeType: 'shop', scopeId: String(shopId) });
+function isOldCloudImage(url) {
+  try {
+    const parsed = new URL(url);
+    const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+    return Boolean(cloudName && parsed.protocol === 'https:' && parsed.hostname === 'res.cloudinary.com'
+      && parsed.pathname.split('/')[1] !== cloudName);
+  } catch { return false; }
+}
 const allowed = (auth, shopId, permission) => auth?.tokenType !== 'EXTENSION' && authPublic.canAccessScope(auth, permission, scope(shopId));
 function assertWrite(auth, shopId) { if (!allowed(auth, shopId, 'CATALOG:WRITE')) throw forbidden(); }
 function assertSupported(agent, now) {
@@ -39,7 +47,7 @@ async function upsertSchedule(agentId, { enabled }, auth) {
 }
 async function enqueue(agent, manual, now, asins, skipSynced = false) {
   const candidates = (await catalog.findImageSyncCandidates({ shopId: agent.shopId, now, manual, asins }))
-    .filter((candidate) => !skipSynced || candidate.imageSync?.source !== 'AMAZON_SYNC');
+    .filter((candidate) => !skipSynced || candidate.imageSync?.source !== 'AMAZON_SYNC' || isOldCloudImage(candidate.productImageUrl));
   if (candidates.length > 10000) throw conflict('JOB_TOO_LARGE: image sync supports at most 10000 listings per job');
   if (!candidates.length) {
     if (manual) throw conflict('NO_ELIGIBLE_LISTINGS');
@@ -76,7 +84,7 @@ async function enqueueImportedOrderImages({ shopId, asins = [] }) {
       const activeJob = await repository.findActiveJobByShop(shopId);
       if (!activeJob) return null;
       const candidates = (await catalog.findImageSyncCandidates({ shopId, now, manual: true, asins: uniqueAsins }))
-        .filter((candidate) => candidate.imageSync?.source !== 'AMAZON_SYNC');
+        .filter((candidate) => candidate.imageSync?.source !== 'AMAZON_SYNC' || isOldCloudImage(candidate.productImageUrl));
       const existingListingIds = new Set(activeJob.items.map((item) => String(item.listingId)));
       const missingCandidates = candidates.filter((candidate) => !existingListingIds.has(String(candidate._id)));
       const mergedJob = missingCandidates.length
@@ -190,7 +198,7 @@ async function processImage({ commandId, item, input, file, auth, job }) {
   const { hash } = media.validateListingImageBuffer(file?.buffer);
   const listing = await catalog.getImageSyncListing({ listingId: item.listingId, shopId: job.shopId, asin: item.asin });
   if (!listing) return { status: 'SKIPPED' };
-  const unchanged = listing.imageSync?.hash === hash;
+  const unchanged = listing.imageSync?.hash === hash && !isOldCloudImage(listing.productImageUrl);
   const status = unchanged && String(listing.imageSync?.resultItemId) === String(item._id)
     ? listing.imageSync.resultStatus : (unchanged ? 'UNCHANGED' : 'SUCCEEDED');
   const asset = unchanged ? null : await media.storeListingImage({ buffer: file.buffer, shopId: job.shopId, listingId: item.listingId, sourceUrl: input.sourceUrl });
