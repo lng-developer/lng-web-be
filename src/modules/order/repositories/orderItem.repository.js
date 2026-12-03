@@ -106,7 +106,7 @@ async function pageFinanceItems(query = {}, after, limit = 500) {
     ...(Object.keys(dates).length ? [{ $match: { orderedAt: dates } }] : []),
     { $sort: { _id: 1 } }, { $limit: limit },
     { $project: { _id: 1, orderId: 1, shopId: 1, salesChannelCode: 1, marketplaceCode: 1,
-      sku: 1, orderedAt: 1, currency: '$price.currency' } },
+      sku: 1, price: 1, orderedAt: 1, currency: '$price.currency' } },
   ]);
 }
 

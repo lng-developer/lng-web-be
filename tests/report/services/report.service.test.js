@@ -185,7 +185,7 @@ describe('report.service', () => {
       { ...row, sellerEmployeeCode: 'J2511' },
     ]);
     financePublic.summarizeAdsSellerDaily.mockResolvedValueOnce([{ date: '2026-11-12', sellerEmployeeCode: 'J2511', currency: 'USD', adSpendAmount: 125 }]);
-    const result = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON' }, { permissions: ['REPORTS:READ'] });
+    const result = await service.getFinanceSellerDaily({ shopId: scope.shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US' }, { permissions: ['REPORTS:READ'] });
     expect(result.find(item => item.sellerEmployeeCode === 'J2508')).toMatchObject({ adSpendAmount: 0, adsCoverage: 'RECORDED', operatingCostCoverage: 'RECORDED', profitAfterAdsAmount: 1000, profitAfterOperatingCostsAmount: 1000 });
     expect(result.find(item => item.sellerEmployeeCode === 'J2509')).toMatchObject({ adsCoverage: 'MISSING', profitAfterAdsAmount: null });
     expect(result.find(item => item.sellerEmployeeCode === 'J2510')).toMatchObject({ adsCoverage: 'MISSING', profitAfterAdsAmount: null });
@@ -201,6 +201,14 @@ describe('report.service', () => {
     expect(filtered[0].confirmedZeroAdsDates).toEqual(['2026-11-13']);
     const allShops = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON' }, auth);
     expect(allShops[0].confirmedZeroAdsDates).toEqual([]);
+  });
+
+  test('does not apply one shop zero-ads confirmation to an all-shop report', async () => {
+    const scope = { shopId: '6977176c9e8e7a4069e3816c', salesChannelCode: 'AMAZON', marketplaceCode: 'US' };
+    financePublic.listConfirmedZeroAdsDays.mockResolvedValueOnce([{ ...scope, date: '2026-11-13', currency: 'USD' }]);
+    financePublic.summarizeSellerDaily.mockResolvedValueOnce([{ date: '2026-11-13', sellerEmployeeCode: 'J2508', currency: 'USD', grossProfitAmount: 1000, operatingCostCoverage: 'MISSING', adsScopes: [scope] }]);
+    const [row] = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON' }, { permissions: ['REPORTS:READ'] });
+    expect(row.adsCoverage).toBe('MISSING');
   });
 
   test('seller daily report merges seller-attributed ads on the same day and currency', async () => {

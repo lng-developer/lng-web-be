@@ -572,7 +572,9 @@ async function getFinanceSellerDaily(query = {}, authContext) {
           : null,
     });
   });
-  const matchingZero = (row, day) => (zeroDays || []).some(confirmation =>
+  const selectedShop = scopedQuery.shopId || (scopedQuery.shopIds?.length === 1 ? scopedQuery.shopIds[0] : null);
+  const matchingZero = (row, day) => selectedShop && scopedQuery.salesChannelCode && scopedQuery.marketplaceCode && (zeroDays || []).some(confirmation =>
+    String(confirmation.shopId) === String(selectedShop) && confirmation.salesChannelCode === scopedQuery.salesChannelCode && confirmation.marketplaceCode === scopedQuery.marketplaceCode &&
     confirmation.date === day && confirmation.currency === row.currency && row.adsScopes?.length === 1 &&
     String(confirmation.shopId) === String(row.adsScopes[0].shopId) &&
     confirmation.salesChannelCode === row.adsScopes[0].salesChannelCode &&
@@ -585,7 +587,6 @@ async function getFinanceSellerDaily(query = {}, authContext) {
       rows.set(key, { ...row, ...stages, adSpendAmount: 0 });
     }
   }
-  const selectedShop = scopedQuery.shopId || (scopedQuery.shopIds?.length === 1 ? scopedQuery.shopIds[0] : null);
   if (selectedShop && scopedQuery.salesChannelCode && scopedQuery.marketplaceCode) {
     const dates = (zeroDays || []).filter(day => String(day.shopId) === String(selectedShop) &&
       day.salesChannelCode === scopedQuery.salesChannelCode && day.marketplaceCode === scopedQuery.marketplaceCode);
