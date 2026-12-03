@@ -193,6 +193,10 @@ function toDesignTaskDto(task, {
     priority: task.priority || designTaskPriorities.NORMAL,
     listing: listing ? {
       ...listing,
+      sku: listing.sku || matchedListing?.sku || null,
+      title: listing.title || matchedListing?.title || null,
+      asin: listing.asin || matchedListing?.asin || null,
+      etsyListingId: listing.etsyListingId || matchedListing?.etsyListingId || null,
       productImageUrl: matchedListing?.productImageUrl || listing.productImageUrl || orderContext.productImageUrl || null,
       seller: sellerDto ? {
         name: sellerDto.fullName || sellerDto.name || null,

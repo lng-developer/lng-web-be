@@ -66,6 +66,7 @@ jest.mock('../../../src/modules/production/public', () => ({
 jest.mock('../../../src/modules/order/public', () => ({
   findAssignedOrderIds: jest.fn(),
   findListingIdsByOrderIds: jest.fn(),
+  hasActiveItemsByListingId: jest.fn(),
   summarizeSalesByAsins: jest.fn(),
   summarizeSalesByListingIds: jest.fn(),
   listTopSalesByListing: jest.fn(),
@@ -1550,5 +1551,67 @@ describe('catalog.service', () => {
   test('does not expose Listing-level PSD upload', () => {
     expect(service.uploadListingPsdTemplate).toBeUndefined();
     expect(service.setListingPsdTemplateAsset).toEqual(expect.any(Function));
+  });
+
+  test('updateListing auto-requests PSD when Amazon ASIN is backfilled and active orders exist', async () => {
+    listingRepository.findById.mockResolvedValue({
+      _id: listingId,
+      shopId,
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'AMAZON_US',
+      asin: null,
+      status: 'ACTIVE',
+      defaultPsdTemplateAssetId: null,
+    });
+    listingRepository.update.mockResolvedValue({
+      _id: listingId,
+      shopId,
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'AMAZON_US',
+      asin: 'B012345678',
+      status: 'ACTIVE',
+      defaultPsdTemplateAssetId: null,
+    });
+    orderPublic.hasActiveItemsByListingId.mockResolvedValue(true);
+    designPublic.createPsdTemplateTask.mockResolvedValue({ id: 'task-1' });
+
+    await service.updateListing(listingId, { asin: 'B012345678' }, { permissions: ['CATALOG:WRITE'], scopes: [] });
+
+    expect(orderPublic.hasActiveItemsByListingId).toHaveBeenCalledWith(listingId);
+    expect(designPublic.createPsdTemplateTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        listingId,
+        note: 'Auto-requested after Amazon ASIN updated',
+        priority: 'NORMAL',
+      }),
+      { system: true, source: 'CATALOG_ASIN_BACKFILL' },
+    );
+  });
+
+  test('updateListing skips auto PSD request on ASIN backfill when no active order items exist', async () => {
+    listingRepository.findById.mockResolvedValue({
+      _id: listingId,
+      shopId,
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'AMAZON_US',
+      asin: null,
+      status: 'ACTIVE',
+      defaultPsdTemplateAssetId: null,
+    });
+    listingRepository.update.mockResolvedValue({
+      _id: listingId,
+      shopId,
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'AMAZON_US',
+      asin: 'B012345678',
+      status: 'ACTIVE',
+      defaultPsdTemplateAssetId: null,
+    });
+    orderPublic.hasActiveItemsByListingId.mockResolvedValue(false);
+
+    await service.updateListing(listingId, { asin: 'B012345678' }, { permissions: ['CATALOG:WRITE'], scopes: [] });
+
+    expect(orderPublic.hasActiveItemsByListingId).toHaveBeenCalledWith(listingId);
+    expect(designPublic.createPsdTemplateTask).not.toHaveBeenCalled();
   });
 });

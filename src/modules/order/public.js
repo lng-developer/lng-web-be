@@ -36,6 +36,7 @@ const publicPort = {
   findDistinctAsins: orderItemRepository.findDistinctAsins,
   findDistinctAsinsByListingId: orderItemRepository.findDistinctAsinsByListingId,
   countItemsByListingId: orderItemRepository.countByListingId,
+  hasActiveItemsByListingId: orderItemRepository.hasActiveByListingId,
   listItems: orderItemRepository.list,
   listItemsByOrder: orderItemRepository.listAllByOrder,
   summarizeBuyerInsights: orderRepository.summarizeBuyerInsights,

@@ -1667,6 +1667,39 @@ async function cancelTask(taskId, payload = {}, authContext) {
   return toDesignTaskDto(updated, { detail: true });
 }
 
+async function cancelAutoRequestedPsdTasksForListing(listingId, payload = {}, authContext = {}) {
+  if (!listingId || typeof repository.findCancelableAutoRequestedPsdTasksByListing !== 'function') {
+    return [];
+  }
+  const candidates = await repository.findCancelableAutoRequestedPsdTasksByListing(listingId);
+  if (!candidates.length) return [];
+
+  const systemAuthContext = {
+    ...authContext,
+    system: true,
+    source: authContext?.source || 'ORDER_CANCEL',
+  };
+  const cancelReason = payload.cancelReason || 'Associated order item cancelled';
+  const cancelled = [];
+
+  for (const task of candidates) {
+    const taskId = toId(task._id || task.id);
+    if (!taskId) continue;
+    try {
+      cancelled.push(await cancelTask(taskId, { cancelReason }, systemAuthContext));
+    } catch (error) {
+      if (error?.code !== errorCodes.CONFLICT_ERROR) {
+        logger.info('Auto-cancel PSD task skipped for listing', {
+          listingId: String(listingId),
+          taskId,
+          error: error?.message,
+        });
+      }
+    }
+  }
+  return cancelled;
+}
+
 async function canReadSellerAsset(assetId, authContext) {
   if (!hasExplicitPermission(authContext, designPermissions.READ) && !hasPsdRequesterPermission(authContext)) return false;
   const scope = await sellerPsdScope(authContext);
@@ -1680,6 +1713,7 @@ module.exports = {
   approveTask,
   assignTask,
   bulkAssignTasks,
+  cancelAutoRequestedPsdTasksForListing,
   cancelTask,
   createPsdTemplateTask,
   createPsdTemplateTaskFromListing,

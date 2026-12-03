@@ -245,6 +245,17 @@ async function upsertItem({ item, dto, identity, orderId, importSources, now }) 
   return { orderItem, created: false, updated: true };
 }
 
+const CANCELLED_IMPORT_EXTERNAL_STATUSES = new Set(['CANCELLED', 'CANCELED', 'REFUNDED']);
+
+function isCancelledImportStatus(dto, item, orderItem) {
+  const itemStatus = String(orderItem?.status || item?.status || '').trim().toUpperCase();
+  if (itemStatus === 'CANCELLED' || itemStatus === 'REFUNDED') return true;
+  const orderExt = String(dto?.externalStatus || '').trim().toUpperCase();
+  const itemExt = String(item?.externalStatus || '').trim().toUpperCase();
+  return CANCELLED_IMPORT_EXTERNAL_STATUSES.has(orderExt)
+    || CANCELLED_IMPORT_EXTERNAL_STATUSES.has(itemExt);
+}
+
 async function autoRequestPsdForImportedListing({ listing, orderId, orderItemId, salesChannelCode, listingReference }) {
   const listingId = getEntityId(listing);
   if (!listingId || listing?.defaultPsdTemplateAssetId) return;
@@ -294,7 +305,7 @@ async function ensureImportedListing({ item, orderItem, dto, identity, orderId }
   }, { system: true, source: 'ORDER_IMPORT' });
   const listingId = getEntityId(listing);
 
-  if (listingId && !listing?.defaultPsdTemplateAssetId) {
+  if (listingId && !listing?.defaultPsdTemplateAssetId && !isCancelledImportStatus(dto, item, orderItem)) {
     await autoRequestPsdForImportedListing({
       listing,
       orderId,

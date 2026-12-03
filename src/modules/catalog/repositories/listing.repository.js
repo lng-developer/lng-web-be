@@ -164,7 +164,9 @@ async function summarize(filters = {}) {
         draftCount: { $sum: { $cond: [{ $eq: ['$qcStatus', listingQcStatuses.DRAFT] }, 1, 0] } },
         approvedCount: { $sum: { $cond: [{ $eq: ['$qcStatus', listingQcStatuses.APPROVED] }, 1, 0] } },
         rejectedCount: { $sum: { $cond: [{ $eq: ['$qcStatus', listingQcStatuses.REJECTED] }, 1, 0] } },
-        noPsdCount: { $sum: { $cond: [{ $eq: ['$defaultPsdTemplateAssetId', null] }, 1, 0] } },
+        noPsdCount: {
+          $sum: { $cond: [{ $eq: [{ $ifNull: ['$defaultPsdTemplateAssetId', null] }, null] }, 1, 0] },
+        },
       } }],
       channelCounts: [
         { $group: { _id: '$salesChannelCode', count: { $sum: 1 } } },
