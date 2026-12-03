@@ -845,8 +845,38 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
         size: variant.size || '', color: variant.color || '', baseCostAmount: price.toFixed(2), currency: 'USD' });
     }
   }
-  if (rows.length > 1000) throw validationError('Select fewer BurgerPrints products per import');
-  return importVendorProductsUnified({ vendorId, rows }, authContext);
+  const result = { total: rows.length, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
+  const groups = new Map();
+  for (const row of rows) {
+    const code = normalizeCode(row.code);
+    if (!groups.has(code)) groups.set(code, []);
+    groups.get(code).push(row);
+  }
+  for (const variants of groups.values()) {
+    if (new Set(variants.map((row) => normalizeCode(row.sku))).size !== variants.length) throw validationError('BurgerPrints product contains duplicate SKUs');
+  }
+  for (const [code, variants] of groups) {
+    const first = await importVendorProductsUnified({ vendorId, rows: [variants[0]] }, authContext);
+    for (const key of ['createdProducts', 'updatedProducts', 'createdCostCenters', 'updatedCostCenters']) result[key] += first[key];
+    result.failed.push(...first.failed);
+    if (first.failed.length) continue;
+    const product = await productRepository.findByCode({ vendorId, code, includeInactive: true });
+    if (!product) throw validationError('BurgerPrints imported product was not found');
+    for (let i = 1; i < variants.length; i += 500) {
+      const batch = variants.slice(i, i + 500).map((row) => ({ code: normalizeCode(row.sku), name: `${row.name} - ${[row.size, row.color].filter(Boolean).join(' / ')}`,
+        sku: row.sku, size: row.size, color: row.color, baseCostAmount: Math.round(Number(row.baseCostAmount) * 100) }));
+      const saved = await costCenterRepository.bulkUpsertBurgerprints(vendorId, product._id || product.id, batch);
+      result.createdCostCenters += saved.upsertedCount;
+      result.updatedCostCenters += saved.modifiedCount;
+    }
+  }
+  result.created = result.createdProducts + result.createdCostCenters;
+  await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT_IMPORT',
+    entity: `burgerprints-catalog-import:${vendorId}`, authContext,
+    metadata: { vendorId: String(vendorId), providerKey: 'BURGERPRINTS', total: result.total,
+      createdProducts: result.createdProducts, updatedProducts: result.updatedProducts,
+      createdCostCenters: result.createdCostCenters, updatedCostCenters: result.updatedCostCenters, failedCount: result.failed.length } });
+  return result;
 }
 
 async function getMangoteeCatalog(vendorId, query = {}) {

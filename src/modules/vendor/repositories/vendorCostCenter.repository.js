@@ -58,6 +58,18 @@ async function createMany(payloads = []) {
   return costCenters.map((costCenter) => costCenter.toObject());
 }
 
+async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
+  if (!rows.length) return { upsertedCount: 0, modifiedCount: 0 };
+  const operations = rows.map((row) => ({ updateOne: {
+    filter: { vendorProductId, code: row.code },
+    update: { $set: { name: row.name, sku: row.sku, vendorSize: row.size || null, vendorColor: row.color || null,
+      standardSize: row.size || null, standardColor: row.color || null, baseCostAmount: row.baseCostAmount, currency: 'USD' },
+    $setOnInsert: { vendorId, status: recordStatuses.ACTIVE }, $inc: { __v: 1 } },
+    upsert: true,
+  } }));
+  return VendorCostCenter.bulkWrite(operations, { ordered: false });
+}
+
 async function countAll() {
   return VendorCostCenter.countDocuments();
 }
@@ -372,6 +384,7 @@ async function deleteByProduct(vendorProductId) {
 }
 
 module.exports = {
+  bulkUpsertBurgerprints,
   create,
   createMany,
   countAll,
