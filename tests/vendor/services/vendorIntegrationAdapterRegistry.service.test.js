@@ -25,6 +25,18 @@ describe('vendorIntegrationAdapterRegistry.service', () => {
       .rejects.toThrow('BURGERPRINTS connection request failed');
   });
 
+  test('accepts documented nested authentication and fetches paged products and details', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { is_success: true } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { page: 1, pageSize: 20, total: 1, result: [{ short_code: 'BASE', name: 'Base' }] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { short_code: 'BASE', variations: [{ sku: 'SKU', price: '12.50' }] } }) });
+    const adapter = getAdapter('BURGERPRINTS');
+    const credential = { accessToken: 'test-key' };
+    await expect(adapter.testConnection({ credential })).resolves.toEqual({ provider: 'BURGERPRINTS' });
+    await expect(adapter.fetchCatalog({ credential })).resolves.toMatchObject({ items: [{ id: 'BASE', name: 'Base' }], pagination: { total: 1 } });
+    await expect(adapter.fetchProduct({ credential, productId: 'BASE' })).resolves.toMatchObject({ variations: [{ sku: 'SKU', price: '12.50' }] });
+  });
+
   test('tests Merchfox credentials with a one-order list request', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,

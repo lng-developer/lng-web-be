@@ -821,6 +821,34 @@ async function getMangoteeReadCredential(vendorId) {
   return credential;
 }
 
+async function getBurgerprintsCatalog(vendorId, query = {}) {
+  await assertVendorActive(vendorId);
+  const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
+  if (!credential) throw validationError('Connected BurgerPrints credentials are required');
+  return integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchCatalog({ credential, query });
+}
+
+async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, authContext) {
+  await assertVendorActive(vendorId);
+  const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
+  if (!credential) throw validationError('Connected BurgerPrints credentials are required');
+  const adapter = integrationAdapterRegistry.getAdapter('BURGERPRINTS');
+  const rows = [];
+  for (const product of products) {
+    const detail = await adapter.fetchProduct({ credential, productId: product.id });
+    if (!detail.short_code || !detail.name || !detail.variations.length) throw validationError('BurgerPrints product has no usable variations');
+    for (const variant of detail.variations) {
+      if (!variant.sku || variant.price === undefined || variant.price === null || variant.price === '') throw validationError('BurgerPrints variation is missing SKU or price');
+      const price = Number(variant.price);
+      if (!Number.isFinite(price) || price < 0) throw validationError('BurgerPrints variation has an invalid price');
+      rows.push({ code: detail.short_code, name: detail.name, sku: variant.sku, costCenterCode: variant.sku,
+        size: variant.size || '', color: variant.color || '', baseCostAmount: price.toFixed(2), currency: 'USD' });
+    }
+  }
+  if (rows.length > 1000) throw validationError('Select fewer BurgerPrints products per import');
+  return importVendorProductsUnified({ vendorId, rows }, authContext);
+}
+
 async function getMangoteeCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
   const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
@@ -2401,6 +2429,8 @@ module.exports = {
   importMerchizeCatalogProducts,
   getMangoteeCatalog,
   importMangoteeCatalogProducts,
+  getBurgerprintsCatalog,
+  importBurgerprintsCatalogProducts,
   getPrintwayCatalog,
   importPrintwayCatalogProducts,
   getLenfulTracking,

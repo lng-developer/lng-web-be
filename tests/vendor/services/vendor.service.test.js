@@ -804,6 +804,24 @@ describe('vendor.service', () => {
     expect(integrationRepository.findByVendorId).toHaveBeenCalledWith(vendorId);
   });
 
+  test('imports BurgerPrints variant price as dollars and preserves SKU', async () => {
+    let storedConfig;
+    integrationRepository.upsertByVendorAndProvider.mockImplementation(async (payload) => {
+      storedConfig = { _id: '660000000000000000000801', ...payload };
+      return storedConfig;
+    });
+    await service.updateVendorIntegrationConfig(vendorId, { providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2', authType: 'API_KEY', accessToken: 'test-token' });
+    integrationRepository.findByVendorId.mockResolvedValue({ ...storedConfig, status: 'CONNECTED' });
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', variations: [{ sku: 'BASE-BLACK-L', color: 'Black', size: 'L', price: '12' }] }) });
+    productRepository.findByCode.mockResolvedValue(null);
+    productRepository.create.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', baseCostAmount: 1200 });
+    costCenterRepository.findByProductAndCode.mockResolvedValue(null);
+    costCenterRepository.create.mockResolvedValue({ _id: costCenterId });
+    const result = await service.importBurgerprintsCatalogProducts({ vendorId, products: [{ id: 'BASE' }] }, {});
+    expect(result.failed).toEqual([]);
+    expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({ sku: 'BASE-BLACK-L', baseCostAmount: 1200 }));
+  });
+
   test('reads Lenful catalog and tracking without refreshing or persisting credentials', async () => {
     let storedConfig;
     integrationRepository.upsertByVendorAndProvider.mockImplementation(async (payload) => {

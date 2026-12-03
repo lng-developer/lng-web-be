@@ -242,6 +242,26 @@ function getAdapter(adapterKey) {
   if (!provider) return null;
   if (provider === 'BURGERPRINTS') return Object.freeze({
     provider,
+    async fetchCatalog({ credential, query = {} } = {}) {
+      const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
+      const url = new URL(`${baseUrl}/product`);
+      url.searchParams.set('page', String(query.page || 1));
+      url.searchParams.set('page_size', String(query.limit || 20));
+      const response = await fetch(url, { headers: { Accept: 'application/json', 'api-key': credential.accessToken } });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.result)) throw new Error('BURGERPRINTS catalog request failed');
+      return { items: body.data.result.map((item) => ({ id: item.short_code, sku: item.short_code, name: item.name })),
+        pagination: { page: Number(body.data.page), limit: Number(body.data.pageSize), total: Number(body.data.total) } };
+    },
+    async fetchProduct({ credential, productId } = {}) {
+      const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
+      const response = await fetch(`${baseUrl}/product/${encodeURIComponent(productId)}`, { headers: { Accept: 'application/json', 'api-key': credential.accessToken } });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.variations)) throw new Error('BURGERPRINTS product request failed');
+      return body.data;
+    },
     async fetchTracking({ credential, externalOrderId } = {}) {
       const adapter = shipmentPublic.getVendorTrackingAdapter(provider);
       if (!adapter) throw new Error('BURGERPRINTS tracking adapter is not configured');
@@ -255,7 +275,7 @@ function getAdapter(adapterKey) {
         headers: { Accept: 'application/json', 'api-key': apiKey },
       });
       const body = await response.json().catch(() => ({}));
-      if (!response.ok || body.is_success !== true) throw new Error('BURGERPRINTS connection request failed');
+      if (!response.ok || (body.data?.is_success ?? body.is_success) !== true) throw new Error('BURGERPRINTS connection request failed');
       return { provider };
     },
   });
