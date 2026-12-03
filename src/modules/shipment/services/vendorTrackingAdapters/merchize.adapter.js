@@ -9,6 +9,8 @@ function matchingOrder(externalOrderId, payload, vendorOrderCode) {
   const matches = rows.filter((row) => {
     const reference = cleanString(row?.external_number || row?.externalNumber || row?.external_order_number || row?.externalOrderNumber);
     if (reference && externalOrderId !== vendorOrderCode) return reference === externalOrderId;
+    const name = cleanString(row?.name);
+    if (vendorOrderCode && name.startsWith(`${vendorOrderCode}-F`) && /^\d+$/.test(name.slice(vendorOrderCode.length + 2))) return true;
     return Boolean(vendorOrderCode && cleanString(row?.code) === vendorOrderCode)
       || cleanString(row?.code) === externalOrderId;
   });
@@ -23,7 +25,7 @@ function normalizeMerchizeTracking(externalOrderId, payload = {}, vendorOrderCod
   return {
     provider: 'MERCHIZE',
     externalOrderId,
-    vendorOrderCode: cleanString(row?.code) || null,
+    vendorOrderCode: cleanString(row?.code) || (row?.name && vendorOrderCode ? vendorOrderCode : null),
     carrier: cleanString(row?.tracking_company || row?.carrier),
     trackingNumber: cleanString(row?.tracking_number || row?.trackingNumber),
     trackingUrl: cleanString(row?.tracking_url || row?.trackingUrl),
@@ -130,6 +132,10 @@ module.exports = Object.freeze({
     ) {
       const detail = normalizeMerchizeOrderDetail(reference || vendorOrderCode, detailResult.json, vendorOrderCode);
       if (trackingOk && tracking.trackingNumber) return { ...tracking, vendorOrderCode: detail.vendorOrderCode || tracking.vendorOrderCode };
+      if (trackingOk && detail.vendorOrderCode) {
+        const matched = normalizeMerchizeTracking(reference || detail.vendorOrderCode, result.json || {}, detail.vendorOrderCode);
+        if (matched.trackingNumber) return matched;
+      }
       return detail;
     }
 
