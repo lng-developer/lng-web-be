@@ -7,8 +7,7 @@ const repository = require('../repositories/mediaAsset.repository');
 const wasabi = require('./wasabiStorage.service');
 const logger = require('../../../shared/utils/logger');
 
-const PACKAGE_EXTENSIONS = new Set(['.psd', '.zip', '.rar']);
-const ALLOWED_PURPOSES = new Set(['PSD_TEMPLATE', 'DESIGN_PACKAGE', 'PRINT_READY']);
+const { getUploadPolicy } = require('./uploadPolicy');
 
 function fail(message, statusCode, code) {
   throw new AppError(message, statusCode, true, code);
@@ -16,10 +15,11 @@ function fail(message, statusCode, code) {
 
 function validateInitiate({ filename, size, assetPurpose }) {
   const extension = path.extname(String(filename || '')).toLowerCase();
-  if (!ALLOWED_PURPOSES.has(assetPurpose) || !PACKAGE_EXTENSIONS.has(extension)) {
+  const policy = getUploadPolicy();
+  if (!policy.extensionsByPurpose[assetPurpose]?.includes(extension)) {
     fail('File type is not allowed', httpStatus.BAD_REQUEST, 'MEDIA_FILE_TYPE_INVALID');
   }
-  if (!Number.isInteger(size) || size <= 0 || size > config.media.wasabi.maxAssetBytes) {
+  if (!Number.isInteger(size) || size <= 0 || size > policy.maxBytes) {
     fail('File is too large', httpStatus.BAD_REQUEST, 'MEDIA_FILE_TOO_LARGE');
   }
   return extension;
@@ -33,14 +33,19 @@ function objectKey(extension) {
 async function initiateUpload(input, auth = {}) {
   const extension = validateInitiate(input);
   if (!auth.accountId) fail('Unauthorized', httpStatus.UNAUTHORIZED, 'AUTHENTICATION_ERROR');
+  const mimeType = {
+    '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+    '.pdf': 'application/pdf', '.psd': 'image/vnd.adobe.photoshop',
+    '.zip': 'application/zip', '.rar': 'application/vnd.rar',
+  }[extension];
   const key = objectKey(extension);
-  const { uploadId } = await wasabi.createMultipartUpload({ key, contentType: input.mimeType });
+  const { uploadId } = await wasabi.createMultipartUpload({ key, contentType: mimeType });
   const partSize = config.media.wasabi.partBytes;
   const totalParts = Math.ceil(input.size / partSize);
   const asset = await repository.create({
     originalFilename: input.filename,
     storageFilename: key,
-    mimeType: input.mimeType || 'application/octet-stream',
+    mimeType,
     size: input.size,
     sha256: null,
     relativeStoragePath: key,
@@ -50,6 +55,7 @@ async function initiateUpload(input, auth = {}) {
     assetPurpose: input.assetPurpose,
     uploadStatus: 'UPLOADING',
     metadata: {
+      privateStorage: true,
       uploadedBy: String(auth.accountId),
       multipartUploadId: uploadId,
       expectedSize: input.size,
@@ -113,6 +119,7 @@ function validateCompletedParts(parts, totalParts) {
 
 function hasValidSignature(filename, bytes) {
   const extension = path.extname(filename || '').toLowerCase();
+  if (extension === '.pdf') return bytes.subarray(0, 5).toString('ascii') === '%PDF-';
   if (extension === '.psd') return bytes.subarray(0, 4).equals(Buffer.from([0x38, 0x42, 0x50, 0x53]));
   if (extension === '.zip') {
     const signature = bytes.subarray(0, 4).toString('hex');

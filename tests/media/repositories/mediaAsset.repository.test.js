@@ -8,6 +8,17 @@ jest.mock('../../../src/modules/media/models/mediaAsset.model', () => ({
 }));
 
 describe('mediaAsset repository list', () => {
+  test('claims only verified print-ready assets owned by this uploader and task', async () => {
+    MediaAsset.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+    const session = {};
+    await repository.bindProductionOutput('asset', { accountId: 'user', taskId: 'task', shopId: 'shop' }, session);
+    expect(MediaAsset.findOneAndUpdate).toHaveBeenCalledWith({
+      _id: 'asset', provider: 'wasabi', assetPurpose: 'PRINT_READY', uploadStatus: 'READY',
+      discardedAt: null, 'metadata.uploadedBy': 'user', 'metadata.verifiedAt': { $ne: null },
+      $or: [{ ownerType: null, ownerId: null }, { ownerType: 'PRODUCTION_TASK', ownerId: 'task' }],
+    }, { $set: { ownerType: 'PRODUCTION_TASK', ownerId: 'task', shopId: 'shop' } },
+    { session, returnDocument: 'after', runValidators: true });
+  });
   test('filters assets and applies pagination', async () => {
     const lean = jest.fn().mockResolvedValue([{ originalFilename: 'design.psd' }]);
     const limit = jest.fn(() => ({ lean }));

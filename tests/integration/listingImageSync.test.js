@@ -141,6 +141,17 @@ test.each([false, true])('manual jobs exclude synced ASINs with explicit selecti
   expect(batch.batch.items.map(item => item.asin).sort()).toEqual([pending.asin, failed.asin]);
 });
 
+test('resyncs an unchanged listing from an old Cloudinary cloud', async () => {
+  const hash = require('crypto').createHash('sha256').update(image.buffer).digest('hex');
+  const row = await listing({ productImageUrl: 'https://res.cloudinary.com/old-cloud/image/upload/old.png', imageSync: { source: 'AMAZON_SYNC', hash } });
+  await sync.createJob({ shopId: String(shopId), agentId: String(agent._id), asins: [row.asin] }, admin);
+  const batch = await claim();
+  expect(await acknowledge(batch, batch.batch.items[0])).toEqual({ status: 'SUCCEEDED' });
+  const updated = await Listing.findById(row._id).lean();
+  expect(updated.productImageUrl).toMatch(/^https:\/\/res\.cloudinary\.com\/test\//);
+  expect(cloudinary.uploader.upload_stream).toHaveBeenCalledTimes(1);
+});
+
 test('manual request with only synced listings creates no job or command', async () => {
   await listing({ imageSync: { source: 'AMAZON_SYNC' }, productImageUrl: sourceUrl });
   await expect(request()).rejects.toThrow('NO_ELIGIBLE_LISTINGS');
@@ -391,4 +402,27 @@ test.each([{ http_code: 400 }, { code: 'ETIMEDOUT' }])('Cloudinary rejection or 
 test('legacy empty-string image is eligible and preserves its exact value in the CAS filter', async () => {
   await listing({ productImageUrl: '' }); await request(); const batch = await claim();
   expect(await acknowledge(batch, batch.batch.items[0])).toEqual({ status: 'SUCCEEDED' });
+});
+
+
+test('preview override survives Amazon sync and clearing it restores the latest synced image', async () => {
+  const row = await listing({ previewImageUrl: 'https://cdn.example/manual.jpg' });
+  const ProductionTask = require('../../src/modules/production/models/productionTask.model');
+  await ProductionTask.collection.insertOne({ orderItemId: oid(), listingSnapshot: { id: String(row._id), productImageUrl: 'old' } });
+  await OrderWorkbenchProjection.collection.insertOne({ orderId: oid(), items: [{ item: { listingId: row._id }, listing: { productImageUrl: 'old' } }] });
+  const { toListingDto } = require('../../src/modules/catalog/dtos/listing.dto');
+  expect(toListingDto(row).productImageUrl).toBe('https://cdn.example/manual.jpg');
+  await request();
+  const batch = await claim();
+  await acknowledge(batch, batch.batch.items[0]);
+  const synced = await Listing.findById(row._id).lean();
+  expect(synced.productImageUrl).not.toBe('https://cdn.example/manual.jpg');
+  expect(synced.imageSync.source).toBe('AMAZON_SYNC');
+  expect(toListingDto(synced).productImageUrl).toBe('https://cdn.example/manual.jpg');
+  expect((await ProductionTask.findOne().lean()).listingSnapshot.productImageUrl).toBe('https://cdn.example/manual.jpg');
+  expect((await OrderWorkbenchProjection.findOne().lean()).items[0].listing.productImageUrl).toBe('https://cdn.example/manual.jpg');
+  const result = await require('../../src/modules/catalog/services/listing.service').updateListing(String(row._id), { previewImageUrl: null }, admin);
+  expect(result.productImageUrl).toBe(synced.productImageUrl);
+  expect((await ProductionTask.findOne().lean()).listingSnapshot.productImageUrl).toBe(synced.productImageUrl);
+  expect((await OrderWorkbenchProjection.findOne().lean()).items[0].listing.productImageUrl).toBe(synced.productImageUrl);
 });

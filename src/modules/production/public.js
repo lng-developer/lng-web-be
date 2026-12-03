@@ -1,6 +1,7 @@
 const productionTaskService = require('./services/productionTask.service');
 
 const publicPort = {
+  syncListingDisplayImage: productionTaskService.syncListingDisplayImage,
   summarizeScaleFilesByListings: productionTaskService.summarizeScaleFilesByListings,
   canReadSellerTaskAsset: productionTaskService.canReadSellerTaskAsset,
   assignCsTask: productionTaskService.assignCsTask,
