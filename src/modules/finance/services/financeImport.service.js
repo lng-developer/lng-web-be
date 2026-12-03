@@ -278,6 +278,35 @@ async function autoConfirmExactOrderRefund(identity, summary, authContext) {
 
 async function processTransactionRow(row, context, summary, authContext) {
   try {
+    const grossRefundAmount = isRefundRow(row) ? Math.abs(
+      (row.productSalesAmount || 0) + (row.shippingCreditsAmount || 0) + (row.otherAmount || 0),
+    ) : 0;
+    const hasNonRefundComponents = Boolean(row.sellingFeesAmount || row.fbaFeesAmount
+      || row.otherTransactionFeesAmount || row.marketplaceWithheldTaxAmount || row.promotionalRebatesAmount);
+    const knownNonRefundAmount = (row.sellingFeesAmount || 0) + (row.fbaFeesAmount || 0)
+      + (row.otherTransactionFeesAmount || 0) + (row.marketplaceWithheldTaxAmount || 0)
+      + (row.promotionalRebatesAmount || 0);
+    if (isRefundRow(row) && !grossRefundAmount && hasNonRefundComponents
+      && (row.totalAmount || 0) !== knownNonRefundAmount) {
+      throw new Error('Refund amount is ambiguous: review the source transaction before importing');
+    }
+    const amount = isRefundRow(row)
+      ? grossRefundAmount || (hasNonRefundComponents ? 0 : Math.abs(row.totalAmount || 0)) : 0;
+    const externalRefundId = `${row.dedupKey || `${context.sourceRef}:${row.importKey}`}:REFUND`;
+    if (amount > 0) {
+      const existing = await repository.findRefundByExternalId({ ...context, externalRefundId });
+      if (existing) {
+        const oldStatus = String(existing.rawReference?.raw?.['transaction status'] || '').trim().toUpperCase();
+        const newStatus = String(row.transactionStatus || '').trim().toUpperCase();
+        const oldDate = existing.refundedAt ? new Date(existing.refundedAt).getTime() : null;
+        const newDate = row.postedAt ? new Date(row.postedAt).getTime() : null;
+        // Without a provider event ID, conflicting rows cannot be safely distinguished from corrections.
+        const lifecycleUpdate = oldStatus === 'DEFERRED' && newStatus === 'RELEASED';
+        if (existing.totalRefundAmount !== amount || (oldDate !== newDate && !lifecycleUpdate)) {
+          throw new Error('Ambiguous refund identity: review the source transactions before importing');
+        }
+      }
+    }
     const item = await findLinkedItem(row, context);
     if (item?._id || item?.id) summary.affectedOrderItemIds.add(String(item._id || item.id));
     const resolvedOrder = !item ? await resolveTransactionOrder(row, context) : null;
@@ -332,16 +361,10 @@ async function processTransactionRow(row, context, summary, authContext) {
     }
 
     if (isRefundRow(row)) {
-      const grossRefundAmount = Math.abs(
-        (row.productSalesAmount || 0)
-        + (row.shippingCreditsAmount || 0)
-        + (row.otherAmount || 0),
-      );
-      const amount = grossRefundAmount || Math.abs(row.totalAmount || 0);
       if (!context.dryRun && amount > 0) {
         const refund = await repository.upsertRefundRecord({
           ...payload,
-          externalRefundId: `${row.dedupKey || `${context.sourceRef}:${row.importKey}`}:REFUND`,
+          externalRefundId,
           refundType: 'REFUND',
           refundAmount: amount,
           shippingRefundAmount: Math.abs((row.shippingCreditsAmount || 0) + (row.otherAmount || 0)),

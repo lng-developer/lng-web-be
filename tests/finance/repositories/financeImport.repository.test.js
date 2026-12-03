@@ -22,6 +22,13 @@ describe('financeImport.repository', () => {
     jest.clearAllMocks();
   });
 
+  test('excludes superseded refunds from item totals', async () => {
+    RefundRecord.aggregate.mockResolvedValueOnce([]);
+    await repository.sumRefundsByOrderItem('660000000000000000140002');
+    const pipeline = RefundRecord.aggregate.mock.calls.at(-1)[0];
+    expect(pipeline[0].$match.refundType).toEqual({ $ne: 'SUPERSEDED' });
+  });
+
   test('replay keeps the original normalized source row unchanged', async () => {
     MarketplaceSettlementLedgerLine.findOneAndUpdate.mockReturnValue(query());
 

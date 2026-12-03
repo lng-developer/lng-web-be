@@ -21,6 +21,8 @@ const publicPort = {
   summarizeAdsDaily: service.summarizeAdsDaily,
   summarizeAdsBySeller: service.summarizeAdsBySeller,
   summarizeAdsSellerDaily: service.summarizeAdsSellerDaily,
+  listConfirmedZeroAdsDays: service.listConfirmedZeroAdsDays,
+  resolveOperatingCosts: service.resolveOperatingCosts,
   summarizeDaily: service.summarizeDaily,
   summarizeQuality: service.summarizeQuality,
   summarizeDailyProfit: service.summarizeDailyProfit,

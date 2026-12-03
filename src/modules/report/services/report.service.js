@@ -131,7 +131,8 @@ function sellerPerformanceKey(row = {}) {
 
 function operatingScope(row, query) {
   const unsupported = row.currency !== 'USD' || ['shopId', 'shopIds', 'salesChannelCode', 'marketplaceCode', 'financialStatus', 'orderId', 'externalOrderId'].some(key => query[key]);
-  return unsupported || row.operatingCostCoverage === 'MISSING'
+  const confirmedZero = row.operatingCostCoverage === 'RECORDED' && row.operatingCostAmount === 0;
+  return (unsupported && !confirmedZero) || row.operatingCostCoverage === 'MISSING'
     ? { ...row, operatingCostCoverage: 'MISSING', profitAfterOperatingCostsAmount: null } : row;
 }
 
@@ -446,11 +447,12 @@ async function getFinanceSellerDaily(query = {}, authContext) {
   if (!scopedQuery) return [];
   const adsQuery = await resolveScopedAdsQuery(scopedQuery, authContext);
   const canReadAdsForScope = Boolean(adsQuery);
-  const [sellerRows, adsRows] = await Promise.all([
+  const [sellerRows, adsRows, zeroDays] = await Promise.all([
     financePublic.summarizeSellerDaily(scopedQuery, systemContext(authContext)),
     canReadAdsForScope
       ? financePublic.summarizeAdsSellerDaily(adsQuery, systemContext(authContext))
       : Promise.resolve([]),
+    canReadAdsForScope ? financePublic.listConfirmedZeroAdsDays(scopedQuery) : Promise.resolve([]),
   ]);
   const rows = new Map((sellerRows || []).map((row) => [sellerDailyKey(row), { ...row, ...profitStages(row), adSpendAmount: 0 }]));
   const sellerNameByCode = new Map();
@@ -468,7 +470,7 @@ async function getFinanceSellerDaily(query = {}, authContext) {
     ...new Set(
       (adsRows || [])
         .map((r) => r.sellerEmployeeCode)
-        .filter((code) => code && code !== 'UNASSIGNED' && !sellerNameByCode.has(code)),
+        .filter((code) => code && code !== 'UNASSIGNED' && (!sellerNameByCode.has(code) || !sellerAccountIdByCode.has(code))),
     ),
   ];
   if (missingEmployeeCodes.length) {
@@ -477,18 +479,28 @@ async function getFinanceSellerDaily(query = {}, authContext) {
       if (p.employeeCode && p.fullName) {
         sellerNameByCode.set(p.employeeCode, p.fullName);
       }
+      if (p.employeeCode && p.accountId) sellerAccountIdByCode.set(p.employeeCode, p.accountId);
     });
   }
+
+  const adsOnlyCosts = await financePublic.resolveOperatingCosts((adsRows || [])
+    .filter(row => !rows.has(sellerDailyKey(row)))
+    .map(row => ({ sellerAccountId: sellerAccountIdByCode.get(row.sellerEmployeeCode), date: row.date })));
 
   (adsRows || []).forEach((adsRow) => {
     const key = sellerDailyKey(adsRow);
     const current = rows.get(key);
     const adSpendAmount = Number(adsRow.adSpendAmount ?? adsRow.spendAmount ?? 0);
     if (!current) {
+      const accountId = sellerAccountIdByCode.get(adsRow.sellerEmployeeCode) || null;
+      const costKey = `${accountId}|${adsRow.date}`;
+      const hasOperatingCost = adsOnlyCosts.has(costKey);
+      const operatingCostAmount = adsOnlyCosts.get(costKey) ?? 0;
+      const operatingCostCoverage = hasOperatingCost ? 'RECORDED' : 'MISSING';
       rows.set(key, {
         date: adsRow.date,
         sellerEmployeeCode: adsRow.sellerEmployeeCode || 'UNASSIGNED',
-        sellerAccountId: sellerAccountIdByCode.get(adsRow.sellerEmployeeCode) || null,
+        sellerAccountId: accountId,
         sellerName: sellerNameByCode.get(adsRow.sellerEmployeeCode) || null,
         currency: adsRow.currency || 'USD',
         itemCount: 0,
@@ -498,16 +510,17 @@ async function getFinanceSellerDaily(query = {}, authContext) {
         totalCostAmount: 0,
         additionalFulfillmentCostAmount: 0,
         marketplaceFeeAmount: 0,
+        cancelledRevenueAdjustmentAmount: 0,
         refundAmount: 0,
         discountAmount: 0,
         taxAmount: 0,
-        ...profitStages({ grossProfitAmount: 0, operatingCostCoverage: 'MISSING' }, adSpendAmount), operatingCostCoverage: 'MISSING',
+        ...profitStages({ grossProfitAmount: 0, operatingCostCoverage, operatingCostAmount }, adSpendAmount), operatingCostCoverage,
         grossProfitAmount: -adSpendAmount,
         partialGrossProfitAmount: -adSpendAmount,
-        operatingCostAmount: 0,
+        operatingCostAmount,
         adSpendAmount,
-        netProfitAmount: -adSpendAmount,
-        partialNetProfitAmount: -adSpendAmount,
+        netProfitAmount: -adSpendAmount - operatingCostAmount,
+        partialNetProfitAmount: -adSpendAmount - operatingCostAmount,
         netMarginBps: null,
         missingCostCount: 0,
         costedItemCount: 0,
@@ -559,6 +572,43 @@ async function getFinanceSellerDaily(query = {}, authContext) {
           : null,
     });
   });
+  const matchingZero = (row, day) => (zeroDays || []).some(confirmation =>
+    confirmation.date === day && confirmation.currency === row.currency && row.adsScopes?.length === 1 &&
+    String(confirmation.shopId) === String(row.adsScopes[0].shopId) &&
+    confirmation.salesChannelCode === row.adsScopes[0].salesChannelCode &&
+    confirmation.marketplaceCode === row.adsScopes[0].marketplaceCode);
+  for (const [key, row] of rows) {
+    if (row.adsCoverage === 'MISSING' && matchingZero(row, row.date)) {
+      const stages = row.missingSnapshotCount
+        ? { adsCoverage: 'RECORDED', profitAfterAdsAmount: null, profitAfterOperatingCostsAmount: null }
+        : profitStages(row, 0);
+      rows.set(key, { ...row, ...stages, adSpendAmount: 0 });
+    }
+  }
+  const selectedShop = scopedQuery.shopId || (scopedQuery.shopIds?.length === 1 ? scopedQuery.shopIds[0] : null);
+  if (selectedShop && scopedQuery.salesChannelCode && scopedQuery.marketplaceCode) {
+    const dates = (zeroDays || []).filter(day => String(day.shopId) === String(selectedShop) &&
+      day.salesChannelCode === scopedQuery.salesChannelCode && day.marketplaceCode === scopedQuery.marketplaceCode);
+    for (const [key, row] of rows) {
+      rows.set(key, { ...row, confirmedZeroAdsDates: dates.filter(day => day.currency === row.currency).map(day => day.date) });
+    }
+  }
+  const days = reportDayCount(query);
+  if (days && query.dateFrom) {
+    const firstDay = new Date(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(query.dateFrom)));
+    const dates = Array.from({ length: days }, (_, index) => new Date(firstDay.getTime() + index * 86400000).toISOString().slice(0, 10));
+    const accounts = [...new Set([...rows.values()].map(row => row.sellerAccountId).filter(Boolean).map(String))];
+    const calendarCosts = await financePublic.resolveOperatingCosts(accounts.flatMap(sellerAccountId => dates.map(date => ({ sellerAccountId, date }))));
+    for (const [key, row] of rows) {
+      if (!row.sellerAccountId) continue;
+      const costs = Object.fromEntries(dates.flatMap(date => {
+        const cost = calendarCosts.get(`${row.sellerAccountId}|${date}`);
+        if (cost == null || operatingScope({ ...row, operatingCostCoverage: 'RECORDED', operatingCostAmount: cost }, scopedQuery).operatingCostCoverage !== 'RECORDED') return [];
+        return [[date, cost]];
+      }));
+      rows.set(key, { ...row, operatingCostByDate: costs });
+    }
+  }
   return [...rows.values()]
     .sort((left, right) => sellerDailyKey(left).localeCompare(sellerDailyKey(right)))
     .map(row => toFinanceSellerDailyDto(operatingScope(row, scopedQuery)));

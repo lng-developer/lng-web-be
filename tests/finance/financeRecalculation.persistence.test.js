@@ -147,11 +147,11 @@ test('canonical backfill dry-run is read-only and apply/rollback preserve guarde
   const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(item.orderedAt);
   const options = { database: mongoose.connection.name, expectDatabase: mongoose.connection.name, seller: '1', from: date, to: date };
   const manifest = await runBackfill(options);
-  expect(manifest.entries[0]).toMatchObject({ status: 'READY', after: { profitBeforeAdsAmount: 2250 } });
+  expect(manifest.entries[0]).toMatchObject({ status: 'READY', after: { profitBeforeAdsAmount: 2750 } });
   expect(await Snapshot.findOne({ orderItemId: item._id }).lean()).toEqual(before);
   await runBackfill({ ...options, resume: manifest, apply: true }, { save: jest.fn() });
   expect(manifest.entries[0].status).toBe('APPLIED');
-  expect((await Snapshot.findOne({ orderItemId: item._id }).lean()).profitBeforeAdsAmount).toBe(2250);
+  expect((await Snapshot.findOne({ orderItemId: item._id }).lean()).profitBeforeAdsAmount).toBe(2750);
   expect(await Audit.countDocuments({ action: 'FINANCE_CANONICAL_BACKFILL_APPLIED' })).toBe(1);
   await rollbackBackfill({ ...options, resume: manifest }, { save: jest.fn() });
   expect(manifest.entries[0].status).toBe('ROLLED_BACK');
@@ -181,7 +181,7 @@ test('vendor charge arriving before the initial snapshot is retained', async () 
   const item = source();
   await service.updateActualVendorCost(item._id, { totalAmount: 1200, currency: 'USD', source: 'MANGOTEE_ORDER_RESPONSE' });
   const snapshot = await Snapshot.findOne({ orderItemId: item._id }).lean();
-  expect(snapshot).toMatchObject({ actualVendorTotalAmount: 1200, effectiveFulfillmentCostAmount: 1200, profitBeforeAdsAmount: 3050 });
+  expect(snapshot).toMatchObject({ actualVendorTotalAmount: 1200, effectiveFulfillmentCostAmount: 1200, profitBeforeAdsAmount: 3550 });
 });
 
 test('rolling cursor repairs an existing stale snapshot after a source write with no request', async () => {

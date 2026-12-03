@@ -178,10 +178,10 @@ function calculateRevenue(item = {}, financeTotals = {}) {
     ? marketplaceFeeSources.SETTLEMENT
     : hasImportedFee
       ? marketplaceFeeSources.ORDER_IMPORT
-      : marketplaceFeeSources.ESTIMATED_15_PERCENT;
+      : marketplaceFeeSources.ESTIMATED_5_PERCENT;
   const feeConfidence = financeTotals.hasAllocatedFees
     ? financeFeeConfidences.ALLOCATED
-    : feeSource === marketplaceFeeSources.ESTIMATED_15_PERCENT
+    : feeSource === marketplaceFeeSources.ESTIMATED_5_PERCENT
       ? financeFeeConfidences.ESTIMATED
       : financeFeeConfidences.ACTUAL;
   const refundAmount =
@@ -191,8 +191,8 @@ function calculateRevenue(item = {}, financeTotals = {}) {
   const externalStatus = String(item.externalStatus || '').toUpperCase();
   const itemStatus = String(item.status || '').toUpperCase();
   const isMarketplaceCancelled =
-    ['CANCELLED', 'CANCELED', 'PARTIALLY_CANCELLED'].includes(externalStatus) ||
-    ['CANCELLED', 'CANCELED', 'PARTIALLY_CANCELLED'].includes(itemStatus);
+    ['CANCELLED', 'CANCELED'].includes(externalStatus) ||
+    ['CANCELLED', 'CANCELED'].includes(itemStatus);
   const financialStatus = isMarketplaceCancelled
     ? 'CANCELLED'
     : refundAmount <= 0
@@ -206,7 +206,7 @@ function calculateRevenue(item = {}, financeTotals = {}) {
     shippingAmount,
     giftWrapAmount,
     discountAmount,
-    feeAmount: isMarketplaceCancelled && feeSource === marketplaceFeeSources.ESTIMATED_15_PERCENT ? 0 : feeAmount,
+    feeAmount: isMarketplaceCancelled && feeSource === marketplaceFeeSources.ESTIMATED_5_PERCENT ? 0 : feeAmount,
     feeSource,
     feeConfidence,
     refundAmount,
@@ -727,12 +727,13 @@ async function resolveOperatingCosts(rows = []) {
       const account = byId.get(String(row.sellerAccountId));
       const start = account?.operatingCostStartedAt || account?.createdAt;
       const end = account?.deactivatedAt;
+      if (!account || (account.createdAt && row.date < reportDateKey(account.createdAt)) || (end && row.date > reportDateKey(end))) return [];
       const applies =
         account &&
         Number(account.operatingCostAmount) > 0 &&
         start && row.date >= reportDateKey(start) &&
         (!end || row.date <= reportDateKey(end));
-      return account ? [[`${row.sellerAccountId}|${row.date}`, applies ? Number(account.operatingCostAmount) : 0]] : [];
+      return [[`${row.sellerAccountId}|${row.date}`, applies ? Number(account.operatingCostAmount) : 0]];
     }),
   );
 }
@@ -797,7 +798,19 @@ async function buildSnapshotPayload(orderItemId, authContext) {
   ]);
   const revenue = calculateRevenue(item, { feeAmount, refundAmount, hasAllocatedFees });
   const isCancelled = revenue.financialStatus === 'CANCELLED' || String(item.status || '').toUpperCase() === 'CANCELLED';
-  const isZeroCost = isCancelled && !fulfillmentPlan && existingSnapshot?.actualVendorTotalAmount == null;
+  const unmatchedPlan = !fulfillmentPlan || (fulfillmentPlan.status === 'BLOCKED'
+    && !fulfillmentPlan.vendor && !fulfillmentPlan.vendorProduct && !fulfillmentPlan.vendorCostCenter
+    && !fulfillmentPlan.costEstimate);
+  let isZeroCost = false;
+  if (isCancelled && unmatchedPlan && !shipment && existingSnapshot?.actualVendorTotalAmount == null) {
+    const vendorSubmissionPublic = require('../../vendorSubmission/public');
+    const productionPublic = require('../../production/public');
+    const [submission, tasks] = await Promise.all([
+      vendorSubmissionPublic.getByOrderItemId(orderItemId),
+      productionPublic.listTaskSummariesByOrderItemIds([orderItemId], { system: true }),
+    ]);
+    isZeroCost = !submission && tasks.length === 0;
+  }
   const cost = { ...calculateCost(fulfillmentPlan, isZeroCost), estimatedCostCurrency: fulfillmentPlan?.costEstimate?.currency || null };
   if (!fulfillmentPlan && existingSnapshot?.actualVendorTotalAmount != null) {
     cost.costLines = (existingSnapshot.costLines || []).filter(line => line.code === 'LNG_FULFILLMENT_FEE');
@@ -1089,6 +1102,8 @@ module.exports = {
   summarizeAdsDaily,
   summarizeAdsBySeller,
   summarizeAdsSellerDaily,
+  listConfirmedZeroAdsDays: repository.listConfirmedZeroAdsDays,
+  resolveOperatingCosts,
   summarizeDaily,
   summarizeQuality,
   summarizeDailyProfit,

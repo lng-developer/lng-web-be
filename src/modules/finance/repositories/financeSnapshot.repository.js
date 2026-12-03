@@ -1,5 +1,6 @@
 const FinanceSnapshot = require('../models/financeSnapshot.model');
 const AdsSpendDaily = require('../models/adsSpendDaily.model');
+const AdsZeroConfirmation = require('../models/adsZeroConfirmation.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 
@@ -550,6 +551,7 @@ async function listOrderProfitability(query = {}) {
         revenueAmount: { $sum: '$customerPaidAmount' },
         storedProfitAmount: { $sum: '$grossProfitAmount' },
         estimatedFulfillmentCostAmount: { $sum: '$estimatedFulfillmentCostAmount' },
+        feeConfidences: { $addToSet: { $ifNull: ['$feeConfidence', 'UNKNOWN'] } },
         estimatedMissingCount: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$estimatedFulfillmentCostAmount', null] }, null] }, 1, 0] } },
         actualVendorTotalAmount: { $sum: '$actualVendorTotalAmount' },
         actualMissingCount: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$actualVendorTotalAmount', null] }, null] }, 1, 0] } },
@@ -646,6 +648,7 @@ async function listOrderProfitability(query = {}) {
         actualVendorTotalAmount: { $cond: [{ $eq: ['$actualMissingCount', 0] }, '$actualVendorTotalAmount', null] },
         costVarianceAmount: { $cond: [{ $and: [{ $eq: ['$estimatedMissingCount', 0] }, { $eq: ['$missingCostCount', 0] }] }, { $subtract: ['$totalCostAmount', '$estimatedFulfillmentCostAmount'] }, null] },
         costSource: { $cond: [{ $gt: ['$missingCostCount', 0] }, 'MISSING', { $cond: [{ $eq: ['$actualMissingCount', 0] }, 'ACTUAL', 'ESTIMATED'] }] },
+        feeConfidences: 1,
         migrationPendingCount: 1,
         missingCostCount: 1,
         missingProfitCount: 1,
@@ -662,11 +665,13 @@ async function listOrderProfitability(query = {}) {
               _id: '$currency',
               orderCount: { $sum: 1 },
               costedOrderCount: { $sum: { $cond: [{ $eq: ['$missingCostCount', 0] }, 1, 0] } },
+              profitAvailableOrderCount: { $sum: { $cond: [{ $and: [{ $eq: ['$missingCostCount', 0] }, { $eq: ['$missingProfitCount', 0] }] }, 1, 0] } },
               missingProfitOrderCount: { $sum: { $cond: [{ $gt: ['$missingProfitCount', 0] }, 1, 0] } },
               missingCostOrderCount: { $sum: { $cond: [{ $gt: ['$missingCostCount', 0] }, 1, 0] } },
               revenueAmount: { $sum: '$revenueAmount' },
               refundAmount: { $sum: '$refundAmount' },
               marketplaceFeeAmount: { $sum: '$marketplaceFeeAmount' },
+              discountAmount: { $sum: '$discountAmount' },
               migrationPendingCount: { $sum: '$migrationPendingCount' },
               costedRevenueAmount: {
                 $sum: { $cond: [{ $eq: ['$missingCostCount', 0] }, '$revenueAmount', 0] },
@@ -693,10 +698,12 @@ async function listOrderProfitability(query = {}) {
               currency: '$_id',
               orderCount: 1,
               costedOrderCount: 1,
+              profitAvailableOrderCount: 1,
               missingCostOrderCount: 1,
               revenueAmount: 1,
               refundAmount: 1,
               marketplaceFeeAmount: 1,
+              discountAmount: 1,
               migrationPendingCount: 1,
               partialCostAmount: '$totalCostAmount',
               partialProfitAmount: '$profitAmount',
@@ -874,12 +881,21 @@ async function summarizeSellerDaily(query = {}) {
           sellerName: '$sellerName',
           currency: '$currency',
         },
+        adsScopes: { $addToSet: { shopId: '$shopId', salesChannelCode: '$salesChannelCode', marketplaceCode: '$marketplaceCode' } },
         itemCount: { $sum: 1 },
         orderIds: { $addToSet: '$orderId' },
         revenueAmount: { $sum: '$customerPaidAmount' },
         baseCostAmount: { $sum: { $ifNull: ['$baseCostAmount', 0] } },
         totalCostAmount: { $sum: { $ifNull: ['$totalCostAmount', 0] } },
         marketplaceFeeAmount: { $sum: { $ifNull: ['$feeAmount', 0] } },
+        cancelledRevenueAdjustmentAmount: { $sum: { $cond: [
+          { $eq: ['$financialStatus', 'CANCELLED'] },
+          { $subtract: [
+            { $subtract: [{ $subtract: [{ $ifNull: ['$customerPaidAmount', 0] }, { $ifNull: ['$refundAmount', 0] }] }, { $ifNull: ['$discountAmount', 0] }] },
+            { $ifNull: ['$recognizedNetRevenueAmount', { $subtract: [{ $ifNull: ['$netRevenueAmount', { $max: [{ $subtract: [{ $ifNull: ['$customerPaidAmount', 0] }, { $ifNull: ['$refundAmount', 0] }] }, 0] }] }, { $ifNull: ['$discountAmount', 0] }] }] },
+          ] },
+          0,
+        ] } },
         refundAmount: { $sum: { $ifNull: ['$refundAmount', 0] } },
         discountAmount: { $sum: { $ifNull: ['$discountAmount', 0] } },
         taxAmount: { $sum: { $ifNull: ['$taxAmount', 0] } },
@@ -905,6 +921,12 @@ async function summarizeSellerDaily(query = {}) {
             ],
           },
         },
+        provisionalProfitBeforeAdsAmount: { $sum: { $ifNull: ['$grossProfitAmount', { $subtract: [
+          { $subtract: [{ $ifNull: ['$recognizedNetRevenueAmount', { $subtract: [{ $ifNull: ['$netRevenueAmount', { $max: [{ $subtract: [{ $ifNull: ['$customerPaidAmount', 0] }, { $ifNull: ['$refundAmount', 0] }] }, 0] }] }, { $ifNull: ['$discountAmount', 0] }] }] }, { $ifNull: ['$feeAmount', 0] }] },
+          { $ifNull: ['$totalCostAmount', 0] },
+        ] }] } },
+        knownProfitBeforeAdsAmount: { $sum: { $ifNull: ['$grossProfitAmount', 0] } },
+        knownProfitItemCount: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$grossProfitAmount', null] }, null] }, 1, 0] } },
         missingCostCount: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$totalCostAmount', null] }, null] }, 1, 0] } },
         missingProfitCount: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$grossProfitAmount', null] }, null] }, 1, 0] } },
         estimatedFeeCount: { $sum: { $cond: [{ $eq: ['$feeConfidence', 'ESTIMATED'] }, 1, 0] } },
@@ -919,16 +941,19 @@ async function summarizeSellerDaily(query = {}) {
         sellerAccountId: '$_id.sellerAccountId',
         sellerName: '$_id.sellerName',
         currency: '$_id.currency',
+        adsScopes: 1,
         itemCount: 1,
         orderCount: { $size: '$orderIds' },
         orderIds: 1,
         revenueAmount: 1,
         baseCostAmount: 1,
         totalCostAmount: { $cond: [{ $eq: ['$missingCostCount', 0] }, '$totalCostAmount', null] },
+        partialCostAmount: '$totalCostAmount',
         additionalFulfillmentCostAmount: {
           $cond: [{ $eq: ['$missingCostCount', 0] }, { $subtract: ['$totalCostAmount', '$baseCostAmount'] }, null],
         },
         marketplaceFeeAmount: 1,
+        cancelledRevenueAdjustmentAmount: 1,
         refundAmount: 1,
         discountAmount: 1,
         taxAmount: 1,
@@ -936,6 +961,9 @@ async function summarizeSellerDaily(query = {}) {
         costedItemCount: 1,
         partialRevenueAmount: 1,
         partialGrossProfitAmount: 1,
+        provisionalProfitBeforeAdsAmount: 1,
+        knownProfitBeforeAdsAmount: 1,
+        knownProfitItemCount: 1,
         missingCostCount: 1,
         missingProfitCount: 1,
         estimatedFeeCount: 1,
@@ -1046,6 +1074,7 @@ module.exports = {
   summarizeAdsDaily,
   summarizeAdsBySeller,
   summarizeAdsSellerDaily,
+  listConfirmedZeroAdsDays,
   listOrderProfitability,
   summarizeDaily,
   summarizeDailyProfit,
@@ -1060,4 +1089,12 @@ function scanCanonicalScope({ sellerEmployeeCode, from, until }) {
 function compareAndSetCanonical(id, revision, patch, options = {}) {
   return FinanceSnapshot.updateOne({ _id: id, updatedAt: revision ? new Date(revision) : null },
     { $set: patch }, { ...options, runValidators: true, timestamps: false });
+}
+
+function listConfirmedZeroAdsDays(query = {}) {
+  const filter = {};
+  if (query.shopId) filter.shopId = toObjectId(query.shopId);
+  if (query.shopIds) filter.shopId = { $in: query.shopIds.filter(id => !query.shopId || String(id) === String(query.shopId)).map(toObjectId) };
+  for (const field of ['salesChannelCode', 'marketplaceCode', 'currency']) if (query[field]) filter[field] = query[field];
+  return AdsZeroConfirmation.find(filter).lean();
 }

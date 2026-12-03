@@ -6,6 +6,18 @@ const AdsSpendDaily = require('../../../src/modules/finance/models/adsSpendDaily
 const repository = require('../../../src/modules/finance/repositories/financeSnapshot.repository');
 
 describe('financeSnapshot.repository', () => {
+  test('includes a provisional seller-day profit for snapshots missing cost', async () => {
+    FinanceSnapshot.aggregate.mockResolvedValueOnce([]);
+    await repository.summarizeSellerDaily({});
+    const pipeline = FinanceSnapshot.aggregate.mock.calls.at(-1)[0];
+    const group = pipeline.find(stage => stage.$group).$group;
+    const projection = pipeline.find(stage => stage.$project).$project;
+    expect(group.provisionalProfitBeforeAdsAmount.$sum.$ifNull[0]).toBe('$grossProfitAmount');
+    expect(group.provisionalProfitBeforeAdsAmount.$sum.$ifNull[1].$subtract[1]).toEqual({ $ifNull: ['$totalCostAmount', 0] });
+    expect(projection.provisionalProfitBeforeAdsAmount).toBe(1);
+    expect(group.cancelledRevenueAdjustmentAmount.$sum.$cond[0]).toEqual({ $eq: ['$financialStatus', 'CANCELLED'] });
+    expect(projection.cancelledRevenueAdjustmentAmount).toBe(1);
+  });
   test('forwards the owning transaction session to snapshot upserts', async () => {
     const lean = jest.fn().mockResolvedValue({});
     FinanceSnapshot.findOneAndUpdate = jest.fn(() => ({ lean }));
@@ -350,6 +362,7 @@ describe('financeSnapshot.repository', () => {
           $group: expect.objectContaining({
             _id: expect.objectContaining({ orderId: '$orderId', currency: '$currency' }),
             orderItemIds: { $addToSet: '$orderItemId' },
+              feeConfidences: { $addToSet: { $ifNull: ['$feeConfidence', 'UNKNOWN'] } },
             totalCostAmount: { $sum: { $ifNull: ['$totalCostAmount', 0] } },
             lngFulfillmentFeeAmount: expect.objectContaining({ $sum: expect.any(Object) }),
             shippingCostAmount: expect.objectContaining({ $sum: expect.any(Object) }),

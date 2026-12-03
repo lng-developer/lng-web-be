@@ -34,6 +34,7 @@ jest.mock('../../../src/modules/finance/repositories/financeImport.repository', 
   upsertFeeLine: jest.fn(),
   upsertLedgerLine: jest.fn(),
   upsertRefundRecord: jest.fn(),
+  findRefundByExternalId: jest.fn(),
   setRefundAllocations: jest.fn(),
   setRefundAllocationsIfUnallocated: jest.fn(),
   listUnallocatedOrderRefunds: jest.fn(),
@@ -291,6 +292,47 @@ describe('financeImport.service', () => {
     expect(repository.linkLedgerRowToOrderItem).not.toHaveBeenCalled();
   });
 
+  test('does not turn a fee-only refund transaction into a customer refund', async () => {
+    const result = await service.importTransactions([
+      '"date/time","type","order id","sku","product sales","shipping credits","selling fees","total"',
+      '"2026-11-27","Refund","114-1","SKU-1","0","0","-3.25","-3.25"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+    expect(result.errors).toEqual([]);
+    expect(repository.upsertFeeLine).toHaveBeenCalledWith(expect.objectContaining({ feeAmount: 325 }));
+    expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
+  });
+
+  test('flags a refund with unaccounted transaction components before writing', async () => {
+    const result = await service.importTransactions([
+      '"date/time","type","order id","sku","product sales","selling fees","total"',
+      '"2026-11-27","Refund","114-1","SKU-1","0","-3.25","-10.00"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+    expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('Refund amount is ambiguous') })]));
+    expect(repository.upsertLedgerLine).not.toHaveBeenCalled();
+    expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
+  });
+
+  test('flags a conflicting refund identity before changing financial rows', async () => {
+    repository.findRefundByExternalId.mockResolvedValueOnce({ totalRefundAmount: 1000, refundedAt: new Date('2026-11-26'), rawReference: { raw: { 'transaction status': 'Released' } } });
+    const result = await service.importTransactions([
+      '"date/time","transaction status","type","order id","sku","product sales","total"',
+      '"2026-11-27","Released","Refund","114-1","SKU-1","-20.00","-20.00"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+    expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('Ambiguous refund identity') })]));
+    expect(repository.upsertLedgerLine).not.toHaveBeenCalled();
+    expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
+  });
+
+  test('permits a deferred refund to be released without duplicating its identity', async () => {
+    repository.findRefundByExternalId.mockResolvedValueOnce({ totalRefundAmount: 2000, refundedAt: new Date('2026-11-26'), rawReference: { raw: { 'transaction status': 'Deferred' } } });
+    const result = await service.importTransactions([
+      '"date/time","transaction status","type","order id","sku","product sales","total"',
+      '"2026-11-27","Released","Refund","114-1","SKU-1","-20.00","-20.00"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+    expect(result.errors).toEqual([]);
+    expect(repository.upsertRefundRecord).toHaveBeenCalledTimes(1);
+  });
+
   test('transaction import writes ledger and positive fee lines', async () => {
     const result = await service.importTransactions([
       '"date/time","settlement id","type","order id","sku","selling fees","other transaction fees","total"',
@@ -353,8 +395,8 @@ describe('financeImport.service', () => {
 
   test('records a refund selling-fee reversal as a negative marketplace-fee adjustment', async () => {
     const result = await service.importTransactions([
-      '"date/time","settlement id","type","order id","sku","selling fees","total"',
-      '"Apr 16, 2026 3:48:00 AM PDT","262","Refund","114-1","SKU-1","0.50","-48.03"',
+      '"date/time","settlement id","type","order id","sku","product sales","selling fees","total"',
+      '"Apr 16, 2026 3:48:00 AM PDT","262","Refund","114-1","SKU-1","-48.53","0.50","-48.03"',
     ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
 
     expect(result.errors).toEqual([]);

@@ -12,6 +12,8 @@ jest.mock('../../../src/modules/order/public', () => ({
 jest.mock('../../../src/modules/mapping/public', () => ({ getFulfillmentPlanForOrderItem: jest.fn() }));
 
 jest.mock('../../../src/modules/shipment/public', () => ({ getShipmentByOrderItem: jest.fn() }));
+jest.mock('../../../src/modules/vendorSubmission/public', () => ({ getByOrderItemId: jest.fn() }));
+jest.mock('../../../src/modules/production/public', () => ({ listTaskSummariesByOrderItemIds: jest.fn() }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
@@ -57,6 +59,8 @@ jest.mock('../../../src/modules/audit/public', () => ({ record: jest.fn() }));
 const orderPublic = require('../../../src/modules/order/public');
 const mappingPublic = require('../../../src/modules/mapping/public');
 const shipmentPublic = require('../../../src/modules/shipment/public');
+const vendorSubmissionPublic = require('../../../src/modules/vendorSubmission/public');
+const productionPublic = require('../../../src/modules/production/public');
 const authPublic = require('../../../src/modules/auth/public');
 const hrPublic = require('../../../src/modules/hr/public');
 const organizationPublic = require('../../../src/modules/organization/public');
@@ -91,6 +95,12 @@ describe('financeSnapshot.service', () => {
       operatingCostStartedAt: '2026-11-21T00:00:00+07:00', deactivatedAt: '2026-11-27T23:59:59+07:00' }]);
     const [row] = await service.summarizeBySeller({ dateFrom: '2026-11-21T00:00:00+07:00', dateTo: '2026-11-27T23:59:59+07:00' });
     expect(row).toMatchObject({ operatingCostAmount: 700, operatingCostDays: 7 });
+  });
+
+  test('resolves zero cost during account lifetime without inventing costs outside it', async () => {
+    authPublic.listOperatingCostAccounts.mockResolvedValueOnce([{ _id: 'seller', operatingCostAmount: 0, createdAt: '2026-11-02T00:00:00+07:00', deactivatedAt: '2026-11-03T23:59:59+07:00' }]);
+    const costs = await service.resolveOperatingCosts(['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04'].map(date => ({ sellerAccountId: 'seller', date })));
+    expect([...costs.entries()]).toEqual([['seller|2026-11-02', 0], ['seller|2026-11-03', 0]]);
   });
 
   test('missing source snapshots invalidate totals only within the authorized seller scope', async () => {
@@ -231,6 +241,8 @@ describe('financeSnapshot.service', () => {
     orderPublic.findItemsByIds.mockResolvedValue([item]);
     mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue(fulfillmentPlan);
     shipmentPublic.getShipmentByOrderItem.mockResolvedValue({ id: shipmentId });
+    vendorSubmissionPublic.getByOrderItemId.mockResolvedValue(null);
+    productionPublic.listTaskSummariesByOrderItemIds.mockResolvedValue([]);
     financeImportRepository.sumFeesByOrderItem.mockResolvedValue(null);
     financeImportRepository.sumRefundsByOrderItem.mockResolvedValue(null);
     repository.upsertByOrderItem.mockImplementation(async (_id, payload) => ({
@@ -381,11 +393,16 @@ describe('financeSnapshot.service', () => {
     });
   });
 
-  test.each(['CANCELLED', 'CANCELED', 'PARTIALLY_CANCELLED'])('does not estimate marketplace fees for %s items', (status) => {
+  test.each(['CANCELLED', 'CANCELED'])('does not estimate marketplace fees for %s items', (status) => {
     const revenue = service.calculateRevenue({ ...item, status, externalData: {}, price: { ...item.price, itemPromotionDiscountAmount: 0 } });
-    expect(revenue).toMatchObject({ feeAmount: 0, netRevenueAmount: 0, financialStatus: 'CANCELLED', feeSource: 'ESTIMATED_15_PERCENT' });
+    expect(revenue).toMatchObject({ feeAmount: 0, netRevenueAmount: 0, financialStatus: 'CANCELLED', feeSource: 'ESTIMATED_5_PERCENT' });
     expect(service.calculateMargin(revenue, 0, 'PRESENT')).toMatchObject({ grossProfitAmount: 0, grossMarginBps: 0 });
     expect(service.calculateMargin(revenue, 500, 'PRESENT')).toMatchObject({ grossProfitAmount: -500 });
+  });
+
+  test('does not treat a partially cancelled order status as a fully cancelled item', () => {
+    const result = service.calculateRevenue({ ...item, status: 'SHIPPED', externalStatus: 'PARTIALLY_CANCELLED' }, { refundAmount: 200 });
+    expect(result).toMatchObject({ financialStatus: 'PARTIALLY_REFUNDED', netRevenueAmount: 3780 });
   });
 
   test('November backfill removes only estimated fees and preserves actual costs', () => {
@@ -430,7 +447,7 @@ describe('financeSnapshot.service', () => {
       { session: transactionSession });
   });
 
-  test('recalculate estimates a 15 percent fee only when no actual fee is available', async () => {
+  test('recalculate estimates a 5 percent fee only when no actual fee is available', async () => {
     orderPublic.findItemById.mockResolvedValue({ ...item, externalData: {} });
 
     await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
@@ -439,9 +456,9 @@ describe('financeSnapshot.service', () => {
       orderItemId,
       expect.objectContaining({
         customerPaidAmount: 3980,
-        feeAmount: 597,
-        feeSource: 'ESTIMATED_15_PERCENT',
-        grossProfitAmount: 2055,
+        feeAmount: 199,
+        feeSource: 'ESTIMATED_5_PERCENT',
+        grossProfitAmount: 2453,
       }),
       { session: transactionSession },
     );
@@ -692,6 +709,7 @@ describe('financeSnapshot.service', () => {
       status: 'CANCELLED',
     });
     mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValueOnce(null);
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValueOnce(null);
     financeImportRepository.sumFeesByOrderItem.mockResolvedValueOnce(92);
     financeImportRepository.sumRefundsByOrderItem.mockResolvedValueOnce(3442);
 
@@ -716,6 +734,41 @@ describe('financeSnapshot.service', () => {
       revenue: { financialStatus: 'CANCELLED', customerPaidAmount: 3980, refundAmount: 3442 },
       margin: { grossProfitAmount: -92 },
     });
+  });
+
+  test('uses zero cost for a cancelled item with an unmatched blocked plan and no fulfillment evidence', async () => {
+    orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED' });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({ status: 'BLOCKED', vendor: null, vendorProduct: null, costEstimate: null });
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue(null);
+    await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
+    expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ totalCostAmount: 0, costStatus: 'PRESENT' }), expect.anything());
+  });
+
+  test.each(['tracking', 'submission', 'production'])('does not assume zero cost for cancelled item with %s evidence', async (evidence) => {
+    orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED' });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({ status: 'BLOCKED', vendor: null, costEstimate: null });
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue(evidence === 'tracking' ? { id: shipmentId, trackingNumber: 'TRACK123' } : null);
+    vendorSubmissionPublic.getByOrderItemId.mockResolvedValue(evidence === 'submission' ? { status: 'SUBMITTED' } : null);
+    productionPublic.listTaskSummariesByOrderItemIds.mockResolvedValue(evidence === 'production' ? [{ id: 'task' }] : []);
+    await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
+    expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ totalCostAmount: null, costStatus: 'MISSING' }), expect.anything());
+  });
+
+  test.each([null, { id: 'shipment-without-tracking', trackingNumber: null }, { id: 'shipment-with-tracking', trackingNumber: 'TRACK123' }])('preserves a matched vendor estimate for a cancelled item with shipment %s', async (shipment) => {
+    orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED' });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue(fulfillmentPlan);
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue(shipment);
+    await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
+    expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ effectiveFulfillmentCostAmount: 1228, costStatus: 'PRESENT' }), expect.anything());
+  });
+
+  test('preserves actual vendor cost for cancelled items even without tracking', async () => {
+    orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED' });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({ status: 'BLOCKED', vendor: null, costEstimate: null });
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue(null);
+    repository.findByOrderItem.mockResolvedValue({ actualVendorTotalAmount: 500, actualVendorCurrency: 'USD' });
+    await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
+    expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ effectiveFulfillmentCostAmount: 500 }), expect.anything());
   });
 
   test('recalculates unshipped refunded item without treating missing tracking as evidence of zero production cost', async () => {
