@@ -39,11 +39,12 @@ const financeSourceTypes = Object.freeze({
 
 const marketplaceFeeSources = Object.freeze({
   ESTIMATED_15_PERCENT: 'ESTIMATED_15_PERCENT',
+  ESTIMATED_5_PERCENT: 'ESTIMATED_5_PERCENT',
   ORDER_IMPORT: 'ORDER_IMPORT',
   SETTLEMENT: 'SETTLEMENT',
 });
 
-const MARKETPLACE_FEE_ESTIMATE_BPS = 1500;
+const MARKETPLACE_FEE_ESTIMATE_BPS = 500;
 
 
 module.exports = {

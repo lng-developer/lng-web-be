@@ -15,6 +15,8 @@ jest.mock('../../../src/modules/finance/public', () => ({
   summarizeAdsBySeller: jest.fn(),
   summarizeAdsDaily: jest.fn(),
   summarizeAdsSellerDaily: jest.fn(),
+  listConfirmedZeroAdsDays: jest.fn(),
+  resolveOperatingCosts: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/hr/public', () => ({
@@ -108,6 +110,8 @@ describe('report.service', () => {
     financePublic.summarizeByTeam.mockResolvedValue([]);
     financePublic.summarizeSellerDaily.mockResolvedValue([]);
     financePublic.summarizeAdsSellerDaily.mockResolvedValue([]);
+    financePublic.listConfirmedZeroAdsDays.mockResolvedValue([]);
+    financePublic.resolveOperatingCosts.mockResolvedValue(new Map());
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue(null);
     hrPublic.listAssignableProfiles.mockResolvedValue([]);
     hrPublic.listEmployeeProfilesByEmployeeCodes.mockResolvedValue([]);
@@ -153,6 +157,50 @@ describe('report.service', () => {
     await service.getOperationsOverview(query, auth);
 
     expect(auditPublic.record).not.toHaveBeenCalled();
+  });
+
+  test('preserves confirmed zero operating cost in a channel scope but not missing or positive costs', async () => {
+    financePublic.summarizeSellerDaily.mockResolvedValueOnce([
+      { date: '2026-11-13', sellerEmployeeCode: 'J2508', currency: 'USD', grossProfitAmount: 1000, operatingCostAmount: 0, operatingCostCoverage: 'RECORDED' },
+      { date: '2026-11-13', sellerEmployeeCode: 'J2509', currency: 'USD', grossProfitAmount: 1000, operatingCostAmount: 0, operatingCostCoverage: 'MISSING' },
+      { date: '2026-11-13', sellerEmployeeCode: 'J2510', currency: 'USD', grossProfitAmount: 1000, operatingCostAmount: 200, operatingCostCoverage: 'RECORDED' },
+    ]);
+    financePublic.summarizeAdsSellerDaily.mockResolvedValueOnce([
+      ...['J2508', 'J2509', 'J2510'].map(sellerEmployeeCode => ({ date: '2026-11-13', sellerEmployeeCode, currency: 'USD', adSpendAmount: 100 })),
+    ]);
+    const result = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON' }, { permissions: ['REPORTS:READ'] });
+    expect(result.find(row => row.sellerEmployeeCode === 'J2508')).toMatchObject({ operatingCostAmount: 0, operatingCostCoverage: 'RECORDED', profitAfterOperatingCostsAmount: 900 });
+    expect(result.find(row => row.sellerEmployeeCode === 'J2509')).toMatchObject({ operatingCostCoverage: 'MISSING', profitAfterOperatingCostsAmount: null });
+    expect(result.find(row => row.sellerEmployeeCode === 'J2510')).toMatchObject({ operatingCostCoverage: 'MISSING', profitAfterOperatingCostsAmount: null });
+  });
+
+  test('uses the confirmed 13 November zero only for the matching shop, without replacing actual ads', async () => {
+    const scope = { shopId: '6977176c9e8e7a4069e3816c', salesChannelCode: 'AMAZON', marketplaceCode: 'US' };
+    financePublic.listConfirmedZeroAdsDays.mockResolvedValueOnce([{ ...scope, date: '2026-11-12', currency: 'USD' }]);
+    const row = { date: '2026-11-12', currency: 'USD', grossProfitAmount: 1000, operatingCostAmount: 0, operatingCostCoverage: 'RECORDED', adsScopes: [scope] };
+    financePublic.summarizeSellerDaily.mockResolvedValueOnce([
+      { ...row, sellerEmployeeCode: 'J2508' },
+      { ...row, sellerEmployeeCode: 'J2509', date: '2026-12-02' },
+      { ...row, sellerEmployeeCode: 'J2510', adsScopes: [{ ...scope, shopId: 'another-shop' }] },
+      { ...row, sellerEmployeeCode: 'J2511' },
+    ]);
+    financePublic.summarizeAdsSellerDaily.mockResolvedValueOnce([{ date: '2026-11-12', sellerEmployeeCode: 'J2511', currency: 'USD', adSpendAmount: 125 }]);
+    const result = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON' }, { permissions: ['REPORTS:READ'] });
+    expect(result.find(item => item.sellerEmployeeCode === 'J2508')).toMatchObject({ adSpendAmount: 0, adsCoverage: 'RECORDED', operatingCostCoverage: 'RECORDED', profitAfterAdsAmount: 1000, profitAfterOperatingCostsAmount: 1000 });
+    expect(result.find(item => item.sellerEmployeeCode === 'J2509')).toMatchObject({ adsCoverage: 'MISSING', profitAfterAdsAmount: null });
+    expect(result.find(item => item.sellerEmployeeCode === 'J2510')).toMatchObject({ adsCoverage: 'MISSING', profitAfterAdsAmount: null });
+    expect(result.find(item => item.sellerEmployeeCode === 'J2511')).toMatchObject({ adSpendAmount: 125, profitAfterAdsAmount: 875 });
+  });
+
+  test('exposes confirmed zero days only for the selected shop and marketplace', async () => {
+    const scope = { shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US', currency: 'USD', date: '2026-11-13' };
+    financePublic.listConfirmedZeroAdsDays.mockResolvedValue([scope]);
+    financePublic.summarizeSellerDaily.mockResolvedValue([{ date: '2026-11-14', sellerEmployeeCode: 'J2508', currency: 'USD' }]);
+    const auth = { permissions: ['REPORTS:READ'] };
+    const filtered = await service.getFinanceSellerDaily({ shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US' }, auth);
+    expect(filtered[0].confirmedZeroAdsDates).toEqual(['2026-11-13']);
+    const allShops = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON' }, auth);
+    expect(allShops[0].confirmedZeroAdsDates).toEqual([]);
   });
 
   test('seller daily report merges seller-attributed ads on the same day and currency', async () => {
@@ -203,6 +251,27 @@ describe('report.service', () => {
         costedItemCount: 1,
       }),
     ]);
+  });
+
+  test('returns a scoped operating-cost calendar without assuming ads for inactive days', async () => {
+    financePublic.summarizeSellerDaily.mockResolvedValueOnce([{ date: '2026-11-01', sellerEmployeeCode: 'J2508', sellerAccountId: 'account-1', sellerName: 'Seller', currency: 'USD', grossProfitAmount: 1000, operatingCostAmount: 0, operatingCostCoverage: 'RECORDED' }]);
+    financePublic.resolveOperatingCosts.mockResolvedValue(new Map([['account-1|2026-11-01', 0], ['account-1|2026-11-02', 0]]));
+    const result = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON', dateFrom: '2026-11-01T00:00:00+07:00', dateTo: '2026-11-02T23:59:59+07:00' }, { permissions: ['REPORTS:READ'] });
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ operatingCostByDate: { '2026-11-01': 0, '2026-11-02': 0 }, adsCoverage: 'MISSING', profitAfterAdsAmount: null });
+  });
+
+  test('resolves account cost on ads-only days without guessing missing accounts', async () => {
+    financePublic.summarizeSellerDaily.mockResolvedValueOnce([]);
+    financePublic.summarizeAdsSellerDaily.mockResolvedValueOnce([
+      { date: '2026-11-01', sellerEmployeeCode: 'J2508', currency: 'USD', adSpendAmount: 1783 },
+      { date: '2026-11-01', sellerEmployeeCode: 'J2509', currency: 'USD', adSpendAmount: 500 },
+    ]);
+    hrPublic.listEmployeeProfilesByEmployeeCodes.mockResolvedValueOnce([{ employeeCode: 'J2508', fullName: 'Seller', accountId: 'account-1' }]);
+    financePublic.resolveOperatingCosts.mockResolvedValueOnce(new Map([['account-1|2026-11-01', 0]]));
+    const result = await service.getFinanceSellerDaily({ salesChannelCode: 'AMAZON' }, { permissions: ['REPORTS:READ'] });
+    expect(result.find(row => row.sellerEmployeeCode === 'J2508')).toMatchObject({ operatingCostCoverage: 'RECORDED', operatingCostAmount: 0, profitAfterOperatingCostsAmount: -1783 });
+    expect(result.find(row => row.sellerEmployeeCode === 'J2509')).toMatchObject({ operatingCostCoverage: 'MISSING', profitAfterOperatingCostsAmount: null });
   });
 
   test('seller daily report preserves seller ad spend on days with zero orders and reflects negative profit', async () => {
@@ -513,7 +582,7 @@ describe('report.service', () => {
     );
   });
 
-  test('order profitability filters legacy cancelled snapshots by marketplace status', async () => {
+  test('order profitability uses the same canonical cancelled filter as Finance', async () => {
     orderPublic.findItemIds.mockResolvedValueOnce(['660000000000000000000702']);
     financePublic.summarizeOrderProfitability.mockResolvedValueOnce({
       items: [], pagination: { total: 0, page: 1, limit: 20 },
@@ -521,11 +590,9 @@ describe('report.service', () => {
 
     await service.getFinanceOrderProfitability({ financialStatus: 'CANCELLED' }, scopedAuth);
 
-    expect(orderPublic.findItemIds).toHaveBeenCalledWith({
-      externalStatus: ['CANCELLED', 'CANCELED', 'PARTIALLY_CANCELLED'],
-    });
+    expect(orderPublic.findItemIds).not.toHaveBeenCalled();
     expect(financePublic.summarizeOrderProfitability).toHaveBeenCalledWith(
-      { shopIds: [shopId], orderItemIds: ['660000000000000000000702'], financialStatus: undefined },
+      { shopIds: [shopId], financialStatus: 'CANCELLED' },
       expect.any(Object),
     );
   });
@@ -753,6 +820,22 @@ describe('report.service', () => {
       expect.objectContaining({ system: true, source: 'REPORT' }),
     );
     expect(result).toEqual([expect.objectContaining({ teamId: null, itemCount: 1, grossProfitAmount: 500 })]);
+  });
+
+  test('unsupported ads scope preserves authorized pre-ads daily rows', async () => {
+    financePublic.summarizeDailyProfit.mockResolvedValueOnce([{ currency: 'USD', grossProfitAmount: 500, profitBeforeAdsAmount: 500 }]);
+    const result = await service.getFinanceDailyProfit({ teamId: 'team' }, { permissions: ['REPORTS:READ'] });
+    expect(financePublic.summarizeDailyProfit).toHaveBeenCalledWith(expect.objectContaining({ teamId: 'team', excludeAds: true }), expect.any(Object));
+    expect(result[0]).toMatchObject({ profitBeforeAdsAmount: 500, profitAfterAdsAmount: null });
+  });
+
+  test('one seller ad record cannot complete a two-seller team', async () => {
+    financePublic.summarizeByTeam.mockResolvedValueOnce([{ teamId: 'team', currency: 'USD', grossProfitAmount: 1000, activeSellerCount: 2, sellerEmployeeCodes: ['A', 'B'] }]);
+    financePublic.summarizeAdsBySeller.mockResolvedValueOnce([{ sellerEmployeeCode: 'A', currency: 'USD', spendAmount: 100, dateKeys: ['2026-11-24'] }]);
+    hrPublic.listEmployeeProfilesByEmployeeCodes.mockResolvedValueOnce([{ accountId: 'account', employeeCode: 'A' }]);
+    organizationPublic.listAccountOrganizationSummaries.mockResolvedValueOnce([{ accountId: 'account', team: { id: 'team' } }]);
+    const result = await service.getFinanceByTeam({ dateFrom: '2026-11-24T00:00:00+07:00', dateTo: '2026-11-24T23:59:59+07:00' }, { permissions: ['REPORTS:READ'] });
+    expect(result[0]).toMatchObject({ activeSellerCount: 2, profitBeforeAdsAmount: 1000, profitAfterAdsAmount: null, adsCoverage: 'PARTIAL' });
   });
 
   test('finance by team includes ads-only sellers in their organization team', async () => {

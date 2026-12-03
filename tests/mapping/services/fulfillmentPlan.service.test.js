@@ -36,6 +36,11 @@ jest.mock('../../../src/modules/customization/public', () => ({
   getOrderItemCustomizationView: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/finance/public', () => ({
+  recalculateOrderItem: jest.fn(),
+  requestSnapshotRecalculation: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/vendor/public', () => ({
   getVendorById: jest.fn(),
   getVendorProductById: jest.fn(),
@@ -96,6 +101,7 @@ const catalogPublic = require('../../../src/modules/catalog/public');
 const designPublic = require('../../../src/modules/design/public');
 const customizationPublic = require('../../../src/modules/customization/public');
 const vendorPublic = require('../../../src/modules/vendor/public');
+const financePublic = require('../../../src/modules/finance/public');
 const productionPublic = require('../../../src/modules/production/public');
 const authPublic = require('../../../src/modules/auth/public');
 const repository = require('../../../src/modules/mapping/repositories/fulfillmentPlan.repository');
@@ -1412,6 +1418,7 @@ describe('fulfillmentPlan.service', () => {
         }),
       }),
     }));
+    expect(financePublic.recalculateOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true }));
     expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
       orderId,
       orderItemId,
@@ -1442,6 +1449,43 @@ describe('fulfillmentPlan.service', () => {
     expect(result.status).toBe('READY');
     expect(result.selectionMode).toBe('MANUAL');
     expect(result.costEstimate.totalAmount).toBe(1328);
+  });
+
+  test('refreshes finance for other items whose shared shipping allocation changed', async () => {
+    const otherId = '660000000000000000001099';
+    const makePlan = (id, economy) => ({
+      orderItemId: id, status: 'READY', snapshot: {
+        vendor: { id: vendorId }, costEstimate: {
+          totalAmount: 1000 + economy,
+          signals: { shippingProfile: 'domestic', shippingAdditionalUnitAmount: 200, quantity: 1 },
+          lines: [{ code: 'BASE_COST', amount: 1000 }, { code: 'SHIPPING_ECONOMY', amount: economy }, { code: 'SHIPPING_ADDITIONAL', amount: 0 }],
+        },
+      },
+    });
+    orderPublic.listItemsByOrder.mockResolvedValue([item, { _id: otherId }]);
+    repository.listByOrderItemIds.mockResolvedValue([makePlan(orderItemId, 500), makePlan(otherId, 300)]);
+    await service.selectFulfillmentPlan(orderItemId, { vendorProductId, vendorCostCenterId: costCenterId }, { permissions: ['MAPPING:WRITE'] });
+    expect(financePublic.recalculateOrderItem).toHaveBeenCalledTimes(2);
+    expect(financePublic.recalculateOrderItem).toHaveBeenCalledWith(otherId, expect.objectContaining({ system: true }));
+  });
+
+  test('persists finance refresh requests when durable recalculation is enabled', async () => {
+    const config = require('../../../src/config');
+    config.finance.durableRecalculationEnabled = true;
+    const previousRedisEnabled = config.redis.enabled;
+    config.redis.enabled = true;
+    const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
+    const enqueue = jest.spyOn(queue, 'enqueueFulfillmentSideEffects').mockResolvedValue({ queued: false, durable: true });
+    financePublic.requestSnapshotRecalculation.mockResolvedValue({ persisted: true, queued: false });
+    try {
+      await service.selectFulfillmentPlan(orderItemId, { vendorProductId, vendorCostCenterId: costCenterId }, { permissions: ['MAPPING:WRITE'] });
+      expect(financePublic.requestSnapshotRecalculation).toHaveBeenCalledWith({ orderItemId, reason: 'FULFILLMENT_PLAN_UPDATED' });
+      expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
+    } finally {
+      config.finance.durableRecalculationEnabled = false;
+      config.redis.enabled = previousRedisEnabled;
+      enqueue.mockRestore();
+    }
   });
 
   test('recheck loads detailed cost centers only for high-confidence matches', async () => {
