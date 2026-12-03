@@ -29,3 +29,8 @@ test('legacy callers do not invent a zero duration', async () => {
   expect(result.lastRunSummary.durationMs).toBeNull();
   expect(result.lastRunAt).toBeInstanceOf(Date);
 });
+
+test('records scheduled runs using the supported system audit source', async () => {
+  await service.recordRun({ checked: 1 }, { system: true, source: 'VENDOR_TRACKING_RECHECK_SCHEDULER' });
+  expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ source: 'SYSTEM', actorType: 'SYSTEM' }), {});
+});

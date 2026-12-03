@@ -35,3 +35,21 @@ test('keeps verified tracking when optional code lookup fails', async () => {
   request.mockResolvedValueOnce({statusCode:200,json:{success:true,data:[{external_number:'AMZ',tracking_number:'9400',tracking_company:'USPS'}]}}).mockRejectedValueOnce(Error('timeout'));
   expect(await adapter.fetchTrackingByExternalOrderId(receipt,{credential,orderExternalOrderId:'AMZ'})).toMatchObject({trackingNumber:'9400'});
 });
+test('matches the actual Merchize fulfillment name against the verified order code', async () => {
+  request.mockResolvedValueOnce({ statusCode: 200, json: { success: true, data: [
+    { name: 'RP-76247-79593-F1', status: 'fulfilled', tracking_number: '9214490411375409785878', tracking_company: 'USPS' },
+  ] } });
+  expect(await adapter.fetchTrackingByExternalOrderId(receipt, { credential, orderExternalOrderId: '112-2516537-4547416', vendorOrderCode: 'RP-76247-79593' }))
+    .toMatchObject({ vendorOrderCode: 'RP-76247-79593', trackingNumber: '9214490411375409785878', carrier: 'USPS' });
+});
+test('uses verified detail code to match fulfillment when the code is initially unknown', async () => {
+  request.mockResolvedValueOnce({ statusCode: 200, json: { success: true, data: [{ name: 'RP-123-F1', tracking_number: '9400' }] } })
+    .mockResolvedValueOnce({ statusCode: 200, json: { success: true, data: [{ code: 'RP-123', external_number: 'AMZ' }] } });
+  expect(await adapter.fetchTrackingByExternalOrderId(receipt, { credential, orderExternalOrderId: 'AMZ' }))
+    .toMatchObject({ vendorOrderCode: 'RP-123', trackingNumber: '9400' });
+});
+test('does not match another code or contradictory reference and rejects multiple fulfillments', () => {
+  expect(adapter.normalizeMerchizeTracking('AMZ', { data: [{ name: 'RP-1234-F1', tracking_number: 'bad' }] }, 'RP-123').trackingNumber).toBe('');
+  expect(adapter.normalizeMerchizeTracking('AMZ', { data: [{ name: 'RP-123-F1', external_number: 'OTHER', tracking_number: 'bad' }] }, 'RP-123').trackingNumber).toBe('');
+  expect(() => adapter.normalizeMerchizeTracking('AMZ', { data: [{ name: 'RP-123-F1' }, { name: 'RP-123-F2' }] }, 'RP-123')).toThrow(/ambiguous/i);
+});
