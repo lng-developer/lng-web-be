@@ -18,7 +18,11 @@ jest.mock(
 jest.mock("../../../../src/modules/mapping/public", () => ({
   recheckFulfillmentPlan: jest.fn(),
 }));
-jest.mock("../../../../src/modules/order/public", () => ({ findItemsByIds: jest.fn() }));
+jest.mock("../../../../src/modules/order/public", () => ({
+  findItemsByIds: jest.fn(),
+  findItemById: jest.fn(),
+  findById: jest.fn(),
+}));
 
 jest.mock("../../../../src/modules/production/public", () => ({
   createOrRecheckTaskForOrderItem: jest.fn(),
@@ -64,6 +68,16 @@ describe("postImportMapping.worker", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     orderPublic.findItemsByIds.mockResolvedValue([]);
+    orderPublic.findItemById.mockResolvedValue({
+      _id: payload.orderItemId,
+      orderId: payload.orderId,
+      status: "NEW",
+    });
+    orderPublic.findById.mockResolvedValue({
+      _id: payload.orderId,
+      status: "OPEN",
+      paymentStatus: "PAID",
+    });
     rawRecordRepository.claimPostImportRecords.mockResolvedValue(true);
     rawRecordRepository.updatePostImportResultForLease.mockResolvedValue({});
     rawRecordRepository.listAllByJob.mockResolvedValue([]);
@@ -128,6 +142,7 @@ describe("postImportMapping.worker", () => {
     });
     catalogPublic.getListingById.mockResolvedValue({
       _id: "660000000000000000000801",
+      asin: "B012345678",
       defaultPsdTemplateAssetId: null,
     });
     designPublic.createPsdTemplateTask.mockResolvedValue({ created: true });
@@ -269,5 +284,47 @@ describe("postImportMapping.worker", () => {
     expect(
       rawRecordRepository.updatePostImportResultForLease,
     ).not.toHaveBeenCalled();
+  });
+
+  test("skips auto-requesting PSD when Amazon listing lacks a valid ASIN", async () => {
+    mappingPublic.recheckFulfillmentPlan.mockResolvedValue({
+      status: "BLOCKED",
+      salesChannelCode: "AMAZON",
+      listingId: "660000000000000000000801",
+    });
+    catalogPublic.getListingById.mockResolvedValue({
+      _id: "660000000000000000000801",
+      asin: null,
+      sku: "CUSTOM-BLANK-SKU",
+      defaultPsdTemplateAssetId: null,
+    });
+
+    await processPostImportMappingJob({ data: payload });
+
+    expect(designPublic.createPsdTemplateTask).not.toHaveBeenCalled();
+  });
+
+  test("skips mapping and marks raw records SKIPPED when order item is cancelled", async () => {
+    orderPublic.findItemById.mockResolvedValue({
+      _id: payload.orderItemId,
+      orderId: payload.orderId,
+      shopId: "660000000000000000000201",
+      status: "CANCELLED",
+    });
+
+    await processPostImportMappingJob({ data: payload });
+
+    expect(mappingPublic.recheckFulfillmentPlan).not.toHaveBeenCalled();
+    expect(designPublic.createPsdTemplateTask).not.toHaveBeenCalled();
+    expect(
+      productionPublic.createOrRecheckTaskForOrderItem,
+    ).not.toHaveBeenCalled();
+    expect(
+      rawRecordRepository.updatePostImportResultForLease,
+    ).toHaveBeenCalledWith(
+      "660000000000000000000501",
+      expect.any(String),
+      expect.objectContaining({ postImportStatus: "SKIPPED" }),
+    );
   });
 });

@@ -421,6 +421,18 @@ async function countByListingId(listingId) {
   return OrderItem.countDocuments({ listingId: toObjectId(listingId) });
 }
 
+async function hasActiveByListingId(listingId, { excludeOrderItemId } = {}) {
+  if (!listingId) return false;
+  const query = {
+    listingId: toObjectId(listingId),
+    status: { $nin: ['CANCELLED', 'REFUNDED'] },
+  };
+  if (excludeOrderItemId) {
+    query._id = { $ne: toObjectId(excludeOrderItemId) };
+  }
+  return Boolean(await OrderItem.exists(query));
+}
+
 async function relinkItemsForCatalogMerge({ fromListingId, toListingId, asin }, { session } = {}) {
   return OrderItem.updateMany(
     { listingId: toObjectId(fromListingId) },
@@ -491,6 +503,7 @@ module.exports = {
   findDistinctAsins,
   findDistinctAsinsByListingId,
   countByListingId,
+  hasActiveByListingId,
   findByExternalIdentity,
   findByFinanceIdentity,
   updateFromExternalImport,

@@ -60,6 +60,7 @@ jest.mock('../../../src/modules/design/repositories/designTask.repository', () =
   findActiveByListingAndType: jest.fn(),
   findActiveByListingVariantAndType: jest.fn(),
   findActiveListingIdsByType: jest.fn(),
+  findCancelableAutoRequestedPsdTasksByListing: jest.fn(),
   findById: jest.fn(),
   getWorkload: jest.fn(),
   countActiveByDesigner: jest.fn(),
@@ -1992,5 +1993,42 @@ describe('designTask.service', () => {
       assignedDesignerId: accountId,
     }));
     expect(result.byDesigner).toHaveLength(1);
+  });
+
+  test('cancelAutoRequestedPsdTasksForListing cancels matching tasks under system context', async () => {
+    const targetListingId = '660000000000000000000801';
+    repository.findCancelableAutoRequestedPsdTasksByListing.mockResolvedValue([
+      { ...openTask, _id: taskId, listingId: targetListingId, status: 'REQUESTED', orderId: 'order-1' },
+    ]);
+    repository.findById.mockResolvedValueOnce({
+      ...openTask,
+      _id: taskId,
+      listingId: targetListingId,
+      status: 'REQUESTED',
+      orderId: 'order-1',
+    });
+
+    const cancelled = await service.cancelAutoRequestedPsdTasksForListing(
+      targetListingId,
+      { cancelReason: 'Associated order item cancelled' },
+      { accountId },
+    );
+
+    expect(repository.findCancelableAutoRequestedPsdTasksByListing).toHaveBeenCalledWith(targetListingId);
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
+      status: 'CANCELLED',
+      cancelledBy: accountId,
+      note: 'Associated order item cancelled',
+    }));
+    expect(cancelled).toHaveLength(1);
+  });
+
+  test('cancelAutoRequestedPsdTasksForListing returns empty array when no candidates match', async () => {
+    repository.findCancelableAutoRequestedPsdTasksByListing.mockResolvedValue([]);
+
+    const cancelled = await service.cancelAutoRequestedPsdTasksForListing('660000000000000000000802');
+
+    expect(cancelled).toEqual([]);
+    expect(repository.updateById).not.toHaveBeenCalled();
   });
 });
