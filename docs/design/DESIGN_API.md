@@ -35,6 +35,7 @@ GET /api/design/tasks
 Query:
 
 - `search`: task id, ASIN, SKU, or title.
+- `requireAsin`: when `true`, include only tasks with a nonblank listing ASIN. Used by the Amazon PSD queue for its rows and status counts.
 - `status`: `REQUESTED`, `OPEN`, `ASSIGNED`, `IN_PROGRESS`, `SUBMITTED`, `APPROVED`, `REJECTED`, `CANCELLED`.
 - `taskType`: `PSD_TEMPLATE`, `MOCKUP`, `PNG_ASSET`, `IDEA`, `CLONE`.
 - `listingId`
@@ -50,6 +51,8 @@ Query:
 - `page`, `limit`: max `100`.
 
 Designers with only `DESIGN:WORK` only receive tasks assigned to their own `accountId`.
+
+The `listing` in each response item can include `productImageFallbackUrl` when a second image source is available.
 
 Response item fields FE should use:
 
@@ -90,6 +93,13 @@ Response item fields FE should use:
   "hasActivePsdTask": true
 }
 ```
+
+### Export the PSD task queue
+
+`GET /api/design/tasks/psd-export.csv` accepts the list filters and sort order. It
+exports every matching PSD task within the requester's queue access. The summary
+counts scale files and distinct non-cancelled orders for the listings in each
+PSD task priority. A listing repeated within one priority is counted once.
 
 ### Workload Dashboard
 

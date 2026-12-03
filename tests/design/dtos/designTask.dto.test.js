@@ -1,6 +1,18 @@
 const { toDesignTaskDto } = require('../../../src/modules/design/dtos/designTask.dto');
 
 describe('design task listing image', () => {
+  test('includes the saved original image when the synchronized URL differs', () => {
+    const task = { _id: 'task', listingId: 'listing', listingSnapshot: { id: 'listing' } };
+    const original = 'https://m.media-amazon.com/images/I/item.jpg';
+    const synchronized = 'https://res.cloudinary.com/shop/image/upload/item.jpg';
+
+    const dto = toDesignTaskDto(task, {
+      listingsById: { listing: { productImageUrl: synchronized, imageSync: { sourceUrl: original } } },
+    });
+
+    expect(dto.listing).toMatchObject({ productImageUrl: synchronized, productImageFallbackUrl: original });
+  });
+
   test.each([
     ['current.jpg', 'snapshot.jpg', 'current.jpg'],
     [null, 'snapshot.jpg', 'snapshot.jpg'],
