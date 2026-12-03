@@ -245,14 +245,31 @@ function getAdapter(adapterKey) {
     async fetchCatalog({ credential, query = {} } = {}) {
       const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
       if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
-      const url = new URL(`${baseUrl}/product`);
-      url.searchParams.set('page', String(query.page || 1));
-      url.searchParams.set('page_size', String(query.limit || 20));
-      const response = await fetch(url, { headers: { Accept: 'application/json', 'api-key': credential.accessToken } });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.result)) throw new Error('BURGERPRINTS catalog request failed');
-      return { items: body.data.result.map((item) => ({ id: item.short_code, sku: item.short_code, name: item.name })),
-        pagination: { page: Number(body.data.page), limit: Number(body.data.pageSize), total: Number(body.data.total) } };
+      const page = Number(query.page || 1);
+      const limit = Number(query.limit || 20);
+      const search = String(query.q || '').trim().toLowerCase();
+      const requestPage = async (requestedPage, pageSize) => {
+        const url = new URL(`${baseUrl}/product`);
+        url.searchParams.set('page', String(requestedPage));
+        url.searchParams.set('page_size', String(pageSize));
+        const response = await fetch(url, { headers: { Accept: 'application/json', 'api-key': credential.accessToken }, signal: AbortSignal.timeout(12000) });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.result)) throw new Error('BURGERPRINTS catalog request failed');
+        return body.data;
+      };
+      let data = await requestPage(search ? 1 : page, search ? 1000 : limit);
+      let items = data.result;
+      if (search) {
+        for (let next = 2; items.length < Number(data.total) && data.result.length; next += 1) {
+          data = await requestPage(next, 1000);
+          items = items.concat(data.result);
+        }
+        items = items.filter((item) => `${item.short_code || ''} ${item.name || ''}`.toLowerCase().includes(search));
+      }
+      const total = search ? items.length : Number(data.total);
+      if (search) items = items.slice((page - 1) * limit, page * limit);
+      return { items: items.map((item) => ({ id: item.short_code, sku: item.short_code, name: item.name, imageUrl: item.url || null })),
+        pagination: { page, limit, total } };
     },
     async fetchProduct({ credential, productId } = {}) {
       const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
