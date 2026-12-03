@@ -563,10 +563,10 @@ function updateSubmission(submissions = [], target, patch = {}) {
   });
 }
 
-async function listTasks(query = {}, authContext) {
+async function listTasks(query = {}, authContext, { paginate = true, includePriorityTotals = false } = {}) {
   const scopedQuery = await applyOrderIdFilter(await applyReadAccessFilter(query, authContext));
   const sortByFileCount = query.sortBy === 'totalFileCount';
-  const result = sortByFileCount
+  const result = sortByFileCount || !paginate
     ? await repository.list(scopedQuery, { paginate: false })
     : await repository.list(scopedQuery);
   if (authContext && !scopedQuery.sellerRequestedByAccountId) {
@@ -613,25 +613,47 @@ async function listTasks(query = {}, authContext) {
         || String(left.listingSnapshot?.asin || left.listingSnapshot?.etsyListingId || '')
           .localeCompare(String(right.listingSnapshot?.asin || right.listingSnapshot?.etsyListingId || ''))
         || String(left._id).localeCompare(String(right._id));
-    }).slice((result.page - 1) * result.limit, result.page * result.limit);
+    });
+    if (paginate) items = items.slice((result.page - 1) * result.limit, result.page * result.limit);
   }
-  return toPaginatedResponse({
+  const response = toPaginatedResponse({
     ...result,
     items,
     dtoOptions: { ...(await buildDtoOptions(items, { batchOrderContext: true, table: query.view === 'table' })), scaleFileSummariesByChannel, table: query.view === 'table' },
   });
+  if (includePriorityTotals) response.priorityTotals = await summarizePsdPriorityTotals(items, scopedQuery);
+  return response;
 }
 
-async function summarizeListingFiles(groups, scopedQuery) {
+async function summarizeListingFiles(groups, scopedQuery, options = {}) {
   let sellerCode;
   if (scopedQuery.sellerRequestedByAccountId) {
     const profile = await hrPublic.getEmployeeProfileByAccountId(scopedQuery.sellerRequestedByAccountId);
     sellerCode = String(profile?.employeeCode || '').trim().toUpperCase();
   }
   const counts = await productionPublic.summarizeScaleFilesByListings(
-    groups.map((group) => ({ asin: group._id, listings: group.listings })), { sellerCode },
+    groups.map((group) => ({ asin: group._id, listings: group.listings })), { sellerCode, ...options },
   );
   return new Map(counts.map((row) => [row.asin, row]));
+}
+
+async function summarizePsdPriorityTotals(tasks, scopedQuery) {
+  const listingsByPriority = new Map(Object.values(designTaskPriorities).reverse().map((priority) => [priority, new Map()]));
+  for (const task of tasks) {
+    const listingId = toId(task.targetListingId || task.listingId);
+    const shopId = toId(task.shopId);
+    if (!listingId || !shopId) continue;
+    const priority = task.priority || designTaskPriorities.NORMAL;
+    listingsByPriority.get(priority)?.set(`${shopId}:${listingId}`, { listingId, shopId });
+  }
+  // A listing can appear in multiple priorities. Count its orders independently in each priority.
+  return Promise.all([...listingsByPriority].map(async ([priority, listings]) => {
+    const counts = listings.size ? await summarizeListingFiles([
+      { _id: priority, listings: [...listings.values()] },
+    ], scopedQuery, { includeOrderCount: true }) : new Map();
+    const { totalFileCount = 0, orderCount = 0 } = counts.get(priority) || {};
+    return [priority, totalFileCount, orderCount];
+  }));
 }
 
 async function listAsinSummary(query = {}, authContext) {
@@ -678,6 +700,33 @@ function csvRows(headers = [], rows = []) {
 
 function designerName(designer = null) {
   return designer?.fullName || designer?.id || null;
+}
+
+async function exportPsdTasksCsv(query = {}, authContext) {
+  const { items, priorityTotals } = await listTasks({
+    ...query, taskType: designTaskTypes.PSD_TEMPLATE, view: 'table',
+  }, authContext, { paginate: false, includePriorityTotals: true });
+  const headers = ['Product image URL', 'ASIN / Listing ID', 'SKU', 'Total scale files', 'Status',
+    'Assigned', 'Priority', 'PSD status', 'Shop', 'Seller', 'Seller code', 'ASIN type'];
+  const rows = items.map((task) => [
+    task.listing?.productImageUrl || task.listing?.productImageFallbackUrl,
+    task.listing?.asin || task.listing?.etsyListingId,
+    task.listing?.sku,
+    task.scaleFileSummary?.totalFileCount,
+    task.status,
+    designerName(task.assignedDesigner),
+    task.priority,
+    task.listing?.psdStatus,
+    task.shop?.name,
+    task.listing?.seller?.name,
+    task.listing?.seller?.employeeCode,
+    task.asinType,
+  ].map((value) => (typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(value) ? `'${value}` : value)));
+  return {
+    filename: `psd-tasks-${new Date().toISOString().slice(0, 10)}.csv`,
+    contentType: 'text/csv; charset=utf-8',
+    content: `\uFEFF${csvRows(headers, rows)}\r\n${csvRows(['Priority', 'Total scale files', 'Total orders'], priorityTotals)}`,
+  };
 }
 
 async function exportTasksCsv(query = {}, authContext) {
@@ -1720,6 +1769,7 @@ module.exports = {
   createPsdTemplateTaskFromListingVariant,
   createTask,
   deleteTask,
+  exportPsdTasksCsv,
   exportTasksCsv,
   getAssignees,
   getTask,
