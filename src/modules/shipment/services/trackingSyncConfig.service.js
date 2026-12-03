@@ -35,7 +35,7 @@ async function record(action, config, authContext = {}, metadata = {}) {
     scopeType: null,
     scopeId: null,
     outcome: 'SUCCEEDED',
-    source: authContext.source || (authContext.system ? 'SYSTEM' : 'HTTP'),
+    source: authContext.system ? 'SYSTEM' : (authContext.source || 'HTTP'),
     requestId: authContext.auditContext?.requestId || null,
     ipAddress: authContext.auditContext?.ipAddress || null,
     userAgent: authContext.auditContext?.userAgent || null,
