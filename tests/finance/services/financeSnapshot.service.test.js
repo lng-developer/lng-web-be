@@ -116,6 +116,18 @@ describe('financeSnapshot.service', () => {
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
+  test('counts distinct source orders and preserves their known revenue when snapshots are missing', async () => {
+    repository.summarizeSellerDaily.mockResolvedValueOnce([{ date: '2026-11-24', sellerEmployeeCode: 'J2508', currency: 'USD', itemCount: 1, orderIds: [orderId], orderCount: 1, revenueAmount: 1000 }]);
+    orderPublic.pageFinanceItems.mockResolvedValueOnce([
+      { _id: orderItemId, orderId, shopId, sku: 'J2508-A', currency: 'USD', price: { itemPriceAmount: 500, shippingPriceAmount: 100 }, orderedAt: new Date('2026-11-24T12:00:00Z') },
+      { _id: '660000000000000000140099', orderId: '660000000000000000140088', shopId, sku: 'J2508-B', currency: 'USD', price: { itemPriceAmount: 900 }, orderedAt: new Date('2026-11-24T12:00:00Z') },
+    ]);
+    authPublic.listOperatingCostAccounts.mockResolvedValue([]);
+    const [row] = await service.summarizeSellerDaily({});
+    expect(row).toMatchObject({ itemCount: 3, orderCount: 2, revenueAmount: 2500, missingSnapshotCount: 2 });
+    expect(row.orderIds.map(String)).toEqual(expect.arrayContaining([orderId, '660000000000000000140088']));
+  });
+
   test('order detail exposes the missing sibling instead of a complete profit', async () => {
     repository.listByOrder.mockResolvedValue([{ orderId, orderItemId, shopId, currency: 'USD', totalCostAmount: 100, grossProfitAmount: 500 }]);
     orderPublic.pageFinanceItems.mockResolvedValueOnce([{ _id: '660000000000000000140099', orderId, shopId, sku: 'J2508-X', currency: 'USD' }]);

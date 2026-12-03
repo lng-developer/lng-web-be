@@ -572,6 +572,15 @@ function applyMissingCoverage(rows, missing, keys = ['currency'], includeMissing
     row.missingSnapshotCount = (row.missingSnapshotCount || 0) + 1;
     row.missingCostCount = (row.missingCostCount || 0) + 1;
     row.itemCount = (row.itemCount || 0) + 1;
+    if (keys.includes('date') && keys.includes('sellerEmployeeCode')) {
+      const orders = new Map((row.orderIds || []).filter(Boolean).map(id => [String(id), id]));
+      if (item.orderId) orders.set(String(item.orderId), item.orderId);
+      row.orderIds = [...orders.values()];
+      row.orderCount = orders.size;
+      if (item.price) row.revenueAmount = (row.revenueAmount || 0) + moneyAmount(item.price.itemPriceAmount) + moneyAmount(item.price.shippingPriceAmount);
+      row.sellerAccountId ||= item.sellerAccountId || null;
+      row.sellerName ||= item.sellerName || null;
+    }
     for (const field of ['totalCostAmount', 'effectiveFulfillmentCostAmount', 'profitAmount', 'grossProfitAmount', 'netProfitAmount', 'profitBeforeAdsAmount', 'profitAfterAdsAmount', 'profitAfterOperatingCostsAmount', 'marginBps', 'grossMarginBps', 'netMarginBps', 'costVarianceAmount', 'additionalFulfillmentCostAmount', 'totalDeductionAmount']) row[field] = null;
     groups.set(key, row);
   }
