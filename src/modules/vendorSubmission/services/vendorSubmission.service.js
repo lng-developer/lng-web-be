@@ -27,6 +27,7 @@ const {
 } = require('../dtos/vendorSubmission.dto');
 
 const SHOP_SCOPE_TYPE = 'shop';
+const VENDOR_OUTPUT_URL_TTL_SECONDS = 7 * 24 * 3600;
 
 function appError(message, statusCode, code, details) {
   return new AppError(message, statusCode, true, code, details);
@@ -103,14 +104,13 @@ function isDuplicateKey(error) {
   return error && error.code === 11000;
 }
 
-async function attachVendorAssetUrls(fileChecks = [], options = {}) {
-  const expiresIn = options.expiresIn || 24 * 3600;
+async function attachVendorAssetUrls(fileChecks = []) {
   return Promise.all((fileChecks || []).map(async (check) => {
     const outputAssetId = check.outputAssetId || null;
     if (!outputAssetId) return check;
     return {
       ...check,
-      outputVendorUrl: await mediaPublic.getPublicAssetUrl(outputAssetId, { expiresIn }),
+      outputVendorUrl: await mediaPublic.getPublicAssetUrl(outputAssetId, { expiresIn: VENDOR_OUTPUT_URL_TTL_SECONDS }),
     };
   }));
 }
@@ -132,7 +132,7 @@ async function refreshSubmissionVendorUrls(submission) {
   let bundledItems = snapshot.bundledItems;
   let changed = false;
   if (Array.isArray(fileChecks) && fileChecks.length) {
-    fileChecks = await attachVendorAssetUrls(fileChecks, { expiresIn: 24 * 3600 });
+    fileChecks = await attachVendorAssetUrls(fileChecks);
     changed = true;
   }
   if (listing && listing.previewAssetId) {
@@ -144,7 +144,7 @@ async function refreshSubmissionVendorUrls(submission) {
       let itemFiles = itemSnapshot.fileChecks;
       let itemListing = itemSnapshot.listing;
       if (Array.isArray(itemFiles) && itemFiles.length) {
-        itemFiles = await attachVendorAssetUrls(itemFiles, { expiresIn: 24 * 3600 });
+        itemFiles = await attachVendorAssetUrls(itemFiles);
       }
       if (itemListing && itemListing.previewAssetId) {
         itemListing = await attachListingVendorUrl(itemListing, { expiresIn: 24 * 3600 });

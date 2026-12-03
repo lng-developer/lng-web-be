@@ -2,6 +2,7 @@ name: Deploy Backend
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     branches:
       - develop
       - main
@@ -29,9 +30,39 @@ jobs:
           RELEASE_SOURCE: ${{ github.head_ref }}
         run: test "$RELEASE_SOURCE" = 'develop'
 
+  draft-targeted-tests:
+    name: draft-targeted-tests
+    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      NODE_OPTIONS: --experimental-vm-modules
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm i -g npm@11.6.2
+      - run: npm ci
+      - run: node --test .github/scripts/draft-test-scope.check.cjs
+      - name: Run changed tests or full fallback
+        shell: bash
+        run: |
+          scope=$(node .github/scripts/draft-test-scope.cjs "$BASE_SHA")
+          echo "Draft test scope: $scope"
+          if [ "$scope" = targeted ]; then
+            npx jest --maxWorkers=2 --silent --changedSince="$BASE_SHA" --passWithNoTests
+          else
+            npx jest --maxWorkers=2 --silent --testPathIgnorePatterns=tests/hr/scripts/hrCutoverTools.test.js
+          fi
+
   core-test:
     name: Core test ${{ matrix.shard }}/2
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     env:
       NODE_OPTIONS: --experimental-vm-modules
@@ -66,7 +97,7 @@ jobs:
 
   windows-powershell-test:
     name: Windows PowerShell test
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft) }}
     runs-on: windows-latest
     env:
       NODE_OPTIONS: --experimental-vm-modules
@@ -82,7 +113,7 @@ jobs:
 
   startup-smoke:
     name: Startup smoke
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop') }}
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -91,7 +122,7 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: node --test .github/scripts/verify-pr-ci.check.cjs
+      - run: node --test .github/scripts/verify-pr-ci.check.cjs .github/scripts/draft-test-scope.check.cjs
       - run: npm run smoke:startup
 
   package-pr:

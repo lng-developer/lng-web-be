@@ -230,6 +230,8 @@ describe('vendorSubmission.service', () => {
     expect(JSON.stringify(repository.create.mock.calls[0][0].payloadSnapshot)).not.toContain('providerSecret');
     expect(repository.create.mock.calls[0][0].payloadSnapshot.fileChecks[0].outputVendorUrl)
       .toBe('https://vendor-cdn.example/660000000000000000120013.png');
+    expect(mediaPublic.getPublicAssetUrl).toHaveBeenCalledWith('660000000000000000120013', { expiresIn: 604800 });
+    expect(mediaPublic.getPublicAssetUrl).toHaveBeenCalledWith('660000000000000000120016', { expiresIn: 86400 });
     expect(repository.create.mock.calls[0][0].payloadSnapshot.listing.previewVendorUrl)
       .toBe('https://vendor-cdn.example/660000000000000000120016.png');
     expect(result).toMatchObject({ id: submissionId, status: 'READY' });
