@@ -240,6 +240,25 @@ async function fetchLenfulOrder({ credential, orderNumber } = {}) {
 function getAdapter(adapterKey) {
   const provider = String(adapterKey || '').trim().toUpperCase();
   if (!provider) return null;
+  if (provider === 'BURGERPRINTS') return Object.freeze({
+    provider,
+    async fetchTracking({ credential, externalOrderId } = {}) {
+      const adapter = shipmentPublic.getVendorTrackingAdapter(provider);
+      if (!adapter) throw new Error('BURGERPRINTS tracking adapter is not configured');
+      return adapter.fetchTrackingByExternalOrderId(externalOrderId, { credential });
+    },
+    async testConnection({ credential } = {}) {
+      const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      const apiKey = credential?.accessToken;
+      if (!apiKey) throw new Error('BURGERPRINTS API key is not configured');
+      const response = await fetch(`${baseUrl}/authenticated`, {
+        headers: { Accept: 'application/json', 'api-key': apiKey },
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || body.is_success !== true) throw new Error('BURGERPRINTS connection request failed');
+      return { provider };
+    },
+  });
   if (provider === 'MANGOTEE') return Object.freeze({
     provider,
     fetchCatalog: fetchMangoteeCatalog,

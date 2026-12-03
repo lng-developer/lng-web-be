@@ -406,6 +406,8 @@ async function getVendorIntegrationAssignment(vendorId) {
     adapterKey: config.adapterKey || (mode === vendorIntegrationModes.NATIVE ? config.providerKey || null : null),
     providerKey: config.providerKey || null,
     status: config.status || vendorIntegrationStatuses.DISCONNECTED,
+    ...((config.adapterKey || config.providerKey) === 'BURGERPRINTS'
+      ? { metadata: { sandbox: config.metadata?.sandbox === true } } : {}),
   };
 }
 

@@ -32,6 +32,7 @@ const SUPPORTED_TRACKING_PROVIDERS = Object.freeze([
   'LENFUL',
   'MERCHFOX',
   'MANGOTEE',
+  'BURGERPRINTS',
 ]);
 
 module.exports = {

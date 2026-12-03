@@ -100,6 +100,17 @@ describe('vendor.service', () => {
   const costCenterId = '660000000000000000000701';
   const groupId = '660000000000000000000301';
 
+  test('returns only BurgerPrints sandbox metadata in the integration assignment', async () => {
+    integrationRepository.findByVendorId.mockResolvedValueOnce({
+      vendorId, mode: 'NATIVE', adapterKey: 'BURGERPRINTS', providerKey: 'BURGERPRINTS',
+      status: 'CONNECTED', metadata: { sandbox: true, secret: 'private' },
+    });
+    await expect(service.getVendorIntegrationAssignment(vendorId)).resolves.toEqual({
+      vendorId, mode: 'NATIVE', adapterKey: 'BURGERPRINTS', providerKey: 'BURGERPRINTS',
+      status: 'CONNECTED', metadata: { sandbox: true },
+    });
+  });
+
   test('clones a product and all cost centers to another active vendor', async () => {
     productRepository.findById.mockResolvedValue({
       _id: productId,

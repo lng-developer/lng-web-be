@@ -10,6 +10,21 @@ const { fetchLenfulOrder, getAdapter } = require('../../../src/modules/vendor/se
 const { toLenfulOrderDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
 
 describe('vendorIntegrationAdapterRegistry.service', () => {
+  test('verifies BurgerPrints credentials using its authenticated endpoint', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ is_success: true }) });
+    await expect(getAdapter('BURGERPRINTS').testConnection({ credential: { accessToken: 'test-key' } }))
+      .resolves.toEqual({ provider: 'BURGERPRINTS' });
+    expect(global.fetch).toHaveBeenCalledWith('https://api.burgerprints.com/v2/authenticated', {
+      headers: { Accept: 'application/json', 'api-key': 'test-key' },
+    });
+  });
+
+  test('rejects unsuccessful BurgerPrints authentication even on HTTP 200', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ is_success: false }) });
+    await expect(getAdapter('BURGERPRINTS').testConnection({ credential: { accessToken: 'bad-key' } }))
+      .rejects.toThrow('BURGERPRINTS connection request failed');
+  });
+
   test('tests Merchfox credentials with a one-order list request', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,

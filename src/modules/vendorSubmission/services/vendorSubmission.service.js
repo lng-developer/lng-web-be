@@ -1151,7 +1151,8 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             provider: adapter.provider,
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
-              payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId },
+              payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
+                ...(adapter.provider === 'BURGERPRINTS' ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
             submittedBy: authContext?.accountId || null,
@@ -1289,7 +1290,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
 
   if (dryRun) {
     const readySubmission = await refreshSubmissionVendorUrls(submission);
-    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey });
+    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox: provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true });
     adapter.validatePayload(submitPayload);
     return {
       provider: adapter.provider,
@@ -1307,7 +1308,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   let submitResult;
   let dispatchStarted = false;
   try {
-    if (['MANGOTEE', 'PRINTWAY', 'MERCHIZE'].includes(provider)) {
+    if (['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider)) {
       const vendorClientOrderId = await vendorOrderId.allocate(claimed, provider, vendorId);
       const reserved = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         payloadSnapshot: {
@@ -1320,7 +1321,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
       claimed = reserved;
     }
     const readySubmission = await refreshSubmissionVendorUrls(claimed);
-    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey });
+    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox: provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true });
     adapter.validatePayload(submitPayload);
     const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor credentials are not configured');
@@ -1329,9 +1330,9 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     submitResult = await adapter.submitPayload(submitPayload, { credential, idempotencyKey: operationKey });
   } catch (error) {
     const vendorHttpStatus = Number(error?.details?.statusCode);
-    const ambiguousResponse = ['MANGOTEE', 'PRINTWAY'].includes(provider)
+    const ambiguousResponse = ['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS'].includes(provider)
       && (vendorHttpStatus >= 500 || vendorHttpStatus === 408);
-    const knownUnsent = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE'].includes(provider) && !dispatchStarted;
+    const knownUnsent = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider) && !dispatchStarted;
     if (knownUnsent || (!ambiguousResponse && (error?.details?.response || error?.statusCode === 400))) {
       const failed = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         status: vendorSubmissionStatuses.FAILED,
@@ -1420,7 +1421,7 @@ async function reconcile(submissionId, payload = {}, authContext) {
   });
   if (remoteFound) {
     await repairProductionHandoff(updated, authContext);
-    if (['MANGOTEE', 'PRINTWAY'].includes(updated.provider)) {
+    if (['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS'].includes(updated.provider)) {
       await syncBundledSiblingSubmissionsOnSuccess(updated, {
         externalId: updated.vendorExternalOrderId,
       }, { provider: updated.provider }, authContext);
