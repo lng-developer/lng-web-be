@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildFulfillmentPostmanCollections');
 
-const expectedCounts = { design: 28, production: 31, vendorSubmission: 15, shipment: 18 };
+const expectedCounts = { design: 29, production: 31, vendorSubmission: 15, shipment: 18 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('fulfillment Postman collections', () => {
@@ -27,6 +27,16 @@ describe('fulfillment Postman collections', () => {
     expect(upload.request.body.formdata).toEqual(expect.arrayContaining([
       expect.objectContaining({ key: 'file', type: 'file' }),
     ]));
+  });
+
+  test('PSD export uses bearer auth and includes queue filters in its example', () => {
+    const exportRequest = requests(buildCollection('design'))
+      .find(({ name }) => name === 'GET /api/design/tasks/psd-export.csv').request;
+    expect(exportRequest.auth.type).toBe('bearer');
+    expect(exportRequest.url.query).toEqual([
+      { key: 'salesChannelCode', value: 'AMAZON' },
+      { key: 'requireAsin', value: 'true' },
+    ]);
   });
 
   test('public shipment webhook uses its shared-secret header without bearer auth', () => {
