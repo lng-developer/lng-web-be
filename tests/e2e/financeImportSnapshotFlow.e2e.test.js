@@ -41,6 +41,7 @@ jest.mock('../../src/modules/finance/repositories/financeImport.repository', () 
   createImportBatch: jest.fn(),
   findImportBatchByContentHash: jest.fn(),
   findImportBatchById: jest.fn(),
+  findRefundByExternalId: jest.fn(),
   initializeImportBatchRecalculation: jest.fn(),
   listImportBatches: jest.fn(),
   markImportBatchRecalculationFailed: jest.fn(),
@@ -160,6 +161,9 @@ beforeEach(() => {
   financeImportRepository.upsertFeeLine.mockImplementation(async (payload) => {
     feeStore.set(sourceKey(payload), payload);
   });
+  financeImportRepository.findRefundByExternalId.mockImplementation(async (query) => (
+    refundStore.get([query.shopId, query.salesChannelCode, query.marketplaceCode, query.externalRefundId].join('|')) || null
+  ));
   financeImportRepository.upsertRefundRecord.mockImplementation(async (payload) => {
     refundStore.set([
       payload.shopId,
