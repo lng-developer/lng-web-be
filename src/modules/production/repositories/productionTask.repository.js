@@ -867,7 +867,15 @@ async function removeFileCheckIfMutable(taskId, fileCheckId, { session } = {}) {
   ).lean();
 }
 
+async function syncListingDisplayImage(listingId, productImageUrl) {
+  return ProductionTask.updateMany(
+    { 'listingSnapshot.id': String(listingId) },
+    { $set: { 'listingSnapshot.productImageUrl': productImageUrl, 'orderItemSnapshot.productImageUrl': productImageUrl } },
+  );
+}
+
 module.exports = {
+  syncListingDisplayImage,
   summarizeScaleFilesByListings,
   findSellerTaskReferencingAsset,
   findAssignedTaskReferencingInputAsset,

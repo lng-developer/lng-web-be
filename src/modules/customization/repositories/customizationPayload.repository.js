@@ -73,6 +73,18 @@ async function updateParsedData(payloadId, parsedData, patch = {}) {
   ).lean();
 }
 
+async function updateParsedDataIfUnchanged(payloadId, updatedAt, parsedData, patch = {}) {
+  return CustomizationPayload.findOneAndUpdate(
+    { _id: payloadId, updatedAt }, { $set: { parsedData, ...patch } }, { returnDocument: 'after', runValidators: true },
+  ).lean();
+}
+
+async function updateAssetsIfUnchanged(payloadId, updatedAt, assets) {
+  return CustomizationPayload.findOneAndUpdate(
+    { _id: payloadId, updatedAt }, { $set: { assets } }, { returnDocument: 'after', runValidators: true },
+  ).lean();
+}
+
 async function updateAssets(payloadId, assets) {
   return CustomizationPayload.findByIdAndUpdate(
     payloadId,
@@ -166,7 +178,9 @@ module.exports = {
   findByOrderItemAndHash,
   updateStatus,
   updateParsedData,
+  updateParsedDataIfUnchanged,
   updateAssets,
+  updateAssetsIfUnchanged,
   incrementRetry,
   list,
   listOperational,

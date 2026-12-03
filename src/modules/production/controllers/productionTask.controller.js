@@ -338,6 +338,23 @@ async function markSentToVendor(req, res) {
 }
 
 module.exports = {
+  async attachScaledAsset(req, res) {
+    const { taskId, fileCheckId } = assertValid(fileCheckParamSchema, req.params);
+    const { mediaAssetId } = assertValid(scaledOutputSchema, req.body);
+    res.status(httpStatus.OK).json({
+      success: true,
+      data: await service.uploadScaledFile(taskId, fileCheckId, mediaAssetId, auditAuth(req), true),
+    });
+  },
+  async addManualScaledAsset(req, res) {
+    const { taskId } = assertValid(taskParamSchema, req.params);
+    const { mediaAssetId } = assertValid(scaledOutputSchema, req.body);
+    const payload = assertValid(manualFileCheckSchema, req.body);
+    res.status(httpStatus.CREATED).json({
+      success: true,
+      data: await service.addManualFileCheck(taskId, { ...payload, outputAssetId: mediaAssetId }, auditAuth(req)),
+    });
+  },
   addManualFileCheck,
   removeFileCheck,
   addManualScaledOutputFile,

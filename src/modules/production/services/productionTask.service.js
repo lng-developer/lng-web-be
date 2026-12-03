@@ -1038,7 +1038,7 @@ function toListingSnapshot(listing, fallbackEtsyListingId = null) {
     etsyListingId: listing.etsyListingId || fallbackEtsyListingId || null,
     title: listing.title || null,
     printMethod: listing.printMethod || null,
-    productImageUrl: listing.productImageUrl || listing.thumbnailUrl || listing.thumbnailAsset?.secureUrl || null,
+    productImageUrl: listing.previewImageUrl || listing.productImageUrl || listing.thumbnailUrl || listing.thumbnailAsset?.secureUrl || null,
     scaleDifficulty: listing.scaleDifficulty || null,
   };
 }
@@ -1079,7 +1079,7 @@ function toOrderSnapshot(order) {
 }
 
 function productImageUrlFrom(item = {}, listing = {}, customization = {}) {
-  return listing?.productImageUrl
+  return listing?.previewImageUrl || listing?.productImageUrl
     || listing?.thumbnailUrl
     || listing?.thumbnailAsset?.secureUrl
     || item.productImageUrl
@@ -2256,6 +2256,7 @@ async function addManualFileCheck(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId);
   assertCanScaleTask(task, authContext);
   assertScaleMutationAllowed(task);
+  if (payload.outputAssetId) await assertScaleAddressReady(task);
 
   const slotKey = normalizeSlotKey(payload.slotKey);
   if (!slotKey) {
@@ -2263,7 +2264,13 @@ async function addManualFileCheck(taskId, payload = {}, authContext) {
       field: 'slotKey',
     });
   }
-  if ((task.fileChecks || []).some((check) => normalizeSlotKey(check.slotKey) === slotKey)) {
+  const existing = (task.fileChecks || []).find((check) => normalizeSlotKey(check.slotKey) === slotKey);
+  if (existing) {
+    if (payload.outputAssetId && !existing.required && !existing.inputAssetId && !existing.outputAssetId
+      && existing.sourceType !== productionSourceTypes.PSD_TEMPLATE && existing.scaleStatus === productionScaleStatuses.NOT_REQUIRED) {
+      assertValidObjectId(payload.outputAssetId, 'mediaAssetId');
+      return uploadScaledFileForTask(task, toId(existing), payload.outputAssetId, authContext, true);
+    }
     throw conflict('Production file check already exists for slotKey', { slotKey });
   }
 
@@ -2276,13 +2283,19 @@ async function addManualFileCheck(taskId, payload = {}, authContext) {
     required: false,
     sourceType: payload.sourceType || productionSourceTypes.CUSTOMER_IMAGE,
     inputAssetId,
-    outputAssetId: null,
-    scaleStatus: inputAssetId ? productionScaleStatuses.NEED_SCALE : productionScaleStatuses.NOT_REQUIRED,
+    outputAssetId: payload.outputAssetId || null,
+    ...(payload.outputAssetId ? { outputWorkerId: authContext.accountId } : {}),
+    scaleStatus: payload.outputAssetId ? productionScaleStatuses.SCALED : inputAssetId ? productionScaleStatuses.NEED_SCALE : productionScaleStatuses.NOT_REQUIRED,
     qcStatus: productionQcStatuses.NOT_READY,
-    blockers: inputAssetId ? [productionBlockers.SCALED_OUTPUT_MISSING] : [],
+    blockers: inputAssetId && !payload.outputAssetId ? [productionBlockers.SCALED_OUTPUT_MISSING] : [],
     note: null,
   };
   const updated = await withProductionOperation(async (session) => {
+    if (payload.outputAssetId) {
+      await mediaPublic.bindProductionOutput(payload.outputAssetId, {
+        accountId: authContext.accountId, taskId, shopId: task.shopId,
+      }, session);
+    }
     const appended = await repository.appendFileCheckIfMutable(taskId, fileCheck, {
       session,
       ...(isAssignedDesigner(task, authContext) ? { assignedDesignUserId: authContext.accountId } : {}),
@@ -2291,7 +2304,7 @@ async function addManualFileCheck(taskId, payload = {}, authContext) {
     const aggregate = aggregateStatus(appended.fileChecks || []);
     await repository.updateById(taskId, aggregate, { session });
     const result = { ...appended, ...aggregate };
-    await transitionOrderItemStatus(task.orderItemId, orderItemStatusForProductionAggregate(aggregate, 'manual'), session);
+    await transitionOrderItemStatus(task.orderItemId, orderItemStatusForProductionAggregate(aggregate, payload.outputAssetId ? 'upload' : 'manual'), session);
     await appendTaskTimeline(result, 'PRODUCTION_MANUAL_FILE_CHECK_ADDED', authContext, session);
     await recordProductionOperation({
       action: 'PRODUCTION_FILE_CHECK_ADDED', task: result, authContext, session,
@@ -2342,9 +2355,9 @@ async function removeFileCheck(taskId, fileCheckId, authContext) {
   return toProductionTaskDto(enrichedTask);
 }
 
-async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authContext) {
+async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authContext, multipart = false) {
   assertScaleMutationAllowed(task);
-  await mediaPublic.assertMediaAssetExists(mediaAssetId);
+  const asset = await mediaPublic.assertMediaAssetExists(mediaAssetId);
   const current = findCheck(task, fileCheckId);
   const checkPatch = {
     outputAssetId: mediaAssetId,
@@ -2364,6 +2377,11 @@ async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authCont
     blockers: current.blockers || [],
   };
   const updated = await withProductionOperation(async (session) => {
+    if (multipart || asset?.metadata?.multipartUploadId) {
+      await mediaPublic.bindProductionOutput(mediaAssetId, {
+        accountId: authContext.accountId, taskId: toId(task), shopId: task.shopId,
+      }, session);
+    }
     const changed = await repository.updateFileCheckOutputIfMutable(
       toId(task), fileCheckId, expected, checkPatch, {
         session,
@@ -2387,12 +2405,12 @@ async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authCont
   return toProductionTaskDto(updated);
 }
 
-async function uploadScaledFile(taskId, fileCheckId, mediaAssetId, authContext) {
+async function uploadScaledFile(taskId, fileCheckId, mediaAssetId, authContext, multipart = false) {
   assertValidObjectId(mediaAssetId, 'mediaAssetId');
   const task = await loadTask(taskId);
   assertCanScaleTask(task, authContext);
   await assertScaleAddressReady(task);
-  return uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authContext);
+  return uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authContext, multipart);
 }
 
 async function submitScaleForQc(taskId, authContext = {}) {
@@ -3286,6 +3304,7 @@ async function getCsAssignees(query = {}, authContext) {
 }
 
 const productionTaskService = {
+  syncListingDisplayImage: repository.syncListingDisplayImage,
   addManualFileCheck,
   removeFileCheck,
   addManualScaledOutputFile,

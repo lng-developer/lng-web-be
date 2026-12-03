@@ -2,6 +2,7 @@ const service = require('./services/vendorSubmission.service');
 
 const publicPort = {
   previewCostForOrderItem: service.previewCostForOrderItem,
+  recordVendorOrderCode: service.recordVendorOrderCode,
   cancel: service.cancel,
   cancelAfterExternalCancellation: service.cancelAfterExternalCancellation,
   createAndSubmitFromProductionTask: service.createAndSubmitFromProductionTask,

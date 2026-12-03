@@ -1,6 +1,7 @@
 jest.mock('../../../src/modules/customization/repositories/customizationPayload.repository', () => ({
   findByOrderItem: jest.fn(),
   updateAssets: jest.fn(),
+  updateAssetsIfUnchanged: jest.fn(),
 }));
 
 jest.mock('../../../src/shared/network/safeRemoteFetchStream', () => ({
@@ -13,6 +14,7 @@ jest.mock('../../../src/shared/network/safeRemoteFetchStream', () => ({
 
 jest.mock('../../../src/modules/media/public', () => ({
   storeAsset: jest.fn(),
+  discardUnattachedAsset: jest.fn(),
 }));
 
 const fs = require('fs');
@@ -52,7 +54,7 @@ describe('customizationAssetDownload.service', () => {
     });
   }
 
-  test('marks ZIP CUSTOMIZED_URL downloaded without storing the ZIP as media', async () => {
+  test('stores the original customization ZIP as a media asset', async () => {
     mockPayload([
       { type: customizationAssetTypes.CUSTOMIZED_URL, sourceUrl, status: customizationStatuses.PENDING, metadata: {} },
       { type: customizationAssetTypes.CUSTOMIZED_PAGE, sourceUrl: 'https://a.co/page', status: customizationStatuses.PENDING, metadata: {} },
@@ -66,6 +68,7 @@ describe('customizationAssetDownload.service', () => {
       },
     });
 
+    mediaPublic.storeAsset.mockResolvedValue({ _id: '660000000000000000000901', size: 3, mimeType: 'application/zip' });
     const result = await service.downloadAssetsForOrderItem(orderItemId, {}, { permissions: ['ORDERS:WRITE'] });
 
     expect(safeRemoteFetchStream).toHaveBeenCalledWith(sourceUrl, expect.objectContaining({
@@ -73,12 +76,12 @@ describe('customizationAssetDownload.service', () => {
       maxBytes: 52428800,
       maxRedirects: 3,
     }));
-    expect(mediaPublic.storeAsset).not.toHaveBeenCalled();
+    expect(mediaPublic.storeAsset).toHaveBeenCalledWith(expect.objectContaining({ shopId, ownerType: 'CUSTOMIZATION_PAYLOAD', ownerId: payloadId, mimeType: 'application/zip' }));
     expect(repository.updateAssets).toHaveBeenCalledWith(payloadId, [
       expect.objectContaining({
         type: customizationAssetTypes.CUSTOMIZED_URL,
         status: customizationStatuses.DOWNLOADED,
-        assetId: null,
+        assetId: '660000000000000000000901',
         metadata: expect.objectContaining({
           mimeType: 'application/zip',
           classification: null,
@@ -125,6 +128,33 @@ describe('customizationAssetDownload.service', () => {
       filename: 'customized-url-1.png',
       mimeType: 'image/png',
     }));
+  });
+
+  test('recovers a previously downloaded ZIP without replacing other payload changes', async () => {
+    mockPayload([{ type: customizationAssetTypes.CUSTOMIZED_URL, sourceUrl, status: customizationStatuses.DOWNLOADED, assetId: null, metadata: { mimeType: 'application/zip' } }]);
+    const snapshot = await repository.findByOrderItem();
+    snapshot.updatedAt = new Date('2026-12-01T00:00:00Z');
+    repository.findByOrderItem.mockResolvedValue(snapshot);
+    repository.updateAssetsIfUnchanged.mockImplementation(async (id, updatedAt, assets) => ({ ...snapshot, assets }));
+    safeRemoteFetchStream.mockResolvedValue({ stream: Readable.from(['zip']), metadata: { contentType: 'application/zip' } });
+    mediaPublic.storeAsset.mockResolvedValue({ _id: 'new-asset', size: 3, mimeType: 'application/zip' });
+    const result = await service.downloadAssetsForOrderItem(orderItemId, { recoverMissingOriginal: true });
+    expect(result.downloadedCount).toBe(1);
+    expect(repository.updateAssetsIfUnchanged).toHaveBeenCalledWith(payloadId, snapshot.updatedAt, expect.arrayContaining([expect.objectContaining({ assetId: 'new-asset' })]));
+    expect(repository.updateAssets).not.toHaveBeenCalled();
+  });
+
+  test('preserves the original ZIP reference when recovery conflicts with an edit', async () => {
+    const oldAsset = { type: customizationAssetTypes.CUSTOMIZED_URL, sourceUrl, status: customizationStatuses.DOWNLOADED, assetId: null, metadata: { mimeType: 'application/zip' } };
+    mockPayload([oldAsset]);
+    repository.updateAssetsIfUnchanged.mockResolvedValue(null);
+    safeRemoteFetchStream.mockResolvedValue({ stream: Readable.from(['zip']), metadata: { contentType: 'application/zip' } });
+    mediaPublic.storeAsset.mockResolvedValue({ _id: 'new-asset', size: 3 });
+    mediaPublic.discardUnattachedAsset.mockResolvedValue({});
+    const result = await service.downloadAssetsForOrderItem(orderItemId, { recoverMissingOriginal: true });
+    expect(result).toMatchObject({ downloadedCount: 0, failedCount: 1, assets: [oldAsset] });
+    expect(repository.updateAssets).not.toHaveBeenCalled();
+    expect(mediaPublic.discardUnattachedAsset).toHaveBeenCalledWith('new-asset', expect.any(Object), 'RECOVERY_CONFLICT');
   });
 
   test('skips DOWNLOADED and FAILED unless retryFailed is true', async () => {

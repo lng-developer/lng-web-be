@@ -45,6 +45,12 @@ function createServer() {
   return http.createServer(app);
 }
 
+test('exposes the same multipart policy used by backend validation', async () => {
+  const response = await request(createServer(), { method: 'GET', path: '/upload-policy' });
+  expect(response.statusCode).toBe(200);
+  expect(response.body.data).toEqual(require('../../../src/modules/media/services/uploadPolicy').getUploadPolicy());
+});
+
 function request(server, { method, path, headers = {}, rawBody }) {
   return new Promise((resolve, reject) => {
     server.listen(0, () => {
@@ -237,7 +243,7 @@ describe('media routes', () => {
     expect(JSON.stringify(response.body)).not.toMatch(/multipartUploadId|providerAssetId|secret/i);
   });
 
-  test('POST /multipart/initiate rejects print-ready image uploads', async () => {
+  test('POST /multipart/initiate accepts print-ready image uploads', async () => {
     const rawBody = JSON.stringify({
       filename: 'goku.png', mimeType: 'image/png', size: 1048576,
       assetPurpose: 'PRINT_READY',
@@ -248,8 +254,8 @@ describe('media routes', () => {
       headers: { 'Content-Type': 'application/json' }, rawBody,
     });
 
-    expect(response.statusCode).toBe(400);
-    expect(multipartUploadService.initiateUpload).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(201);
+    expect(multipartUploadService.initiateUpload).toHaveBeenCalled();
   });
 
   test('POST /multipart/:assetId/presign-parts validates and returns part URLs', async () => {

@@ -611,13 +611,72 @@ async function listRefundReviewRecords(query = {}) {
 }
 
 async function upsertAdsSpend(payload) {
-  return upsert(AdsSpendDaily, {
+  const scope = {
     shopId: payload.shopId,
     salesChannelCode: payload.salesChannelCode,
     marketplaceCode: payload.marketplaceCode,
     reportDate: payload.reportDate,
-    campaignName: payload.campaignName,
-  }, payload, true);
+  };
+  const legacyFilter = { ...scope, campaignName: payload.campaignName, campaignId: null };
+  if (!payload.campaignId) return upsert(AdsSpendDaily, legacyFilter, payload, true);
+
+  const identity = { ...scope, campaignId: payload.campaignId, advertiserAccountId: payload.advertiserAccountId || null };
+  const update = { $set: cleanNulls(payload) };
+  const options = { returnDocument: 'after', runValidators: true, timestamps: false };
+  const existing = await AdsSpendDaily.findOneAndUpdate(identity, update, options).lean();
+  if (existing) return existing;
+
+  // Upgrade a matching legacy row without guessing aliases for renamed campaigns.
+  const legacy = await AdsSpendDaily.findOneAndUpdate({
+    ...legacyFilter,
+    $or: [{ advertiserAccountId: null }, { advertiserAccountId: identity.advertiserAccountId }],
+  }, update, options).lean();
+  if (legacy) return legacy;
+  try {
+    return await upsert(AdsSpendDaily, identity, payload, true);
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    const raced = await AdsSpendDaily.findOneAndUpdate(identity, update, options).lean();
+    if (raced) return raced;
+    throw error;
+  }
+}
+
+async function reconcileMissingAdsSpendToZero({
+  shopId,
+  salesChannelCode,
+  marketplaceCode,
+  reportDate,
+  presentCampaignIds = [],
+  presentCampaignNames = [],
+  sourceRef = null,
+  importBatchId = null,
+}) {
+  const filter = {
+    shopId,
+    salesChannelCode,
+    marketplaceCode,
+    reportDate,
+    spendAmount: { $gt: 0 },
+  };
+  const exclusions = [];
+  if (presentCampaignIds.length) {
+    exclusions.push({ campaignId: { $in: presentCampaignIds } });
+  }
+  if (presentCampaignNames.length) {
+    exclusions.push({ campaignId: null, campaignName: { $in: presentCampaignNames } });
+  }
+  if (exclusions.length) {
+    filter.$nor = exclusions;
+  }
+  const result = await AdsSpendDaily.updateMany(filter, {
+    $set: {
+      spendAmount: 0,
+      sourceRef: sourceRef || null,
+      importBatchId: importBatchId || null,
+    },
+  });
+  return result?.modifiedCount || 0;
 }
 
 async function listUnassignedSellerAdsRows(query = {}) {
@@ -750,6 +809,7 @@ module.exports = {
   hasAllocatedFeesByOrderItem,
   sumRefundsByOrderItem,
   upsertAdsSpend,
+  reconcileMissingAdsSpendToZero,
   upsertFeeLine,
   upsertLedgerLine,
   upsertRefundRecord,
