@@ -1,5 +1,6 @@
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({
   findById: jest.fn(),
+  hasActiveByListingId: jest.fn(),
 }));
 jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
   findById: jest.fn(),
@@ -24,6 +25,9 @@ jest.mock('../../../src/modules/shipment/public', () => ({
 jest.mock('../../../src/modules/production/public', () => ({
   cancelTaskByOrderItem: jest.fn(),
 }));
+jest.mock('../../../src/modules/design/public', () => ({
+  cancelAutoRequestedPsdTasksForListing: jest.fn(),
+}));
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
@@ -41,6 +45,7 @@ const vendorSubmissionPublic = require('../../../src/modules/vendorSubmission/pu
 const orderNotificationService = require('../../../src/modules/order/services/orderNotification.service');
 const auditPublic = require('../../../src/modules/audit/public');
 const productionPublic = require('../../../src/modules/production/public');
+const designPublic = require('../../../src/modules/design/public');
 const service = require('../../../src/modules/order/services/orderItemCancel.service');
 
 describe('orderItemCancel.service', () => {
@@ -70,6 +75,8 @@ describe('orderItemCancel.service', () => {
     });
     orderTimelineService.appendTimeline.mockResolvedValue({});
     vendorSubmissionPublic.getByOrderItemId.mockResolvedValue(null);
+    orderItemRepository.hasActiveByListingId.mockResolvedValue(false);
+    designPublic.cancelAutoRequestedPsdTasksForListing.mockResolvedValue([]);
   });
 
   test('system import records IMPORT rather than user cancellation', async () => {
@@ -165,6 +172,48 @@ describe('orderItemCancel.service', () => {
 
     expect(vendorSubmissionPublic.cancel).toHaveBeenCalledWith(vendorSubmissionId, expect.any(Object),
       expect.objectContaining({ system: true, localOrderCancellation: true }));
+  });
+
+  test('cancels auto-requested PSD tasks when no active sibling order items remain on listing', async () => {
+    const listingId = '660000000000000000000801';
+    orderItemRepository.findById.mockResolvedValue({
+      _id: orderItemId,
+      orderId,
+      shopId,
+      listingId,
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'AMAZON_US',
+      status: 'NEW',
+    });
+    orderItemRepository.hasActiveByListingId.mockResolvedValue(false);
+
+    await service.cancelOrderItem(orderItemId, { reason: 'Customer cancelled' }, { permissions: ['ORDERS:WRITE'] });
+
+    expect(orderItemRepository.hasActiveByListingId).toHaveBeenCalledWith(listingId, { excludeOrderItemId: orderItemId });
+    expect(designPublic.cancelAutoRequestedPsdTasksForListing).toHaveBeenCalledWith(
+      listingId,
+      { cancelReason: 'Customer cancelled' },
+      expect.objectContaining({ system: true, source: 'ORDER_CANCEL' }),
+    );
+  });
+
+  test('keeps PSD tasks when another active order item still uses the listing', async () => {
+    const listingId = '660000000000000000000801';
+    orderItemRepository.findById.mockResolvedValue({
+      _id: orderItemId,
+      orderId,
+      shopId,
+      listingId,
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'AMAZON_US',
+      status: 'NEW',
+    });
+    orderItemRepository.hasActiveByListingId.mockResolvedValue(true);
+
+    await service.cancelOrderItem(orderItemId, { reason: 'Customer cancelled' }, { permissions: ['ORDERS:WRITE'] });
+
+    expect(orderItemRepository.hasActiveByListingId).toHaveBeenCalledWith(listingId, { excludeOrderItemId: orderItemId });
+    expect(designPublic.cancelAutoRequestedPsdTasksForListing).not.toHaveBeenCalled();
   });
 });
 const mockSession = {

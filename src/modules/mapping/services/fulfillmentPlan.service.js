@@ -1785,6 +1785,17 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
 
   await syncWorkbenchFulfillmentPlan(plan);
   const updatedPlans = await applyOrderCostEstimates(preview.item.orderId);
+  const financePublic = require('../../finance/public');
+  const affectedItems = new Set([String(orderItemId), ...updatedPlans.keys()]);
+  for (const affectedItemId of affectedItems) {
+    if (config.finance?.durableRecalculationEnabled && config.redis.enabled) {
+      const request = await financePublic.requestSnapshotRecalculation({
+        orderItemId: affectedItemId, reason: 'FULFILLMENT_PLAN_UPDATED',
+      });
+      if (request.persisted) continue;
+    }
+    await financePublic.recalculateOrderItem(affectedItemId, { system: true, source: 'MAPPING' });
+  }
 
   if (needsProductionOverride) {
     await restartProductionForVendorChange(orderItemId, authContext);

@@ -2809,9 +2809,10 @@ describe('productionTask.service', () => {
     expect(hrPublic.listAssignableProfiles).not.toHaveBeenCalled();
   });
 
-  test('getCsAssignees returns active production-write employee refs', async () => {
+  test('getCsAssignees returns assignable Design department employee refs', async () => {
     hrPublic.listAssignableProfiles.mockResolvedValueOnce([
       { accountId: designerId, fullName: 'Scale User', employeeCode: 'J2605' },
+      { accountId: qcUserId, fullName: 'QC User', employeeCode: 'J2510' },
     ]);
     const result = await service.getCsAssignees({ search: 'CS', limit: 10 }, {
       permissions: ['PRODUCTION:READ'],
@@ -2820,8 +2821,9 @@ describe('productionTask.service', () => {
     expect(hrPublic.listAssignableProfiles).toHaveBeenCalledWith({
       search: 'CS',
       limit: 10,
-      requiredPermission: 'PRODUCTION:SCALE_WORK',
+      requiredPermission: 'DESIGN:WORK',
     });
+    expect(organizationPublic.listAccountOrganizationSummaries).toHaveBeenCalledWith([designerId, qcUserId]);
     expect(result).toEqual({
       items: [{ id: designerId, fullName: 'Scale User', employeeCode: 'J2605' }],
     });
@@ -3309,7 +3311,7 @@ describe('productionTask.service', () => {
     expect(hrPublic.listAssignableProfiles).toHaveBeenCalledWith({
       accountIds: [csAssigneeId],
       limit: 1,
-      requiredPermission: 'PRODUCTION:SCALE_WORK',
+      requiredPermission: 'DESIGN:WORK',
     });
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       csAssigneeId,
@@ -3348,6 +3350,25 @@ describe('productionTask.service', () => {
       csAssigneeId: null,
       csStatus: 'UNASSIGNED',
     });
+  });
+
+  test('assign CS task accepts an assignee with scale permission', async () => {
+    hrPublic.listAssignableProfiles
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ accountId: csAssigneeId }]);
+    mockTaskUpdate({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
+
+    const result = await service.assignCsTask(taskId, { csAssigneeId }, {
+      permissions: ['PRODUCTION:WRITE'],
+      accountId: designerId,
+    });
+
+    expect(hrPublic.listAssignableProfiles).toHaveBeenNthCalledWith(2, {
+      accountIds: [csAssigneeId],
+      limit: 1,
+      requiredPermission: 'PRODUCTION:SCALE_WORK',
+    });
+    expect(result).toMatchObject({ csAssigneeId, csStatus: 'ASSIGNED' });
   });
 
   test('scale leader can assign an eligible scale worker', async () => {

@@ -1,4 +1,5 @@
 const express = require('express');
+const compression = require('compression');
 const cors = require('cors');
 const helmet = require('helmet');
 const config = require('./config');
@@ -16,6 +17,7 @@ function createApp() {
 
   app.use(requestContext);
   app.use(requestLogger);
+  app.use(compression());
   app.use(helmet());
   app.use(cors({
     origin: createCorsOrigin({ env: config.env, allowedOrigins: config.http.corsOrigins }),

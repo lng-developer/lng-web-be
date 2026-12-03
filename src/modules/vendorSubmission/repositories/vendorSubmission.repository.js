@@ -85,6 +85,10 @@ async function findById(submissionId) {
   return VendorSubmission.findById(submissionId).lean();
 }
 
+function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId }) {
+  return VendorSubmission.find({ provider, vendorExternalOrderId, orderId, shopId }).lean();
+}
+
 async function findActiveByProductionTask(productionTaskId) {
   return VendorSubmission.findOne({
     productionTaskId,
@@ -383,6 +387,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 }
 
 module.exports = {
+  listCostBundle,
   recordVendorOrderCode,
   buildFilter,
   claimReadyForSubmit,

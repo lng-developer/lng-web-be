@@ -531,4 +531,31 @@ describe('orderImportService', () => {
     expect(orderRepository.updateFromExternalImport).toHaveBeenCalled();
     expect(amazonOrderStatusService.reconcile).toHaveBeenCalledWith(updatedOrder);
   });
+
+  test('skips auto PSD request when imported order is already cancelled', async () => {
+    designPublic.createPsdTemplateTask.mockClear();
+    orderRepository.findByExternalIdentity.mockResolvedValue(null);
+    orderRepository.create.mockResolvedValue({ _id: 'order-cancel', shopId: 'shop-1', salesChannelCode: 'AMAZON' });
+    orderItemRepository.findByExternalIdentity.mockResolvedValue(null);
+    orderItemRepository.create.mockResolvedValue({ _id: 'item-cancel', orderId: 'order-cancel', sku: 'SKU-CXL', listingId: null });
+    catalogPublic.findOrCreateDraftListingForOrderItem.mockResolvedValue({
+      _id: 'listing-cancel',
+      defaultPsdTemplateAssetId: null,
+    });
+    orderItemRepository.updateListingId.mockResolvedValue({ _id: 'item-cancel', orderId: 'order-cancel', listingId: 'listing-cancel' });
+
+    await orderImportService.importExternalOrder({
+      ...oneItemDto,
+      externalStatus: 'CANCELED',
+      items: [{
+        externalItemId: 'line-cancel',
+        quantity: 1,
+        sku: 'SKU-CXL',
+        asin: 'B0H7QZQX6H',
+        title: 'Cancelled Amazon shirt',
+      }],
+    });
+
+    expect(designPublic.createPsdTemplateTask).not.toHaveBeenCalled();
+  });
 });

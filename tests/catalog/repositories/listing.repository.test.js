@@ -122,6 +122,10 @@ describe('listing.repository', () => {
     expect(Listing.aggregate).toHaveBeenCalledWith(expect.arrayContaining([
       { $match: expect.objectContaining({ shopId: '660000000000000000000201' }) },
     ]));
+    const totals = Listing.aggregate.mock.calls[0][0][1].$facet.totals[0].$group;
+    expect(totals.noPsdCount).toEqual({
+      $sum: { $cond: [{ $eq: [{ $ifNull: ['$defaultPsdTemplateAssetId', null] }, null] }, 1, 0] },
+    });
   });
 
   test('summarize returns zero values when no listings match', async () => {

@@ -87,6 +87,29 @@ async function pageIds(after, limit) {
   return rows.map((row) => row._id);
 }
 
+async function pageFinanceItems(query = {}, after, limit = 500) {
+  const { dateFrom, dateTo, ...scope } = query;
+  const filter = buildFilter(scope);
+  if (after) filter._id = { $gt: toObjectId(after) };
+  if (query.orderItemId) filter._id = toObjectId(query.orderItemId);
+  if (Array.isArray(query.orderItemIds)) filter._id = { $in: query.orderItemIds.map(toObjectId), ...(after ? { $gt: toObjectId(after) } : {}) };
+  if (Array.isArray(query.shopIds)) filter.shopId = { $in: query.shopIds.filter(id => !query.shopId || String(id) === String(query.shopId)).map(toObjectId) };
+  if (query.currency) filter['price.currency'] = query.currency;
+  if (query.sellerEmployeeCode) filter.sku = { $regex: `^${escapeRegex(query.sellerEmployeeCode)}(?:-|$)`, $options: 'i' };
+  const dates = {};
+  if (dateFrom) dates.$gte = new Date(dateFrom);
+  if (dateTo) dates.$lte = new Date(dateTo);
+  return OrderItem.aggregate([
+    { $match: filter },
+    { $lookup: { from: 'orders', localField: 'orderId', foreignField: '_id', as: 'parent' } },
+    { $set: { orderedAt: { $arrayElemAt: ['$parent.orderedAt', 0] } } },
+    ...(Object.keys(dates).length ? [{ $match: { orderedAt: dates } }] : []),
+    { $sort: { _id: 1 } }, { $limit: limit },
+    { $project: { _id: 1, orderId: 1, shopId: 1, salesChannelCode: 1, marketplaceCode: 1,
+      sku: 1, price: 1, orderedAt: 1, currency: '$price.currency' } },
+  ]);
+}
+
 async function findIds(query = {}) {
   return OrderItem.distinct('_id', buildFilter(query));
 }
@@ -421,6 +444,18 @@ async function countByListingId(listingId) {
   return OrderItem.countDocuments({ listingId: toObjectId(listingId) });
 }
 
+async function hasActiveByListingId(listingId, { excludeOrderItemId } = {}) {
+  if (!listingId) return false;
+  const query = {
+    listingId: toObjectId(listingId),
+    status: { $nin: ['CANCELLED', 'REFUNDED'] },
+  };
+  if (excludeOrderItemId) {
+    query._id = { $ne: toObjectId(excludeOrderItemId) };
+  }
+  return Boolean(await OrderItem.exists(query));
+}
+
 async function relinkItemsForCatalogMerge({ fromListingId, toListingId, asin }, { session } = {}) {
   return OrderItem.updateMany(
     { listingId: toObjectId(fromListingId) },
@@ -476,6 +511,7 @@ async function findIdsBySellerCode(employeeCode) {
 }
 
 module.exports = {
+  pageFinanceItems,
   findItemListingRefs,
   updateQuantity,
   findIdsBySellerCode,
@@ -491,6 +527,7 @@ module.exports = {
   findDistinctAsins,
   findDistinctAsinsByListingId,
   countByListingId,
+  hasActiveByListingId,
   findByExternalIdentity,
   findByFinanceIdentity,
   updateFromExternalImport,

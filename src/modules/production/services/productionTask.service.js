@@ -2560,12 +2560,20 @@ async function addManualScaledOutputFile(taskId, payload = {}, file, authContext
 }
 
 async function assertAssignableAccount(accountId, requiredPermission, message, filterProfiles = null) {
-  const profiles = await hrPublic.listAssignableProfiles({
-    accountIds: [accountId],
-    limit: 1,
-    requiredPermission,
-  });
-  const assignableProfiles = filterProfiles ? await filterProfiles(profiles) : profiles;
+  const permissions = Array.isArray(requiredPermission) ? requiredPermission : [requiredPermission];
+  let assignableProfiles = [];
+  for (const permission of permissions) {
+    const profiles = await hrPublic.listAssignableProfiles({
+      accountIds: [accountId],
+      limit: 1,
+      requiredPermission: permission,
+    });
+    const candidate = filterProfiles ? await filterProfiles(profiles) : profiles;
+    if (candidate.length) {
+      assignableProfiles = candidate;
+      break;
+    }
+  }
 
   if (!assignableProfiles.length) {
     throw new AppError(
@@ -2657,7 +2665,7 @@ async function assignCsTask(taskId, payload = {}, authContext) {
   assertValidObjectId(assigneeId, 'csAssigneeId');
   await assertAssignableAccount(
     assigneeId,
-    productionPermissions.SCALE_WORK,
+    [DESIGN_WORK_PERMISSION, productionPermissions.SCALE_WORK],
     'Assigned user is not eligible for production CS tasks',
   );
   const patch = {
@@ -3292,10 +3300,11 @@ async function getCsAssignees(query = {}, authContext) {
   const profiles = await hrPublic.listAssignableProfiles({
     search: query.search,
     limit: Math.min(Number(query.limit || 50), 100),
-    requiredPermission: productionPermissions.SCALE_WORK,
+    requiredPermission: DESIGN_WORK_PERMISSION,
   });
+  const designDepartmentProfiles = await filterDesignDepartmentProfiles(profiles || []);
   return {
-    items: (profiles || []).map((profile) => ({
+    items: designDepartmentProfiles.map((profile) => ({
       id: toId(profile.accountId),
       fullName: profile.fullName || null,
       employeeCode: profile.employeeCode || null,

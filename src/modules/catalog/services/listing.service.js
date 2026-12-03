@@ -717,15 +717,50 @@ async function updateListing(listingId, patch, authContext = {}) {
 
   assertCanAccessShop(existing.shopId, CATALOG_WRITE, authContext);
   await assertReadyPsdAsset(updatePatch.defaultPsdTemplateAssetId);
+  let updated;
   try {
-    const updated = await listingRepository.update(listingId, updatePatch);
-    if (['previewImageUrl', 'productImageUrl'].some(field => Object.prototype.hasOwnProperty.call(updatePatch, field))) {
+    updated = await listingRepository.update(listingId, updatePatch);
+    if (['previewImageUrl', 'productImageUrl'].some((field) => Object.prototype.hasOwnProperty.call(updatePatch, field))) {
       await require('./listingImage.service').syncListingDisplayImage(updated);
     }
-    return listingDetailResponseWithoutSales(updated);
   } catch (error) {
     await mapDuplicate(error, 'Listing SKU already exists for this shop, channel, and marketplace');
   }
+
+  const nextAsin = String(updated?.asin || '').trim().toUpperCase();
+  const hadValidAsin = /^[A-Z0-9]{10}$/i.test(String(existing.asin || '').trim());
+  if (
+    updated
+    && (updated.salesChannelCode || existing.salesChannelCode) === salesChannelCodes.AMAZON
+    && (updated.status || existing.status) !== recordStatuses.INACTIVE
+    && !hadValidAsin
+    && /^[A-Z0-9]{10}$/.test(nextAsin)
+    && !updated.defaultPsdTemplateAssetId
+  ) {
+    try {
+      const orderPublic = getOrderPublic();
+      const hasActiveOrderItems = typeof orderPublic?.hasActiveItemsByListingId === 'function'
+        ? await orderPublic.hasActiveItemsByListingId(listingId)
+        : false;
+      if (hasActiveOrderItems) {
+        const designPublic = getDesignPublic();
+        if (typeof designPublic?.createPsdTemplateTask === 'function') {
+          await designPublic.createPsdTemplateTask({
+            listingId: String(listingId),
+            note: 'Auto-requested after Amazon ASIN updated',
+            priority: 'NORMAL',
+          }, { system: true, source: 'CATALOG_ASIN_BACKFILL' });
+        }
+      }
+    } catch (error) {
+      logger.info('Auto PSD request skipped after Amazon ASIN update', {
+        listingId: String(listingId),
+        error: error?.message,
+      });
+    }
+  }
+
+  return listingDetailResponseWithoutSales(updated);
 }
 
 async function recheckAfterListingPsdUpdate(listingId, defaultPsdTemplateAssetId, authContext = {}) {

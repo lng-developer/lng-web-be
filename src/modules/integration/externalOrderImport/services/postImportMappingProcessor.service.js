@@ -18,6 +18,47 @@ const {
 } = require("../constants/externalOrderImportIssueTypes");
 
 const LEASE_MS = 5 * 60 * 1000;
+const TERMINAL_ITEM_STATUSES = new Set(["CANCELLED", "REFUNDED", "FAILED"]);
+const TERMINAL_ORDER_STATUSES = new Set(["CANCELLED", "REFUNDED"]);
+const CANCELLED_EXTERNAL_STATUSES = new Set([
+  "CANCELLED",
+  "CANCELED",
+  "REFUNDED",
+]);
+
+function isCancelledExternalStatus(value) {
+  return CANCELLED_EXTERNAL_STATUSES.has(
+    String(value || "")
+      .trim()
+      .toUpperCase(),
+  );
+}
+
+function isTerminalOrderOrItem(order, item) {
+  const itemStatus = String(item?.status || "")
+    .trim()
+    .toUpperCase();
+  if (TERMINAL_ITEM_STATUSES.has(itemStatus)) return true;
+
+  const orderStatus = String(order?.status || "")
+    .trim()
+    .toUpperCase();
+  if (TERMINAL_ORDER_STATUSES.has(orderStatus)) return true;
+
+  const paymentStatus = String(order?.paymentStatus || "")
+    .trim()
+    .toUpperCase();
+  if (paymentStatus === "REFUNDED") return true;
+
+  if (
+    isCancelledExternalStatus(item?.externalStatus) ||
+    isCancelledExternalStatus(order?.externalStatus)
+  ) {
+    return true;
+  }
+
+  return false;
+}
 
 function getErrorMessage(error) {
   return error && error.message ? error.message : String(error);
@@ -107,11 +148,19 @@ async function autoRequestPsdForFulfillmentPlan(result, payload) {
   if (!listingId) return;
 
   try {
+    const catalogPublic = require("../../../catalog/public");
+    const listing =
+      typeof catalogPublic.getListingById === "function"
+        ? await catalogPublic.getListingById(listingId)
+        : null;
+    if (!listing || !/^[A-Z0-9]{10}$/i.test(String(listing.asin || "").trim())) {
+      return;
+    }
+
     const designPublic = require("../../../design/public");
     if (typeof designPublic.createPsdTemplateTask !== "function") return;
 
     if (listingVariantId) {
-      const catalogPublic = require("../../../catalog/public");
       const variant = await catalogPublic.getListingVariantById(listingVariantId);
       if (variant?.psdReadiness?.status === "MISSING") {
         await designPublic.createPsdTemplateTask({
@@ -126,9 +175,7 @@ async function autoRequestPsdForFulfillmentPlan(result, payload) {
       }
     }
 
-    const catalogPublic = require("../../../catalog/public");
-    const listing = await catalogPublic.getListingById(listingId);
-    if (listing && !listing.defaultPsdTemplateAssetId) {
+    if (!listing.defaultPsdTemplateAssetId) {
       await designPublic.createPsdTemplateTask({
         listingId,
         orderId: payload.orderId ? String(payload.orderId) : null,
@@ -160,6 +207,30 @@ async function processPostImportMapping(
   if (!claimed) return { skipped: true };
 
   try {
+    const item =
+      payload.orderItemId && typeof orderPublic.findItemById === "function"
+        ? await orderPublic.findItemById(payload.orderItemId)
+        : null;
+    const targetOrderId = payload.orderId || item?.orderId || null;
+    const order =
+      targetOrderId && typeof orderPublic.findById === "function"
+        ? await orderPublic.findById(targetOrderId)
+        : null;
+
+    if (isTerminalOrderOrItem(order, item)) {
+      await updatePayloadRawRecords(payload, leaseToken, {
+        postImportStatus: externalOrderPostImportStatuses.SKIPPED,
+        postImportFinishedAt: new Date(),
+        postImportErrorCode: null,
+        postImportErrorMessage: null,
+      });
+      await enqueueImagesWhenImportJobIsReady(
+        payload.importJobId,
+        order?.shopId || item?.shopId || null,
+      );
+      return { skipped: true, reason: "ORDER_TERMINAL" };
+    }
+
     const result = await mappingPublic.recheckFulfillmentPlan(
       payload.orderItemId,
       { createDraftListing: true },
