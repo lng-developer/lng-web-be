@@ -640,21 +640,26 @@ async function summarizeListingFiles(groups, scopedQuery, options = {}) {
 }
 
 async function summarizePsdPriorityTotals(tasks, scopedQuery) {
-  const listingsByPriority = new Map(Object.values(designTaskPriorities).reverse().map((priority) => [priority, new Map()]));
+  const priorities = ['ALL', ...Object.values(designTaskPriorities).reverse()];
+  const listingsByPriority = new Map(priorities.map((priority) => [priority, new Map()]));
+  const taskCounts = new Map(priorities.map((priority) => [priority, 0]));
   for (const task of tasks) {
+    const priority = task.priority || designTaskPriorities.NORMAL;
+    taskCounts.set(priority, (taskCounts.get(priority) || 0) + 1);
     const listingId = toId(task.targetListingId || task.listingId);
     const shopId = toId(task.shopId);
     if (!listingId || !shopId) continue;
-    const priority = task.priority || designTaskPriorities.NORMAL;
     listingsByPriority.get(priority)?.set(`${shopId}:${listingId}`, { listingId, shopId });
+    listingsByPriority.get('ALL').set(`${shopId}:${listingId}`, { listingId, shopId });
   }
   // A listing can appear in multiple priorities. Count its orders independently in each priority.
   return Promise.all([...listingsByPriority].map(async ([priority, listings]) => {
     const counts = listings.size ? await summarizeListingFiles([
       { _id: priority, listings: [...listings.values()] },
     ], scopedQuery, { includeOrderCount: true }) : new Map();
-    const { totalFileCount = 0, orderCount = 0 } = counts.get(priority) || {};
-    return [priority, totalFileCount, orderCount];
+    const { totalFileCount = 0, orderCount = 0, orderItemCount = 0, scaledFileCount = 0 } = counts.get(priority) || {};
+    const taskCount = priority === 'ALL' ? tasks.length : taskCounts.get(priority);
+    return [priority, totalFileCount, orderCount, orderItemCount, scaledFileCount, totalFileCount - scaledFileCount, taskCount];
   }));
 }
 
@@ -723,12 +728,13 @@ async function exportPsdTasksCsv(query = {}, authContext) {
     task.listing?.seller?.name,
     task.listing?.seller?.employeeCode,
     task.asinType,
-  ].map((value) => (typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(value) ? `'${value}` : value)));
-  return {
-    filename: `psd-tasks-${new Date().toISOString().slice(0, 10)}.csv`,
-    contentType: 'text/csv; charset=utf-8',
-    content: `\uFEFF${csvRows(headers, rows)}\r\n${csvRows(['Priority', 'Total scale files', 'Total orders'], priorityTotals)}`,
-  };
+  ]);
+  return reportCsv(`psd-tasks-${new Date().toISOString().slice(0, 10)}.csv`, headers, [
+    ...rows,
+    [],
+    ['Priority', 'Total scale files', 'Total orders', 'Total order items', 'Scaled slots', 'Pending scale slots', 'Total PSD tasks'],
+    ...priorityTotals,
+  ]);
 }
 
 async function exportTasksCsv(query = {}, authContext) {
@@ -876,14 +882,38 @@ async function listDesignFiles(query = {}, authContext) {
 
 async function exportDesignFilesCsv(query = {}, authContext) {
   const { items } = await readDesignFiles(query, authContext, { exportLimit: MAX_REPORT_ROWS + 1 });
-  return reportCsv('design-files.csv', [
+  const headers = [
     'Asset ID', 'Filename', 'Role', 'Version', 'Submitted by', 'Assigned designer',
     'Linked at', 'Submitted at', 'Channel', 'Task ID', 'Task title', 'Task type', 'Task status', 'Listing code', 'Listing title',
-  ], items.map(({ asset, role, submission, designer, linkedAt, listing, task }) => [
+  ];
+  const rows = items.map(({ asset, role, submission, designer, linkedAt, listing, task }) => [
     asset?.id, asset?.originalFilename, role, submission.version, submission.submitter?.name,
     designer.name, linkedAt, submission.submittedAt, listing.salesChannelCode, task.id, task.title, task.taskType, task.status,
     listing.code, listing.title,
-  ]));
+  ]);
+  const assets = new Map(items.filter(({ asset }) => asset).map(({ asset }) => [asset.id, asset]));
+  const psdFiles = [...assets.values()].filter((asset) => /\.psd$/i.test(asset.originalFilename || '')
+    || ['image/vnd.adobe.photoshop', 'application/vnd.adobe.photoshop'].includes(asset.mimeType)).length;
+  const byRole = new Map();
+  for (const { asset, role } of items) {
+    if (!byRole.has(role)) byRole.set(role, { files: new Set(), links: 0 });
+    const group = byRole.get(role);
+    if (asset) group.files.add(asset.id);
+    group.links += 1;
+  }
+  return reportCsv('design-files.csv', headers, [
+    ...rows,
+    [],
+    ['Metric', 'Total'],
+    ['Total files', assets.size],
+    ['Total PSD files', psdFiles],
+    ['Total file links', items.length],
+    ['Unavailable file links', items.filter(({ asset }) => !asset).length],
+    ['Total design tasks', new Set(items.map(({ task }) => task.id)).size],
+    [],
+    ['Role', 'Files', 'File links'],
+    ...[...byRole].map(([role, group]) => [role, group.files.size, group.links]),
+  ]);
 }
 
 async function getTask(taskId, authContext) {

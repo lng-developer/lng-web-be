@@ -5,7 +5,8 @@ const httpStatus = require('../constants/httpStatus');
 const MAX_REPORT_ROWS = 5000;
 
 function assertReportSize(rows) {
-  if (rows.length > MAX_REPORT_ROWS) {
+  const count = typeof rows === 'number' ? rows : rows.length;
+  if (count > MAX_REPORT_ROWS) {
     throw new AppError(
       'Export exceeds 5000 rows. Narrow the filters and try again.',
       httpStatus.BAD_REQUEST,

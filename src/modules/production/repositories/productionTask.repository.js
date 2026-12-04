@@ -141,7 +141,7 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
       'orderSnapshot.status': { $ne: 'CANCELLED' },
       ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
       $or: branches.map((branch) => branch.match) } },
-    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
+    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1, orderItemId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
       case: branch.condition, then: branch.asin,
     })), default: null } }, checks: { $filter: {
       input: { $ifNull: ['$fileChecks', []] }, as: 'check', cond: { $and: [
@@ -151,7 +151,10 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
       ] },
     } } } },
     { $group: { _id: '$asin', productionTaskCount: { $sum: 1 },
-      ...(includeOrderCount ? { orderIds: { $addToSet: '$orderId' } } : {}),
+      ...(includeOrderCount ? {
+        orderIds: { $addToSet: { $toString: '$orderId' } },
+        orderItemIds: { $addToSet: { $toString: '$orderItemId' } },
+      } : {}),
       // shortcut: unknown output slots count as one minimum; use exact slots when checks are populated.
       totalFileCount: { $sum: { $cond: [
         { $and: [{ $eq: [{ $size: '$checks' }, 0] }, { $eq: ['$scaleStatus', 'NEED_SCALE'] }] },
@@ -162,7 +165,10 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
           { $not: [{ $in: ['QC_REJECTED', { $ifNull: ['$$check.blockers', []] }] }] }] },
       } } } } } },
     { $project: { _id: 0, asin: '$_id', productionTaskCount: 1, totalFileCount: 1, scaledFileCount: 1,
-      ...(includeOrderCount ? { orderCount: { $size: { $setDifference: ['$orderIds', [null]] } } } : {}) } },
+      ...(includeOrderCount ? {
+        orderCount: { $size: { $setDifference: ['$orderIds', [null]] } },
+        orderItemCount: { $size: { $setDifference: ['$orderItemIds', [null]] } },
+      } : {}) } },
   ]);
 }
 

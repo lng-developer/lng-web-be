@@ -7,7 +7,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const { normalizePagination } = require('../../../shared/utils/pagination');
-const { MAX_REPORT_ROWS, assertReportSize } = require('../../../shared/utils/reportCsv');
+const { MAX_REPORT_ROWS, assertReportSize, reportCsv } = require('../../../shared/utils/reportCsv');
 const logger = require('../../../shared/utils/logger');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
@@ -2186,11 +2186,16 @@ async function currentScaleDifficultyLevel(task = {}) {
 }
 
 async function listTasks(query = {}, authContext, options) {
+  return listTasksWithFilters(await resolveListFilters(query), authContext, options);
+}
+
+async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = false, ...pagination } = {}) {
   const startedAt = Date.now();
-  const normalizedQuery = await resolveListFilters(query);
+  const isQcView = normalizedQuery.view === 'QC';
   const scopedQuery = await applyReadScope(normalizedQuery, authContext);
   if (!scopedQuery) return emptyTaskList(normalizedQuery);
-  const result = options ? await repository.list(scopedQuery, options) : await repository.list(scopedQuery);
+  const result = pagination.maxLimit ? await repository.list(scopedQuery, pagination) : await repository.list(scopedQuery);
+  if (forCsv) assertReportSize(result.total);
   const baseItems = await attachEtsyListingIds(await attachOrderSnapshots(await attachCustomizationSnapshots(result.items, authContext)));
   const [
     shopItems,
@@ -2201,7 +2206,7 @@ async function listTasks(query = {}, authContext, options) {
     attachShops(baseItems),
     attachProductionUsers(baseItems),
     attachListingVariantScaleDifficulties(baseItems),
-    query.view === 'QC' ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
+    isQcView ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
   ]);
   const items = baseItems.map((item, index) => ({
     ...item,
@@ -2212,12 +2217,13 @@ async function listTasks(query = {}, authContext, options) {
     orderOwnerUser: userItems[index]?.orderOwnerUser ?? item.orderOwnerUser ?? null,
     sellerUser: userItems[index]?.sellerUser ?? item.sellerUser ?? null,
     listingSnapshot: difficultyItems[index]?.listingSnapshot || item.listingSnapshot,
-    ...(query.view === 'QC' ? {} : { vendorSubmission: vendorItems[index]?.vendorSubmission || null }),
+    ...(isQcView ? {} : { vendorSubmission: vendorItems[index]?.vendorSubmission || null }),
   }));
   const response = {
-    items: query.view === 'QC'
-      ? items.map(toQcTaskSummaryDto)
-      : items.map(toProductionTaskSummaryDto),
+    items: items.map((item) => {
+      if (forCsv) return { ...toProductionTaskSummaryDto(item), orderId: toId(item.orderId) };
+      return isQcView ? toQcTaskSummaryDto(item) : toProductionTaskSummaryDto(item);
+    }),
     total: result.total,
     page: result.page,
     limit: result.limit,
@@ -3146,29 +3152,13 @@ function exportDateStamp() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function csvCell(value) {
-  if (value === null || value === undefined) return '';
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
-function csvRows(headers = [], rows = []) {
-  return [
-    headers.map(csvCell).join(','),
-    ...rows.map((row) => row.map(csvCell).join(',')),
-  ].join('\r\n').concat('\r\n');
-}
-
 function userLabel(user = null) {
   return user?.fullName || user?.employeeCode || null;
 }
 
 async function exportTasksCsv(query = {}, authContext) {
-  const result = await listTasks(
-    { ...query, page: 1, limit: query.limit || MAX_REPORT_ROWS },
-    authContext,
-    { maxLimit: MAX_REPORT_ROWS },
-  );
+  const filters = await resolveListFilters({ ...query, page: 1, limit: MAX_REPORT_ROWS });
+  const { items } = await listTasksWithFilters(filters, authContext, { maxLimit: MAX_REPORT_ROWS, forCsv: true });
   const headers = [
     'Task ID',
     'Shop',
@@ -3190,8 +3180,19 @@ async function exportTasksCsv(query = {}, authContext) {
     'Ready at',
     'Sent to vendor at',
     'Updated at',
+    'Order item ID',
+    'PSD asset ID',
+    'Output file links',
   ];
-  const rows = (result.items || []).map((task) => [
+  const matchingAssetIds = filters.outputAssetIds && new Set(filters.outputAssetIds.map(String));
+  const tasks = items.map((task) => ({
+    ...task,
+    psdAssetId: task.scaleContext?.use.psdTemplate.assetId || null,
+    outputFiles: task.scaledOutputs.filter((check) => check.sourceType !== productionSourceTypes.PSD_TEMPLATE
+      && (!matchingAssetIds || matchingAssetIds.has(check.outputAssetId))
+      && (!filters.fileQcStatus || check.qcStatus === filters.fileQcStatus)),
+  }));
+  const rows = tasks.map((task) => [
     task.id,
     task.shopName || task.shop?.name,
     task.orderItem?.externalOrderId,
@@ -3212,13 +3213,63 @@ async function exportTasksCsv(query = {}, authContext) {
     task.readyAt,
     task.sentToVendorAt,
     task.updatedAt,
+    task.orderItemId,
+    task.psdAssetId,
+    task.outputFiles.length,
   ]);
 
-  return {
-    filename: `production-tasks-${exportDateStamp()}.csv`,
-    contentType: 'text/csv; charset=utf-8',
-    content: csvRows(headers, rows),
-  };
+  const orders = new Set();
+  const orderItems = new Set();
+  const files = new Set();
+  const byPsd = new Map();
+  let fileLinks = 0;
+  let qcPassed = 0;
+  let qcRejected = 0;
+  for (const task of tasks) {
+    if (!byPsd.has(task.psdAssetId)) {
+      byPsd.set(task.psdAssetId, { orders: new Set(), orderItems: new Set(), files: new Set(), links: 0 });
+    }
+    const psd = byPsd.get(task.psdAssetId);
+    if (task.orderId) {
+      orders.add(task.orderId);
+      psd.orders.add(task.orderId);
+    }
+    if (task.orderItemId) {
+      orderItems.add(task.orderItemId);
+      psd.orderItems.add(task.orderItemId);
+    }
+    for (const file of task.outputFiles) {
+      files.add(file.outputAssetId);
+      psd.files.add(file.outputAssetId);
+      if (file.qcStatus === productionQcStatuses.PASSED) qcPassed += 1;
+      if (file.qcStatus === productionQcStatuses.REJECTED) qcRejected += 1;
+    }
+    fileLinks += task.outputFiles.length;
+    psd.links += task.outputFiles.length;
+  }
+  const psdIds = [...byPsd.keys()].filter(Boolean);
+  const psdAssets = psdIds.length ? await mediaPublic.getAssetsByIds(psdIds) : [];
+  const psdFilenames = new Map(psdAssets.map((asset) => [toId(asset), asset.originalFilename]));
+
+  return reportCsv(`production-tasks-${exportDateStamp()}.csv`, headers, [
+    ...rows,
+    [],
+    ['Metric', 'Total'],
+    ['Total tasks', tasks.length],
+    ['Total orders', orders.size],
+    ['Total order items', orderItems.size],
+    ['Total fulfill qty', tasks.reduce((sum, task) => sum + (task.fulfillQty || 0), 0)],
+    ['Total PSD assets', psdIds.length],
+    ['Total uploaded files', files.size],
+    ['Total output file links', fileLinks],
+    ['QC passed file links', qcPassed],
+    ['QC rejected file links', qcRejected],
+    [],
+    ['PSD asset ID', 'PSD filename', 'Orders', 'Order items', 'Uploaded files', 'Output file links'],
+    ...[...byPsd].map(([assetId, group]) => [
+      assetId || 'No PSD', psdFilenames.get(assetId), group.orders.size, group.orderItems.size, group.files.size, group.links,
+    ]),
+  ]);
 }
 
 async function exportQcTasksExcel(query = {}, authContext) {

@@ -102,15 +102,17 @@ describe('designTask.service', () => {
     const task = (_id, asin, listingId, priority) => ({ _id, listingId, priority, shopId: 'shop-1',
       taskType: 'PSD_TEMPLATE', status: 'REQUESTED', listingSnapshot: { asin, salesChannelCode: 'AMAZON' } });
     const tasks = [task('psd-1', 'B001', 'listing-1', 'URGENT'),
-      task('psd-2', 'B001', 'listing-1', 'URGENT'), task('psd-3', 'B002', 'listing-2', 'NORMAL')];
+      task('psd-2', 'B001', 'listing-1', 'NORMAL'), task('psd-3', 'B002', 'listing-2', 'NORMAL')];
     repository.list.mockResolvedValue({ items: tasks, total: 3, page: 2, limit: 1 });
     repository.listAsinGroups.mockResolvedValue({ items: [
       { _id: 'B001', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
       { _id: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
     ] });
-    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups) => groups.map(({ asin }) => ({
-      asin, totalFileCount: ['B001', 'URGENT'].includes(asin) ? 5 : 2,
-      orderCount: asin === 'URGENT' ? 3 : 1,
+    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups) => groups.map(({ asin, listings }) => ({
+      asin,
+      totalFileCount: listings.length === 2 ? 7 : (['B001', 'URGENT'].includes(asin) ? 5 : 2),
+      orderCount: 3,
+      orderItemCount: listings.length === 2 ? 5 : 4,
     })));
 
     const report = await service.exportPsdTasksCsv({ page: 2, limit: 1, search: 'SKU',
@@ -123,7 +125,10 @@ describe('designTask.service', () => {
     const lines = report.content.split('\r\n');
     expect(lines[1]).toContain('B002');
     expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
-    expect(lines).toEqual(expect.arrayContaining(['Priority,Total scale files,Total orders', 'URGENT,5,3', 'NORMAL,2,1']));
+    expect(lines).toEqual(expect.arrayContaining([
+      'Priority,Total scale files,Total orders,Total order items,Scaled slots,Pending scale slots,Total PSD tasks',
+      'URGENT,5,3,4,0,5,1', 'NORMAL,7,3,5,0,7,2', 'ALL,7,3,5,0,7,3',
+    ]));
     expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
       { asin: 'URGENT', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
     ], { sellerCode: undefined, includeOrderCount: true });
@@ -1827,8 +1832,31 @@ describe('designTask.service', () => {
     await expect(service.listDesignFiles({ taskType: 'IDEA' }, auth))
       .resolves.toMatchObject({ items: [], total: 0 });
     const exportResult = await service.exportDesignFilesCsv({ taskType: 'IDEA' }, auth);
-    expect(exportResult.content.trim().split('\r\n')).toHaveLength(1);
+    expect(exportResult.content.split('\r\n')).toEqual(expect.arrayContaining(['Total file links,0', 'Total PSD files,0']));
     expect(repository.listTaskFileLinks).not.toHaveBeenCalled();
+  });
+
+  test('file CSV counts a PSD once even when it is linked to two tasks', async () => {
+    const pngAssetId = '660000000000000000510028';
+    const secondTaskId = '660000000000000000510029';
+    repository.listTaskFileLinks.mockResolvedValueOnce({
+      items: [
+        { ...openTask, fileLinks: { assetId, role: 'SUBMISSION' } },
+        { ...openTask, _id: secondTaskId, fileLinks: { assetId, role: 'APPROVED_PSD' } },
+        { ...openTask, _id: secondTaskId, fileLinks: { assetId: pngAssetId, role: 'SUBMISSION' } },
+      ],
+    });
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce([
+      { _id: assetId, originalFilename: 'master.PSD', mimeType: 'application/octet-stream' },
+      { _id: pngAssetId, originalFilename: 'preview.png', mimeType: 'image/png' },
+    ]);
+
+    const report = await service.exportDesignFilesCsv({ taskType: 'PSD_TEMPLATE' }, scopedShopAuth(accountId, ['DESIGN:READ']));
+
+    expect(report.content.split('\r\n')).toEqual(expect.arrayContaining([
+      'Total files,2', 'Total PSD files,1', 'Total file links,3', 'Total design tasks,2',
+      'SUBMISSION,2,2', 'APPROVED_PSD,1,1',
+    ]));
   });
 
   test('listTasks filters by external order id through production readiness', async () => {

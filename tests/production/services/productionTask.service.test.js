@@ -2595,6 +2595,41 @@ describe('productionTask.service', () => {
     );
   });
 
+  test('CSV counts filtered output assets and groups them by PSD without double-counting orders', async () => {
+    const psdAssetId = '660000000000000000101022';
+    const extraAssetId = '660000000000000000101024';
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce([{ _id: psdAssetId, originalFilename: 'master.psd' }]);
+    mediaPublic.findAssetIdsByOriginalFilename.mockResolvedValueOnce([outputAssetId]);
+    const task = (_id, itemId, files) => ({
+      _id, orderItemId: itemId, orderId, shopId, fulfillQty: 2,
+      listingSnapshot: { psdTemplateAssetId: psdAssetId },
+      fileChecks: files.map(([outputAssetId, qcStatus]) => ({ outputAssetId, qcStatus, sourceType: 'CUSTOMER_IMAGE' })),
+    });
+    repository.list.mockResolvedValueOnce({
+      items: [
+        task(taskId, orderItemId, [[outputAssetId, 'PASSED'], [extraAssetId, 'PASSED']]),
+        task('660000000000000000101025', '660000000000000000101026', [[outputAssetId, 'PASSED'], [outputAssetId, 'REJECTED']]),
+      ], total: 2, page: 1, limit: 5000,
+    });
+
+    const report = await service.exportTasksCsv({ page: 2, limit: 1, fileQcStatus: 'PASSED', outputFilename: 'front.png' },
+      scopedShopAuth(designerId, ['PRODUCTION:READ']));
+
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ page: 1, limit: 5000 }), { maxLimit: 5000 });
+    expect(report.content.split('\r\n')).toEqual(expect.arrayContaining([
+      'Total orders,1', 'Total order items,2', 'Total fulfill qty,4',
+      'Total uploaded files,1', 'Total output file links,2', 'Total PSD assets,1',
+      'QC passed file links,2', 'QC rejected file links,0', `${psdAssetId},master.psd,1,2,1,2`,
+    ]));
+  });
+
+  test('CSV rejects a scope too large to export instead of writing partial totals', async () => {
+    repository.list.mockResolvedValueOnce({ items: [], total: 5001, page: 1, limit: 5000 });
+
+    await expect(service.exportTasksCsv({}, scopedShopAuth(designerId, ['PRODUCTION:READ'])))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('Narrow the filters') });
+  });
+
   test('preserves the PSD-ready filter from the validated list query', async () => {
     await service.listTasks({ psdReadyOnly: true, view: 'SCALE' }, {
       permissions: ['PRODUCTION:READ'],
