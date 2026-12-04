@@ -46,7 +46,7 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 
 jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository', () => ({
   listCostBundle: jest.fn(),
-  listBurgerprintsPendingCosts: jest.fn(),
+  listPendingVendorCosts: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   create: jest.fn(),
   findActiveByProductionTask: jest.fn(),
@@ -875,8 +875,8 @@ describe('vendorSubmission.service', () => {
     expect(adapter.fetchOrderDetail).toHaveBeenCalledWith('BP-1', expect.any(Object));
     if (scenario !== 'available') {
       expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
-      repository.listBurgerprintsPendingCosts.mockResolvedValue([current]);
-      const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/burgerprintsOrderCost.service');
+      repository.listPendingVendorCosts.mockResolvedValue([current]);
+      const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
       await retryPendingCosts();
     }
     expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
@@ -884,6 +884,53 @@ describe('vendorSubmission.service', () => {
       source: 'BURGERPRINTS_ORDER_DETAIL', vendorBaseCostAmount: 1410, shippingAmount: 880, totalAmount: 2290,
     }));
   });
+
+  test('syncs only Merchize fulfillment cost, ignoring the customer invoice', async () => {
+    const row = { ...submission, provider: 'MERCHIZE', status: 'SUBMITTED', vendorExternalOrderId: 'receipt',
+      vendorOrderCode: 'RB-1', payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1,
+        vendorClientOrderId: 'marketplace-R2', vendorCostCenter: { currency: 'USD' } },
+    };
+    repository.transitionStatus.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row]);
+    financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: jest.fn().mockResolvedValue({
+      external_number: 'marketplace-R2', code: 'RB-1', items: [{ quantity: 1 }],
+      invoice: { total: 50 }, fulfillment_cost: { total: 8.59, fulfillment_cost: 2.5,
+        shipping_cost: 5.49, import_tax: 0.2, currency: 'USD' },
+    }) });
+
+    await service.syncVendorCosts(row);
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'MERCHIZE_ORDER_DETAIL', vendorBaseCostAmount: 250, shippingAmount: 549, taxAmount: 20,
+      additionalFeesAmount: 40, totalAmount: 859, currency: 'USD',
+    }));
+  });
+
+  test('reads MangoTee order detail when create response has no cost', async () => {
+    const row = { ...submission, provider: 'MANGOTEE', status: 'SUBMITTED', vendorExternalOrderId: 'MT-1',
+      payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1, vendorCostCenter: { currency: 'USD' } },
+    };
+    repository.transitionStatus.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row]);
+    financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
+    const fetchOrderDetail = jest.fn().mockResolvedValue({ order_id: 'MT-1', subtotal: 18.15, shipping_fee: 9,
+      ioss_fee: 0, total: 27.15, items: [{ quantity: 1 }] });
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
+
+    await service.syncVendorCosts(row);
+    expect(fetchOrderDetail).toHaveBeenCalledWith('MT-1', expect.any(Object));
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'MANGOTEE_ORDER_DETAIL', vendorBaseCostAmount: 1815, shippingAmount: 900, totalAmount: 2715,
+    }));
+  });
+
+  test.each(['LNG_GROUP', 'PRINTWAY', 'LENFUL', 'MERCHFOX', 'CUSTOM'])(
+    '%s leaves Finance on estimate without a verified vendor price source', async (provider) => {
+      await service.syncVendorCosts({ ...submission, provider, status: 'SUBMITTED', vendorExternalOrderId: 'vendor-1' });
+      expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
+      expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+    },
+  );
 
   test('rejects a provider that does not match the mapped vendor snapshot', async () => {
     await expect(service.submitToVendor(submissionId, { provider: 'PRINTWAY', dryRun: false }, {

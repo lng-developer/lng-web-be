@@ -89,14 +89,18 @@ function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId }) {
   return VendorSubmission.find({ provider, vendorExternalOrderId, orderId, shopId }).lean();
 }
 
-function listBurgerprintsPendingCosts(limit, checkedBefore) {
+function listPendingVendorCosts(limit, checkedBefore) {
   return VendorSubmission.find({
-    provider: 'BURGERPRINTS',
     status: vendorSubmissionStatuses.SUBMITTED,
     vendorExternalOrderId: { $type: 'string', $nin: ['', /^ASAMPLE/i] },
-    'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' },
     'vendorCost.totalAmount': null,
-    $or: [{ vendorCostCheckedAt: null }, { vendorCostCheckedAt: { $lte: checkedBefore } }],
+    $and: [
+      { $or: [
+        { provider: 'MANGOTEE' },
+        { provider: { $in: ['BURGERPRINTS', 'MERCHIZE'] }, 'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' } },
+      ] },
+      { $or: [{ vendorCostCheckedAt: null }, { vendorCostCheckedAt: { $lte: checkedBefore } }] },
+    ],
   }).sort({ vendorCostCheckedAt: 1, submittedAt: 1, _id: 1 }).limit(limit).lean();
 }
 
@@ -399,7 +403,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 
 module.exports = {
   listCostBundle,
-  listBurgerprintsPendingCosts,
+  listPendingVendorCosts,
   recordVendorOrderCode,
   buildFilter,
   claimReadyForSubmit,
