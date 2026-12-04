@@ -25,6 +25,7 @@ test('duplicate notification cannot poll an owned or not-due submission', async 
 
 test.each([
   [{ reason: 'NO_LONGER_ELIGIBLE' }, 'COMPLETE', null],
+  [{ reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' }, 'MANUAL_TRACKING_ALLOCATION_REQUIRED', null],
   [{ reason: 'TRACKING_NOT_FOUND' }, 'TRACKING_NOT_FOUND', 3600000],
 ])('records terminal or hourly schedule after result %j', async (result, outcome, delay) => {
   shipment.recheckVendorTracking.mockResolvedValue(result);

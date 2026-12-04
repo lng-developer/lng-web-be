@@ -57,6 +57,40 @@ describe('vendor client order IDs', () => {
     await expect(allocate(submission, 'MANGOTEE', 'vendor')).rejects.toMatchObject({ statusCode: 409 });
     expect(repository.nextSequence).not.toHaveBeenCalled();
   });
+
+  test.each([
+    ['standalone submission', []],
+    ['shipment accepted before its sibling was updated', ['old', 'sibling']],
+  ])('blocks a new BurgerPrints bundle overlapping a prior %s', async (_case, priorBundle) => {
+    repository.listHistory.mockResolvedValue([{
+      _id: 'old',
+      status: 'SUBMITTED',
+      payloadSnapshot: { bundledSubmissionIds: priorBundle },
+    }]);
+    const overlappingId = priorBundle.length ? 'sibling' : 'old';
+    const bundle = {
+      ...submission,
+      payloadSnapshot: {
+        ...submission.payloadSnapshot,
+        bundledSubmissionIds: ['new', overlappingId],
+      },
+    };
+
+    await expect(allocate(bundle, 'BURGERPRINTS', 'vendor')).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.nextSequence).not.toHaveBeenCalled();
+  });
+
+  test('allocates a new BurgerPrints reference for an unrelated sibling', async () => {
+    repository.listHistory.mockResolvedValue([{
+      _id: 'old',
+      status: 'SUBMITTED',
+      vendorExternalOrderId: '113-ORDER',
+      payloadSnapshot: { bundledSubmissionIds: ['old', 'sibling'] },
+    }]);
+
+    expect(await allocate(submission, 'BURGERPRINTS', 'vendor')).toBe('113-ORDER-R2');
+  });
+
   test('blocks a sibling already accepted in a bundle even if its local handoff was interrupted', async () => {
     repository.listHistory.mockResolvedValue([{ _id: 'primary', status: 'SUBMITTED', payloadSnapshot: { bundledSubmissionIds: ['primary', 'new'] } }]);
     await expect(allocate(submission, 'PRINTWAY', 'vendor')).rejects.toMatchObject({ statusCode: 409 });
