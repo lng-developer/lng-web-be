@@ -31,6 +31,8 @@ const {
   parseTransactionCsv,
 } = require('./financeImport.parser');
 
+const AMAZON_ADS_J2609_REASSIGNMENT_FROM = Date.UTC(2026, 10, 26);
+
 const importSourceTypes = Object.freeze({
   TRANSACTIONS: 'TRANSACTIONS',
   SETTLEMENTS: 'SETTLEMENTS',
@@ -494,11 +496,16 @@ async function processAdsRow(row, context, summary) {
     }
     summary.validRows += 1;
     if (!context.dryRun) {
+      // Keep the approved seller reassignment when Amazon resends campaign totals.
+      const reassignSeller = context.salesChannelCode === 'AMAZON'
+        && row.sellerEmployeeCode === 'J2609'
+        && row.reportDate.getTime() >= AMAZON_ADS_J2609_REASSIGNMENT_FROM;
       await repository.upsertAdsSpend({
         shopId: context.shopId,
         salesChannelCode: context.salesChannelCode,
         marketplaceCode: context.marketplaceCode,
         ...row,
+        sellerEmployeeCode: reassignSeller ? 'J2504' : row.sellerEmployeeCode,
         sourceType: financeSourceTypes.IMPORT,
         sourceRef: context.sourceRef,
         importBatchId: context.importBatchId || null,

@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const AdsSpendDaily = require('../../src/modules/finance/models/adsSpendDaily.model');
 const repository = require('../../src/modules/finance/repositories/financeImport.repository');
+const { importAds } = require('../../src/modules/finance/services/financeImport.service');
 const { ensureAdsCampaignIdentityIndex } = require('../../tools/scripts/maintenance/ensureAdsCampaignIdentityIndex');
 
 let database;
@@ -50,6 +51,44 @@ test('parallel reimports keep one campaign-day row', async () => {
   const original = row();
   await Promise.all(Array.from({ length: 5 }, () => repository.upsertAdsSpend(original)));
   expect(await AdsSpendDaily.countDocuments()).toBe(1);
+});
+
+test('Amazon Ads reimports keep the J2609 seller reassignment from November 26', async () => {
+  const context = {
+    shopId: String(new mongoose.Types.ObjectId()),
+    salesChannelCode: 'AMAZON',
+    marketplaceCode: 'US',
+    dryRun: false,
+  };
+  const csv = [
+    'Date,Campaign ID,Campaign Name,Portfolio Name,Spend',
+    '2026-11-25,original,J2609-campaign,,11.93',
+    '2026-11-26,original,J2609-campaign,,9.40',
+    '2026-11-26,other,J2608-campaign,J2609-portfolio,1.50',
+    '2026-11-27,portfolio,Gift campaign,J2609-portfolio,3.00',
+  ].join('\n');
+  const auth = { permissions: ['FINANCE:WRITE'] };
+
+  await importAds(csv, { ...context, sourceRef: 'initial.csv' }, auth);
+  await importAds(csv.replace('9.40', '10.40'), { ...context, sourceRef: 'refresh.csv' }, auth);
+  const amazon = await AdsSpendDaily.find({ salesChannelCode: 'AMAZON' })
+    .sort({ reportDate: 1, campaignId: 1 }).lean();
+
+  expect(amazon).toMatchObject([
+    { reportDate: new Date('2026-11-25'), campaignId: 'original', sellerEmployeeCode: 'J2609', spendAmount: 1193 },
+    {
+      reportDate: new Date('2026-11-26'), campaignId: 'original', campaignName: 'J2609-campaign',
+      sellerEmployeeCode: 'J2504', sellerAttributionSource: 'CAMPAIGN_NAME', spendAmount: 1040,
+    },
+    { campaignId: 'other', sellerEmployeeCode: 'J2608' },
+    { campaignId: 'portfolio', sellerEmployeeCode: 'J2504', sellerAttributionSource: 'PORTFOLIO_NAME' },
+  ]);
+
+  await importAds(csv, { ...context, salesChannelCode: 'ETSY', sourceRef: 'etsy.csv' }, auth);
+  const etsy = await AdsSpendDaily.findOne({
+    salesChannelCode: 'ETSY', campaignId: 'original', reportDate: new Date('2026-11-26'),
+  }).lean();
+  expect(etsy.sellerEmployeeCode).toBe('J2609');
 });
 
 test('does not overwrite a different identified campaign with the same name', async () => {
