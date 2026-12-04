@@ -680,4 +680,25 @@ describe('mapping routes', () => {
       appliesWhenValues: ['L'],
     }), { permissions: ['MAPPING:WRITE'] });
   });
+
+  test('accepts or clears an Amazon Ads effective date and rejects invalid dates', async () => {
+    const ruleId = '660000000000000000010004';
+    const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:WRITE'] }) };
+    const patch = (amazonAdsEffectiveFrom) => request(createServer(), {
+      method: 'PATCH', path: `/sku-normalize-rules/${ruleId}`, headers, body: { amazonAdsEffectiveFrom },
+    });
+
+    for (const invalid of ['2026-02-30', '2026-11-26T12:00:00Z']) {
+      expect((await patch(invalid)).statusCode).toBe(400);
+    }
+    for (const date of ['2026-11-26', null]) {
+      ruleService.updateSkuNormalizeRule.mockResolvedValue({ id: ruleId, amazonAdsEffectiveFrom: date });
+      const response = await patch(date);
+      expect(response.statusCode).toBe(200);
+      expect(response.body.data.amazonAdsEffectiveFrom).toBe(date);
+      expect(ruleService.updateSkuNormalizeRule).toHaveBeenLastCalledWith(
+        ruleId, { amazonAdsEffectiveFrom: date }, { permissions: ['MAPPING:WRITE'] },
+      );
+    }
+  });
 });

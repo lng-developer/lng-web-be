@@ -9,6 +9,7 @@ const publicPort = {
   listFulfillmentPlansForOrderItems: fulfillmentPlanService.listFulfillmentPlansForOrderItems,
   previewFulfillmentPlan: fulfillmentPlanService.previewFulfillmentPlan,
   previewRule: mappingRuleService.previewRule,
+  normalizeAmazonAdsSellerRows: mappingRuleService.normalizeAmazonAdsSellerRows,
   normalizeSkuForContext: mappingRuleService.normalizeSkuForContext,
   resolveFulfillmentPlan: fulfillmentPlanService.resolveFulfillmentPlan,
   recheckFulfillmentPlan: fulfillmentPlanService.recheckFulfillmentPlan,

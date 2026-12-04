@@ -3,6 +3,7 @@ const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const { extractEmployeeCode } = require('../../../shared/utils/sku');
 const authPublic = require('../../auth/public');
 const catalogPublic = require('../../catalog/public');
 const vendorPublic = require('../../vendor/public');
@@ -20,6 +21,9 @@ const {
   recordStatuses,
   ruleSpecificityFields,
   semanticRoles,
+  skuNormalizeOutputActions,
+  skuNormalizePatternTypes,
+  skuNormalizeSegmentRoles,
 } = require('../constants/mappingRule.constants');
 const normalizationRepository = require('../repositories/mappingNormalizationRule.repository');
 const skuConfigRepository = require('../repositories/mappingSkuConfigRule.repository');
@@ -349,6 +353,27 @@ function normalizeSkuNormalizePayload(payload = {}, { defaults = false } = {}) {
   };
 }
 
+function isAmazonAdsSellerRule(rule) {
+  return rule.patternType === skuNormalizePatternTypes.SEGMENT
+    && rule.segmentIndex === 0
+    && rule.segmentRole === skuNormalizeSegmentRoles.EMPLOYEE
+    && rule.outputAction === skuNormalizeOutputActions.REPLACE_SEGMENT
+    && !rule.configCode
+    && (!rule.salesChannelCode || rule.salesChannelCode === 'AMAZON')
+    && Boolean(rule.replacementValue)
+    && rule.replacementValue === extractEmployeeCode(rule.replacementValue)
+    && rule.appliesWhenValues?.length > 0
+    && rule.appliesWhenValues.every((value) => value === extractEmployeeCode(value));
+}
+
+function assertAmazonAdsSellerRule(rule) {
+  if (rule.amazonAdsEffectiveFrom && !isAmazonAdsSellerRule(rule)) {
+    throw validationError('Amazon Ads requires a first-segment employee code replacement without a SKU config', {
+      field: 'amazonAdsEffectiveFrom',
+    });
+  }
+}
+
 async function assertActiveVendor(vendorId) {
   assertValidObjectId(vendorId, 'vendorId');
   const vendor = await vendorPublic.getVendorById(vendorId);
@@ -644,6 +669,7 @@ async function getSkuNormalizeRule(ruleId, authContext = {}) {
 async function createSkuNormalizeRule(payload, authContext = {}) {
   const normalized = normalizeSkuNormalizePayload(payload, { defaults: true });
   assertRuleWriteAccess(normalized.shopId, authContext);
+  assertAmazonAdsSellerRule(normalized);
   const created = await withTransaction(async (session) => {
     const rule = await skuNormalizeRepository.create(normalized, { session });
     await recordRuleAudit('skuNormalize', toId(rule), 'CREATED', null, rule, authContext, session);
@@ -667,6 +693,7 @@ async function updateSkuNormalizeRule(ruleId, patch, authContext = {}) {
     'appliesWhenValues',
     'outputAction',
     'replacementValue',
+    'amazonAdsEffectiveFrom',
     'priority',
     'status',
   ])));
@@ -674,6 +701,7 @@ async function updateSkuNormalizeRule(ruleId, patch, authContext = {}) {
     const existing = await skuNormalizeRepository.findById(ruleId, { session });
     if (!existing) throw notFound('SKU normalize rule not found');
     assertRuleWriteAccess(existing.shopId, authContext);
+    assertAmazonAdsSellerRule({ ...existing, ...updatePatch });
     const rule = await skuNormalizeRepository.update(ruleId, updatePatch, { session });
     await recordRuleAudit('skuNormalize', ruleId, auditEventForChange('skuNormalize', existing, rule), existing, rule, authContext, session);
     return rule;
@@ -695,6 +723,23 @@ async function listActiveSkuNormalizeRulesForContext(context = {}) {
 
 async function normalizeSkuForContext(sku, context = {}) {
   return applySkuNormalizeRules(sku, await listActiveSkuNormalizeRulesForContext(context));
+}
+
+async function normalizeAmazonAdsSellerRows(rows, context) {
+  if (context.salesChannelCode !== 'AMAZON' || !rows.some((row) => row.sellerEmployeeCode && row.reportDate)) {
+    return rows;
+  }
+  const rules = (await listActiveSkuNormalizeRulesForContext(context))
+    .filter((rule) => rule.amazonAdsEffectiveFrom && isAmazonAdsSellerRule(rule));
+  if (!rules.length) return rows;
+
+  return rows.map((row) => {
+    if (!row.reportDate || !row.sellerEmployeeCode) return row;
+    const reportDay = row.reportDate.toISOString().slice(0, 10);
+    const applicable = rules.filter((rule) => rule.amazonAdsEffectiveFrom <= reportDay);
+    const { canonicalSku } = applySkuNormalizeRules(row.sellerEmployeeCode, applicable);
+    return { ...row, sellerEmployeeCode: canonicalSku };
+  });
 }
 
 function assertRuleReadAccess(shopId, authContext = {}) {
@@ -1276,6 +1321,7 @@ module.exports = {
   listRuleHistory,
   listActiveSkuConfigRulesForContext,
   listActiveSkuNormalizeRulesForContext,
+  normalizeAmazonAdsSellerRows,
   normalizeSkuForContext,
   listAuthorableShops,
   getNormalizationRule,

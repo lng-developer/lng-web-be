@@ -132,6 +132,18 @@ J2504-TS1S-US-050226-1 -> J2504-TS1S-050226-1
 J2508-TS1S-25022026-666 -> J2508-TS2S-25022026-666
 ```
 
+### Amazon Ads seller attribution
+
+Set `amazonAdsEffectiveFrom` on an active `EMPLOYEE` replacement rule at segment position 0 to apply it to Amazon Ads. The date is inclusive and uses the UTC report day in `YYYY-MM-DD` format. Shop, channel, and marketplace scopes still apply. Ads rules require employee codes and an empty `configCode`.
+
+To enable Ads mapping on an existing rule, send the date in a `PATCH` request. Use `null` to turn off Ads mapping for the rule. This date applies to Ads attribution only.
+
+```json
+{
+  "amazonAdsEffectiveFrom": "2026-11-26"
+}
+```
+
 ## SKU Config Rules
 
 Endpoints:
