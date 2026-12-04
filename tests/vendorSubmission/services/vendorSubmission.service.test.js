@@ -46,6 +46,7 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 
 jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository', () => ({
   listCostBundle: jest.fn(),
+  listBurgerprintsPendingCosts: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   create: jest.fn(),
   findActiveByProductionTask: jest.fn(),
@@ -71,6 +72,7 @@ const authPublic = require('../../../src/modules/auth/public');
 const orderPublic = require('../../../src/modules/order/public');
 const mediaPublic = require('../../../src/modules/media/public');
 const vendorPublic = require('../../../src/modules/vendor/public');
+const financePublic = require('../../../src/modules/finance/public');
 const shipmentPublic = require('../../../src/modules/shipment/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const auditPublic = require('../../../src/modules/audit/public');
@@ -840,6 +842,47 @@ describe('vendorSubmission.service', () => {
     expect(preview.payload.sandbox).toBe(sandbox);
     await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
     expect(adapter.submitPayload).toHaveBeenCalledWith(expect.objectContaining({ sandbox }), expect.any(Object));
+  });
+
+  test.each(['available', 'not visible', 'wrong reference'])('syncs BurgerPrints cost with detail initially %s', async (scenario) => {
+    const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
+      fulfillQty: 1, vendorCostCenter: { sku: 'USBG18000DTF-LIGHTBLUE-L', currency: 'USD' },
+    } };
+    repository.findById.mockResolvedValue(row);
+    repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
+    let current = { ...row, status: 'SUBMITTING' };
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => {
+      current = { ...current, ...patch };
+      return current;
+    });
+    repository.listCostBundle.mockImplementation(async () => [current]);
+    financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    const adapter = { ...submitRegistry.getAdapter(), provider: 'BURGERPRINTS',
+      submitPayload: jest.fn().mockResolvedValue({ externalId: 'BP-1', response: { is_success: true } }),
+      fetchOrderDetail: jest.fn().mockResolvedValue({ id: 'BP-1', reference_id: '113-TEST-ORDER',
+        currency: 'USD', items: [{ sku: 'USBG18000DTF-LightBlue-L', quantity: 1, currency: 'USD',
+          sub_amount: '14.10', shipping_fee: '8.80', tax_amount: '0.00', amount: '22.90' }] }),
+    };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    if (scenario === 'not visible') adapter.fetchOrderDetail.mockRejectedValueOnce(new Error('Detail not visible yet'));
+    if (scenario === 'wrong reference') {
+      adapter.fetchOrderDetail.mockResolvedValueOnce({ id: 'BP-1', reference_id: 'another-order' });
+    }
+
+    const result = await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
+    expect(result.status).toBe('SUBMITTED');
+    expect(adapter.fetchOrderDetail).toHaveBeenCalledWith('BP-1', expect.any(Object));
+    if (scenario !== 'available') {
+      expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+      repository.listBurgerprintsPendingCosts.mockResolvedValue([current]);
+      const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/burgerprintsOrderCost.service');
+      await retryPendingCosts();
+    }
+    expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'BURGERPRINTS_ORDER_DETAIL', vendorBaseCostAmount: 1410, shippingAmount: 880, totalAmount: 2290,
+    }));
   });
 
   test('rejects a provider that does not match the mapped vendor snapshot', async () => {

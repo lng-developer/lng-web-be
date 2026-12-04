@@ -89,6 +89,17 @@ function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId }) {
   return VendorSubmission.find({ provider, vendorExternalOrderId, orderId, shopId }).lean();
 }
 
+function listBurgerprintsPendingCosts(limit, checkedBefore) {
+  return VendorSubmission.find({
+    provider: 'BURGERPRINTS',
+    status: vendorSubmissionStatuses.SUBMITTED,
+    vendorExternalOrderId: { $type: 'string', $nin: ['', /^ASAMPLE/i] },
+    'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' },
+    'vendorCost.totalAmount': null,
+    $or: [{ vendorCostCheckedAt: null }, { vendorCostCheckedAt: { $lte: checkedBefore } }],
+  }).sort({ vendorCostCheckedAt: 1, submittedAt: 1, _id: 1 }).limit(limit).lean();
+}
+
 async function findActiveByProductionTask(productionTaskId) {
   return VendorSubmission.findOne({
     productionTaskId,
@@ -388,6 +399,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 
 module.exports = {
   listCostBundle,
+  listBurgerprintsPendingCosts,
   recordVendorOrderCode,
   buildFilter,
   claimReadyForSubmit,

@@ -1,6 +1,7 @@
 const { createScheduledRunTracker } = require('../../../shared/utils/scheduledRunTracker');
 const logger = require('../../../shared/utils/logger');
 const vendorSubmissionPublic = require('../public');
+const { retryPendingCosts } = require('./burgerprintsOrderCost.service');
 const { withDistributedLock } = require('../../../shared/utils/distributedLock');
 
 let timer = null;
@@ -29,6 +30,9 @@ async function runOnce() {
         { limit: limit() },
         { system: true, source: 'VENDOR_SUBMISSION_RECOVERY_SCHEDULER' },
       );
+      await retryPendingCosts().catch((error) => {
+        logger.warn('burgerprints_order_cost_retry_failed', { error });
+      });
       const level = result.checked || result.createdOrExisting || result.skipped ? 'info' : 'debug';
       logger[level]('vendor_submission_recovery_completed', result);
       return result;

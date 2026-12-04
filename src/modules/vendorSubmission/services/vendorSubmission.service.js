@@ -1,3 +1,4 @@
+const { trySyncSubmittedCosts } = require('./burgerprintsOrderCost.service');
 const { allocateVendorOrderCost } = require('./vendorCostAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
@@ -1074,6 +1075,11 @@ async function retry(submissionId, payload = {}, authContext) {
 }
 
 async function previewVendorCosts(primary) {
+  if (primary.provider === 'BURGERPRINTS' && primary.status === vendorSubmissionStatuses.SUBMITTED
+    && primary.vendorCost?.source === 'BURGERPRINTS_ORDER_DETAIL' && primary.vendorCost.totalAmount != null) {
+    return [{ submissionId: String(primary._id || primary.id), orderItemId: String(primary.orderItemId),
+      vendorCost: primary.vendorCost }];
+  }
   if (primary.provider !== 'MANGOTEE' || !primary.vendorExternalOrderId) return [];
   const members = await repository.listCostBundle(primary) || [];
   if (members.length > 1) {
@@ -1125,6 +1131,10 @@ async function previewCostForOrderItem(orderItemId) {
 }
 
 async function syncVendorCosts(primary) {
+  if (primary.provider === 'BURGERPRINTS') {
+    await trySyncSubmittedCosts(primary);
+    return;
+  }
   for (const row of await previewVendorCosts(primary)) {
     await repository.updateById(row.submissionId, { vendorCost: row.vendorCost });
     await financePublic.updateActualVendorCost(row.orderItemId, row.vendorCost);
@@ -1446,6 +1456,7 @@ async function reconcile(submissionId, payload = {}, authContext) {
         externalId: updated.vendorExternalOrderId,
       }, { provider: updated.provider }, authContext);
     }
+    if (updated.provider === 'BURGERPRINTS') await syncVendorCosts(updated);
   }
   return toVendorSubmissionDto(updated, { detail: true });
 }

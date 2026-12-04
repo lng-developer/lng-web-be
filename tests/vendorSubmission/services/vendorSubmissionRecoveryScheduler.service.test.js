@@ -1,3 +1,5 @@
+jest.mock('../../../src/modules/vendorSubmission/services/burgerprintsOrderCost.service', () => ({ retryPendingCosts: jest.fn().mockResolvedValue(undefined) }));
+
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   recheckReadyProductionTasks: jest.fn(),
 }));
