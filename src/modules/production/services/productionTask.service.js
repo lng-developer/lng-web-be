@@ -7,7 +7,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const { normalizePagination } = require('../../../shared/utils/pagination');
-const { MAX_REPORT_ROWS, assertReportSize, reportCsv } = require('../../../shared/utils/reportCsv');
+const { MAX_REPORT_ROWS, assertReportSize } = require('../../../shared/utils/reportCsv');
 const logger = require('../../../shared/utils/logger');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
@@ -36,7 +36,6 @@ const {
   toQcTaskSummaryDto,
   toProductionTaskDto,
   toProductionTaskSummaryDto,
-  toProductionOutputFileDto,
 } = require('../dtos/productionTask.dto');
 
 const SHOP_SCOPE_TYPE = 'shop';
@@ -2085,6 +2084,9 @@ function normalizeListQuery(query = {}) {
     result.designAssignmentStatus = String(query.designAssignmentStatus).trim().toUpperCase();
   }
   if (query.search) result.search = String(query.search).trim();
+  if (query.fileOutput) result.fileOutput = query.fileOutput;
+  if (query.fileQcStatus) result.fileQcStatus = query.fileQcStatus;
+  if (query.outputFilename) result.outputFilename = String(query.outputFilename).trim();
   if (query.sort) result.sort = String(query.sort).trim();
   ['dateFrom', 'dateTo', 'assignedAtFrom', 'assignedAtTo', 'readyAtFrom', 'readyAtTo'].forEach((field) => {
     if (query[field]) result[field] = query[field] instanceof Date ? query[field] : new Date(query[field]);
@@ -2121,10 +2123,16 @@ function normalizeListQuery(query = {}) {
   return result;
 }
 
-async function withVariantScaleDifficultyFilter(query = {}) {
-  if (!query.scaleDifficultyLevel) return query;
-  const listingVariantIds = await catalogPublic.listListingVariantIdsByScaleDifficulty(query.scaleDifficultyLevel);
-  return { ...query, listingVariantIds };
+async function resolveListFilters(query) {
+  const filters = normalizeListQuery(query);
+  if (filters.scaleDifficultyLevel) {
+    filters.listingVariantIds = await catalogPublic.listListingVariantIdsByScaleDifficulty(filters.scaleDifficultyLevel);
+  }
+  if (filters.outputFilename) {
+    filters.outputAssetIds = await mediaPublic.findAssetIdsByOriginalFilename(filters.outputFilename, MAX_REPORT_ROWS + 1);
+    assertReportSize(filters.outputAssetIds);
+  }
+  return filters;
 }
 
 async function currentScaleDifficultyLevel(task = {}) {
@@ -2143,57 +2151,12 @@ async function currentScaleDifficultyLevel(task = {}) {
   return task.listingSnapshot?.scaleDifficulty?.level || 'NORMAL';
 }
 
-async function readOutputFiles(query, authContext, options) {
-  const scopedQuery = await applyReadScope(query, authContext);
-  if (!scopedQuery) return { ...emptyTaskList(query), workers: [] };
-
-  const matchingAssetIds = query.search
-    ? await mediaPublic.findAssetIdsByOriginalFilename(query.search, MAX_REPORT_ROWS + 1)
-    : [];
-  assertReportSize(matchingAssetIds);
-  const result = await repository.listOutputFiles({ ...scopedQuery, matchingAssetIds }, options);
-  const { workerIds: availableWorkers = [], items, ...pagination } = result;
-  if (options?.exportLimit) assertReportSize(items);
-  const workerIds = unique([...availableWorkers.map(toId), ...items.map(({ fileChecks }) => toId(fileChecks.outputWorkerId))]);
-  const assetIds = unique(items.map(({ fileChecks }) => toId(fileChecks.outputAssetId)));
-  const [assets, profiles, rows] = await Promise.all([
-    assetIds.length ? mediaPublic.getAssetsByIds(assetIds) : [],
-    workerIds.length ? hrPublic.listEmployeeProfilesByAccountIds(workerIds) : [],
-    attachShops(items),
-  ]);
-  const assetsById = new Map(assets.map((asset) => [toId(asset), asset]));
-  const workersById = new Map(profiles.map((profile) => [toId(profile.accountId), profile]));
-  return {
-    ...pagination,
-    workers: availableWorkers.map((id) => ({
-      id: toId(id), name: workersById.get(toId(id))?.fullName ?? null,
-    })),
-    items: rows.map((row) => toProductionOutputFileDto(row, assetsById, workersById)),
-  };
-}
-
-async function listOutputFiles(query = {}, authContext) {
-  return readOutputFiles(query, authContext);
-}
-
-async function exportOutputFilesCsv(query = {}, authContext) {
-  const { items } = await readOutputFiles(query, authContext, { exportLimit: MAX_REPORT_ROWS + 1 });
-  return reportCsv('production-output-files.csv', [
-    'Asset ID', 'Filename', 'Slot', 'Worker', 'File QC status', 'File updated at', 'Task ID',
-    'Task status', 'Design type', 'Order ID', 'SKU', 'ASIN / Etsy listing ID', 'Channel', 'Shop',
-  ], items.map((file) => [
-    file.asset.id, file.asset.filename, file.slot, file.worker?.name || file.worker?.id,
-    file.qcStatus, file.updatedAt, file.taskId, file.status, file.designType, file.orderId,
-    file.sku, file.listingCode, file.salesChannelCode, file.shop,
-  ]));
-}
-
-async function listTasks(query = {}, authContext) {
+async function listTasks(query = {}, authContext, options) {
   const startedAt = Date.now();
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const normalizedQuery = await resolveListFilters(query);
   const scopedQuery = await applyReadScope(normalizedQuery, authContext);
   if (!scopedQuery) return emptyTaskList(normalizedQuery);
-  const result = await repository.list(scopedQuery);
+  const result = options ? await repository.list(scopedQuery, options) : await repository.list(scopedQuery);
   const baseItems = await attachEtsyListingIds(await attachOrderSnapshots(await attachCustomizationSnapshots(result.items, authContext)));
   const [
     shopItems,
@@ -2235,7 +2198,7 @@ async function listTasks(query = {}, authContext) {
 
 async function summarizeTasks(query = {}, authContext) {
   const startedAt = Date.now();
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const normalizedQuery = await resolveListFilters(query);
   const scopedQuery = await applyReadScope(normalizedQuery, authContext);
   if (!scopedQuery) return emptyTaskSummary();
   const summary = await repository.summarize(scopedQuery);
@@ -2248,9 +2211,12 @@ async function summarizeTasks(query = {}, authContext) {
 }
 
 async function summarizeQueueCounts(query = {}, authContext) {
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const normalizedQuery = await resolveListFilters(query);
   const baseQuery = {
     ...(normalizedQuery.search ? { search: normalizedQuery.search } : {}),
+    ...(normalizedQuery.fileOutput ? { fileOutput: normalizedQuery.fileOutput } : {}),
+    ...(normalizedQuery.fileQcStatus ? { fileQcStatus: normalizedQuery.fileQcStatus } : {}),
+    ...(normalizedQuery.outputAssetIds ? { outputAssetIds: normalizedQuery.outputAssetIds } : {}),
     ...(normalizedQuery.salesChannelCode ? { salesChannelCode: normalizedQuery.salesChannelCode } : {}),
     ...(normalizedQuery.shopId ? { shopId: normalizedQuery.shopId } : {}),
     ...(normalizedQuery.designType ? { designType: normalizedQuery.designType } : {}),
@@ -3177,7 +3143,11 @@ function userLabel(user = null) {
 }
 
 async function exportTasksCsv(query = {}, authContext) {
-  const result = await listTasks({ ...query, page: 1, limit: query.limit || 5000 }, authContext);
+  const result = await listTasks(
+    { ...query, page: 1, limit: query.limit || MAX_REPORT_ROWS },
+    authContext,
+    { maxLimit: MAX_REPORT_ROWS },
+  );
   const headers = [
     'Task ID',
     'Shop',
@@ -3231,7 +3201,7 @@ async function exportTasksCsv(query = {}, authContext) {
 }
 
 async function exportQcTasksExcel(query = {}, authContext) {
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const normalizedQuery = await resolveListFilters(query);
   const scopedQuery = await applyReadScope({ ...normalizedQuery, view: 'QC' }, authContext);
   const headers = ['Task ID', 'Shop', 'Order ID', 'SKU', 'Title', 'QC Status', 'Production Status', 'Scale Status', 'Order Date', 'Shipping Type', 'Fulfill Name', 'Seller', 'Vendor Submission'];
 
@@ -3386,8 +3356,6 @@ const productionTaskService = {
   listPsdBlockedTasksByListings,
   listPsdBlockedTasksByExternalOrderId,
   listTasks,
-  listOutputFiles,
-  exportOutputFilesCsv,
   listWorkScoreCandidates,
   listTaskSummariesByOrderItemIds,
   listWorkbenchTaskSummariesByOrderItemIds,

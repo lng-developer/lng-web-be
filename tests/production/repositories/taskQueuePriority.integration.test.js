@@ -49,34 +49,32 @@ test('design ranks urgency explicitly and keeps older pending work ahead of rece
   expect(result.items.map(x => x.brief)).toEqual(['urgent older', 'urgent newer', 'high', 'normal', 'completed']);
 });
 
-test('output file listing and export match the same uploaded slots inside the readable shop', async () => {
+test('task filtering and export match filename and QC on the same output file inside the readable shop', async () => {
   const id = () => new mongoose.Types.ObjectId();
   const shop = id();
-  const worker = id();
-  const otherWorker = id();
-  const output = (outputWorkerId, qcStatus, slotKey) => ({
-    _id: id(), outputWorkerId, qcStatus, slotKey, outputAssetId: id(), updatedAt: new Date('2026-12-01'),
-  });
-  const front = output(worker, 'PASSED', 'FRONT');
-  const sleeve = output(worker, 'PASSED', 'SLEEVE');
+  const asset = id();
+  const output = (outputAssetId, qcStatus) => ({ _id: id(), outputAssetId, qcStatus });
   const task = (shopId, fileChecks) => ({
-    _id: id(), shopId, orderItemSnapshot: { salesChannelCode: 'ETSY', sku: 'FILE-TEST' }, fileChecks,
+    _id: id(), shopId, status: 'QC_PENDING',
+    orderItemSnapshot: { salesChannelCode: 'ETSY', sku: 'FILE-TEST' }, fileChecks,
   });
+  const matching = task(shop, [output(asset, 'PASSED')]);
+  const missing = task(shop, [{ _id: id(), inputAssetId: id(), outputAssetId: null }]);
   await ProductionTask.collection.insertMany([
-    task(shop, [front, sleeve, output(worker, 'REJECTED', 'BACK'), output(otherWorker, 'PASSED', 'OTHER'),
-      { _id: id(), inputAssetId: id(), outputWorkerId: worker, qcStatus: 'PASSED' }]),
-    task(id(), [output(worker, 'PASSED', 'UNREADABLE')]),
+    matching, missing,
+    task(shop, [output(asset, 'REJECTED'), output(id(), 'PASSED')]),
+    task(id(), [output(asset, 'PASSED')]),
   ]);
-  const query = {
-    shopIds: [shop], workerId: worker, fileQcStatus: 'PASSED', salesChannelCode: 'ETSY',
-    search: 'FILE-TEST', dateFrom: new Date('2026-12-01'), page: 2, limit: 1,
-  };
-  const page = await production.listOutputFiles(query);
-  const exported = await production.listOutputFiles(query, { exportLimit: 5001 });
-  expect(page.total).toBe(2);
-  expect(page.workerIds).toEqual(expect.arrayContaining([worker, otherWorker]));
-  expect(page.items[0].fileChecks._id).toEqual(sleeve._id);
-  expect(exported.items.map((row) => row.fileChecks._id)).toEqual([front._id, sleeve._id]);
+  const scope = { shopIds: [shop], salesChannelCode: 'ETSY' };
+  const query = { ...scope, outputAssetIds: [String(asset)], fileQcStatus: 'PASSED' };
+  const page = await production.list(query);
+  const exported = await production.listForExport(query);
+  expect(page.total).toBe(1);
+  expect(page.items.map((row) => row._id)).toEqual([matching._id]);
+  expect(exported.map((row) => row._id)).toEqual([matching._id]);
+  expect((await production.summarize(query)).total).toBe(1);
+  expect((await production.list({ ...scope, fileOutput: 'MISSING' })).items.map((row) => row._id))
+    .toEqual([missing._id]);
 });
 
 test('PSD file links include legacy submissions and keep requester scope in the export', async () => {

@@ -43,9 +43,6 @@ router.get('/health', (req, res) => {
   res.status(200).json({ module: 'production', status: 'ok' });
 });
 
-router.get('/output-files', authPublic.authenticate, requireProductionRead, asyncHandler(controller.listOutputFiles));
-router.get('/output-files/export.csv', authPublic.authenticate, requireProductionRead, asyncHandler(controller.exportOutputFilesCsv));
-
 router.get(
   '/tasks',
   authPublic.authenticate,

@@ -106,6 +106,9 @@ const listTasksQuerySchema = Joi.object({
   sellerCode: Joi.string().trim().uppercase().max(40),
   tab: Joi.string().trim().uppercase().valid('ADDRESS_INVALID', 'FAILED'),
   search: Joi.string().trim().max(80),
+  fileOutput: Joi.string().trim().uppercase().valid('PRESENT', 'MISSING'),
+  outputFilename: Joi.string().trim().max(80),
+  fileQcStatus: Joi.string().trim().uppercase().valid(...Object.values(productionQcStatuses)),
   assignedDesignUserId: objectId,
   scaleBy: objectId,
   qcBy: objectId,
@@ -138,23 +141,6 @@ const listTasksQuerySchema = Joi.object({
 const exportTasksQuerySchema = listTasksQuerySchema.keys({
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(5000).default(5000),
-});
-
-const outputFilesQuerySchema = Joi.object({
-  search: Joi.string().trim().max(80),
-  workerId: objectId,
-  shopId: objectId,
-  salesChannelCode: Joi.string().trim().uppercase().valid('AMAZON', 'ETSY'),
-  status: Joi.string().trim().uppercase().valid(...Object.values(productionTaskStatuses)),
-  fileQcStatus: Joi.string().trim().uppercase().valid(...Object.values(productionQcStatuses)),
-  designType: Joi.string().trim().uppercase().valid('NORMAL', 'CUSTOM_IMAGE', 'UNCLASSIFIED'),
-  dateFrom: Joi.date().iso(),
-  dateTo: Joi.date().iso().when('dateFrom', {
-    is: Joi.exist(),
-    then: Joi.date().min(Joi.ref('dateFrom')),
-  }),
-  page: Joi.number().integer().min(1),
-  limit: Joi.number().integer().min(1).max(100),
 });
 
 const taskParamSchema = Joi.object({
@@ -262,7 +248,6 @@ module.exports = {
   designNoteSchema,
   fileCheckParamSchema,
   exportTasksQuerySchema,
-  outputFilesQuerySchema,
   listTasksQuerySchema,
   manualFileCheckSchema,
   orderItemParamSchema,

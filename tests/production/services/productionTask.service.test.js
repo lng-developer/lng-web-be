@@ -54,6 +54,7 @@ jest.mock('../../../src/modules/customization/public', () => ({
 jest.mock('../../../src/modules/media/public', () => ({
   bindProductionOutput: jest.fn(),
   assertMediaAssetExists: jest.fn(),
+  findAssetIdsByOriginalFilename: jest.fn(),
   discardUnattachedAsset: jest.fn(),
   getStorageProvider: jest.fn(),
   storeAsset: jest.fn(),
@@ -2559,6 +2560,26 @@ describe('productionTask.service', () => {
       dateTo,
     }));
     expect(result).toEqual({ blocked: 1, scaleQueue: 2, qcQueue: 1 });
+  });
+
+  test('resolves a filename for the task queue counts and existing CSV export', async () => {
+    const assetId = '660000000000000000101011';
+    mediaPublic.findAssetIdsByOriginalFilename.mockResolvedValue([assetId]);
+    repository.summarizeQueueCounts.mockResolvedValueOnce({ blocked: 0, scaleQueue: 1, qcQueue: 0 });
+    repository.list.mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 5000 });
+    const filters = { outputFilename: 'front.png', fileQcStatus: 'PASSED' };
+    const auth = scopedShopAuth(designerId, ['PRODUCTION:READ']);
+
+    await service.summarizeQueueCounts(filters, auth);
+    await service.exportTasksCsv(filters, auth);
+
+    expect(mediaPublic.findAssetIdsByOriginalFilename).toHaveBeenCalledWith('front.png', 5001);
+    const scopedFilters = { outputAssetIds: [assetId], fileQcStatus: 'PASSED', shopIds: [shopId] };
+    expect(repository.summarizeQueueCounts).toHaveBeenCalledWith(expect.objectContaining(scopedFilters));
+    expect(repository.list).toHaveBeenCalledWith(
+      expect.objectContaining({ ...scopedFilters, page: 1, limit: 5000 }),
+      { maxLimit: 5000 },
+    );
   });
 
   test('preserves the PSD-ready filter from the validated list query', async () => {

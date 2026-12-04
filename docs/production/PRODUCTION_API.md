@@ -32,6 +32,9 @@ Query:
 | `tab` | `ADDRESS_INVALID` or `FAILED`. |
 | `view` | Optional `QC`. Returns the QC projection without scale/template or vendor-submission payloads. |
 | `search` | Search task/order/listing fields. |
+| `fileOutput` | `PRESENT` requires an attached output file. `MISSING` finds tasks with no attached output. |
+| `outputFilename` | Case-insensitive prefix of an output file's original name. |
+| `fileQcStatus` | `NOT_READY`, `PENDING`, `PASSED`, or `REJECTED` for an attached output file. |
 | `assignedDesignUserId` | Scale designer account id. |
 | `scaleBy` | Alias-style scale designer filter. |
 | `qcBy` | QC reviewer account id. |
@@ -44,6 +47,10 @@ Query:
 | `readyAtFrom`, `readyAtTo` | Ready date range. |
 | `sort` | Comma sort, allowed fields: `createdAt`, `updatedAt`, `assignedAt`, `readyAt`, `sentToVendorAt`, `status`, `scaleStatus`, `qcStatus`. Prefix `-` for desc. |
 | `page`, `limit` | Pagination, max `100`. |
+
+The filename and file QC filters must match the same output slot. The task
+queue counts and task exports apply the same output file filters. CSV export
+uses the existing export limit of 5,000 tasks across pages.
 
 Response item fields FE should use:
 
@@ -513,25 +520,6 @@ Body:
   }
 }
 ```
-
-### Production output files
-
-`GET /api/production/output-files` returns `{ items, workers, total, page, limit }` with
-one row per file check that has an attached output. It uses the production task
-read scope and sorts by the file check's most recent update. A replacement
-appears as the current output for that position.
-
-Filters include `search` (filename, order ID, task ID, SKU, ASIN, Etsy listing ID
-or print position), `workerId` (the output uploader), `salesChannelCode`,
-`shopId`, `status` (task status), `fileQcStatus`, `designType`, and inclusive
-`dateFrom`/`dateTo` bounds on the file check update time. `page` and `limit`
-control pagination. Each row includes task and order context, slot, worker, QC
-status, update time, and asset metadata with an authenticated download URL.
-`workers` lists recorded uploaders in the filtered scope before applying `workerId`.
-
-`GET /api/production/output-files/export.csv` uses the same filters and scope
-without pagination. It returns UTF-8 CSV for up to 5,000 rows and HTTP 400 when
-the filtered result exceeds that limit.
 
 ### GET `/api/production/tasks/qc/export`
 
