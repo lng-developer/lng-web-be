@@ -280,6 +280,29 @@ function getAdapter(adapterKey) {
       if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.variations)) throw new Error('BURGERPRINTS product request failed');
       return body.data;
     },
+    async fetchFacilityShipping(productId, partnerId) {
+      const query = new URLSearchParams({ option: 'manual', short_code: productId, tab: 'shipping', partnerId });
+      const response = await fetch(`https://burgerprints.com/catalog/api/catalog/catalogsV2/detail/tabs?${query}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.data)) {
+        throw new Error('BurgerPrints facility shipping unavailable');
+      }
+      const rates = body.data.data.filter((region) => region.countryCode === 'US')
+        .flatMap((region) => Array.isArray(region.details) ? region.details : [])
+        .filter((rate) => rate.method === 'standard');
+      if (rates.length !== 1) return null;
+      const toMinor = (value) => /^\d+(?:\.\d{1,2})?$/.test(String(value))
+        ? Math.round(Number(value) * 100)
+        : NaN;
+      const economyAmount = toMinor(rates[0].firstItemPrice);
+      const additionalAmount = toMinor(rates[0].additionalItemPrice);
+      return Number.isSafeInteger(economyAmount) && economyAmount > 0 && Number.isSafeInteger(additionalAmount)
+        ? { economyAmount, additionalAmount }
+        : null;
+    },
     async fetchFacilityPrintMethods(productId) {
       const query = new URLSearchParams({ shortCode: productId, option: 'MANUAL' });
       const response = await fetch(`https://burgerprints.com/catalog/api/catalog/catalogsV2/fulfillment-option?${query}`, {

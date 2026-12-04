@@ -562,6 +562,13 @@ function toWorkbenchItem(row = {}) {
       customerPaidAmount: toExpandedItemPricing(item, fulfillmentPlan).customerPaidAmount,
       baseCostAmount: getCostEstimateLineAmount(fulfillmentPlan?.costEstimate, 'BASE_COST'),
       totalCostAmount: fulfillmentPlan?.costEstimate?.totalAmount ?? null,
+      ...(fulfillmentPlan?.costEstimate?.signals?.shippingRateKnown === true ? {
+        vendorShipping: {
+          amount: (getCostEstimateLineAmount(fulfillmentPlan.costEstimate, 'SHIPPING_ECONOMY') ?? 0)
+            + (getCostEstimateLineAmount(fulfillmentPlan.costEstimate, 'SHIPPING_ADDITIONAL') ?? 0),
+          currency: fulfillmentPlan.costEstimate.currency || 'USD',
+        },
+      } : {}),
       currency: item.price?.currency || fulfillmentPlan?.costEstimate?.currency || null,
     },
     production: toWorkbenchProduction(row.production),

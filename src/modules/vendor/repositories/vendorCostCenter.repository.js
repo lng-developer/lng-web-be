@@ -70,6 +70,21 @@ async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
   return VendorCostCenter.bulkWrite(operations, { ordered: false });
 }
 
+async function bulkAppendBurgerprintsShipping(rows) {
+  let updated = 0;
+  for (let i = 0; i < rows.length; i += 500) {
+    const operations = rows.slice(i, i + 500).map(({ id, version, domesticShipping, costRateHistory }) => ({
+      updateOne: {
+        filter: { _id: id, __v: version ?? { $exists: false } },
+        update: { $set: { domesticShipping, costRateHistory }, $inc: { __v: 1 } },
+      },
+    }));
+    const result = await VendorCostCenter.bulkWrite(operations, { ordered: false });
+    updated += result.modifiedCount;
+  }
+  return updated;
+}
+
 async function updateBurgerprintsFacilities(vendorId, vendorProductId, rows) {
   const operations = rows.filter((row) => row.partnerId && row.partnerName).map((row) => ({
     updateOne: {
@@ -404,6 +419,7 @@ async function deleteByProduct(vendorProductId) {
 
 module.exports = {
   bulkUpsertBurgerprints,
+  bulkAppendBurgerprintsShipping,
   updateBurgerprintsFacilities,
   create,
   createMany,
