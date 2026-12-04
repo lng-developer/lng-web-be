@@ -8,9 +8,14 @@ async function allocate(submission, provider, vendorId) {
     || snapshot.externalOrderId || submission.orderId);
   const history = await repository.listHistory(submission.orderId, provider, vendorId);
   const submissionId = String(submission._id || submission.id);
+  const dispatchIds = new Set([submissionId, ...(provider === 'BURGERPRINTS'
+    ? (snapshot.bundledSubmissionIds || []).map(String)
+    : [])]);
   if (history.some((row) => String(row._id) !== submissionId
     && (['SUBMITTING', 'NEEDS_REVIEW'].includes(row.status)
-      || (row.status === 'SUBMITTED' && row.payloadSnapshot?.bundledSubmissionIds?.some((id) => String(id) === submissionId))))) {
+      || (row.status === 'SUBMITTED' && (
+        dispatchIds.has(String(row._id)) || row.payloadSnapshot?.bundledSubmissionIds?.some((id) => dispatchIds.has(String(id)))
+      ))))) {
     throw new AppError('Another submission for this order needs vendor reconciliation', 409, true, errorCodes.CONFLICT_ERROR);
   }
   const usedIds = new Set();

@@ -207,6 +207,14 @@ describe('shipment.service', () => {
     expect(getTrackingAdapter).not.toHaveBeenCalled();
   });
 
+  test('reports manual allocation to the BurgerPrints tracking worker', async () => {
+    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 2 } });
+    await expect(service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, {}))
+      .resolves.toMatchObject({ applied: false, reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' });
+    expect(getTrackingAdapter).not.toHaveBeenCalled();
+  });
+
   test('rechecks BurgerPrints tracking for a single unit', async () => {
     vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
       payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 1 } });
