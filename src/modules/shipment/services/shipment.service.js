@@ -13,6 +13,7 @@ const vendorSubmissionPublic = require('../../vendorSubmission/public');
 const {
   shipmentPermissions,
   shipmentStatuses,
+  MANUAL_TRACKING_ALLOCATION_REQUIRED,
   SUPPORTED_TRACKING_PROVIDERS,
 } = require('../constants/shipment.constants');
 const repository = require('../repositories/shipment.repository');
@@ -810,6 +811,11 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
         externalOrderId: submission.vendorExternalOrderId, tracking: null, applied: false,
         reason: 'NO_LONGER_ELIGIBLE', shipment: existing ? toShipmentDto(existing) : null };
     }
+  }
+  if (submission.provider === 'BURGERPRINTS' && (submission.payloadSnapshot?.bundledSubmissionIds?.length > 1
+    || Number(submission.payloadSnapshot?.fulfillQty) !== 1)) {
+    if (poll) return { applied: false, reason: MANUAL_TRACKING_ALLOCATION_REQUIRED };
+    throw conflict('BurgerPrints orders with multiple or unknown units require manual tracking allocation');
   }
   const identity = assertMatchingTrackingIdentity(deriveTrackingIdentity(submission), payload);
   const { provider, vendorExternalOrderId: externalOrderId } = identity;

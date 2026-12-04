@@ -191,6 +191,39 @@ describe('shipment.service', () => {
     });
   });
 
+  test('does not assign an ambiguous BurgerPrints bundled tracking number', async () => {
+    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, bundledSubmissionIds: [vendorSubmissionId, 'other'] } });
+    await expect(service.recheckVendorTracking({ vendorSubmissionId }, { system: true }))
+      .rejects.toThrow('manual tracking allocation');
+    expect(getTrackingAdapter).not.toHaveBeenCalled();
+  });
+
+  test('does not assign BurgerPrints tracking to an item with multiple units', async () => {
+    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 2 } });
+    await expect(service.recheckVendorTracking({ vendorSubmissionId }, { system: true }))
+      .rejects.toThrow('manual tracking allocation');
+    expect(getTrackingAdapter).not.toHaveBeenCalled();
+  });
+
+  test('reports manual allocation to the BurgerPrints tracking worker', async () => {
+    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 2 } });
+    await expect(service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, {}))
+      .resolves.toMatchObject({ applied: false, reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' });
+    expect(getTrackingAdapter).not.toHaveBeenCalled();
+  });
+
+  test('rechecks BurgerPrints tracking for a single unit', async () => {
+    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 1 } });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    await service.recheckVendorTracking({ vendorSubmissionId }, { system: true });
+    expect(getTrackingAdapter).toHaveBeenCalledWith('BURGERPRINTS');
+    expect(getTrackingAdapter().fetchTrackingByExternalOrderId).toHaveBeenCalled();
+  });
+
   test('manual recheck honors the shared client quota before calling the vendor', async () => {
     const config = require('../../../src/config');
     const redis = require('../../../src/config/redis');
@@ -1819,7 +1852,7 @@ describe('shipment.service', () => {
       failed: 0,
       items: [],
     });
-    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledTimes(6);
+    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledTimes(7);
     expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledWith(
       expect.objectContaining({ provider: 'LNG_GROUP', limit: 25 }),
       expect.anything(),

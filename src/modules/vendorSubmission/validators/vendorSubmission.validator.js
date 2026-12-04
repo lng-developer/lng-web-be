@@ -67,7 +67,7 @@ const retrySchema = Joi.object({
 });
 
 const submitToVendorSchema = Joi.object({
-  provider: Joi.string().trim().uppercase().valid('MERCHIZE', 'PRINTWAY', 'LENFUL', 'MANGOTEE'),
+  provider: Joi.string().trim().uppercase().valid('MERCHIZE', 'PRINTWAY', 'LENFUL', 'MANGOTEE', 'BURGERPRINTS'),
   productionLineId: Joi.string().trim().max(120),
   dryRun: Joi.boolean().default(true),
 });

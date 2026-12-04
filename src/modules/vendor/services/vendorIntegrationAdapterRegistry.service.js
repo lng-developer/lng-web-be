@@ -240,6 +240,62 @@ async function fetchLenfulOrder({ credential, orderNumber } = {}) {
 function getAdapter(adapterKey) {
   const provider = String(adapterKey || '').trim().toUpperCase();
   if (!provider) return null;
+  if (provider === 'BURGERPRINTS') return Object.freeze({
+    provider,
+    async fetchCatalog({ credential, query = {} } = {}) {
+      const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
+      const page = Number(query.page || 1);
+      const limit = Number(query.limit || 20);
+      const search = String(query.q || '').trim().toLowerCase();
+      const requestPage = async (requestedPage, pageSize) => {
+        const url = new URL(`${baseUrl}/product`);
+        url.searchParams.set('page', String(requestedPage));
+        url.searchParams.set('page_size', String(pageSize));
+        const response = await fetch(url, { headers: { Accept: 'application/json', 'api-key': credential.accessToken }, signal: AbortSignal.timeout(12000) });
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.result)) throw new Error('BURGERPRINTS catalog request failed');
+        return body.data;
+      };
+      let data = await requestPage(search ? 1 : page, search ? 1000 : limit);
+      let items = data.result;
+      if (search) {
+        for (let next = 2; items.length < Number(data.total) && data.result.length; next += 1) {
+          data = await requestPage(next, 1000);
+          items = items.concat(data.result);
+        }
+        items = items.filter((item) => `${item.short_code || ''} ${item.name || ''}`.toLowerCase().includes(search));
+      }
+      const total = search ? items.length : Number(data.total);
+      if (search) items = items.slice((page - 1) * limit, page * limit);
+      return { items: items.map((item) => ({ id: item.short_code, sku: item.short_code, name: item.name, imageUrl: item.url || null })),
+        pagination: { page, limit, total } };
+    },
+    async fetchProduct({ credential, productId } = {}) {
+      const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
+      const response = await fetch(`${baseUrl}/product/${encodeURIComponent(productId)}`, { headers: { Accept: 'application/json', 'api-key': credential.accessToken } });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.variations)) throw new Error('BURGERPRINTS product request failed');
+      return body.data;
+    },
+    async fetchTracking({ credential, externalOrderId } = {}) {
+      const adapter = shipmentPublic.getVendorTrackingAdapter(provider);
+      if (!adapter) throw new Error('BURGERPRINTS tracking adapter is not configured');
+      return adapter.fetchTrackingByExternalOrderId(externalOrderId, { credential });
+    },
+    async testConnection({ credential } = {}) {
+      const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      const apiKey = credential?.accessToken;
+      if (!apiKey) throw new Error('BURGERPRINTS API key is not configured');
+      const response = await fetch(`${baseUrl}/authenticated`, {
+        headers: { Accept: 'application/json', 'api-key': apiKey },
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || (body.data?.is_success ?? body.is_success) !== true) throw new Error('BURGERPRINTS connection request failed');
+      return { provider };
+    },
+  });
   if (provider === 'MANGOTEE') return Object.freeze({
     provider,
     fetchCatalog: fetchMangoteeCatalog,

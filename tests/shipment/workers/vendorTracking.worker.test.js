@@ -25,6 +25,7 @@ test('duplicate notification cannot poll an owned or not-due submission', async 
 
 test.each([
   [{ reason: 'NO_LONGER_ELIGIBLE' }, 'COMPLETE', null],
+  [{ reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' }, 'MANUAL_TRACKING_ALLOCATION_REQUIRED', null],
   [{ reason: 'TRACKING_NOT_FOUND' }, 'TRACKING_NOT_FOUND', 3600000],
 ])('records terminal or hourly schedule after result %j', async (result, outcome, delay) => {
   shipment.recheckVendorTracking.mockResolvedValue(result);
@@ -82,11 +83,12 @@ test('starts one serial worker per provider plus legacy drain and closes every w
   config.shipment.trackingQueueEnabled = true;
   try {
     const workers = worker.startVendorTrackingWorker();
-    expect(workers).toHaveLength(7);
+    expect(workers).toHaveLength(8);
     expect(createWorker).toHaveBeenCalledWith('vendor-tracking-mangotee', expect.any(Function), { concurrency: 1 });
+    expect(createWorker).toHaveBeenCalledWith('vendor-tracking-burgerprints', expect.any(Function), { concurrency: 1 });
     expect(worker.startVendorTrackingWorker()).toBe(workers);
     await worker.stopVendorTrackingWorker();
-    expect(close).toHaveBeenCalledTimes(7);
+    expect(close).toHaveBeenCalledTimes(8);
   } finally { config.shipment.trackingQueueEnabled = false; }
 });
 

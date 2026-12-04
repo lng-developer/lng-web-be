@@ -8,7 +8,7 @@ const polls = require('../repositories/vendorTrackingPoll.repository');
 const shipment = require('../services/shipment.service');
 
 const settingsService = require('../services/trackingSyncConfig.service');
-const { SUPPORTED_TRACKING_PROVIDERS } = require('../constants/shipment.constants');
+const { MANUAL_TRACKING_ALLOCATION_REQUIRED, SUPPORTED_TRACKING_PROVIDERS } = require('../constants/shipment.constants');
 let workers = [];
 
 function classifyError(err, attempt) {
@@ -45,7 +45,10 @@ async function processTrackingCheck(job, jobToken) {
     });
     if (result.reason === 'LEASE_LOST') return { outcome: 'LEASE_LOST' };
     clearPending = true;
-    if (result.reason === 'NO_LONGER_ELIGIBLE' || shipment.shouldSkipShipment(result.shipment)) {
+    if (result.reason === MANUAL_TRACKING_ALLOCATION_REQUIRED) {
+      outcome = result.reason;
+      delay = null;
+    } else if (result.reason === 'NO_LONGER_ELIGIBLE' || shipment.shouldSkipShipment(result.shipment)) {
       outcome = 'COMPLETE';
       delay = null;
     } else {

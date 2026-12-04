@@ -9,6 +9,7 @@ const vendorProviderKeys = Object.freeze({
   MERCHIZE: 'MERCHIZE',
   PRINTWAY: 'PRINTWAY',
   MANGOTEE: 'MANGOTEE',
+  BURGERPRINTS: 'BURGERPRINTS',
   MERCHFOX: 'MERCHFOX',
   LENFUL: 'LENFUL',
   SS88: 'SS88',

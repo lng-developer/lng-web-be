@@ -25,6 +25,8 @@ const vendorWebhookOutcomes = Object.freeze({
   SKIPPED: 'SKIPPED',
 });
 
+const MANUAL_TRACKING_ALLOCATION_REQUIRED = 'MANUAL_TRACKING_ALLOCATION_REQUIRED';
+
 const SUPPORTED_TRACKING_PROVIDERS = Object.freeze([
   'LNG_GROUP',
   'MERCHIZE',
@@ -32,6 +34,7 @@ const SUPPORTED_TRACKING_PROVIDERS = Object.freeze([
   'LENFUL',
   'MERCHFOX',
   'MANGOTEE',
+  'BURGERPRINTS',
 ]);
 
 module.exports = {
@@ -39,5 +42,6 @@ module.exports = {
   shipmentPermissions,
   shipmentStatuses,
   vendorWebhookOutcomes,
+  MANUAL_TRACKING_ALLOCATION_REQUIRED,
   SUPPORTED_TRACKING_PROVIDERS,
 };
