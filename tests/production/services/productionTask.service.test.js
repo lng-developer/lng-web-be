@@ -54,6 +54,7 @@ jest.mock('../../../src/modules/customization/public', () => ({
 jest.mock('../../../src/modules/media/public', () => ({
   bindProductionOutput: jest.fn(),
   assertMediaAssetExists: jest.fn(),
+  getAssetsByIds: jest.fn(),
   findAssetIdsByOriginalFilename: jest.fn(),
   discardUnattachedAsset: jest.fn(),
   getStorageProvider: jest.fn(),
@@ -355,6 +356,7 @@ describe('productionTask.service', () => {
     customizationPublic.getOrderItemCustomizationView.mockResolvedValue(customization);
     customizationPublic.listOrderItemCustomizationViews.mockResolvedValue([]);
     mediaPublic.assertMediaAssetExists.mockResolvedValue({ id: outputAssetId });
+    mediaPublic.getAssetsByIds.mockResolvedValue([]);
     mediaPublic.getStorageProvider.mockReturnValue('cloudinary');
     mediaPublic.storeAsset.mockResolvedValue({ id: outputAssetId });
     repository.updateScaledOutputIfMutable.mockImplementation(async (_taskId, patch) => patch);
@@ -3794,7 +3796,7 @@ describe('productionTask.service', () => {
     mockTaskUpdate({ _id: taskId, shopId, orderItemId, assignedDesignUserId: designerId,
       status: 'NEED_SCALE', qcStatus: 'NOT_READY', blockers: [],
       fileChecks: [{ _id: fileCheckId, slotKey: 'FRONT', required: true, sourceType: 'CUSTOMER_IMAGE',
-        inputAssetId: mediaAssetId, outputAssetId, scaleStatus: 'SCALED', qcStatus: 'NOT_READY', blockers: [] }],
+        inputAssetId: mediaAssetId, outputAssetId, outputWorkerId: designerId, scaleStatus: 'SCALED', qcStatus: 'NOT_READY', blockers: [] }],
     });
     const auth = { accountId: designerId, permissions: [], scopes: [{ scopeType: 'team', scopeId: '660000000000000000000102', permissions: ['DESIGN:WORK'] }] };
     const result = action === 'upload' ? await service.uploadScaledFile(taskId, fileCheckId, outputAssetId, auth)
@@ -3854,6 +3856,10 @@ describe('productionTask.service', () => {
       }],
     });
 
+    const uploaderId = '660000000000000000000907';
+    mediaPublic.assertMediaAssetExists.mockResolvedValueOnce({
+      id: outputAssetId, metadata: { source: 'MEDIA_UPLOAD', uploadedBy: uploaderId },
+    });
     const result = await service.uploadScaledFile(taskId, fileCheckId, outputAssetId, {
       accountId: designerId,
       permissions: ['PRODUCTION:WRITE'],
@@ -3867,7 +3873,7 @@ describe('productionTask.service', () => {
     });
     expect(result.fileChecks[1]).toMatchObject({
       outputAssetId,
-      outputWorkerId: designerId,
+      outputWorkerId: uploaderId,
       scaleStatus: 'SCALED',
       qcStatus: 'NOT_READY',
       blockers: [],
@@ -4440,7 +4446,41 @@ describe('productionTask.service', () => {
     }));
   });
 
+  test('QC credits the asset uploader and skips files with no uploader evidence', async () => {
+    const uploaderId = '660000000000000000000907';
+    const checks = [1, 2, 3].map((value) => ({
+      _id: `66000000000000000010009${value}`,
+      slotKey: `SLOT_${value}`,
+      required: true,
+      sourceType: 'CUSTOMER_IMAGE',
+      outputAssetId: `66000000000000000020009${value}`,
+      outputWorkerId: value === 1 ? designerId : null,
+      qcStatus: 'NOT_READY',
+      blockers: [],
+    }));
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce(checks.slice(0, 2).map((check) => ({
+      _id: check.outputAssetId,
+      metadata: { source: 'MEDIA_UPLOAD', uploadedBy: uploaderId },
+    })));
+    mockTaskUpdate({ _id: taskId, shopId, orderItemId, assignedDesignUserId: designerId, fileChecks: checks });
+
+    await service.submitQc(taskId, { decision: 'PASSED' }, { permissions: ['PRODUCTION:WRITE'], accountId: qcUserId });
+
+    expect(workScorePublic.recordProductionScaleScores).toHaveBeenCalledWith(expect.objectContaining({
+      outputs: checks.slice(0, 2).map((check) => expect.objectContaining({
+        fileCheckId: check._id,
+        assetId: check.outputAssetId,
+        workerId: uploaderId,
+      })),
+    }));
+  });
+
   test('listWorkScoreCandidates includes scaled outputs with required=false', async () => {
+    const uploaderId = '660000000000000000000907';
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce([{
+      _id: outputAssetId,
+      metadata: { source: 'PRODUCTION_SCALED_OUTPUT', uploadedBy: uploaderId },
+    }]);
     catalogPublic.getListingVariantById.mockResolvedValueOnce({ scaleDifficulty: { level: 'NORMAL' } });
     repository.listQcPassedForWorkScore.mockResolvedValueOnce([{
       _id: taskId,
@@ -4467,7 +4507,7 @@ describe('productionTask.service', () => {
     expect(candidates[0].outputs[0]).toMatchObject({
       fileCheckId,
       assetId: outputAssetId,
-      workerId: designerId,
+      workerId: uploaderId,
     });
   });
 

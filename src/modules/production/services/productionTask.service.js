@@ -790,6 +790,37 @@ function isScoredScaleOutput(check = {}) {
     && Boolean(check.outputAssetId);
 }
 
+function scaleAssetUploader(asset) {
+  const metadata = asset?.metadata;
+  const isTrackedUpload = metadata?.source === 'PRODUCTION_SCALED_OUTPUT'
+    || metadata?.source === 'MEDIA_UPLOAD'
+    || (asset?.provider === 'wasabi' && asset.assetPurpose === 'PRINT_READY' && metadata?.multipartUploadId);
+  return isTrackedUpload && mongoose.isObjectIdOrHexString(metadata.uploadedBy) ? toId(metadata.uploadedBy) : null;
+}
+
+async function loadScaleAssetUploaders(checks) {
+  if (!checks.length) return new Map();
+  const assets = await mediaPublic.getAssetsByIds(checks.map((check) => toId(check.outputAssetId)));
+  return new Map(assets.map((asset) => [toId(asset), scaleAssetUploader(asset)]));
+}
+
+function scaleScoreOutputs(checks, uploaders, scaleDifficultyLevel, scoredAt) {
+  return checks.map((check) => {
+    const assetId = toId(check.outputAssetId);
+    return {
+      fileCheckId: toId(check),
+      assetId,
+      workerId: uploaders.get(assetId) || toId(check.outputWorkerId),
+      contextSnapshot: {
+        slotKey: check.slotKey,
+        slotLabel: check.slotLabel || null,
+        scaleDifficultyLevel,
+      },
+      scoredAt,
+    };
+  }).filter((output) => output.workerId);
+}
+
 function preserveExistingScaledOutputs(fileChecks = [], existingFileChecks = []) {
   const existingBySlotKey = new Map((existingFileChecks || [])
     .map((check) => [`${normalizeSlotKey(check.slotKey)}:${check.sourceType}`, check]));
@@ -2376,9 +2407,11 @@ async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authCont
   assertScaleMutationAllowed(task);
   const asset = await mediaPublic.assertMediaAssetExists(mediaAssetId);
   const current = findCheck(task, fileCheckId);
+  const requiresBinding = multipart || Boolean(asset?.metadata?.multipartUploadId);
+  const priorUploader = toId(current.outputAssetId) === toId(mediaAssetId) ? toId(current.outputWorkerId) : null;
   const checkPatch = {
     outputAssetId: mediaAssetId,
-    outputWorkerId: authContext.accountId || null,
+    outputWorkerId: requiresBinding ? authContext.accountId : scaleAssetUploader(asset) || priorUploader,
     scaleStatus: productionScaleStatuses.SCALED,
     qcStatus: productionQcStatuses.NOT_READY,
     blockers: (current.blockers || []).filter((blocker) => ![
@@ -2394,7 +2427,7 @@ async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authCont
     blockers: current.blockers || [],
   };
   const updated = await withProductionOperation(async (session) => {
-    if (multipart || asset?.metadata?.multipartUploadId) {
+    if (requiresBinding) {
       await mediaPublic.bindProductionOutput(mediaAssetId, {
         accountId: authContext.accountId, taskId: toId(task), shopId: task.shopId,
       }, session);
@@ -2946,23 +2979,17 @@ async function submitQc(taskId, payload = {}, authContext) {
     changes: { qcStatus: { from: task.qcStatus || null, to: productionQcStatuses.PASSED } },
   });
   let scoreWarning = null;
-  const scaleDifficultyLevel = await currentScaleDifficultyLevel(updated);
-  const scoreOutputs = (updated.fileChecks || [])
-    .filter(isScoredScaleOutput)
-    .map((check) => ({
-      fileCheckId: toId(check),
-      assetId: toId(check.outputAssetId),
-      workerId: toId(check.outputWorkerId) || toId(updated.assignedDesignUserId) || toId(authContext?.accountId),
-      contextSnapshot: {
-        slotKey: check.slotKey,
-        slotLabel: check.slotLabel || null,
-        scaleDifficultyLevel,
-      },
-      scoredAt: now,
-    }))
-    .filter((output) => output.workerId);
-  if (scoreOutputs.length) {
-    try {
+  try {
+    const checks = (updated.fileChecks || []).filter(isScoredScaleOutput);
+    const scaleDifficultyLevel = await currentScaleDifficultyLevel(updated);
+    const uploaders = await loadScaleAssetUploaders(checks);
+    const outputs = scaleScoreOutputs(checks, uploaders, scaleDifficultyLevel, now);
+    if (outputs.length < checks.length) {
+      logger.warn('production_work_score_uploader_missing', {
+        taskId: toId(updated), skipped: checks.length - outputs.length,
+      });
+    }
+    if (outputs.length) {
       await workScorePublic.recordProductionScaleScores({
         productionTaskId: toId(updated),
         shopId: toId(updated.shopId),
@@ -2974,14 +3001,14 @@ async function submitQc(taskId, payload = {}, authContext) {
           productImageUrl: taskProductImageUrl(updated),
           scaleDifficultyLevel,
         },
-        outputs: scoreOutputs,
+        outputs,
         scoredBy: authContext?.accountId || null,
         scoredAt: now,
       });
-    } catch (error) {
-      logger.error('production_work_score_creation_failed', { taskId: toId(updated), error });
-      scoreWarning = { code: 'SCORE_CREATION_FAILED' };
     }
+  } catch (error) {
+    logger.error('production_work_score_creation_failed', { taskId: toId(updated), error });
+    scoreWarning = { code: 'SCORE_CREATION_FAILED' };
   }
   await triggerVendorSubmissionForReadyTask(taskId, authContext);
   const dto = toProductionTaskDto(updated);
@@ -2991,6 +3018,7 @@ async function submitQc(taskId, payload = {}, authContext) {
 
 async function listWorkScoreCandidates({ limit = 100 } = {}) {
   const tasks = await repository.listQcPassedForWorkScore(limit);
+  const uploaders = await loadScaleAssetUploaders(tasks.flatMap((task) => (task.fileChecks || []).filter(isScoredScaleOutput)));
   return Promise.all(tasks.map(async (task) => {
     const scaleDifficultyLevel = await currentScaleDifficultyLevel(task);
     return {
@@ -3004,20 +3032,9 @@ async function listWorkScoreCandidates({ limit = 100 } = {}) {
         productImageUrl: taskProductImageUrl(task),
         scaleDifficultyLevel,
       },
-      outputs: (task.fileChecks || [])
-        .filter(isScoredScaleOutput)
-        .map((check) => ({
-          fileCheckId: toId(check),
-          assetId: toId(check.outputAssetId),
-          workerId: toId(check.outputWorkerId) || toId(task.assignedDesignUserId),
-          contextSnapshot: {
-            slotKey: check.slotKey,
-            slotLabel: check.slotLabel || null,
-            scaleDifficultyLevel,
-          },
-          scoredAt: task.qcAt || task.updatedAt,
-        }))
-        .filter((output) => output.workerId),
+      outputs: scaleScoreOutputs(
+        (task.fileChecks || []).filter(isScoredScaleOutput), uploaders, scaleDifficultyLevel, task.qcAt || task.updatedAt,
+      ),
     };
   }));
 }
