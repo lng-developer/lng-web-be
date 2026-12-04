@@ -65,7 +65,7 @@ jest.mock('../../../src/modules/design/repositories/designTask.repository', () =
   getWorkload: jest.fn(),
   countActiveByDesigner: jest.fn(),
   list: jest.fn(),
-  listPsdFileLinks: jest.fn(),
+  listTaskFileLinks: jest.fn(),
   updateById: jest.fn(),
 }));
 
@@ -442,7 +442,7 @@ describe('designTask.service', () => {
       page: 1,
       limit: 20,
     });
-    repository.listPsdFileLinks.mockResolvedValue({
+    repository.listTaskFileLinks.mockResolvedValue({
       items: [],
       total: 0,
       page: 1,
@@ -1776,7 +1776,7 @@ describe('designTask.service', () => {
 
   test('lists PSD file links through scoped shops and maps only PSD task rows', async () => {
     const submissionId = '660000000000000000510022';
-    repository.listPsdFileLinks.mockResolvedValue({
+    repository.listTaskFileLinks.mockResolvedValue({
       items: [{
         ...openTask,
         fileLinks: {
@@ -1798,8 +1798,8 @@ describe('designTask.service', () => {
       scopedShopAuth(accountId, ['DESIGN:READ']),
     );
 
-    expect(mediaPublic.findAssetIdsByOriginalFilename).toHaveBeenCalledWith('master');
-    expect(repository.listPsdFileLinks).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mediaPublic.findAssetIdsByOriginalFilename).toHaveBeenCalledWith('master', 5001);
+    expect(repository.listTaskFileLinks).toHaveBeenCalledWith(expect.objectContaining({
       assignedDesignerId: accountId,
       matchingAssetIds: [],
       shopIds: [shopId],
@@ -1820,6 +1820,15 @@ describe('designTask.service', () => {
     expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([accountId]);
     expect(result.items.every((row) => row.task.taskType === 'PSD_TEMPLATE')).toBe(true);
     expect(JSON.stringify(result)).not.toContain('relativeStoragePath');
+  });
+
+  test('file reports cannot expand a PSD requester scope to Idea tasks', async () => {
+    const auth = { accountId, permissions: ['DESIGN:PSD_REQUEST'] };
+    await expect(service.listDesignFiles({ taskType: 'IDEA' }, auth))
+      .resolves.toMatchObject({ items: [], total: 0 });
+    const exportResult = await service.exportDesignFilesCsv({ taskType: 'IDEA' }, auth);
+    expect(exportResult.content.trim().split('\r\n')).toHaveLength(1);
+    expect(repository.listTaskFileLinks).not.toHaveBeenCalled();
   });
 
   test('listTasks filters by external order id through production readiness', async () => {

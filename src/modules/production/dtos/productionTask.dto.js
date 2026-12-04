@@ -602,7 +602,37 @@ function toQcTaskSummaryDto(task) {
   };
 }
 
+function toProductionOutputFileDto(row, assetsById, workersById) {
+  const check = row.fileChecks;
+  const assetId = toId(check.outputAssetId);
+  const workerId = toId(check.outputWorkerId);
+  const asset = assetsById.get(assetId);
+  const orderItem = row.orderItemSnapshot;
+  return {
+    id: toId(check),
+    taskId: toId(row),
+    status: row.status ?? null,
+    designType: row.designType ?? null,
+    slot: check.slotLabel || check.slotKey || null,
+    qcStatus: check.qcStatus ?? null,
+    updatedAt: check.updatedAt ?? null,
+    orderId: orderItem?.externalOrderId ?? null,
+    sku: orderItem?.sku ?? null,
+    listingCode: orderItem?.asin || orderItem?.etsyListingId || null,
+    salesChannelCode: orderItem?.salesChannelCode ?? null,
+    shop: row.shop?.name ?? null,
+    worker: workerId ? { id: workerId, name: workersById.get(workerId)?.fullName ?? null } : null,
+    asset: {
+      id: assetId,
+      filename: asset?.originalFilename ?? null,
+      size: asset?.size ?? null,
+      downloadUrl: asset ? toAssetDownloadUrl(assetId) : null,
+    },
+  };
+}
+
 module.exports = {
+  toProductionOutputFileDto,
   designAssignmentStatus,
   toFileCheckDto,
   toId,

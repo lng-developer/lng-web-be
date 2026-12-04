@@ -140,6 +140,23 @@ const exportTasksQuerySchema = listTasksQuerySchema.keys({
   limit: Joi.number().integer().min(1).max(5000).default(5000),
 });
 
+const outputFilesQuerySchema = Joi.object({
+  search: Joi.string().trim().max(80),
+  workerId: objectId,
+  shopId: objectId,
+  salesChannelCode: Joi.string().trim().uppercase().valid('AMAZON', 'ETSY'),
+  status: Joi.string().trim().uppercase().valid(...Object.values(productionTaskStatuses)),
+  fileQcStatus: Joi.string().trim().uppercase().valid(...Object.values(productionQcStatuses)),
+  designType: Joi.string().trim().uppercase().valid('NORMAL', 'CUSTOM_IMAGE', 'UNCLASSIFIED'),
+  dateFrom: Joi.date().iso(),
+  dateTo: Joi.date().iso().when('dateFrom', {
+    is: Joi.exist(),
+    then: Joi.date().min(Joi.ref('dateFrom')),
+  }),
+  page: Joi.number().integer().min(1),
+  limit: Joi.number().integer().min(1).max(100),
+});
+
 const taskParamSchema = Joi.object({
   taskId: objectId.required(),
 });
@@ -245,6 +262,7 @@ module.exports = {
   designNoteSchema,
   fileCheckParamSchema,
   exportTasksQuerySchema,
+  outputFilesQuerySchema,
   listTasksQuerySchema,
   manualFileCheckSchema,
   orderItemParamSchema,

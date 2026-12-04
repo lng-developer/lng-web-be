@@ -411,6 +411,63 @@ function urgencyPipeline(filter, skip, limit) {
   ];
 }
 
+async function listOutputFiles(query = {}, { exportLimit } = {}) {
+  const { page, limit } = normalizePagination(query);
+  const { search, dateFrom, dateTo, ...taskQuery } = query;
+  const fileMatch = { outputAssetId: { $exists: true, $ne: null } };
+  if (query.fileQcStatus) fileMatch.qcStatus = query.fileQcStatus;
+  addDateRange(fileMatch, 'updatedAt', dateFrom, dateTo);
+
+  const pipeline = [
+    { $match: { $and: [buildFilter(taskQuery), { fileChecks: { $elemMatch: fileMatch } }] } },
+    { $project: {
+      shopId: 1, status: 1, designType: 1,
+      'orderItemSnapshot.externalOrderId': 1, 'orderItemSnapshot.salesChannelCode': 1,
+      'orderItemSnapshot.sku': 1, 'orderItemSnapshot.asin': 1, 'orderItemSnapshot.etsyListingId': 1,
+      'fileChecks._id': 1, 'fileChecks.slotKey': 1, 'fileChecks.slotLabel': 1,
+      'fileChecks.outputAssetId': 1, 'fileChecks.outputWorkerId': 1,
+      'fileChecks.qcStatus': 1, 'fileChecks.updatedAt': 1,
+    } },
+    { $unwind: '$fileChecks' },
+    { $match: Object.fromEntries(Object.entries(fileMatch).map(([key, value]) => ['fileChecks.' + key, value])) },
+  ];
+  const term = normalizeSearchTerm(search);
+  if (term) {
+    const regex = new RegExp(escapeRegex(term), 'i');
+    pipeline.push({ $match: { $or: [
+      ...(mongoose.isValidObjectId(term) ? [{ _id: toObjectId(term) }] : []),
+      { 'fileChecks.outputAssetId': { $in: (query.matchingAssetIds || []).map(toObjectId) } },
+      { 'fileChecks.slotLabel': regex },
+      { 'orderItemSnapshot.externalOrderId': regex },
+      { 'orderItemSnapshot.sku': regex },
+      { 'orderItemSnapshot.asin': regex },
+      { 'orderItemSnapshot.etsyListingId': regex },
+    ] } });
+  }
+
+  const sort = { $sort: { 'fileChecks.updatedAt': -1, _id: 1, 'fileChecks._id': 1 } };
+  const workerFilter = query.workerId ? [{
+    $match: { 'fileChecks.outputWorkerId': toObjectId(query.workerId) },
+  }] : [];
+  if (exportLimit) {
+    const items = await ProductionTask.aggregate([...pipeline, ...workerFilter, sort, { $limit: exportLimit }]);
+    return { items };
+  }
+  const [result = {}] = await ProductionTask.aggregate([...pipeline, {
+    $facet: {
+      items: [...workerFilter, sort, { $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }],
+      total: [...workerFilter, { $count: 'count' }],
+      workers: [
+        { $match: { 'fileChecks.outputWorkerId': { $exists: true, $ne: null } } },
+        { $group: { _id: '$fileChecks.outputWorkerId' } },
+      ],
+    },
+  }]);
+  return { ...toPaginatedResult({
+    items: result.items || [], total: result.total?.[0]?.count || 0, page, limit,
+  }), workerIds: (result.workers || []).map(({ _id }) => _id) };
+}
+
 async function list(query = {}) {
   const filter = buildFilter(query);
 
@@ -877,6 +934,7 @@ async function syncListingDisplayImage(listingId, productImageUrl) {
 }
 
 module.exports = {
+  listOutputFiles,
   syncListingDisplayImage,
   summarizeScaleFilesByListings,
   findSellerTaskReferencingAsset,

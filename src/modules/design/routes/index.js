@@ -85,6 +85,20 @@ router.get(
   asyncHandler(controller.listPsdFiles),
 );
 
+router.get(
+  '/files',
+  authPublic.authenticate,
+  requirePsdRequestRead,
+  asyncHandler(controller.listDesignFiles),
+);
+
+router.get(
+  '/files/export.csv',
+  authPublic.authenticate,
+  requirePsdRequestRead,
+  asyncHandler(controller.exportDesignFilesCsv),
+);
+
 router.patch(
   '/submission-scores/:scoreId/override',
   authPublic.authenticate,

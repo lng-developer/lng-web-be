@@ -18,6 +18,7 @@ const {
   listTasksQuerySchema,
   manualFileCheckSchema,
   orderItemParamSchema,
+  outputFilesQuerySchema,
   qcSchema,
   recheckPsdBlockedSchema,
   scaleAssigneesQuerySchema,
@@ -101,6 +102,22 @@ async function listTasks(req, res) {
     success: true,
     data: await service.listTasks(query, req.auth),
   });
+}
+
+async function listOutputFiles(req, res) {
+  const query = assertValid(outputFilesQuerySchema, req.query);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.listOutputFiles(query, req.auth),
+  });
+}
+
+async function exportOutputFilesCsv(req, res) {
+  const query = assertValid(outputFilesQuerySchema, req.query);
+  const result = await service.exportOutputFilesCsv(query, req.auth);
+  res.setHeader('Content-Type', result.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+  res.status(httpStatus.OK).send(result.content);
 }
 
 async function summarizeTasks(req, res) {
@@ -338,6 +355,8 @@ async function markSentToVendor(req, res) {
 }
 
 module.exports = {
+  listOutputFiles,
+  exportOutputFilesCsv,
   async attachScaledAsset(req, res) {
     const { taskId, fileCheckId } = assertValid(fileCheckParamSchema, req.params);
     const { mediaAssetId } = assertValid(scaledOutputSchema, req.body);

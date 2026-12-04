@@ -664,8 +664,8 @@ async function attachAssetsToChat(assetIds = [], conversationId) {
   })));
 }
 
-async function findAssetIdsByOriginalFilename(search) {
-  return repository.findIdsByOriginalFilename(normalizeSearchTerm(search));
+async function findAssetIdsByOriginalFilename(search, limit) {
+  return repository.findIdsByOriginalFilename(normalizeSearchTerm(search), limit);
 }
 
 async function listAssets(query) {

@@ -2,6 +2,8 @@ const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const { normalizePagination } = require('../../../shared/utils/pagination');
+const { MAX_REPORT_ROWS, assertReportSize, reportCsv } = require('../../../shared/utils/reportCsv');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
 const organizationPublic = require('../../organization/public');
@@ -825,28 +827,63 @@ async function listSubmissionScores(query = {}, authContext) {
   };
 }
 
-async function listPsdFiles(query = {}, authContext) {
-  const filenameQuery = await withAssetFilenameFilter(query);
-  const { designerId, ...taskQuery } = filenameQuery;
+async function readDesignFiles(query, authContext, options) {
+  const { designerId, ...taskQuery } = query;
   const scopedQuery = await applyReadAccessFilter({
     ...taskQuery,
     ...(designerId ? { assignedDesignerId: designerId } : {}),
-    taskType: designTaskTypes.PSD_TEMPLATE,
   }, authContext);
-  const result = await repository.listPsdFileLinks(scopedQuery);
-  const designerIds = uniqueIds(result.items.map((row) => row.assignedDesignerId));
+  if (query.taskType && query.taskType !== scopedQuery.taskType) {
+    return { items: [], total: 0, byRole: {}, submitters: [], ...normalizePagination(query) };
+  }
+  const search = String(query.search || '').trim();
+  const matchingAssetIds = search ? await mediaPublic.findAssetIdsByOriginalFilename(search, MAX_REPORT_ROWS + 1) : [];
+  assertReportSize(matchingAssetIds);
+  const fileQuery = { ...scopedQuery, matchingAssetIds };
+  const result = options
+    ? await repository.listTaskFileLinks(fileQuery, options)
+    : await repository.listTaskFileLinks(fileQuery);
+  const { submitterIds = [], items, ...pagination } = result;
+  if (options?.exportLimit) assertReportSize(items);
+  const designerIds = uniqueIds([...submitterIds, ...items.flatMap((row) => [
+    row.assignedDesignerId, row.fileLinks.submittedBy,
+  ])]);
   const [assetsById, profiles] = await Promise.all([
-    assetsByIdForRows(result.items, (row) => row.fileLinks.assetId),
+    assetsByIdForRows(items, (row) => row.fileLinks.assetId),
     designerIds.length ? hrPublic.listEmployeeProfilesByAccountIds(designerIds) : [],
   ]);
   const profilesByAccountId = mapById(profiles, (profile) => profile.accountId);
   return {
-    ...result,
-    items: result.items.map((row) => toPsdFileListItemDto({
+    ...pagination,
+    submitters: submitterIds.map((id) => ({
+      id: String(id), name: profilesByAccountId[String(id)]?.fullName || null,
+    })),
+    items: items.map((row) => toPsdFileListItemDto({
       ...row,
       assignedDesignerName: profilesByAccountId[String(row.assignedDesignerId)]?.fullName || null,
+      submitterName: profilesByAccountId[String(row.fileLinks.submittedBy)]?.fullName || null,
     }, assetsById)),
   };
+}
+
+async function listPsdFiles(query = {}, authContext) {
+  return readDesignFiles({ ...query, taskType: designTaskTypes.PSD_TEMPLATE }, authContext);
+}
+
+async function listDesignFiles(query = {}, authContext) {
+  return readDesignFiles(query, authContext);
+}
+
+async function exportDesignFilesCsv(query = {}, authContext) {
+  const { items } = await readDesignFiles(query, authContext, { exportLimit: MAX_REPORT_ROWS + 1 });
+  return reportCsv('design-files.csv', [
+    'Asset ID', 'Filename', 'Role', 'Version', 'Submitted by', 'Assigned designer',
+    'Linked at', 'Submitted at', 'Channel', 'Task ID', 'Task title', 'Task type', 'Task status', 'Listing code', 'Listing title',
+  ], items.map(({ asset, role, submission, designer, linkedAt, listing, task }) => [
+    asset?.id, asset?.originalFilename, role, submission.version, submission.submitter?.name,
+    designer.name, linkedAt, submission.submittedAt, listing.salesChannelCode, task.id, task.title, task.taskType, task.status,
+    listing.code, listing.title,
+  ]));
 }
 
 async function getTask(taskId, authContext) {
@@ -1779,6 +1816,8 @@ module.exports = {
   listSubmissionScores,
   listWorkScoreCandidates,
   listPsdFiles,
+  listDesignFiles,
+  exportDesignFilesCsv,
   listTasks,
   removeSubmission,
   rejectTask,
