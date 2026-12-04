@@ -1,8 +1,11 @@
 const fulfillmentPlanService = require('./services/fulfillmentPlan.service');
 const mappingRuleService = require('./services/mappingRule.service');
 const fulfillmentPlanRepository = require('./repositories/fulfillmentPlan.repository');
+const sellerMappingBackfill = require('./services/sellerMappingBackfill.service');
 
 const publicPort = {
+  startSellerMappingBackfillScheduler: sellerMappingBackfill.startSellerMappingBackfillScheduler,
+  stopSellerMappingBackfillScheduler: sellerMappingBackfill.stopSellerMappingBackfillScheduler,
   syncOrderItemQuantity: fulfillmentPlanService.syncOrderItemQuantity,
   getFulfillmentPlanForOrderItem: fulfillmentPlanService.getFulfillmentPlanForOrderItem,
   resetFulfillmentPlanForVendorRematch: fulfillmentPlanService.resetFulfillmentPlanForVendorRematch,

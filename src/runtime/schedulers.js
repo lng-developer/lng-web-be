@@ -27,9 +27,11 @@ const {
 async function startSchedulers(registerStop) {
   if (!config.backgroundJobsEnabled) return;
   const orderPublic = require('../modules/order/public');
+  const mappingPublic = require('../modules/mapping/public');
   const hrPublic = require('../modules/hr/public');
   const { teamsChat, sqlAttendance } = require('../modules/integration/public');
   const schedulers = [
+    [mappingPublic.startSellerMappingBackfillScheduler, mappingPublic.stopSellerMappingBackfillScheduler],
     [startMongoIndexUsageSnapshotScheduler, stopMongoIndexUsageSnapshotScheduler],
     [orderPublic.startOrderTrackingDeadlineScheduler, orderPublic.stopOrderTrackingDeadlineScheduler],
     [hrPublic.startMonthlyLeaveAccrualScheduler, hrPublic.stopMonthlyLeaveAccrualScheduler],

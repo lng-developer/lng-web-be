@@ -27,6 +27,8 @@ const bodyByRoute = {
   'POST /api/mapping/recheck-unmatched': { limit: 10 },
   'POST /api/mapping/rule-preview': { ruleType: 'valueAliases', rule: { semanticRole: 'PRODUCT_TYPE', matchValue: 'Unisex Hoodie', normalizedValue: 'UNISEX_HOODIE' }, samples: ['Unisex Hoodie'] },
   'POST /api/mapping/rule-conflicts': { ruleType: 'valueAliases', rule: { semanticRole: 'PRODUCT_TYPE', matchValue: 'Unisex Hoodie', normalizedValue: 'UNISEX_HOODIE' }, samples: [] },
+  'POST /api/mapping/sku-normalize-rules/:id/activation-preview': {},
+  'POST /api/mapping/sku-normalize-rules/:id/activate': { previewId: oid('previewId') },
   'PATCH /api/vendors/:vendorId/integration': { providerKey: 'MERCHIZE', baseUrl: 'https://api.example.com', authType: 'API_KEY', accessToken: '', status: 'DISCONNECTED' },
   'POST /api/vendors/:vendorId/integration/refresh': { providerKey: 'MERCHIZE' },
 };
@@ -90,7 +92,9 @@ function buildCollection(moduleName) {
     const request = old.get(key(route.method, route.path)) || generatedRequest(route);
     groups.get(name).push({ name: routeId(route), request });
   }
-  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes. Existing request examples are preserved and new routes are synchronized from the Express inventory.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: [...variables, ['productTypeGroupId', '64c000000000000000000020'], ['internalTemplateId', '64c000000000000000000021']].map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  const collectionVariables = [...variables, ['productTypeGroupId', '64c000000000000000000020'], ['internalTemplateId', '64c000000000000000000021']];
+  if (moduleName === 'mapping') collectionVariables.push(['previewId', '']);
+  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes. Existing request examples are preserved and new routes are synchronized from the Express inventory.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
 }
 
 function main() {

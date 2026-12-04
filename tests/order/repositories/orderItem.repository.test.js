@@ -85,6 +85,33 @@ describe('orderItem.repository findByFinanceIdentity', () => {
     }));
   });
 
+  test('links a unique original SKU when the stored SKU was normalized', async () => {
+    const item = { _id: '660000000000000000000401', sku: 'MAPPED-SKU' };
+    OrderItem.find
+      .mockReturnValueOnce(listResult([]))
+      .mockReturnValueOnce(listResult([item]));
+
+    await expect(repository.findByFinanceIdentity({ ...identity, externalItemId: null })).resolves.toEqual(item);
+    expect(OrderItem.find).toHaveBeenLastCalledWith(expect.objectContaining({
+      externalOrderId: identity.externalOrderId,
+      $or: [
+        { 'externalData.originalSku': identity.sku },
+        { 'externalData.skuNormalization.originalSku': identity.sku },
+      ],
+    }));
+  });
+
+  test('does not link an ambiguous original SKU', async () => {
+    OrderItem.find
+      .mockReturnValueOnce(listResult([]))
+      .mockReturnValueOnce(listResult([
+        { _id: '660000000000000000000401' },
+        { _id: '660000000000000000000402' },
+      ]));
+
+    await expect(repository.findByFinanceIdentity({ ...identity, externalItemId: null })).resolves.toBeNull();
+  });
+
   test('falls back to a unique order match when SKU and external item code are absent', async () => {
     const item = { _id: '660000000000000000000401', sku: 'SKU-1' };
     OrderItem.find.mockReturnValue(listResult([item]));

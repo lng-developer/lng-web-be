@@ -350,6 +350,10 @@
       "value": "ANNUAL"
     },
     {
+      "key": "previewId",
+      "value": ""
+    },
+    {
       "key": "memberAccountId",
       "value": ""
     },
@@ -12015,6 +12019,145 @@
                     "mapping",
                     "sku-normalize-rules",
                     "{{id}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/mapping/sku-normalize-rules/:id/activate",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activate",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "mapping",
+                    "sku-normalize-rules",
+                    "{{id}}",
+                    "activate"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"previewId\": \"{{previewId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/mapping/sku-normalize-rules/:id/activation-preview",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activation-preview",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "mapping",
+                    "sku-normalize-rules",
+                    "{{id}}",
+                    "activation-preview"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/mapping/sku-normalize-rules/:id/backfill",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): MAPPING:READ, MAPPING:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/backfill",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "mapping",
+                    "sku-normalize-rules",
+                    "{{id}}",
+                    "backfill"
                   ],
                   "variable": [
                     {

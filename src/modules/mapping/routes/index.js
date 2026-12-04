@@ -230,6 +230,27 @@ router.patch(
 );
 
 router.post(
+  '/sku-normalize-rules/:id/activation-preview',
+  authPublic.authenticate,
+  requireMappingWrite,
+  asyncHandler(ruleController.previewSellerMappingActivation),
+);
+
+router.post(
+  '/sku-normalize-rules/:id/activate',
+  authPublic.authenticate,
+  requireMappingWrite,
+  asyncHandler(ruleController.activateSellerMappingRule),
+);
+
+router.get(
+  '/sku-normalize-rules/:id/backfill',
+  authPublic.authenticate,
+  authPublic.authorizeAnyPermission('MAPPING:READ', 'MAPPING:WRITE'),
+  asyncHandler(ruleController.getSellerMappingBackfill),
+);
+
+router.post(
   '/order-items/:orderItemId/preview',
   authPublic.authenticate,
   requireMappingRead,
