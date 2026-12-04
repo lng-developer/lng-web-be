@@ -116,4 +116,17 @@ async function submitPayload(payload, { credential } = {}) {
   return { provider: PROVIDER, externalId: externalIdFrom(body, payload.order_id), response: body };
 }
 
-module.exports = { buildPayload, provider: PROVIDER, submitPayload, validatePayload };
+async function fetchOrderDetail(externalId, { credential } = {}) {
+  const base = String(credential?.baseUrl || '').replace(/\/+$/, '');
+  if (!base || !credential?.accessToken) throw new Error('MangoTee credentials are not configured');
+  const response = await fetch(`${base}/orders/${encodeURIComponent(externalId)}`, {
+    headers: { Accept: 'application/json', 'X-API-Key': credential.accessToken },
+    signal: AbortSignal.timeout(6000),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || body?.status === false || !body?.data) throw new Error('MangoTee order detail is unavailable');
+  return body.data;
+}
+
+module.exports = {
+  fetchOrderDetail, buildPayload, provider: PROVIDER, submitPayload, validatePayload };

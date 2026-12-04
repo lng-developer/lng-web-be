@@ -47,6 +47,7 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 
 jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository', () => ({
   listCostBundle: jest.fn(),
+  listPendingVendorCosts: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   create: jest.fn(),
   findActiveByProductionTask: jest.fn(),
@@ -72,6 +73,7 @@ const authPublic = require('../../../src/modules/auth/public');
 const orderPublic = require('../../../src/modules/order/public');
 const mediaPublic = require('../../../src/modules/media/public');
 const vendorPublic = require('../../../src/modules/vendor/public');
+const financePublic = require('../../../src/modules/finance/public');
 const shipmentPublic = require('../../../src/modules/shipment/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const auditPublic = require('../../../src/modules/audit/public');
@@ -862,6 +864,94 @@ describe('vendorSubmission.service', () => {
     expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'],
       expect.objectContaining({ status: 'FAILED' }));
   });
+
+  test.each(['available', 'not visible', 'wrong reference'])('syncs BurgerPrints cost with detail initially %s', async (scenario) => {
+    const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
+      fulfillQty: 1, vendorCostCenter: { sku: 'USBG18000DTF-LIGHTBLUE-L', currency: 'USD' },
+    } };
+    repository.findById.mockResolvedValue(row);
+    repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
+    let current = { ...row, status: 'SUBMITTING' };
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => {
+      current = { ...current, ...patch };
+      return current;
+    });
+    repository.listCostBundle.mockImplementation(async () => [current]);
+    financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    const adapter = { ...submitRegistry.getAdapter(), provider: 'BURGERPRINTS',
+      submitPayload: jest.fn().mockResolvedValue({ externalId: 'BP-1', response: { is_success: true } }),
+      fetchOrderDetail: jest.fn().mockResolvedValue({ id: 'BP-1', reference_id: '113-TEST-ORDER',
+        currency: 'USD', items: [{ sku: 'USBG18000DTF-LightBlue-L', quantity: 1, currency: 'USD',
+          sub_amount: '14.10', shipping_fee: '8.80', tax_amount: '0.00', amount: '22.90' }] }),
+    };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    if (scenario === 'not visible') adapter.fetchOrderDetail.mockRejectedValueOnce(new Error('Detail not visible yet'));
+    if (scenario === 'wrong reference') {
+      adapter.fetchOrderDetail.mockResolvedValueOnce({ id: 'BP-1', reference_id: 'another-order' });
+    }
+
+    const result = await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
+    expect(result.status).toBe('SUBMITTED');
+    expect(adapter.fetchOrderDetail).toHaveBeenCalledWith('BP-1', expect.any(Object));
+    if (scenario !== 'available') {
+      expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+      repository.listPendingVendorCosts.mockResolvedValue([current]);
+      const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+      await retryPendingCosts();
+    }
+    expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'BURGERPRINTS_ORDER_DETAIL', vendorBaseCostAmount: 1410, shippingAmount: 880, totalAmount: 2290,
+    }));
+  });
+
+  test('syncs only Merchize fulfillment cost, ignoring the customer invoice', async () => {
+    const row = { ...submission, provider: 'MERCHIZE', status: 'SUBMITTED', vendorExternalOrderId: 'receipt',
+      vendorOrderCode: 'RB-1', payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1,
+        vendorClientOrderId: 'marketplace-R2', vendorCostCenter: { currency: 'USD' } },
+    };
+    repository.transitionStatus.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row]);
+    financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: jest.fn().mockResolvedValue({
+      external_number: 'marketplace-R2', code: 'RB-1', items: [{ quantity: 1 }],
+      invoice: { total: 50 }, fulfillment_cost: { total: 8.59, fulfillment_cost: 2.5,
+        shipping_cost: 5.49, import_tax: 0.2, currency: 'USD' },
+    }) });
+
+    await service.syncVendorCosts(row);
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'MERCHIZE_ORDER_DETAIL', vendorBaseCostAmount: 250, shippingAmount: 549, taxAmount: 20,
+      additionalFeesAmount: 40, totalAmount: 859, currency: 'USD',
+    }));
+  });
+
+  test('reads MangoTee order detail when create response has no cost', async () => {
+    const row = { ...submission, provider: 'MANGOTEE', status: 'SUBMITTED', vendorExternalOrderId: 'MT-1',
+      payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1, vendorCostCenter: { currency: 'USD' } },
+    };
+    repository.transitionStatus.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row]);
+    financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
+    const fetchOrderDetail = jest.fn().mockResolvedValue({ order_id: 'MT-1', subtotal: 18.15, shipping_fee: 9,
+      ioss_fee: 0, total: 27.15, items: [{ quantity: 1 }] });
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
+
+    await service.syncVendorCosts(row);
+    expect(fetchOrderDetail).toHaveBeenCalledWith('MT-1', expect.any(Object));
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'MANGOTEE_ORDER_DETAIL', vendorBaseCostAmount: 1815, shippingAmount: 900, totalAmount: 2715,
+    }));
+  });
+
+  test.each(['LNG_GROUP', 'PRINTWAY', 'LENFUL', 'MERCHFOX', 'CUSTOM'])(
+    '%s leaves Finance on estimate without a verified vendor price source', async (provider) => {
+      await service.syncVendorCosts({ ...submission, provider, status: 'SUBMITTED', vendorExternalOrderId: 'vendor-1' });
+      expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
+      expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+    },
+  );
 
   test('rejects a provider that does not match the mapped vendor snapshot', async () => {
     await expect(service.submitToVendor(submissionId, { provider: 'PRINTWAY', dryRun: false }, {

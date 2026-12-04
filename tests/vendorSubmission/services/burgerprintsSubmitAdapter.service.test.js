@@ -38,6 +38,16 @@ describe('BurgerPrints submit adapter', () => {
     expect(() => adapter.validatePayload(payload)).toThrow('catalog_sku');
   });
 
+  test('reads a submitted order without creating a new one', async () => {
+    const order = { id: 'A-1', reference_id: 'order-R2', items: [] };
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: 200, data: order }) });
+    await expect(adapter.fetchOrderDetail('A-1', { credential: { accessToken: 'key' } })).resolves.toEqual(order);
+    expect(fetch).toHaveBeenCalledWith('https://api.burgerprints.com/v2/order/A-1', expect.objectContaining({
+      headers: { Accept: 'application/json', 'api-key': 'key' },
+    }));
+    expect(fetch.mock.calls[0][1].method).toBeUndefined();
+  });
+
   test('uses API key and requires explicit successful response and order ID', async () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ is_success: true, order_id: 'B1' }) });
     expect(await adapter.submitPayload(adapter.buildPayload(submission), { credential: { baseUrl: 'https://api.burgerprints.com/v2', accessToken: 'key' } })).toMatchObject({ externalId: 'B1' });

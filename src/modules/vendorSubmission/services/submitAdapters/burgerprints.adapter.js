@@ -75,4 +75,18 @@ async function submitPayload(payload, { credential } = {}) {
   return { provider, externalId: String(body.order_id), response: body };
 }
 
-module.exports = { provider, buildPayload, validatePayload, submitPayload };
+async function fetchOrderDetail(externalId, { credential } = {}) {
+  const base = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+  if (!credential?.accessToken) throw invalid('BurgerPrints credentials are not configured');
+  const response = await fetch(`${base}/order/${encodeURIComponent(externalId)}`, {
+    headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+    signal: AbortSignal.timeout(6000),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || Number(body?.code) !== 200 || !body?.data) {
+    throw new Error('BurgerPrints order detail is unavailable');
+  }
+  return body.data;
+}
+
+module.exports = { provider, buildPayload, validatePayload, submitPayload, fetchOrderDetail };

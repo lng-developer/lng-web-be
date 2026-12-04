@@ -153,8 +153,31 @@ async function submitPayload(payload, { credential } = {}) {
   };
 }
 
+async function fetchOrderDetail(_externalId, { credential, reference, vendorOrderCode } = {}) {
+  const base = String(credential?.baseUrl || '').replace(/\/+$/, '');
+  const token = credential?.accessToken;
+  if (!base || !token || !reference) throw new Error('Merchize cost lookup needs credentials and an order reference');
+  const identifier = String(credential.metadata?.identifier || process.env.MERCHIZE_IDENTIFIER || 'lng-web-be').trim();
+  const response = await fetch(`${base}/order/external/orders/list-orders-detail`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ orders: [{ code: '', external_number: reference, identifier }] }),
+    signal: AbortSignal.timeout(6000),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || body?.success === false || !Array.isArray(body?.data)) {
+    throw new Error('Merchize order detail is unavailable');
+  }
+  const matches = body.data.filter((row) => row.external_number === reference && row.identifier === identifier);
+  if (matches.length !== 1 || !matches[0].code || (vendorOrderCode && matches[0].code !== vendorOrderCode)) {
+    throw new Error('Merchize order detail does not match submission');
+  }
+  return matches[0];
+}
+
 module.exports = {
   buildPayload,
+  fetchOrderDetail,
   provider: PROVIDER,
   submitPayload,
   validatePayload,

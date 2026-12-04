@@ -89,6 +89,21 @@ function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId }) {
   return VendorSubmission.find({ provider, vendorExternalOrderId, orderId, shopId }).lean();
 }
 
+function listPendingVendorCosts(limit, checkedBefore) {
+  return VendorSubmission.find({
+    status: vendorSubmissionStatuses.SUBMITTED,
+    vendorExternalOrderId: { $type: 'string', $nin: ['', /^ASAMPLE/i] },
+    'vendorCost.totalAmount': null,
+    $and: [
+      { $or: [
+        { provider: 'MANGOTEE' },
+        { provider: { $in: ['BURGERPRINTS', 'MERCHIZE'] }, 'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' } },
+      ] },
+      { $or: [{ vendorCostCheckedAt: null }, { vendorCostCheckedAt: { $lte: checkedBefore } }] },
+    ],
+  }).sort({ vendorCostCheckedAt: 1, submittedAt: 1, _id: 1 }).limit(limit).lean();
+}
+
 async function findActiveByProductionTask(productionTaskId) {
   return VendorSubmission.findOne({
     productionTaskId,
@@ -388,6 +403,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 
 module.exports = {
   listCostBundle,
+  listPendingVendorCosts,
   recordVendorOrderCode,
   buildFilter,
   claimReadyForSubmit,
