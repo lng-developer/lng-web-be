@@ -13,6 +13,37 @@ beforeAll(async () => {
 }, 60000);
 afterAll(async () => { await mongoose.disconnect(); await server?.stop(); });
 
+test('counts unique non-cancelled orders across listings in a priority group', async () => {
+  const shopId = id(); const listingId = id(); const secondListingId = id(); const orderId = id();
+  const task = (order, listing, extra = {}) => ({ orderId: order, shopId, status: 'NEED_SCALE',
+    scaleStatus: 'NEED_SCALE', listingSnapshot: { id: String(listing) }, ...extra });
+  await ProductionTask.collection.insertMany([
+    task(orderId, listingId), task(orderId, secondListingId), task(id(), listingId),
+    task(id(), listingId, { orderSnapshot: { status: 'CANCELLED' } }),
+    task(id(), secondListingId, { status: 'CANCELLED' }),
+  ]);
+  const listings = [listingId, secondListingId].map((listing) => ({ listingId: listing, shopId }));
+
+  expect(await production.summarizeScaleFilesByListings([{ asin: 'URGENT', listings }], { includeOrderCount: true }))
+    .toEqual([{ asin: 'URGENT', productionTaskCount: 3, totalFileCount: 3, scaledFileCount: 0, orderCount: 2 }]);
+});
+
+test('lists and counts only matching tasks with an ASIN when required', async () => {
+  const shopId = id();
+  const task = (listingSnapshot) => ({ shopId, taskType: 'PSD_TEMPLATE', status: 'REQUESTED',
+    listingSnapshot: { salesChannelCode: 'AMAZON', ...listingSnapshot } });
+  await DesignTask.collection.insertMany([
+    task({ asin: 'B001' }), task({ asin: 'B002' }), task({ asin: null }), task({ asin: '' }),
+    task({ asin: '   ' }), task({}),
+  ]);
+  const query = { shopId: String(shopId), salesChannelCode: 'AMAZON', requireAsin: true };
+
+  expect(await design.list({ ...query, page: 2, limit: 1, sortBy: 'urgency' }))
+    .toMatchObject({ total: 2, items: [{ listingSnapshot: { asin: 'B002' } }] });
+  expect(await design.getWorkload(query)).toMatchObject({ totals: { byStatus: { REQUESTED: 2 } } });
+  expect(await design.list({ ...query, asin: 'B001' })).toMatchObject({ total: 1 });
+});
+
 test('groups all matching design tasks before pagination and counts actual output slots within listing/shop/seller scope', async () => {
   const listingId = id(); const shopId = id(); const otherShop = id(); const sourceListing = id();
   const task = (asin, extra = {}) => ({ listingId, shopId, taskType: 'PSD_TEMPLATE', status: 'OPEN',

@@ -60,6 +60,7 @@ jest.mock('../../../src/modules/design/repositories/designTask.repository', () =
   findActiveByListingAndType: jest.fn(),
   findActiveByListingVariantAndType: jest.fn(),
   findActiveListingIdsByType: jest.fn(),
+  findCancelableAutoRequestedPsdTasksByListing: jest.fn(),
   findById: jest.fn(),
   getWorkload: jest.fn(),
   countActiveByDesigner: jest.fn(),
@@ -96,6 +97,37 @@ const notificationPublic = require('../../../src/modules/notification/public');
 const service = require('../../../src/modules/design/services/designTask.service');
 
 describe('designTask.service', () => {
+  test('exports matching PSD rows across pages and totals the listings within each priority', async () => {
+    const auth = { accountId: 'manager', permissions: ['DESIGN:READ'] };
+    const task = (_id, asin, listingId, priority) => ({ _id, listingId, priority, shopId: 'shop-1',
+      taskType: 'PSD_TEMPLATE', status: 'REQUESTED', listingSnapshot: { asin, salesChannelCode: 'AMAZON' } });
+    const tasks = [task('psd-1', 'B001', 'listing-1', 'URGENT'),
+      task('psd-2', 'B001', 'listing-1', 'URGENT'), task('psd-3', 'B002', 'listing-2', 'NORMAL')];
+    repository.list.mockResolvedValue({ items: tasks, total: 3, page: 2, limit: 1 });
+    repository.listAsinGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
+      { _id: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
+    ] });
+    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups) => groups.map(({ asin }) => ({
+      asin, totalFileCount: ['B001', 'URGENT'].includes(asin) ? 5 : 2,
+      orderCount: asin === 'URGENT' ? 3 : 1,
+    })));
+
+    const report = await service.exportPsdTasksCsv({ page: 2, limit: 1, search: 'SKU',
+      status: 'REQUESTED', salesChannelCode: 'AMAZON', assignedDesignerId: 'designer',
+      requireAsin: true, sortBy: 'totalFileCount', sortOrder: 'asc' }, auth);
+
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ taskType: 'PSD_TEMPLATE',
+      search: 'SKU', status: 'REQUESTED', salesChannelCode: 'AMAZON', requireAsin: true,
+      assignedDesignerId: 'designer' }), { paginate: false });
+    const lines = report.content.split('\r\n');
+    expect(lines[1]).toContain('B002');
+    expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
+    expect(lines).toEqual(expect.arrayContaining(['Priority,Total scale files,Total orders', 'URGENT,5,3', 'NORMAL,2,1']));
+    expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
+      { asin: 'URGENT', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
+    ], { sellerCode: undefined, includeOrderCount: true });
+  });
   test('Etsy totals stay separate from identical Amazon ids and sort globally within seller scope', async () => {
     const auth = { accountId: 'seller-a', scopes: [{ roles: ['SALES'], scopeType: 'team', permissions: ['DESIGN:READ'] }] };
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });
@@ -1992,5 +2024,42 @@ describe('designTask.service', () => {
       assignedDesignerId: accountId,
     }));
     expect(result.byDesigner).toHaveLength(1);
+  });
+
+  test('cancelAutoRequestedPsdTasksForListing cancels matching tasks under system context', async () => {
+    const targetListingId = '660000000000000000000801';
+    repository.findCancelableAutoRequestedPsdTasksByListing.mockResolvedValue([
+      { ...openTask, _id: taskId, listingId: targetListingId, status: 'REQUESTED', orderId: 'order-1' },
+    ]);
+    repository.findById.mockResolvedValueOnce({
+      ...openTask,
+      _id: taskId,
+      listingId: targetListingId,
+      status: 'REQUESTED',
+      orderId: 'order-1',
+    });
+
+    const cancelled = await service.cancelAutoRequestedPsdTasksForListing(
+      targetListingId,
+      { cancelReason: 'Associated order item cancelled' },
+      { accountId },
+    );
+
+    expect(repository.findCancelableAutoRequestedPsdTasksByListing).toHaveBeenCalledWith(targetListingId);
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
+      status: 'CANCELLED',
+      cancelledBy: accountId,
+      note: 'Associated order item cancelled',
+    }));
+    expect(cancelled).toHaveLength(1);
+  });
+
+  test('cancelAutoRequestedPsdTasksForListing returns empty array when no candidates match', async () => {
+    repository.findCancelableAutoRequestedPsdTasksByListing.mockResolvedValue([]);
+
+    const cancelled = await service.cancelAutoRequestedPsdTasksForListing('660000000000000000000802');
+
+    expect(cancelled).toEqual([]);
+    expect(repository.updateById).not.toHaveBeenCalled();
   });
 });

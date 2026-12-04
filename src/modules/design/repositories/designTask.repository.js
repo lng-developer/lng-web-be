@@ -37,6 +37,7 @@ function buildFilter(query = {}) {
   if (query.psdStatus) filter['listingSnapshot.psdStatus'] = query.psdStatus;
   if (query.asin) filter['listingSnapshot.asin'] = query.asin;
   if (query.asins) filter['listingSnapshot.asin'] = { $in: query.asin ? query.asins.filter((asin) => asin === query.asin) : query.asins };
+  if (query.requireAsin) (filter.$and ??= []).push({ 'listingSnapshot.asin': /\S/ });
   if (query.etsyListingId) filter['listingSnapshot.etsyListingId'] = query.etsyListingId;
   if (query.listingId) filter.listingId = toObjectId(query.listingId);
   if (query.listingIds) {
@@ -132,6 +133,25 @@ async function findActiveListingIdsByType(listingIds = [], taskType) {
     status: { $in: activeDesignTaskStatuses },
   }).select('listingId').lean();
   return [...new Set((tasks || []).map((task) => String(task.listingId)).filter(Boolean))];
+}
+
+const AUTO_CANCELABLE_PSD_TASK_STATUSES = [
+  designTaskStatuses.REQUESTED,
+  designTaskStatuses.OPEN,
+  designTaskStatuses.ASSIGNED,
+];
+
+async function findCancelableAutoRequestedPsdTasksByListing(listingId) {
+  if (!listingId) return [];
+  return DesignTask.find({
+    listingId: toObjectId(listingId),
+    taskType: designTaskTypes.PSD_TEMPLATE,
+    status: { $in: AUTO_CANCELABLE_PSD_TASK_STATUSES },
+    $or: [
+      { orderId: { $ne: null } },
+      { orderItemId: { $ne: null } },
+    ],
+  }).lean();
 }
 
 async function list(query = {}, { paginate = true } = {}) {
@@ -453,6 +473,7 @@ module.exports = {
   findActiveByListingAndType,
   findActiveByListingVariantAndType,
   findActiveListingIdsByType,
+  findCancelableAutoRequestedPsdTasksByListing,
   findById,
   getWorkload,
   list,

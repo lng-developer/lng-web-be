@@ -175,6 +175,16 @@ async function getMangoteeCatalog(req, res) {
   });
 }
 
+async function getBurgerprintsCatalog(req, res) {
+  const query = assertValid(mangoteeCatalogQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ data: await service.getBurgerprintsCatalog(req.params.vendorId, query) });
+}
+
+async function importBurgerprintsCatalogProducts(req, res) {
+  const payload = assertValid(importMangoteeCatalogProductsSchema, req.body);
+  res.status(httpStatus.OK).json({ data: await service.importBurgerprintsCatalogProducts({ vendorId: req.params.vendorId, products: payload.products }, auditAuth(req)) });
+}
+
 async function importMangoteeCatalogProducts(req, res) {
   const payload = assertValid(importMangoteeCatalogProductsSchema, req.body);
   res.status(httpStatus.OK).json({
@@ -348,6 +358,8 @@ module.exports = {
   getMerchizeCatalog,
   importMerchizeCatalogProducts,
   getMangoteeCatalog,
+  getBurgerprintsCatalog,
+  importBurgerprintsCatalogProducts,
   importMangoteeCatalogProducts,
   getPrintwayCatalog,
   importPrintwayCatalogProducts,

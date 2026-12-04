@@ -34,7 +34,7 @@ describe('multipartUpload service', () => {
       provider: 'wasabi',
       uploadStatus: 'UPLOADING',
       size: 100 * 1024 * 1024,
-      metadata: expect.objectContaining({ uploadedBy: auth.accountId, multipartUploadId: 'upload-1' }),
+      metadata: expect.objectContaining({ uploadedBy: auth.accountId, multipartUploadId: 'upload-1', privateStorage: true }),
     }));
   });
 

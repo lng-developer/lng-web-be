@@ -1,0 +1,36 @@
+const adapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter');
+
+describe('BurgerPrints submit adapter', () => {
+  const submission = { id: 's1', payloadSnapshot: {
+    vendorClientOrderId: 'order-R2',
+    orderSnapshot: { shippingAddress: { name: 'Jane Doe', addressLine1: 'Main', city: 'Austin', stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
+    bundledItems: [{ vendorCostCenter: { sku: 'SKU1' }, fulfillQty: 2, fileChecks: [
+      { slotKey: 'FRONT', outputVendorUrl: 'https://example.com/front.png' },
+      { slotKey: 'BACK', outputVendorUrl: 'https://example.com/back.png' },
+    ] }],
+  } };
+  afterEach(() => { delete global.fetch; });
+
+  test('maps address, SKU, quantities and print areas', () => {
+    const payload = adapter.buildPayload(submission);
+    expect(payload).toMatchObject({ reference_order_id: 'order-R2', shipping_state: 'TX', sandbox: false,
+      items: [{ catalog_sku: 'SKU1', quantity: 2, design_url_front: 'https://example.com/front.png', design_url_back: 'https://example.com/back.png' }] });
+    expect(() => adapter.validatePayload(payload)).not.toThrow();
+    expect(adapter.buildPayload(submission, { sandbox: true }).sandbox).toBe(true);
+  });
+
+  test('rejects missing SKU and unrecognized print slots', () => {
+    expect(() => adapter.buildPayload({ payloadSnapshot: { fileChecks: [{ slotKey: 'OTHER', outputUrl: 'https://example.com/a' }] } })).toThrow('unsupported');
+    const payload = adapter.buildPayload({ ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
+      bundledItems: [{ vendorCostCenter: { code: 'internal' }, fileChecks: [{ slotKey: 'FRONT', outputUrl: 'https://example.com/a' }] }] } });
+    expect(() => adapter.validatePayload(payload)).toThrow('catalog_sku');
+  });
+
+  test('uses API key and requires explicit successful response and order ID', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ is_success: true, order_id: 'B1' }) });
+    expect(await adapter.submitPayload(adapter.buildPayload(submission), { credential: { baseUrl: 'https://api.burgerprints.com/v2', accessToken: 'key' } })).toMatchObject({ externalId: 'B1' });
+    expect(fetch).toHaveBeenCalledWith('https://api.burgerprints.com/v2/order', expect.objectContaining({ headers: expect.objectContaining({ 'api-key': 'key' }) }));
+    fetch.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ is_success: true }) });
+    await expect(adapter.submitPayload(adapter.buildPayload(submission), { credential: { accessToken: 'key' } })).rejects.toThrow();
+  });
+});

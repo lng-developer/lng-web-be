@@ -580,6 +580,10 @@ async function upsertRefundRecord(payload) {
   }, payload, Boolean(payload.rawReference?.dedupKey));
 }
 
+async function findRefundByExternalId({ shopId, salesChannelCode, marketplaceCode, externalRefundId }) {
+  return RefundRecord.findOne({ shopId: toObjectId(shopId), salesChannelCode, marketplaceCode, externalRefundId }).lean();
+}
+
 async function findRefundById(refundId, options) {
   return RefundRecord.findById(refundId, null, options).lean();
 }
@@ -591,16 +595,17 @@ async function setRefundAllocationsIfUnallocated(refundId, totalRefundAmount, al
   return RefundRecord.findOneAndUpdate({ _id: refundId, orderItemId: null, 'allocations.0': { $exists: false }, totalRefundAmount }, { $set: { allocations } }, { returnDocument: 'after', runValidators: true, ...(session ? { session } : {}) }).lean();
 }
 async function listUnallocatedOrderRefunds({ shopId, salesChannelCode, marketplaceCode, externalOrderId }) {
-  return RefundRecord.find({ shopId: toObjectId(shopId), salesChannelCode, marketplaceCode, externalOrderId, orderItemId: null, 'allocations.0': { $exists: false } }).sort({ refundedAt: 1, _id: 1 }).lean();
+  return RefundRecord.find({ shopId: toObjectId(shopId), salesChannelCode, marketplaceCode, externalOrderId, orderItemId: null, refundType: { $ne: 'SUPERSEDED' }, 'allocations.0': { $exists: false } }).sort({ refundedAt: 1, _id: 1 }).lean();
 }
 async function listUnallocatedRefunds(query = {}) {
-  const filter = { orderItemId: null, $expr: { $lt: [{ $sum: '$allocations.amount' }, '$totalRefundAmount'] } };
+  const filter = { orderItemId: null, refundType: { $ne: 'SUPERSEDED' }, $expr: { $lt: [{ $sum: '$allocations.amount' }, '$totalRefundAmount'] } };
   if (query.shopId) filter.shopId = toObjectId(query.shopId);
   return RefundRecord.find(filter).sort({ refundedAt: -1, _id: -1 }).limit(100).lean();
 }
 
 async function listRefundReviewRecords(query = {}) {
   const filter = {
+    refundType: { $ne: 'SUPERSEDED' },
     $or: [
       { orderItemId: { $ne: null }, 'allocations.0': { $exists: false } },
       { 'allocations.0': { $exists: true } },
@@ -754,6 +759,7 @@ async function sumRefundsByOrderItem(orderItemId) {
   const result = await RefundRecord.aggregate([
     {
       $match: {
+        refundType: { $ne: 'SUPERSEDED' },
         $or: [
           { orderItemId: _id, 'allocations.0': { $exists: false } },
           { 'allocations.orderItemId': _id },
@@ -813,6 +819,7 @@ module.exports = {
   upsertFeeLine,
   upsertLedgerLine,
   upsertRefundRecord,
+  findRefundByExternalId,
   findRefundById,
   setRefundAllocations,
   setRefundAllocationsIfUnallocated,

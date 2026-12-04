@@ -121,6 +121,13 @@ router.get(
 );
 
 router.get(
+  '/tasks/psd-export.csv',
+  authPublic.authenticate,
+  requirePsdRequestRead,
+  asyncHandler(controller.exportPsdTasksCsv),
+);
+
+router.get(
   '/tasks/workload',
   authPublic.authenticate,
   requireRead,

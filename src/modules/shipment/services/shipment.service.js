@@ -811,6 +811,10 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
         reason: 'NO_LONGER_ELIGIBLE', shipment: existing ? toShipmentDto(existing) : null };
     }
   }
+  if (submission.provider === 'BURGERPRINTS' && (submission.payloadSnapshot?.bundledSubmissionIds?.length > 1
+    || Number(submission.payloadSnapshot?.fulfillQty) !== 1)) {
+    throw conflict('BurgerPrints orders with multiple or unknown units require manual tracking allocation');
+  }
   const identity = assertMatchingTrackingIdentity(deriveTrackingIdentity(submission), payload);
   const { provider, vendorExternalOrderId: externalOrderId } = identity;
   const identityKey = crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');

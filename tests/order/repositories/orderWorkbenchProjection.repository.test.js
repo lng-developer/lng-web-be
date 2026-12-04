@@ -180,7 +180,7 @@ describe('orderWorkbenchProjection.repository', () => {
 
     await repository.findPage({ createdAtFrom: '2026-09-01', sort: '-createdAt' });
 
-    expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith({ sourceCreatedAt: { $gte: '2026-09-01' } });
+    expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith({ sourceCreatedAt: { $gte: new Date('2026-09-01') } });
     expect(chain.sort).toHaveBeenCalledWith({ sourceCreatedAt: -1, _id: 1 });
   });
 

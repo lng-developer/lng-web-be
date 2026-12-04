@@ -1,4 +1,5 @@
 const merchize = require('./merchize.adapter');
+const burgerprints = require('./burgerprints.adapter');
 const printway = require('./printway.adapter');
 const lenful = require('./lenful.adapter');
 const merchfox = require('./merchfox.adapter');
@@ -10,6 +11,7 @@ const httpStatus = require('../../../../shared/constants/httpStatus');
 
 const adapters = new Map([
   [merchize.provider, merchize],
+  [burgerprints.provider, burgerprints],
   [printway.provider, printway],
   [lenful.provider, lenful],
   [merchfox.provider, merchfox],

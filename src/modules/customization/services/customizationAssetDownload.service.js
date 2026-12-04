@@ -70,11 +70,6 @@ function extensionForMetadata(metadata = {}) {
   }[metadata.classification] || '.bin';
 }
 
-function isZipResponse(metadata = {}) {
-  return metadata.classification === 'zip'
-    || String(metadata.contentType || '').toLowerCase().includes('zip');
-}
-
 function buildFilename(asset, metadata, index) {
   try {
     const parsed = new URL(asset.sourceUrl);
@@ -90,16 +85,16 @@ function buildFilename(asset, metadata, index) {
   return `customized-url-${index + 1}${extensionForMetadata(metadata)}`;
 }
 
-function shouldDownload(asset, retryFailed) {
+function shouldDownload(asset, retryFailed, recoverMissingOriginal) {
   if (asset.type !== customizationAssetTypes.CUSTOMIZED_URL) return false;
-  if (asset.status === customizationStatuses.DOWNLOADED) return false;
+  if (asset.status === customizationStatuses.DOWNLOADED) return Boolean(recoverMissingOriginal && !asset.assetId && String(asset.metadata?.mimeType || '').includes('zip'));
   if (asset.status === customizationStatuses.FAILED && !retryFailed) return false;
   return asset.status === customizationStatuses.PENDING
     || (asset.status === customizationStatuses.FAILED && retryFailed);
 }
 
-function skipped(asset, retryFailed) {
-  return !shouldDownload(asset, retryFailed);
+function skipped(asset, retryFailed, recoverMissingOriginal) {
+  return !shouldDownload(asset, retryFailed, recoverMissingOriginal);
 }
 
 function buildFailedAsset(asset, error) {
@@ -151,18 +146,13 @@ async function persistAssets(payloadId, assets) {
   return payload;
 }
 
-async function downloadOneAsset(asset, index, options) {
+async function downloadOneAsset(asset, index, options, payload) {
   const { stream, metadata } = await safeRemoteFetchStream(asset.sourceUrl, {
     timeoutMs: options.timeoutMs,
     idleTimeoutMs: options.idleTimeoutMs,
     maxBytes: options.maxBytes,
     maxRedirects: options.maxRedirects,
   });
-  if (isZipResponse(metadata)) {
-    stream.resume();
-    return buildDownloadedAsset(asset, null, metadata);
-  }
-
   const sourceUrlRedacted = metadata.finalUrlRedacted || redactUrl(asset.sourceUrl);
   const mediaAsset = await mediaPublic.storeAsset({
     stream,
@@ -170,6 +160,9 @@ async function downloadOneAsset(asset, index, options) {
     mimeType: metadata.contentType,
     sourceUrlRedacted,
     sourceUrlHash: hashString(asset.sourceUrl),
+    shopId: payload.shopId,
+    ownerType: 'CUSTOMIZATION_PAYLOAD',
+    ownerId: payload._id,
     metadata: {
       classification: metadata.classification,
       redirects: metadata.redirects,
@@ -184,6 +177,7 @@ async function downloadOneAsset(asset, index, options) {
 async function downloadAssetsForOrderItem(orderItemId, options = {}, authContext) {
   const normalizedOptions = {
     retryFailed: normalizeBoolean(options.retryFailed),
+    recoverMissingOriginal: options.recoverMissingOriginal === true,
     timeoutMs: normalizePositiveInteger(options.timeoutMs, DEFAULT_TIMEOUT_MS),
     idleTimeoutMs: normalizePositiveInteger(options.idleTimeoutMs, DEFAULT_IDLE_TIMEOUT_MS),
     maxBytes: normalizePositiveInteger(options.maxBytes, DEFAULT_MAX_BYTES),
@@ -202,20 +196,38 @@ async function downloadAssetsForOrderItem(orderItemId, options = {}, authContext
   for (let index = 0; index < assets.length; index += 1) {
     const asset = assets[index];
 
-    if (skipped(asset, normalizedOptions.retryFailed)) {
+    if (skipped(asset, normalizedOptions.retryFailed, normalizedOptions.recoverMissingOriginal)) {
       skippedCount += 1;
       continue;
     }
 
+    const recovering = asset.status === customizationStatuses.DOWNLOADED;
     try {
-      assets[index] = await downloadOneAsset(asset, index, normalizedOptions);
-      downloadedCount += 1;
+      assets[index] = await downloadOneAsset(asset, index, normalizedOptions, payload);
     } catch (error) {
-      assets[index] = buildFailedAsset(asset, error);
       failedCount += 1;
+      if (recovering) continue;
+      assets[index] = buildFailedAsset(asset, error);
+      updatedPayload = await persistAssets(payload._id, assets);
+      assets = [...(updatedPayload.assets || assets)];
+      continue;
     }
 
-    updatedPayload = await persistAssets(payload._id, assets);
+    if (recovering) {
+      const recoveredPayload = await repository.updateAssetsIfUnchanged(payload._id, updatedPayload.updatedAt, assets);
+      if (!recoveredPayload) {
+        await mediaPublic.discardUnattachedAsset(assets[index].assetId, {
+          originalSourceUrlRedacted: redactUrl(asset.sourceUrl),
+        }, 'RECOVERY_CONFLICT');
+        assets[index] = asset;
+        failedCount += 1;
+        continue;
+      }
+      updatedPayload = recoveredPayload;
+    } else {
+      updatedPayload = await persistAssets(payload._id, assets);
+    }
+    downloadedCount += 1;
     assets = [...(updatedPayload.assets || assets)];
   }
 

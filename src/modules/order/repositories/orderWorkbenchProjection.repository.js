@@ -45,6 +45,13 @@ function mergeStatusFilter(filter, statuses) {
   filter.status = intersection.length === 1 ? intersection[0] : { $in: intersection };
 }
 
+function toDate(value) {
+  if (!value) return value;
+  if (value instanceof Date) return value;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? value : parsed;
+}
+
 function buildFilter(query = {}) {
   const filter = {};
   if (query.recordId) filter.orderId = toObjectId(query.recordId);
@@ -59,7 +66,10 @@ function buildFilter(query = {}) {
   [['dateFrom', 'dateTo', 'orderedAt'], ['createdAtFrom', 'createdAtTo', 'sourceCreatedAt'], ['shipByDateFrom', 'shipByDateTo', 'shipByDate']]
     .forEach(([from, to, field]) => {
       if (!query[from] && !query[to]) return;
-      filter[field] = { ...(query[from] ? { $gte: query[from] } : {}), ...(query[to] ? { $lte: query[to] } : {}) };
+      filter[field] = {
+        ...(query[from] ? { $gte: toDate(query[from]) } : {}),
+        ...(query[to] ? { $lte: toDate(query[to]) } : {}),
+      };
     });
   return filter;
 }

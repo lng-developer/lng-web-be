@@ -172,6 +172,8 @@ router.get(
   requireVendorRead,
   asyncHandler(controller.getMangoteeCatalog),
 );
+router.get('/:vendorId/integration/burgerprints/catalog', authPublic.authenticate, requireVendorRead, asyncHandler(controller.getBurgerprintsCatalog));
+router.post('/:vendorId/integration/burgerprints/catalog/import', authPublic.authenticate, requireVendorWrite, asyncHandler(controller.importBurgerprintsCatalogProducts));
 router.post(
   '/:vendorId/integration/mangotee/catalog/import',
   authPublic.authenticate,

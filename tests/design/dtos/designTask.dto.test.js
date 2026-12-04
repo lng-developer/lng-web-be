@@ -1,6 +1,18 @@
 const { toDesignTaskDto } = require('../../../src/modules/design/dtos/designTask.dto');
 
 describe('design task listing image', () => {
+  test('includes the saved original image when the synchronized URL differs', () => {
+    const task = { _id: 'task', listingId: 'listing', listingSnapshot: { id: 'listing' } };
+    const original = 'https://m.media-amazon.com/images/I/item.jpg';
+    const synchronized = 'https://res.cloudinary.com/shop/image/upload/item.jpg';
+
+    const dto = toDesignTaskDto(task, {
+      listingsById: { listing: { productImageUrl: synchronized, imageSync: { sourceUrl: original } } },
+    });
+
+    expect(dto.listing).toMatchObject({ productImageUrl: synchronized, productImageFallbackUrl: original });
+  });
+
   test.each([
     ['current.jpg', 'snapshot.jpg', 'current.jpg'],
     [null, 'snapshot.jpg', 'snapshot.jpg'],
@@ -86,4 +98,35 @@ test('table responses omit history while default and detail contracts preserve i
   expect(toDesignTaskDto(task, { table: true })).not.toHaveProperty('history');
   expect(toDesignTaskDto(task)).toHaveProperty('history');
   expect(toDesignTaskDto(task, { table: true, detail: true }).history).toHaveLength(1);
+});
+
+test('falls back sku, title, asin, and etsyListingId from matched listing when snapshot is incomplete', () => {
+  const dto = toDesignTaskDto({
+    _id: 'task',
+    taskType: 'PSD_TEMPLATE',
+    listingId: 'listing-1',
+    listingSnapshot: {
+      id: 'listing-1',
+      salesChannelCode: 'AMAZON',
+      sku: null,
+      title: null,
+      asin: null,
+    },
+  }, {
+    listingsById: {
+      'listing-1': {
+        sku: 'J2608-SHIRT-01',
+        title: 'Updated Shirt Title',
+        asin: 'B0BACKFILL',
+        etsyListingId: '987654321',
+      },
+    },
+  });
+
+  expect(dto.listing).toMatchObject({
+    sku: 'J2608-SHIRT-01',
+    title: 'Updated Shirt Title',
+    asin: 'B0BACKFILL',
+    etsyListingId: '987654321',
+  });
 });

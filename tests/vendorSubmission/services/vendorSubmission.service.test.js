@@ -43,6 +43,7 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 }));
 
 jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository', () => ({
+  listCostBundle: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   create: jest.fn(),
   findActiveByProductionTask: jest.fn(),
@@ -230,6 +231,8 @@ describe('vendorSubmission.service', () => {
     expect(JSON.stringify(repository.create.mock.calls[0][0].payloadSnapshot)).not.toContain('providerSecret');
     expect(repository.create.mock.calls[0][0].payloadSnapshot.fileChecks[0].outputVendorUrl)
       .toBe('https://vendor-cdn.example/660000000000000000120013.png');
+    expect(mediaPublic.getPublicAssetUrl).toHaveBeenCalledWith('660000000000000000120013', { expiresIn: 604800 });
+    expect(mediaPublic.getPublicAssetUrl).toHaveBeenCalledWith('660000000000000000120016', { expiresIn: 86400 });
     expect(repository.create.mock.calls[0][0].payloadSnapshot.listing.previewVendorUrl)
       .toBe('https://vendor-cdn.example/660000000000000000120016.png');
     expect(result).toMatchObject({ id: submissionId, status: 'READY' });
@@ -765,6 +768,27 @@ describe('vendorSubmission.service', () => {
     });
   });
 
+  test.each([true, false])('BurgerPrints sandbox metadata reaches %s dry run and dispatch', async (sandbox) => {
+    const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
+      vendorCostCenter: { sku: 'BP-SKU' },
+      fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
+      orderSnapshot: { shippingAddress: { name: 'Jane', addressLine1: 'Main', city: 'Austin',
+        stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
+    } };
+    repository.findById.mockResolvedValue(row);
+    repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...row, ...patch }));
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED', metadata: { sandbox } });
+    const realAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter');
+    const adapter = { ...realAdapter, submitPayload: jest.fn().mockResolvedValue({ provider: 'BURGERPRINTS', externalId: 'BP-1' }) };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+
+    const preview = await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+    expect(preview.payload.sandbox).toBe(sandbox);
+    await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
+    expect(adapter.submitPayload).toHaveBeenCalledWith(expect.objectContaining({ sandbox }), expect.any(Object));
+  });
+
   test('rejects a provider that does not match the mapped vendor snapshot', async () => {
     await expect(service.submitToVendor(submissionId, { provider: 'PRINTWAY', dryRun: false }, {
       permissions: ['VENDOR_SUBMISSIONS:WRITE'], accountId: actorId,
@@ -773,7 +797,7 @@ describe('vendorSubmission.service', () => {
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY', 'MERCHIZE'])('%s persists its client ID before dispatch and retains it on timeout', async (provider) => {
+  test.each(['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'])('%s persists its client ID before dispatch and retains it on timeout', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     vendorOrderId.allocate.mockResolvedValue('113-ORDER-R3');
     const adapter = {
@@ -839,7 +863,7 @@ describe('vendorSubmission.service', () => {
     }));
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
+  test.each(['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     vendorOrderId.allocate.mockResolvedValue('113-ORDER-R2');
     const error = Object.assign(new Error('gateway timeout'), { details: { statusCode: 504, response: { message: 'timeout' } } });
@@ -950,6 +974,14 @@ describe('vendorSubmission.service', () => {
     );
     expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
     expect(result.status).toBe('SUBMITTED');
+  });
+
+  test('preview of an already submitted order never repairs or writes costs', async () => {
+    repository.findById.mockResolvedValueOnce({ ...submission, status: 'SUBMITTED', submittedResponse: { total: 10 } });
+    await service.submitToVendor(submissionId, {}, { permissions: ['VENDOR_SUBMISSIONS:WRITE'], accountId: actorId });
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    expect(shipmentPublic.ensureFromVendorSubmission).not.toHaveBeenCalled();
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
   });
 
   test('reconciles a remotely found order and repairs production handoff', async () => {
@@ -1151,6 +1183,27 @@ describe('vendorSubmission.service', () => {
     expect(patch.submittedResponse).toEqual({ success: true });
   });
 });
+
+
+test('replays a submitted vendor bundle with conserved per-item costs', async () => {
+  const primary = { _id: 'a', orderId: 'order', shopId: 'shop', orderItemId: 'item-a', status: 'SUBMITTED', provider: 'MANGOTEE', vendorExternalOrderId: 'remote', submittedResponse: { data: { total: 35.64, subtotal: 25.59, shipping_fee: 10.05 } }, payloadSnapshot: { bundledSubmissionIds: ['a', 'b', 'c'], orderItem: { quantity: 1, price: { currency: 'USD' } } } };
+  const siblings = ['b', 'c'].map(id => ({ ...primary, _id: id, orderItemId: `item-${id}`, payloadSnapshot: { orderItem: { quantity: 1, price: { currency: 'USD' } } } }));
+  repository.findById.mockImplementation(async id => [primary, ...siblings].find(row => row._id === id));
+  repository.updateById.mockImplementation(async (id, patch) => ({ ...[primary, ...siblings].find(row => row._id === id), ...patch }));
+  const beforeWrites = repository.updateById.mock.calls.length;
+  repository.findById.mockResolvedValueOnce(null);
+  await expect(service.previewVendorCosts(primary)).rejects.toThrow('Vendor cost bundle needs reconciliation');
+  const preview = await service.previewVendorCosts(primary);
+  expect(preview.map(row => row.vendorCost.totalAmount)).toEqual([1188, 1188, 1188]);
+  expect(repository.updateById.mock.calls).toHaveLength(beforeWrites);
+  await service.syncVendorCosts(primary);
+  const costs = require('../../../src/modules/finance/public').updateActualVendorCost.mock.calls.slice(-3).map(call => call[1].totalAmount);
+  expect(costs).toEqual([1188, 1188, 1188]);
+  repository.listCostBundle.mockResolvedValue([primary, ...siblings]);
+  await service.syncVendorCosts(siblings[0]);
+  expect(require('../../../src/modules/finance/public').updateActualVendorCost.mock.calls.slice(-3).map(call => call[1].totalAmount)).toEqual([1188, 1188, 1188]);
+});
+
 describe('recordVendorOrderCode internal port', () => {
   test('rejects a changed identity and invalid code', async () => {
     repository.recordVendorOrderCode.mockResolvedValue(null);

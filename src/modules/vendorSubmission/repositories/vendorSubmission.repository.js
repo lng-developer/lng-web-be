@@ -4,7 +4,7 @@ const { getPaginationOffset, normalizePagination, toPaginatedResult } = require(
 const { escapeRegex } = require('../../../shared/utils/search');
 const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.constants');
 
-const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP'];
+const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP', 'BURGERPRINTS'];
 
 function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
@@ -83,6 +83,10 @@ async function create(payload) {
 
 async function findById(submissionId) {
   return VendorSubmission.findById(submissionId).lean();
+}
+
+function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId }) {
+  return VendorSubmission.find({ provider, vendorExternalOrderId, orderId, shopId }).lean();
 }
 
 async function findActiveByProductionTask(productionTaskId) {
@@ -383,6 +387,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 }
 
 module.exports = {
+  listCostBundle,
   recordVendorOrderCode,
   buildFilter,
   claimReadyForSubmit,

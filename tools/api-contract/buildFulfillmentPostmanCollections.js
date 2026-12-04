@@ -59,6 +59,7 @@ const bodyByRoute = {
 
 const queryByRoute = {
   'GET /api/design/tasks': { page: '1', limit: '20', sortBy: 'createdAt', sortOrder: 'desc' },
+  'GET /api/design/tasks/psd-export.csv': { salesChannelCode: 'AMAZON', requireAsin: 'true' },
   'GET /api/design/submission-scores': { page: '1', limit: '20', scoreStatus: 'ACTIVE' },
   'GET /api/design/psd-files': { page: '1', limit: '20', role: 'APPROVED' },
   'GET /api/production/tasks': { page: '1', limit: '20', sort: '-createdAt' },

@@ -10,6 +10,42 @@ const { fetchLenfulOrder, getAdapter } = require('../../../src/modules/vendor/se
 const { toLenfulOrderDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
 
 describe('vendorIntegrationAdapterRegistry.service', () => {
+  test('verifies BurgerPrints credentials using its authenticated endpoint', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ is_success: true }) });
+    await expect(getAdapter('BURGERPRINTS').testConnection({ credential: { accessToken: 'test-key' } }))
+      .resolves.toEqual({ provider: 'BURGERPRINTS' });
+    expect(global.fetch).toHaveBeenCalledWith('https://api.burgerprints.com/v2/authenticated', {
+      headers: { Accept: 'application/json', 'api-key': 'test-key' },
+    });
+  });
+
+  test('rejects unsuccessful BurgerPrints authentication even on HTTP 200', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ is_success: false }) });
+    await expect(getAdapter('BURGERPRINTS').testConnection({ credential: { accessToken: 'bad-key' } }))
+      .rejects.toThrow('BURGERPRINTS connection request failed');
+  });
+
+  test('accepts documented nested authentication and fetches paged products and details', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { is_success: true } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { page: 1, pageSize: 20, total: 1, result: [{ short_code: 'BASE', name: 'Base' }] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { short_code: 'BASE', variations: [{ sku: 'SKU', price: '12.50' }] } }) });
+    const adapter = getAdapter('BURGERPRINTS');
+    const credential = { accessToken: 'test-key' };
+    await expect(adapter.testConnection({ credential })).resolves.toEqual({ provider: 'BURGERPRINTS' });
+    await expect(adapter.fetchCatalog({ credential })).resolves.toMatchObject({ items: [{ id: 'BASE', name: 'Base' }], pagination: { total: 1 } });
+    await expect(adapter.fetchProduct({ credential, productId: 'BASE' })).resolves.toMatchObject({ variations: [{ sku: 'SKU', price: '12.50' }] });
+  });
+
+  test('searches BurgerPrints across catalog pages and returns product images', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { total: 2, result: [{ short_code: 'A', name: 'Shirt', url: 'https://example.com/a.png' }] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { total: 2, result: [{ short_code: 'B', name: 'Hoodie', url: 'https://example.com/b.png' }] } }) });
+    const result = await getAdapter('BURGERPRINTS').fetchCatalog({ credential: { accessToken: 'test-key' }, query: { q: 'hood', page: 1, limit: 20 } });
+    expect(result).toEqual({ items: [{ id: 'B', sku: 'B', name: 'Hoodie', imageUrl: 'https://example.com/b.png' }], pagination: { page: 1, limit: 20, total: 1 } });
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
   test('tests Merchfox credentials with a one-order list request', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,

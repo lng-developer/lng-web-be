@@ -159,6 +159,9 @@ function toDesignTaskDto(task, {
   const listing = toSnapshot(task.listingSnapshot);
 
   const matchedListing = listingsById[listingId];
+  const productImageUrl = matchedListing?.productImageUrl || listing?.productImageUrl || orderContext.productImageUrl || null;
+  const productImageFallbackUrl = [matchedListing?.imageSync?.sourceUrl, listing?.productImageUrl, orderContext.productImageUrl]
+    .find((url) => url && url !== productImageUrl);
   const sku = listing?.sku || task.listingSnapshot?.sku || matchedListing?.sku;
   const match = String(sku || '').trim().match(/^(J\d{3,})(?:[-_]|$)/i);
   const employeeCode = match ? match[1].toUpperCase() : null;
@@ -193,7 +196,12 @@ function toDesignTaskDto(task, {
     priority: task.priority || designTaskPriorities.NORMAL,
     listing: listing ? {
       ...listing,
-      productImageUrl: matchedListing?.productImageUrl || listing.productImageUrl || orderContext.productImageUrl || null,
+      sku: listing.sku || matchedListing?.sku || null,
+      title: listing.title || matchedListing?.title || null,
+      asin: listing.asin || matchedListing?.asin || null,
+      etsyListingId: listing.etsyListingId || matchedListing?.etsyListingId || null,
+      productImageUrl,
+      ...(productImageFallbackUrl ? { productImageFallbackUrl } : {}),
       seller: sellerDto ? {
         name: sellerDto.fullName || sellerDto.name || null,
         employeeCode: sellerDto.employeeCode || null,
