@@ -2401,6 +2401,15 @@ describe('productionTask.service', () => {
     expect(repository.list.mock.calls.at(-1)[0]).not.toHaveProperty('assignedDesignUserIds');
   });
 
+  test('an assignee filter outside the own-task scope returns no tasks', async () => {
+    const result = await service.listTasks(
+      { assignedDesignUserId: qcUserId },
+      scopedTeamAuth(designerId, ['DESIGN:WORK']),
+    );
+    expect(result).toMatchObject({ total: 0, items: [] });
+    expect(repository.list).not.toHaveBeenCalled();
+  });
+
   test('team leader can list team-assigned production tasks without shop scope', async () => {
     authPublic.hasTeamQueueScope.mockReturnValueOnce(true);
     repository.list.mockResolvedValueOnce({
@@ -2529,12 +2538,14 @@ describe('productionTask.service', () => {
     const result = await service.summarizeQueueCounts({
       search: 'J2605',
       salesChannelCode: 'etsy',
+      assignedDesignUserId: designerId,
       psdReadyOnly: true,
     }, scopedShopAuth(designerId, ['PRODUCTION:READ']));
 
     expect(repository.summarizeQueueCounts).toHaveBeenCalledWith({
       search: 'J2605',
       salesChannelCode: 'ETSY',
+      assignedDesignUserId: designerId,
       shopIds: [shopId],
     });
     expect(result).toEqual({ blocked: 3, scaleQueue: 5, qcQueue: 2 });

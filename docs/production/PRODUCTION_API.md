@@ -35,7 +35,7 @@ Query:
 | `fileOutput` | `PRESENT` requires an attached output file. `MISSING` finds tasks with no attached output. |
 | `outputFilename` | Case-insensitive prefix of an output file's original name. |
 | `fileQcStatus` | `NOT_READY`, `PENDING`, `PASSED`, or `REJECTED` for an attached output file. |
-| `assignedDesignUserId` | Scale designer account id. |
+| `assignedDesignUserId` | Scale designer account id. Applied to the task list, queue counts, and exports within the caller's read scope. |
 | `scaleBy` | Alias-style scale designer filter. |
 | `qcBy` | QC reviewer account id. |
 | `csAssigneeId` | CS account id. |

@@ -437,6 +437,9 @@ async function applyReadScope(query, authContext) {
       && (hasAnyPermission(authContext, [DESIGN_WORK_PERMISSION])
         || hasAnyScopedPermission(authContext, [DESIGN_WORK_PERMISSION]))
     ) {
+      if (query.assignedDesignUserId && String(query.assignedDesignUserId) !== String(authContext.accountId)) {
+        return null;
+      }
       return { ...query, assignedDesignUserId: authContext.accountId };
     }
     return null;
@@ -2217,6 +2220,7 @@ async function summarizeQueueCounts(query = {}, authContext) {
     ...(normalizedQuery.fileOutput ? { fileOutput: normalizedQuery.fileOutput } : {}),
     ...(normalizedQuery.fileQcStatus ? { fileQcStatus: normalizedQuery.fileQcStatus } : {}),
     ...(normalizedQuery.outputAssetIds ? { outputAssetIds: normalizedQuery.outputAssetIds } : {}),
+    ...(normalizedQuery.assignedDesignUserId ? { assignedDesignUserId: normalizedQuery.assignedDesignUserId } : {}),
     ...(normalizedQuery.salesChannelCode ? { salesChannelCode: normalizedQuery.salesChannelCode } : {}),
     ...(normalizedQuery.shopId ? { shopId: normalizedQuery.shopId } : {}),
     ...(normalizedQuery.designType ? { designType: normalizedQuery.designType } : {}),
