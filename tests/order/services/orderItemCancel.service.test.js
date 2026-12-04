@@ -22,6 +22,10 @@ jest.mock('../../../src/modules/shipment/public', () => ({
   getShipmentByOrderItem: jest.fn(), updateStatus: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/finance/public', () => ({
+  requestSnapshotRecalculation: jest.fn(),
+  recalculateOrderItem: jest.fn(),
+}));
 jest.mock('../../../src/modules/production/public', () => ({
   cancelTaskByOrderItem: jest.fn(),
 }));
@@ -44,6 +48,8 @@ const orderTimelineService = require('../../../src/modules/order/services/orderT
 const vendorSubmissionPublic = require('../../../src/modules/vendorSubmission/public');
 const orderNotificationService = require('../../../src/modules/order/services/orderNotification.service');
 const auditPublic = require('../../../src/modules/audit/public');
+const financePublic = require('../../../src/modules/finance/public');
+const shipmentPublic = require('../../../src/modules/shipment/public');
 const productionPublic = require('../../../src/modules/production/public');
 const designPublic = require('../../../src/modules/design/public');
 const service = require('../../../src/modules/order/services/orderItemCancel.service');
@@ -77,6 +83,7 @@ describe('orderItemCancel.service', () => {
     vendorSubmissionPublic.getByOrderItemId.mockResolvedValue(null);
     orderItemRepository.hasActiveByListingId.mockResolvedValue(false);
     designPublic.cancelAutoRequestedPsdTasksForListing.mockResolvedValue([]);
+    financePublic.requestSnapshotRecalculation.mockResolvedValue({ queued: true });
   });
 
   test('system import records IMPORT rather than user cancellation', async () => {
@@ -131,6 +138,29 @@ describe('orderItemCancel.service', () => {
     }));
   });
 
+  test('requests Finance after the production task and shipment finish cancelling', async () => {
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValueOnce({ id: 'shipment', status: 'TRACKING_PENDING' });
+    productionPublic.cancelTaskByOrderItem.mockImplementationOnce(async () => {
+      expect(financePublic.requestSnapshotRecalculation).not.toHaveBeenCalled();
+    });
+    shipmentPublic.updateStatus.mockImplementationOnce(async () => {
+      expect(financePublic.requestSnapshotRecalculation).not.toHaveBeenCalled();
+    });
+
+    await service.cancelOrderItem(orderItemId, {}, { permissions: ['ORDERS:WRITE'] });
+
+    expect(financePublic.requestSnapshotRecalculation).toHaveBeenCalledWith({
+      orderItemId, reason: 'ORDER_ITEM_CANCELLED',
+    });
+    expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
+  });
+
+  test('recalculates Finance after cancellation if the request cannot be queued or persisted', async () => {
+    financePublic.requestSnapshotRecalculation.mockResolvedValueOnce({ queued: false });
+    await service.cancelOrderItem(orderItemId, {}, { permissions: ['ORDERS:WRITE'] });
+    expect(financePublic.recalculateOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true }));
+  });
+
   test('same-status cancellation retries cleanup without duplicate item audit', async () => {
     orderItemRepository.findById.mockResolvedValue({
       _id: orderItemId,
@@ -144,6 +174,9 @@ describe('orderItemCancel.service', () => {
     expect(result.status).toBe('CANCELLED');
     expect(vendorSubmissionPublic.getByOrderItemId).toHaveBeenCalled();
     expect(transitionService.transitionItemStatus).not.toHaveBeenCalled();
+    expect(financePublic.requestSnapshotRecalculation).toHaveBeenCalledWith({
+      orderItemId, reason: 'ORDER_ITEM_CANCELLED',
+    });
     expect(orderTimelineService.appendTimeline).not.toHaveBeenCalled();
     expect(auditPublic.record).not.toHaveBeenCalled();
   });

@@ -102,6 +102,15 @@ async function cancelOrderItem(orderItemId, payload = {}, authContext = {}) {
     }, cancellationContext);
   }
 
+  const financePublic = require('../../finance/public');
+  const financeRequest = await financePublic.requestSnapshotRecalculation({
+    orderItemId: String(orderItemId),
+    reason: 'ORDER_ITEM_CANCELLED',
+  });
+  if (!financeRequest?.queued && !financeRequest?.persisted) {
+    await financePublic.recalculateOrderItem(String(orderItemId), cancellationContext);
+  }
+
   if (item.status === orderItemStatuses.CANCELLED) return updated;
   await orderNotificationService.notifyAssignedStaff({
     order,

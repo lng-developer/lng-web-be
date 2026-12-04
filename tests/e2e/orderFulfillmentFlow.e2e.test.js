@@ -105,6 +105,7 @@ jest.mock('../../src/modules/mapping/public', () => ({
 
 jest.mock('../../src/modules/production/public', () => ({
   createOrRecheckTaskForOrderItem: jest.fn(),
+  listTaskSummariesByOrderItemIds: jest.fn().mockResolvedValue([]),
   getTaskById: jest.fn((...args) => mockProductionService.getTaskById(...args)),
   markSentToVendor: jest.fn((...args) => mockProductionService.markSentToVendor(...args)),
 }));
@@ -844,6 +845,12 @@ describe('order fulfillment E2E contract', () => {
     expect(item.status).toBe('CANCELLED');
     expect(vendorSubmissionPublic.cancel).toHaveBeenCalledWith(vendorSubmissionId, expect.any(Object),
       expect.objectContaining({ localOrderCancellation: true }));
+    expect(financeSnapshotRepository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId,
+      expect.objectContaining({
+        financialStatus: 'CANCELLED',
+        effectiveFulfillmentCostAmount: null,
+        feeAmount: 425,
+      }), expect.anything());
   });
 
   test('finance snapshot records missing cost when mapping plan is absent', async () => {

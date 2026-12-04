@@ -103,6 +103,34 @@ describe('vendor.service', () => {
   const costCenterId = '660000000000000000000701';
   const groupId = '660000000000000000000301';
 
+  test('resolves legacy BurgerPrints SKUs by product and preserves catalog case', async () => {
+    const credential = { accessToken: 'test-key' };
+    const fetchProduct = jest.fn()
+      .mockResolvedValueOnce({ variations: [{ sku: 'SKU-Black-L' }, { sku: 'SKU-Blue-L' }] })
+      .mockResolvedValueOnce({ variations: [{ sku: 'SKU-BLACK-L' }] });
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchProduct });
+
+    await expect(service.resolveBurgerprintsCatalogSkus(credential, [
+      { productId: 'SHIRT', sku: 'SKU-BLACK-L' },
+      { productId: 'SWEATSHIRT', sku: 'SKU-BLACK-L' },
+      { productId: 'SHIRT', sku: 'SKU-Blue-L' },
+    ])).resolves.toEqual(['SKU-Black-L', 'SKU-BLACK-L', 'SKU-Blue-L']);
+    expect(fetchProduct).toHaveBeenCalledTimes(2);
+    expect(fetchProduct).toHaveBeenCalledWith({ credential, productId: 'SHIRT' });
+  });
+
+  test.each([
+    [['OTHER-Black-L'], 'not found'],
+    [['SKU-Black-L', 'SKU-black-L'], 'ambiguous'],
+  ])('rejects unresolved BurgerPrints SKUs (%j)', async (skus, reason) => {
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({
+      fetchProduct: jest.fn().mockResolvedValue({ variations: skus.map((sku) => ({ sku })) }),
+    });
+    await expect(service.resolveBurgerprintsCatalogSkus({}, [
+      { productId: 'SHIRT', sku: 'SKU-BLACK-L' },
+    ])).rejects.toThrow(reason);
+  });
+
   test('returns only BurgerPrints sandbox metadata in the integration assignment', async () => {
     integrationRepository.findByVendorId.mockResolvedValueOnce({
       vendorId, mode: 'NATIVE', adapterKey: 'BURGERPRINTS', providerKey: 'BURGERPRINTS',

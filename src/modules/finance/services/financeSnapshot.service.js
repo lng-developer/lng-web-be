@@ -810,15 +810,17 @@ async function buildSnapshotPayload(orderItemId, authContext) {
   const unmatchedPlan = !fulfillmentPlan || (fulfillmentPlan.status === 'BLOCKED'
     && !fulfillmentPlan.vendor && !fulfillmentPlan.vendorProduct && !fulfillmentPlan.vendorCostCenter
     && !fulfillmentPlan.costEstimate);
+  const hasEstimateOnlyPlan = unmatchedPlan || fulfillmentPlan?.status === 'READY';
   let isZeroCost = false;
-  if (isCancelled && unmatchedPlan && !shipment && existingSnapshot?.actualVendorTotalAmount == null) {
+  if (isCancelled && hasEstimateOnlyPlan && !shipment && existingSnapshot?.actualVendorTotalAmount == null) {
     const vendorSubmissionPublic = require('../../vendorSubmission/public');
     const productionPublic = require('../../production/public');
     const [submission, tasks] = await Promise.all([
       vendorSubmissionPublic.getByOrderItemId(orderItemId),
       productionPublic.listTaskSummariesByOrderItemIds([orderItemId], { system: true }),
     ]);
-    isZeroCost = !submission && tasks.length === 0;
+    isZeroCost = !submission && tasks.every((task) => task.productionStatus === 'CANCELLED'
+      && !task.sentToVendorAt && !task.vendorSubmission);
   }
   const cost = { ...calculateCost(fulfillmentPlan, isZeroCost), estimatedCostCurrency: fulfillmentPlan?.costEstimate?.currency || null };
   if (!fulfillmentPlan && existingSnapshot?.actualVendorTotalAmount != null) {

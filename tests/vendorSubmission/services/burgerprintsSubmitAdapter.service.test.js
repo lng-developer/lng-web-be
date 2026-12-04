@@ -19,6 +19,18 @@ describe('BurgerPrints submit adapter', () => {
     expect(adapter.buildPayload(submission, { sandbox: true }).sandbox).toBe(true);
   });
 
+  test('assigns catalog SKUs to bundled items in order', () => {
+    const firstItem = submission.payloadSnapshot.bundledItems[0];
+    const payload = adapter.buildPayload({
+      ...submission,
+      payloadSnapshot: { ...submission.payloadSnapshot, bundledItems: [
+        firstItem,
+        { ...firstItem, vendorCostCenter: { sku: 'SKU2' }, fulfillQty: 1 },
+      ] },
+    }, { catalogSkus: ['Sku1', 'Sku2'] });
+    expect(payload.items).toMatchObject([{ catalog_sku: 'Sku1', quantity: 2 }, { catalog_sku: 'Sku2', quantity: 1 }]);
+  });
+
   test('rejects missing SKU and unrecognized print slots', () => {
     expect(() => adapter.buildPayload({ payloadSnapshot: { fileChecks: [{ slotKey: 'OTHER', outputUrl: 'https://example.com/a' }] } })).toThrow('unsupported');
     const payload = adapter.buildPayload({ ...submission, payloadSnapshot: { ...submission.payloadSnapshot,

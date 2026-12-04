@@ -275,7 +275,10 @@ function getAdapter(adapterKey) {
     async fetchProduct({ credential, productId } = {}) {
       const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
       if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
-      const response = await fetch(`${baseUrl}/product/${encodeURIComponent(productId)}`, { headers: { Accept: 'application/json', 'api-key': credential.accessToken } });
+      const response = await fetch(`${baseUrl}/product/${encodeURIComponent(productId)}`, {
+        headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+        signal: AbortSignal.timeout(12000),
+      });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.variations)) throw new Error('BURGERPRINTS product request failed');
       return body.data;
