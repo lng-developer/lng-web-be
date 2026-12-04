@@ -691,7 +691,15 @@ describe('mediaAsset.service', () => {
     await expect(service.findAssetIdsByOriginalFilename('  master ')).resolves.toEqual([
       '660000000000000000510007',
     ]);
-    expect(repository.findIdsByOriginalFilename).toHaveBeenCalledWith('master');
+    expect(repository.findIdsByOriginalFilename).toHaveBeenCalledWith('master', undefined);
+  });
+
+  test('findAssetIdsByOriginalFilename forwards the report lookup limit', async () => {
+    repository.findIdsByOriginalFilename.mockResolvedValue([]);
+
+    await service.findAssetIdsByOriginalFilename('master', 5001);
+
+    expect(repository.findIdsByOriginalFilename).toHaveBeenCalledWith('master', 5001);
   });
 
   test('listAssets delegates validated query to repository', async () => {
