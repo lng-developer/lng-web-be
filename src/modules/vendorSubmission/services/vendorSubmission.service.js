@@ -1,4 +1,5 @@
-const { allocateVendorOrderCost } = require('./vendorCostAllocation.service');
+const { trySyncSubmittedCosts } = require('./vendorOrderCost.service');
+const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
@@ -1074,6 +1075,11 @@ async function retry(submissionId, payload = {}, authContext) {
 }
 
 async function previewVendorCosts(primary) {
+  if (primary.status === vendorSubmissionStatuses.SUBMITTED && primary.vendorCost?.source
+    && primary.vendorCost.totalAmount != null) {
+    return [{ submissionId: String(primary._id || primary.id), orderItemId: String(primary.orderItemId),
+      vendorCost: primary.vendorCost }];
+  }
   if (primary.provider !== 'MANGOTEE' || !primary.vendorExternalOrderId) return [];
   const members = await repository.listCostBundle(primary) || [];
   if (members.length > 1) {
@@ -1090,30 +1096,8 @@ async function previewVendorCosts(primary) {
   if (submissions.some(row => !row || String(row.orderId) !== String(primary.orderId)
     || String(row.shopId) !== String(primary.shopId) || row.status !== vendorSubmissionStatuses.SUBMITTED
     || row.vendorExternalOrderId !== primary.vendorExternalOrderId)) throw conflict('Vendor cost bundle needs reconciliation');
-  const items = submissions.map(row => ({
-    orderItemId: String(row.orderItemId),
-    currency: row.payloadSnapshot?.orderItem?.price?.currency || row.payloadSnapshot?.orderItem?.currency || row.payloadSnapshot?.vendorCostCenter?.currency,
-    estimatedAmount: row.payloadSnapshot?.costEstimate?.totalAmount
-      ?? (row.payloadSnapshot?.vendorCostCenter?.baseCostAmount != null
-        ? row.payloadSnapshot.vendorCostCenter.baseCostAmount * row.payloadSnapshot.fulfillQty : null),
-    quantity: row.payloadSnapshot?.fulfillQty ?? row.payloadSnapshot?.orderItem?.quantity,
-  }));
-  const allocate = amount => allocateVendorOrderCost({ vendorOrderId: primary.vendorExternalOrderId,
-    currency: cost.currency, totalAmount: amount, items, sourceVersion: primary.submittedAt || null });
-  // A single item needs no weighting, but still retains source evidence.
-  if (items.length === 1) items[0].quantity = 1;
-  const result = allocate(cost.totalAmount);
-  const components = Object.fromEntries(['vendorBaseCostAmount', 'shippingAmount', 'taxAmount', 'additionalFeesAmount']
-    .map(key => [key, cost[key] == null ? null : allocate(cost[key]).allocations]));
-  return submissions.map(row => {
-    const itemId = String(row.orderItemId);
-    const vendorCost = { ...cost, capturedAt: primary.submittedAt || primary.vendorCost?.capturedAt || null,
-      totalAmount: result.allocations.find(part => part.orderItemId === itemId).totalAmount,
-      allocation: result.provenance,
-    };
-    for (const [key, shares] of Object.entries(components)) vendorCost[key] = shares?.find(part => part.orderItemId === itemId)?.totalAmount ?? null;
-    vendorCost.baseCostAmount = vendorCost.vendorBaseCostAmount;
-    return { submissionId: String(row._id || row.id), orderItemId: String(row.orderItemId), vendorCost };
+  return allocateSubmittedOrderCost(primary, submissions, {
+    ...cost, capturedAt: primary.submittedAt || primary.vendorCost?.capturedAt || null,
   });
 }
 
@@ -1125,10 +1109,26 @@ async function previewCostForOrderItem(orderItemId) {
 }
 
 async function syncVendorCosts(primary) {
-  for (const row of await previewVendorCosts(primary)) {
-    await repository.updateById(row.submissionId, { vendorCost: row.vendorCost });
-    await financePublic.updateActualVendorCost(row.orderItemId, row.vendorCost);
+  if (primary.provider !== 'MANGOTEE') {
+    await trySyncSubmittedCosts(primary);
+    return;
   }
+
+  try {
+    const rows = await previewVendorCosts(primary);
+    if (rows.length && rows.every((row) => row.vendorCost.source === 'MANGOTEE_ORDER_RESPONSE')) {
+      for (const row of rows) {
+        const updated = await financePublic.updateActualVendorCost(row.orderItemId, row.vendorCost);
+        if (updated) await repository.updateById(row.submissionId, { vendorCost: row.vendorCost });
+      }
+      return;
+    }
+  } catch (error) {
+    logger.warn('vendor_order_response_cost_sync_failed', { provider: primary.provider, submissionId: primary._id || primary.id,
+      error: error.message });
+  }
+
+  await trySyncSubmittedCosts(primary);
 }
 
 async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitResult, adapter, authContext) {
@@ -1158,7 +1158,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
               payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
-                ...(adapter.provider === 'BURGERPRINTS' ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
+                ...(['BURGERPRINTS', 'MERCHIZE'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
             submittedBy: authContext?.accountId || null,
@@ -1254,6 +1254,20 @@ async function assertBurgerprintsBundleReady(submission, vendorId) {
   }
 }
 
+async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential }) {
+  const readySubmission = await refreshSubmissionVendorUrls(submission);
+  let catalogSkus;
+  if (burgerprintsCredential) {
+    const snapshot = readySubmission.payloadSnapshot || {};
+    const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+    catalogSkus = await vendorPublic.resolveBurgerprintsCatalogSkus(burgerprintsCredential, items.map((item) => ({
+      productId: item.vendorProduct?.code || item.vendorProductSnapshot?.code,
+      sku: item.vendorCostCenter?.sku,
+    })));
+  }
+  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus });
+}
+
 async function submitToVendor(submissionId, payload = {}, authContext) {
   const dryRun = payload.dryRun !== false;
   let submission = await loadSubmission(submissionId);
@@ -1306,10 +1320,17 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   }
 
   const operationKey = `vendor-submission:${submissionId}`;
+  const sandbox = provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true;
+  const burgerprintsCredential = provider === 'BURGERPRINTS'
+    ? await vendorPublic.getVendorIntegrationCredential(vendorId, provider)
+    : null;
+  if (provider === 'BURGERPRINTS' && !burgerprintsCredential) {
+    throw validationError('Vendor credentials are not configured');
+  }
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential };
 
   if (dryRun) {
-    const readySubmission = await refreshSubmissionVendorUrls(submission);
-    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox: provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true });
+    const submitPayload = await buildSubmitPayload(submission, payloadOptions);
     adapter.validatePayload(submitPayload);
     return {
       provider: adapter.provider,
@@ -1339,10 +1360,9 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
       if (!reserved) throw conflict('Vendor submission changed before dispatch');
       claimed = reserved;
     }
-    const readySubmission = await refreshSubmissionVendorUrls(claimed);
-    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox: provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true });
+    const submitPayload = await buildSubmitPayload(claimed, payloadOptions);
     adapter.validatePayload(submitPayload);
-    const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
+    const credential = burgerprintsCredential || await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor credentials are not configured');
     if (provider === 'BURGERPRINTS') await assertBurgerprintsBundleReady(claimed, vendorId);
     await orderPublic.assertMarketplaceAllowsFulfillment(claimed.orderId, claimed.orderItemId);
@@ -1446,6 +1466,7 @@ async function reconcile(submissionId, payload = {}, authContext) {
         externalId: updated.vendorExternalOrderId,
       }, { provider: updated.provider }, authContext);
     }
+    await syncVendorCosts(updated);
   }
   return toVendorSubmissionDto(updated, { detail: true });
 }

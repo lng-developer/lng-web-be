@@ -766,6 +766,26 @@ describe('financeSnapshot.service', () => {
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ totalCostAmount: null, costStatus: 'MISSING' }), expect.anything());
   });
 
+  test.each([
+    { label: 'cancelled before dispatch', task: { productionStatus: 'CANCELLED' }, submission: null, expected: 0 },
+    { label: 'still in production workflow', task: { productionStatus: 'NEED_SCALE' }, submission: null, expected: 1228 },
+    { label: 'cancelled after dispatch', task: { productionStatus: 'CANCELLED', sentToVendorAt: new Date() }, submission: null, expected: 1228 },
+    { label: 'vendor submission recorded', task: { productionStatus: 'CANCELLED' }, submission: { status: 'SUBMITTED' }, expected: 1228 },
+  ])('recalculates a cancelled item with a ready plan when $label', async ({ task, submission, expected }) => {
+    orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED', externalData: {} });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({ ...fulfillmentPlan, status: 'READY' });
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue(null);
+    vendorSubmissionPublic.getByOrderItemId.mockResolvedValue(submission);
+    productionPublic.listTaskSummariesByOrderItemIds.mockResolvedValue([task]);
+    await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
+    expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      recognizedNetRevenueAmount: 0,
+      feeAmount: 0,
+      effectiveFulfillmentCostAmount: expected,
+      profitBeforeAdsAmount: -expected || 0,
+    }), expect.anything());
+  });
+
   test.each([null, { id: 'shipment-without-tracking', trackingNumber: null }, { id: 'shipment-with-tracking', trackingNumber: 'TRACK123' }])('preserves a matched vendor estimate for a cancelled item with shipment %s', async (shipment) => {
     orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED' });
     mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue(fulfillmentPlan);

@@ -23,6 +23,13 @@ describe('canonical financial calculation', () => {
     expect(result.costComponents.reduce((sum, row) => sum + row.amount, 0)).toBe(3564);
     expect(result.profitStatus).toBe('ACTUAL');
   });
+  test('keeps the fulfillment estimate until a verified vendor total is available', () => {
+    expect(calculateFinancials(input({ actualVendorCost: null }))).toMatchObject({
+      costSource: 'ESTIMATED', effectiveFulfillmentCostAmount: 3814, profitBeforeAdsAmount: 4749,
+      costComponents: [{ code: 'ESTIMATE', amount: 3814 }],
+    });
+  });
+
   test('missing cost is not zero while actual zero is known', () => {
     expect(calculateFinancials(input({ estimate: null, actualVendorCost: null })).profitBeforeAdsAmount).toBeNull();
     expect(calculateFinancials(input({ actualVendorCost: { totalAmount: 0, currency: 'USD' } })).profitBeforeAdsAmount).toBe(8563);
