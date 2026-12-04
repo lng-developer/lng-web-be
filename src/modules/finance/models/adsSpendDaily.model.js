@@ -16,6 +16,10 @@ const adsSpendDailySchema = new mongoose.Schema({
     enum: ['PORTFOLIO_NAME', 'CAMPAIGN_NAME', 'UNASSIGNED'],
     default: 'UNASSIGNED',
   },
+  sellerMappingBackfill: {
+    type: new mongoose.Schema({ jobId: String, ruleId: String, sourceSeller: String }, { _id: false }),
+    default: null,
+  },
   programType: { type: String, trim: true, default: null, index: true },
   campaignName: { type: String, required: true, trim: true, index: true },
   campaignId: { type: String, trim: true, default: null, index: true },

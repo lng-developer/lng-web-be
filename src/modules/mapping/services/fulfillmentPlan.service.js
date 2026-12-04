@@ -43,6 +43,7 @@ const {
 } = require('../dtos/fulfillmentPlan.dto');
 const mappingRuleService = require('./mappingRule.service');
 const { applySkuNormalizeRules } = require('./skuNormalization.helpers');
+const { isOrderRuleEffective } = require('./sellerMapping.helpers');
 
 const MAPPING_READ = mappingPermissions.READ;
 const MAPPING_WRITE = mappingPermissions.WRITE;
@@ -1114,15 +1115,19 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     order: undefined,
   };
 
-  const [skuNormalizeRules, customizationView] = await Promise.all([
+  const [skuNormalizeRules, customizationView, order] = await Promise.all([
     mappingRuleService.listActiveSkuNormalizeRulesForContext({
       shopId: toId(item.shopId),
       salesChannelCode: item.salesChannelCode,
       marketplaceCode: item.marketplaceCode,
     }),
     getCustomizationView(item, authContext),
+    orderPromise,
   ]);
-  preview.skuNormalization = applySkuNormalizeRules(item.sku, skuNormalizeRules);
+  preview.skuNormalization = applySkuNormalizeRules(
+    item.sku,
+    skuNormalizeRules.filter((rule) => isOrderRuleEffective(rule, order?.orderedAt)),
+  );
   const effectiveItem = { ...item, sku: preview.skuNormalization.canonicalSku };
 
   const parsedSku = parseInternalSku(preview.skuNormalization.canonicalSku);
@@ -1209,7 +1214,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     );
     if (!resolvedListing || !resolvedListing.variant) {
       if (!hasSelectedProductType) {
-        preview.order = await orderPromise;
+        preview.order = order;
         pushBlock(preview, fulfillmentBlockingReasons.LISTING_VARIANT_NOT_FOUND);
         return preview;
       }
@@ -1237,7 +1242,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     preview.printMethod = normalizePrintMethod(listing.productTypeGroupId.printMethod);
   }
   preview.productTypeGroupId = selectedProductTypeGroupId;
-  preview.order = await orderPromise;
+  preview.order = order;
 
   if (!selectedProductTypeGroupId) {
     if (!listing && options.createDraftListing) {

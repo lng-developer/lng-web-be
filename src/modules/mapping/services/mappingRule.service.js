@@ -3,7 +3,6 @@ const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
-const { extractEmployeeCode } = require('../../../shared/utils/sku');
 const authPublic = require('../../auth/public');
 const catalogPublic = require('../../catalog/public');
 const vendorPublic = require('../../vendor/public');
@@ -22,15 +21,18 @@ const {
   ruleSpecificityFields,
   semanticRoles,
   skuNormalizeOutputActions,
-  skuNormalizePatternTypes,
-  skuNormalizeSegmentRoles,
 } = require('../constants/mappingRule.constants');
 const normalizationRepository = require('../repositories/mappingNormalizationRule.repository');
 const skuConfigRepository = require('../repositories/mappingSkuConfigRule.repository');
 const skuNormalizeRepository = require('../repositories/mappingSkuNormalizeRule.repository');
 const routingRepository = require('../repositories/vendorRoutingRule.repository');
 const auditRepository = require('../repositories/mappingRuleAudit.repository');
+const backfillRepository = require('../repositories/sellerMappingBackfill.repository');
 const { applySkuNormalizeRules } = require('./skuNormalization.helpers');
+const sellerMappingBackfill = require('./sellerMappingBackfill.service');
+const {
+  hasSellerCodes, isAmazonAdsSellerRule, isOrderRuleEffective, isSellerRule,
+} = require('./sellerMapping.helpers');
 const {
   toNormalizationRuleDto,
   toPaginatedResponse,
@@ -222,14 +224,14 @@ function isTransactionUnsupported(error) {
     && /transaction numbers are only allowed|transactions are not supported/i.test(error.message || '');
 }
 
-async function withTransaction(work) {
+async function withTransaction(work, { allowStandalone = true } = {}) {
   const session = await mongoose.startSession();
   try {
     let result;
     await session.withTransaction(async () => { result = await work(session); });
     return result;
   } catch (error) {
-    if (isTransactionUnsupported(error)) return work(undefined);
+    if (allowStandalone && isTransactionUnsupported(error)) return work(undefined);
     throw error;
   } finally {
     await session.endSession();
@@ -353,20 +355,12 @@ function normalizeSkuNormalizePayload(payload = {}, { defaults = false } = {}) {
   };
 }
 
-function isAmazonAdsSellerRule(rule) {
-  return rule.patternType === skuNormalizePatternTypes.SEGMENT
-    && rule.segmentIndex === 0
-    && rule.segmentRole === skuNormalizeSegmentRoles.EMPLOYEE
-    && rule.outputAction === skuNormalizeOutputActions.REPLACE_SEGMENT
-    && !rule.configCode
-    && (!rule.salesChannelCode || rule.salesChannelCode === 'AMAZON')
-    && Boolean(rule.replacementValue)
-    && rule.replacementValue === extractEmployeeCode(rule.replacementValue)
-    && rule.appliesWhenValues?.length > 0
-    && rule.appliesWhenValues.every((value) => value === extractEmployeeCode(value));
-}
-
-function assertAmazonAdsSellerRule(rule) {
+function assertSellerRuleDates(rule) {
+  if (rule.ordersEffectiveFrom && (!isSellerRule(rule) || !hasSellerCodes(rule))) {
+    throw validationError('Orders effective date requires a first-segment seller code replacement', {
+      field: 'ordersEffectiveFrom',
+    });
+  }
   if (rule.amazonAdsEffectiveFrom && !isAmazonAdsSellerRule(rule)) {
     throw validationError('Amazon Ads requires a first-segment employee code replacement without a SKU config', {
       field: 'amazonAdsEffectiveFrom',
@@ -669,7 +663,8 @@ async function getSkuNormalizeRule(ruleId, authContext = {}) {
 async function createSkuNormalizeRule(payload, authContext = {}) {
   const normalized = normalizeSkuNormalizePayload(payload, { defaults: true });
   assertRuleWriteAccess(normalized.shopId, authContext);
-  assertAmazonAdsSellerRule(normalized);
+  assertSellerRuleDates(normalized);
+  if (isSellerRule(normalized)) normalized.status = recordStatuses.INACTIVE;
   const created = await withTransaction(async (session) => {
     const rule = await skuNormalizeRepository.create(normalized, { session });
     await recordRuleAudit('skuNormalize', toId(rule), 'CREATED', null, rule, authContext, session);
@@ -693,6 +688,7 @@ async function updateSkuNormalizeRule(ruleId, patch, authContext = {}) {
     'appliesWhenValues',
     'outputAction',
     'replacementValue',
+    'ordersEffectiveFrom',
     'amazonAdsEffectiveFrom',
     'priority',
     'status',
@@ -701,8 +697,25 @@ async function updateSkuNormalizeRule(ruleId, patch, authContext = {}) {
     const existing = await skuNormalizeRepository.findById(ruleId, { session });
     if (!existing) throw notFound('SKU normalize rule not found');
     assertRuleWriteAccess(existing.shopId, authContext);
-    assertAmazonAdsSellerRule({ ...existing, ...updatePatch });
+    const next = { ...existing, ...updatePatch };
+    assertSellerRuleDates(next);
+    const changed = Object.keys(updatePatch).filter((key) => (
+      JSON.stringify(existing[key] ?? null) !== JSON.stringify(next[key] ?? null)
+    ));
+    if (!changed.length) return existing;
+    if (next.status === recordStatuses.ACTIVE && isSellerRule(next)) {
+      if (existing.status !== recordStatuses.ACTIVE || !isSellerRule(existing)) {
+        throw conflict('Preview the seller mapping before enabling it');
+      }
+      throw conflict('Disable the seller mapping before editing it');
+    }
+    if (next.status === recordStatuses.ACTIVE && isSellerRule(existing)) {
+      throw conflict('Disable the seller mapping before editing it');
+    }
     const rule = await skuNormalizeRepository.update(ruleId, updatePatch, { session });
+    if (existing.status === recordStatuses.ACTIVE && isSellerRule(existing)) {
+      await backfillRepository.cancelForRule(ruleId, session);
+    }
     await recordRuleAudit('skuNormalize', ruleId, auditEventForChange('skuNormalize', existing, rule), existing, rule, authContext, session);
     return rule;
   });
@@ -711,8 +724,93 @@ async function updateSkuNormalizeRule(ruleId, patch, authContext = {}) {
   };
 }
 
-async function listActiveSkuNormalizeRulesForContext(context = {}) {
-  const rules = await skuNormalizeRepository.listActiveForContext(context);
+async function getSellerRule(ruleId, authContext, session) {
+  assertValidObjectId(ruleId, 'ruleId');
+  const rule = await skuNormalizeRepository.findById(ruleId, { session });
+  if (!rule) throw notFound('SKU normalize rule not found');
+  assertRuleWriteAccess(rule.shopId, authContext);
+  return rule;
+}
+
+function assertActivatableSellerRule(rule) {
+  if (!isSellerRule(rule) || !hasSellerCodes(rule) || !rule.ordersEffectiveFrom) {
+    throw validationError('Set an Orders effective date and valid seller codes before enabling the rule', {
+      field: 'ordersEffectiveFrom',
+    });
+  }
+  assertSellerRuleDates(rule);
+  if (rule.status !== recordStatuses.INACTIVE) throw conflict('Seller mapping must be inactive');
+  if (rule.appliesWhenValues.includes(rule.replacementValue)) {
+    throw validationError('The new seller must be different from the sellers being replaced');
+  }
+}
+
+async function previewSellerMappingActivation(ruleId, authContext = {}) {
+  const rule = await getSellerRule(ruleId, authContext);
+  assertActivatableSellerRule(rule);
+  const counts = await sellerMappingBackfill.summarize(rule);
+  const preview = await backfillRepository.createPreview({
+    ruleId,
+    ruleRevision: rule.updatedAt,
+    actorAccountId: authContext.accountId || null,
+    expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+  });
+  return {
+    previewId: toId(preview),
+    ordersEffectiveFrom: rule.ordersEffectiveFrom,
+    amazonAdsEffectiveFrom: rule.amazonAdsEffectiveFrom || null,
+    ...counts,
+  };
+}
+
+async function activateSellerMappingRule(ruleId, { previewId }, authContext = {}) {
+  assertValidObjectId(previewId, 'previewId');
+  return withTransaction(async (session) => {
+    const rule = await getSellerRule(ruleId, authContext, session);
+    const preview = await backfillRepository.findById(previewId, session);
+    if (!preview || toId(preview.ruleId) !== toId(rule) || toId(preview.actorAccountId) !== toId(authContext.accountId)) {
+      throw conflict('Refresh the seller mapping preview before enabling the rule');
+    }
+    if (
+      preview.status !== 'PREVIEW'
+      && rule.status === recordStatuses.ACTIVE
+      && +preview.ruleRevision === +rule.updatedAt
+    ) return toSkuNormalizeRuleDto(rule);
+    assertActivatableSellerRule(rule);
+    const now = new Date();
+    if (preview.status !== 'PREVIEW' || preview.expiresAt <= now || +preview.ruleRevision !== +rule.updatedAt) {
+      throw conflict('The seller mapping preview expired or the rule changed');
+    }
+    const updated = await skuNormalizeRepository.update(ruleId, { status: recordStatuses.ACTIVE }, { session });
+    if (!await backfillRepository.activatePreview(previewId, updated.updatedAt, now, session)) {
+      throw conflict('Refresh the seller mapping preview before enabling the rule');
+    }
+    await recordRuleAudit('skuNormalize', ruleId, 'STATUS_CHANGED', rule, updated, authContext, session);
+    return toSkuNormalizeRuleDto(updated);
+  }, { allowStandalone: false });
+}
+
+async function getSellerMappingBackfill(ruleId, authContext = {}) {
+  assertValidObjectId(ruleId, 'ruleId');
+  const rule = await skuNormalizeRepository.findById(ruleId);
+  if (!rule) throw notFound('SKU normalize rule not found');
+  if (!hasGlobalPermission(authContext, MAPPING_READ)) {
+    const scope = { scopeType: SHOP_SCOPE_TYPE, scopeId: rule.shopId };
+    if (!rule.shopId || ![MAPPING_READ, MAPPING_WRITE].some((permission) => (
+      authPublic.canAccessScope(authContext, permission, scope)
+    ))) throw forbidden();
+  }
+  const job = await backfillRepository.findLatest(ruleId);
+  if (!job) return null;
+  return {
+    status: job.status,
+    ordersProcessed: job.ordersProcessed,
+    financeProcessed: job.financeProcessed,
+    adsProcessed: job.adsProcessed,
+  };
+}
+
+function sortSkuNormalizeRules(rules, context) {
   return rules.sort((a, b) => (
     specificity(b, context) - specificity(a, context)
     || (a.priority || 100) - (b.priority || 100)
@@ -721,8 +819,15 @@ async function listActiveSkuNormalizeRulesForContext(context = {}) {
   ));
 }
 
+async function listActiveSkuNormalizeRulesForContext(context = {}, { includeRule } = {}) {
+  const rules = await skuNormalizeRepository.listActiveForContext(context);
+  if (includeRule && !rules.some((rule) => toId(rule) === toId(includeRule))) rules.push(includeRule);
+  return sortSkuNormalizeRules(rules, context);
+}
+
 async function normalizeSkuForContext(sku, context = {}) {
-  return applySkuNormalizeRules(sku, await listActiveSkuNormalizeRulesForContext(context));
+  const rules = await listActiveSkuNormalizeRulesForContext(context);
+  return applySkuNormalizeRules(sku, rules.filter((rule) => isOrderRuleEffective(rule, context.orderedAt)));
 }
 
 async function normalizeAmazonAdsSellerRows(rows, context) {
@@ -1310,6 +1415,9 @@ function normalizeSemanticValue(value, semanticRole, rules = []) {
 }
 
 module.exports = {
+  activateSellerMappingRule,
+  getSellerMappingBackfill,
+  previewSellerMappingActivation,
   buildNormalizedInputs,
   listActiveNormalizationRulesForContext,
   normalizeSemanticValue,

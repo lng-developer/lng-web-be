@@ -10,6 +10,7 @@ const orderWorkflowService = require('./services/orderWorkflow.service');
 const orderCaseService = require('./services/orderCase.service');
 const orderWorkbenchProjectionService = require('./services/orderWorkbenchProjection.service');
 const orderRecheckJobService = require('./services/orderRecheckJob.service');
+const orderSellerBackfillService = require('./services/orderSellerBackfill.service');
 const orderTrackingDeadlineScannerService = require('./services/orderTrackingDeadlineScanner.service');
 const { addressValidationStatuses } = require('./constants/orderStatuses');
 
@@ -27,6 +28,8 @@ const publicPort = {
   findItemById: orderItemRepository.findById,
   pageItemIds: orderItemRepository.pageIds,
   pageFinanceItems: orderItemRepository.pageFinanceItems,
+  pageSellerBackfillItems: orderSellerBackfillService.pageSellerBackfillItems,
+  applySellerBackfillSku: orderSellerBackfillService.applySellerBackfillSku,
   findItemIds: orderItemRepository.findIds,
   findItemListingRefs: orderItemRepository.findItemListingRefs,
   findItemsByIds: orderItemRepository.findByIds,

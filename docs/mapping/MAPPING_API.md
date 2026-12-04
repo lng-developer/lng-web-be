@@ -92,6 +92,9 @@ GET    /api/mapping/sku-normalize-rules
 POST   /api/mapping/sku-normalize-rules
 GET    /api/mapping/sku-normalize-rules/:id
 PATCH  /api/mapping/sku-normalize-rules/:id
+POST   /api/mapping/sku-normalize-rules/:id/activation-preview
+POST   /api/mapping/sku-normalize-rules/:id/activate
+GET    /api/mapping/sku-normalize-rules/:id/backfill
 ```
 
 Create body:
@@ -132,17 +135,48 @@ J2504-TS1S-US-050226-1 -> J2504-TS1S-050226-1
 J2508-TS1S-25022026-666 -> J2508-TS2S-25022026-666
 ```
 
-### Amazon Ads seller attribution
+### Seller attribution
 
-Set `amazonAdsEffectiveFrom` on an active `EMPLOYEE` replacement rule at segment position 0 to apply it to Amazon Ads. The date is inclusive and uses the UTC report day in `YYYY-MM-DD` format. Shop, channel, and marketplace scopes still apply. Ads rules require employee codes and an empty `configCode`.
-
-To enable Ads mapping on an existing rule, send the date in a `PATCH` request. Use `null` to turn off Ads mapping for the rule. This date applies to Ads attribution only.
+New first-segment `EMPLOYEE` replacements are saved as inactive rules. Set
+`ordersEffectiveFrom` before enabling. Orders and their Finance snapshots use the
+order timestamp and an inclusive midnight cutoff in Vietnam time. Set
+`amazonAdsEffectiveFrom` to include Amazon Ads using the inclusive UTC report
+day. A null Ads date leaves Ads outside the rule. Ads requires an Amazon or
+channel-independent rule without a SKU config. Both dates accept `YYYY-MM-DD`.
+Legacy active rules without an Orders date keep their existing import behavior.
 
 ```json
 {
-  "amazonAdsEffectiveFrom": "2026-11-26"
+  "ordersEffectiveFrom": "2026-12-03",
+  "amazonAdsEffectiveFrom": "2026-12-03"
 }
 ```
+
+Send `POST .../activation-preview` with an empty body to count affected order
+items, Finance recalculations and campaign-day Ads rows in the rule's scope.
+The response data has `previewId`, `ordersEffectiveFrom`,
+`amazonAdsEffectiveFrom`, `orders`, `finance`, `ads`, and
+`adsSpendByCurrency` (entries contain `currency` and `spend` in major units).
+Preview reads the affected data and stores a receipt expiring after 15 minutes.
+
+Send `POST .../activate` with `{ "previewId": "..." }` to enable the previewed
+revision and queue the backfill in a single MongoDB transaction. This returns
+the updated rule. Refresh the preview if the draft changed. Disable an active
+seller rule before editing it. Activation requires Mapping write access for
+the rule's scope.
+
+`GET .../backfill` returns the latest job or null. Its fields are `status`,
+`ordersProcessed`, `financeProcessed`, and `adsProcessed`. States are
+`PENDING`, `RUNNING`, `COMPLETED`, `FAILED`, and `CANCELLED`. The
+scheduler checkpoints each page and retries interrupted work. Completed
+updates remain applied if the rule is later disabled. Backfill changes order
+item seller prefixes, refreshes Finance snapshots, and updates Ads seller
+attribution while retaining campaign identity and amounts. Dates before
+each cutoff remain outside that flow.
+
+Production rollout uses `npm run indexes:background-flow` to install the job
+and preview-expiry indexes. A combined process or scheduler with background
+jobs enabled consumes the queued work.
 
 ## SKU Config Rules
 
