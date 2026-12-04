@@ -16,7 +16,7 @@ const Audit = require('../../../src/modules/mapping/models/mappingRuleAudit.mode
 const identity = {
   shopId: new mongoose.Types.ObjectId(), salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US',
 };
-const auth = { permissions: ['MAPPING:WRITE'], accountId: String(new mongoose.Types.ObjectId()) };
+const auth = { permissions: ['MAPPING:WRITE', 'FINANCE:READ'], accountId: String(new mongoose.Types.ObjectId()) };
 const authOther = { ...auth, accountId: String(new mongoose.Types.ObjectId()) };
 const ordersFrom = new Date('2026-12-02T17:00:00Z');
 const adsFrom = new Date('2026-12-03T00:00:00Z');
@@ -82,6 +82,9 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
   const rule = await mapping.createSkuNormalizeRule({ ...writeable, status: 'ACTIVE' }, auth);
   expect(rule.status).toBe('INACTIVE');
   await expect(mapping.updateSkuNormalizeRule(rule.id, { status: 'ACTIVE' }, auth)).rejects.toMatchObject({ statusCode: 409 });
+  const restrictedPreview = await mapping.previewSellerMappingActivation(rule.id, { ...auth, permissions: ['MAPPING:WRITE'] });
+  expect(restrictedPreview).toMatchObject({ ads: 1, adsSpendByCurrency: [] });
+  expect(await backfill.runNextBackfill()).toBe(false);
   const preview = await mapping.previewSellerMappingActivation(rule.id, auth);
   expect(preview).toMatchObject({
     orders: 1, finance: 1, ads: 1, adsSpendByCurrency: [{ currency: 'USD', spend: 225.79 }],
@@ -96,7 +99,7 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
   await expect(mapping.updateSkuNormalizeRule(rule.id, { ordersEffectiveFrom: '2026-12-01' }, auth))
     .rejects.toMatchObject({ statusCode: 409 });
   expect(await mapping.getSellerMappingBackfill(rule.id, auth)).toMatchObject({ status: 'PENDING' });
-  expect(await Job.countDocuments({ ruleId: rule.id })).toBe(1);
+  expect(await Job.countDocuments({ ruleId: rule.id, status: 'PENDING' })).toBe(1);
 
   expect((await mapping.normalizeSkuForContext(sourceSku, { ...identity, orderedAt: ordersFrom })).canonicalSku).toBe(nextSku);
   expect((await mapping.normalizeSkuForContext(sourceSku, { ...identity, orderedAt: new Date(+ordersFrom - 1) })).canonicalSku).toBe(sourceSku);

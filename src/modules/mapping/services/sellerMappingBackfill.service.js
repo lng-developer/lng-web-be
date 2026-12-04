@@ -109,7 +109,7 @@ async function readPage(query, phase) {
   return require('../../finance/public').pageSellerBackfillAds(query);
 }
 
-async function summarize(rule) {
+async function summarize(rule, { includeAdsSpend } = {}) {
   const result = { orders: 0, finance: 0, ads: 0, adsSpendByCurrency: [] };
   const spend = new Map();
   const getRules = contextualRules(rule);
@@ -126,8 +126,10 @@ async function summarize(rule) {
       } else {
         const changes = await planAds(rows, rule, getRules);
         result.ads += changes.length;
-        for (const { row } of changes) {
-          spend.set(row.currency, (spend.get(row.currency) || 0) + (row.spendAmount || 0));
+        if (includeAdsSpend) {
+          for (const { row } of changes) {
+            spend.set(row.currency, (spend.get(row.currency) || 0) + (row.spendAmount || 0));
+          }
         }
       }
       query.afterId = rows.at(-1)._id;

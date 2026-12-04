@@ -58,6 +58,11 @@ function accessibleShopIds(auth = {}, permission = financePermissions.READ) {
     .map((scope) => String(scope.scopeId));
 }
 
+function canReadAdsSpendInScope(shopId, auth) {
+  const shopIds = accessibleShopIds(auth);
+  return shopIds === null || Boolean(shopId && shopIds.includes(String(shopId)));
+}
+
 function canAccessSnapshot(snapshot, auth, permission = financePermissions.READ) {
   const conditions = accessConditions(auth, permission);
   if (conditions === null) return true;
@@ -72,4 +77,4 @@ function assertSnapshotAccess(snapshot, auth, permission) {
   }
 }
 
-module.exports = { accessConditions, accessibleShopIds, assertSnapshotAccess, hasGlobal, scopedQuery, settlementScopedQuery };
+module.exports = { accessConditions, accessibleShopIds, assertSnapshotAccess, canReadAdsSpendInScope, hasGlobal, scopedQuery, settlementScopedQuery };

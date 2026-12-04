@@ -3,6 +3,7 @@ const financeImportService = require('./services/financeImport.service');
 const { enqueueSnapshotRecalculation } = require('./services/financeSnapshotQueue.service');
 const { reconcileSnapshots } = require('./services/financeSnapshotReconciliation.service');
 const { pageSellerBackfillAds, applySellerBackfillAds } = require('./services/adsSellerBackfill.service');
+const { canReadAdsSpendInScope } = require('./services/financeAccess.service');
 
 const publicPort = {
   getSnapshotByOrderItem: service.getSnapshotByOrderItem,
@@ -24,6 +25,7 @@ const publicPort = {
   summarizeAdsSellerDaily: service.summarizeAdsSellerDaily,
   pageSellerBackfillAds,
   applySellerBackfillAds,
+  canReadAdsSpendInScope,
   listConfirmedZeroAdsDays: service.listConfirmedZeroAdsDays,
   resolveOperatingCosts: service.resolveOperatingCosts,
   summarizeDaily: service.summarizeDaily,

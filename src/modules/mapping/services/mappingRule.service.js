@@ -748,7 +748,9 @@ function assertActivatableSellerRule(rule) {
 async function previewSellerMappingActivation(ruleId, authContext = {}) {
   const rule = await getSellerRule(ruleId, authContext);
   assertActivatableSellerRule(rule);
-  const counts = await sellerMappingBackfill.summarize(rule);
+  const includeAdsSpend = rule.amazonAdsEffectiveFrom
+    && require('../../finance/public').canReadAdsSpendInScope(rule.shopId, authContext);
+  const counts = await sellerMappingBackfill.summarize(rule, { includeAdsSpend });
   const preview = await backfillRepository.createPreview({
     ruleId,
     ruleRevision: rule.updatedAt,

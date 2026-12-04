@@ -157,6 +157,7 @@ items, Finance recalculations and campaign-day Ads rows in the rule's scope.
 The response data has `previewId`, `ordersEffectiveFrom`,
 `amazonAdsEffectiveFrom`, `orders`, `finance`, `ads`, and
 `adsSpendByCurrency` (entries contain `currency` and `spend` in major units).
+Amounts require Finance or Reports access across the rule scope.
 Preview reads the affected data and stores a receipt expiring after 15 minutes.
 
 Send `POST .../activate` with `{ "previewId": "..." }` to enable the previewed
