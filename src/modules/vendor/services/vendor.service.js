@@ -4,6 +4,7 @@ const catalogPublic = require('../../catalog/public');
 const auditPublic = require('../../audit/public');
 const crypto = require('crypto');
 const logger = require('../../../shared/utils/logger');
+const errorCodes = require('../../../shared/constants/errorCodes');
 const {
   recordStatuses,
   vendorIntegrationModes,
@@ -882,6 +883,11 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
     }
     await costCenterRepository.updateBurgerprintsFacilities(vendorId, product._id || product.id,
       variants.map((row) => ({ ...row, printMethod: row.facilityPrintMethod })));
+    try {
+      await syncBurgerprintsShipping({ _id: product._id || product.id, code }, adapter);
+    } catch {
+      logger.warn('burgerprints_shipping_sync_unavailable', { productCode: code });
+    }
   }
   result.created = result.createdProducts + result.createdCostCenters;
   await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT_IMPORT',
@@ -2262,10 +2268,61 @@ async function listVendorCostCenters(productId, query = {}) {
   return toPaginatedResponse(result, toVendorCostCenterDto);
 }
 
+async function syncBurgerprintsShipping(product, adapter) {
+  const centers = (await costCenterRepository.listByProduct(product._id))
+    .filter((center) => center.status !== recordStatuses.INACTIVE);
+  const partnerIds = [...new Set(centers.map((center) => center.metadata?.burgerprints?.partnerId).filter(Boolean))];
+  const shippingByPartner = new Map();
+  let failed = 0;
+  for (let i = 0; i < partnerIds.length; i += 6) {
+    const batch = partnerIds.slice(i, i + 6);
+    await Promise.all(batch.map(async (partnerId) => {
+      try {
+        shippingByPartner.set(partnerId, await adapter.fetchFacilityShipping(product.code, partnerId));
+      } catch (error) {
+        if (error?.code === errorCodes.OUTBOUND_BLOCKED) throw error;
+        failed += 1;
+      }
+    }));
+  }
+  if (failed && failed === partnerIds.length) {
+    throw validationError('BurgerPrints shipping rates are unavailable');
+  }
+
+  const now = new Date();
+  const updates = [];
+  const result = { total: centers.length, matched: 0, updated: 0, missing: [], items: [] };
+  for (const center of centers) {
+    const shipping = shippingByPartner.get(center.metadata?.burgerprints?.partnerId);
+    if (!shipping) {
+      result.missing.push(center.sku || center.code);
+      continue;
+    }
+    result.matched += 1;
+    if (center.costRateHistory?.some((rate) => new Date(rate.effectiveFrom) >= now)) continue;
+    const current = selectCostRate(center, now).domesticShipping;
+    if (current?.economyAmount === shipping.economyAmount && current?.additionalAmount === shipping.additionalAmount) continue;
+    updates.push({
+      id: center._id,
+      version: center.__v,
+      domesticShipping: shipping,
+      costRateHistory: appendCostRate(center, { effectiveFrom: now, domesticShipping: shipping }),
+    });
+  }
+  if (updates.length) result.updated = await costCenterRepository.bulkAppendBurgerprintsShipping(updates);
+  return result;
+}
+
 async function syncVendorProductFromIntegration(productId, authContext) {
   const product = await assertActiveVendorProduct(productId);
   const provider = String(product.vendorId?.providerKey || product.vendorId?.code || '').toUpperCase();
   const adapter = integrationAdapterRegistry.getAdapter(provider);
+  if (provider === 'BURGERPRINTS') {
+    const result = await syncBurgerprintsShipping(product, adapter);
+    await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT', entity: product, authContext,
+      metadata: { ...result, missing: result.missing.slice(0, 100) } });
+    return result;
+  }
   if (!adapter?.fetchVariations || !product.externalProductId) {
     throw validationError(`Catalog sync is not supported for ${provider || 'vendor'}`);
   }

@@ -749,6 +749,36 @@ function costEstimateAmount(candidate) {
   return candidate?.costEstimate?.totalAmount ?? Number.MAX_SAFE_INTEGER;
 }
 
+function burgerprintsFacilityGroup(candidate) {
+  if (candidate.costEstimate?.signals?.shippingRateKnown === undefined) return null;
+  return [
+    toId(candidate.vendorId),
+    candidate.matchTier || 0,
+    candidate.routingSpecificity || 0,
+    candidate.routingPriority || 999999,
+  ].join(':');
+}
+
+function rankBurgerprintsFacilities(ranked) {
+  const positionsByGroup = new Map();
+  ranked.forEach((candidate, index) => {
+    const group = burgerprintsFacilityGroup(candidate);
+    if (group === null) return;
+    if (!positionsByGroup.has(group)) positionsByGroup.set(group, []);
+    positionsByGroup.get(group).push(index);
+  });
+  for (const positions of positionsByGroup.values()) {
+    if (positions.length < 2) continue;
+    const facilities = positions.map((index) => ranked[index]).sort((left, right) => (
+      Number(right.costEstimate.signals.shippingRateKnown) - Number(left.costEstimate.signals.shippingRateKnown)
+      || costEstimateAmount(left) - costEstimateAmount(right)
+      || sortCostCenters(left, right)
+    ));
+    positions.forEach((position, index) => { ranked[position] = facilities[index]; });
+  }
+  return ranked;
+}
+
 function buildAutoMatch(preview) {
   if (!canPersistVendorSelection(preview)) return null;
   const highConfidenceCandidates = preview.costCenterCandidates
@@ -757,20 +787,28 @@ function buildAutoMatch(preview) {
   const routedCandidates = highConfidenceCandidates
     .filter((candidate) => (candidate.routingSpecificity || 0) > 0);
   const candidates = routedCandidates.length > 0 ? routedCandidates : highConfidenceCandidates;
-  const [top] = candidates.slice().sort(routedCandidates.length > 0
+  const ranked = candidates.slice().sort(routedCandidates.length > 0
     ? sortCostCenters
     : (left, right) => costEstimateAmount(left) - costEstimateAmount(right) || sortCostCenters(left, right));
+  const routingWinner = ranked[0];
+  const [top] = routedCandidates.length > 0 ? rankBurgerprintsFacilities(ranked) : ranked;
   if (!top) return null;
-  const tied = candidates.filter((candidate) => (routedCandidates.length > 0
-    ? (candidate.routingSpecificity || 0) === (top.routingSpecificity || 0)
-      && (candidate.routingPriority || 999999) === (top.routingPriority || 999999)
-      && (candidate.matchTier || 0) === (top.matchTier || 0)
-      && (candidate.matchScore || 0) === (top.matchScore || 0)
-      && (candidate.baseCostAmount ?? 999999999) === (top.baseCostAmount ?? 999999999)
-    : costEstimateAmount(candidate) === costEstimateAmount(top)
-      && (candidate.matchTier || 0) === (top.matchTier || 0)
-      && (candidate.matchScore || 0) === (top.matchScore || 0)
-  ));
+  const facilityGroup = burgerprintsFacilityGroup(top);
+  const tied = candidates.filter((candidate) => {
+    const samePrice = costEstimateAmount(candidate) === costEstimateAmount(top);
+    const sameScore = (candidate.matchScore || 0) === (top.matchScore || 0);
+    if (routedCandidates.length === 0) {
+      return samePrice && sameScore && (candidate.matchTier || 0) === (top.matchTier || 0);
+    }
+    if (facilityGroup !== null && burgerprintsFacilityGroup(candidate) === facilityGroup) {
+      return samePrice && sameScore;
+    }
+    return (candidate.routingSpecificity || 0) === (routingWinner.routingSpecificity || 0)
+      && (candidate.routingPriority || 999999) === (routingWinner.routingPriority || 999999)
+      && (candidate.matchTier || 0) === (routingWinner.matchTier || 0)
+      && (candidate.matchScore || 0) === (routingWinner.matchScore || 0)
+      && (candidate.baseCostAmount ?? 999999999) === (routingWinner.baseCostAmount ?? 999999999);
+  });
   if (tied.length !== 1) return null;
   return {
     vendorProductId: toId(top.vendorProductId),
@@ -1402,7 +1440,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
   } else {
     preview.costCenterCandidates = scoredCandidates;
   }
-  preview.costCenterCandidates.sort(sortCostCenters);
+  rankBurgerprintsFacilities(preview.costCenterCandidates.sort(sortCostCenters));
   if (scoredCandidates.length === 0) pushBlock(preview, fulfillmentBlockingReasons.NO_VENDOR_COST_CENTER_CANDIDATE);
 
   preview.ready = preview.blockingReasons.length === 0;

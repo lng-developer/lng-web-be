@@ -577,6 +577,30 @@ describe('order.dto', () => {
     });
   });
 
+  test.each([true, false])('exposes saved vendor shipping only for verified rates (%s)', (shippingRateKnown) => {
+    const dto = toOrderWorkbenchDto({ items: [{
+      order: {},
+      items: [{
+        item: { quantity: 2, price: { currency: 'CAD' } },
+        fulfillmentPlan: {
+          costEstimate: {
+            currency: 'USD',
+            totalAmount: 2213,
+            signals: { shippingRateKnown },
+            lines: [
+              { code: 'BASE_COST', amount: 1460 },
+              { code: 'SHIPPING_ECONOMY', amount: 554 },
+              { code: 'SHIPPING_ADDITIONAL', amount: 199 },
+            ],
+          },
+        },
+      }],
+    }] });
+    expect(dto.items[0].items[0].pricing.vendorShipping).toEqual(
+      shippingRateKnown ? { amount: 753, currency: 'USD' } : undefined,
+    );
+  });
+
   test('uses the order cost-center cache status in workbench pricing', () => {
     const result = toOrderWorkbenchDto({
       items: [{
