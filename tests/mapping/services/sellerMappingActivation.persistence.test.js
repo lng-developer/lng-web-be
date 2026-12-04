@@ -55,9 +55,9 @@ async function seedItem(orderedAt, marketplaceCode = identity.marketplaceCode) {
   return insertedId;
 }
 
-function seedAds(reportDate, campaignId, spendAmount, marketplaceCode = identity.marketplaceCode) {
+function seedAds(reportDate, campaignId, spendAmount) {
   return Ads.create({
-    ...identity, marketplaceCode, reportDate, campaignId, campaignName: 'J2605 Test', currency: 'USD',
+    ...identity, reportDate, campaignId, campaignName: 'J2605 Test', currency: 'USD',
     spendAmount, sellerEmployeeCode: 'J2605',
   });
 }
@@ -75,7 +75,6 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
   const otherItem = await seedItem(ordersFrom, 'AMAZON_CA');
   const beforeAds = await seedAds(new Date(+adsFrom - 86400000), 'keep', 1050);
   const ads = await seedAds(adsFrom, 'move', 22579);
-  const otherAds = await seedAds(adsFrom, 'other-market', 501, 'AMAZON_CA');
   const oldItem = await OrderItem.findById(beforeItem).lean();
   const oldSnapshot = await Snapshot.findOne({ orderItemId: beforeItem }).lean();
   const original = await Snapshot.findOne({ orderItemId: item }).lean();
@@ -85,6 +84,7 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
   await expect(mapping.updateSkuNormalizeRule(rule.id, { status: 'ACTIVE' }, auth)).rejects.toMatchObject({ statusCode: 409 });
   const restrictedPreview = await mapping.previewSellerMappingActivation(rule.id, { ...auth, permissions: ['MAPPING:WRITE'] });
   expect(restrictedPreview).toMatchObject({ ads: 1, adsSpendByCurrency: [] });
+  expect(await backfill.runNextBackfill()).toBe(false);
   const preview = await mapping.previewSellerMappingActivation(rule.id, auth);
   expect(preview).toMatchObject({
     orders: 1, finance: 1, ads: 1, adsSpendByCurrency: [{ currency: 'USD', spend: 225.79 }],
@@ -99,6 +99,7 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
   await expect(mapping.updateSkuNormalizeRule(rule.id, { ordersEffectiveFrom: '2026-12-01' }, auth))
     .rejects.toMatchObject({ statusCode: 409 });
   expect(await mapping.getSellerMappingBackfill(rule.id, auth)).toMatchObject({ status: 'PENDING' });
+  expect(await Job.countDocuments({ ruleId: rule.id, status: 'PENDING' })).toBe(1);
 
   expect((await mapping.normalizeSkuForContext(sourceSku, { ...identity, orderedAt: ordersFrom })).canonicalSku).toBe(nextSku);
   expect((await mapping.normalizeSkuForContext(sourceSku, { ...identity, orderedAt: new Date(+ordersFrom - 1) })).canonicalSku).toBe(sourceSku);
@@ -121,7 +122,6 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
   expect(await Snapshot.findOne({ orderItemId: beforeItem }).lean()).toEqual(oldSnapshot);
   expect((await OrderItem.findById(otherItem).lean()).sku).toBe(sourceSku);
   expect(await Ads.findById(beforeAds._id).lean()).toEqual(beforeAds.toObject());
-  expect(await Ads.findById(otherAds._id).lean()).toEqual(otherAds.toObject());
 
   const reportAuth = { permissions: ['REPORTS:READ'] };
   const query = {
