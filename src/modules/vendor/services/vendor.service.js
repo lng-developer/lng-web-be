@@ -837,13 +837,20 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
   for (const product of products) {
     const detail = await adapter.fetchProduct({ credential, productId: product.id });
     if (!detail.short_code || !detail.name || !detail.variations.length) throw validationError('BurgerPrints product has no usable variations');
+    const methods = await adapter.fetchFacilityPrintMethods(detail.short_code).catch(() => {
+      logger.warn('burgerprints_facility_catalog_unavailable', { productCode: detail.short_code });
+      return new Map();
+    });
+    const imageUrl = typeof detail.url === 'string' && URL.canParse(detail.url)
+      && new URL(detail.url).protocol === 'https:' ? detail.url : null;
     for (const variant of detail.variations) {
       if (!variant.sku || variant.price === undefined || variant.price === null || variant.price === '') throw validationError('BurgerPrints variation is missing SKU or price');
       const price = Number(variant.price);
       if (!Number.isFinite(price) || price < 0) throw validationError('BurgerPrints variation has an invalid price');
       rows.push({ code: detail.short_code, name: detail.name, sku: variant.sku, costCenterCode: variant.sku,
         size: variant.size || '', color: variant.color || '', baseCostAmount: price.toFixed(2), currency: 'USD',
-        partnerId: variant.partner_id, partnerName: variant.partner_name });
+        imageUrl, partnerId: variant.partner_id, partnerName: variant.partner_name,
+        facilityPrintMethod: methods.get(variant.partner_id) });
     }
   }
   const result = { total: rows.length, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
@@ -863,6 +870,9 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
     if (first.failed.length) continue;
     const product = await productRepository.findByCode({ vendorId, code, includeInactive: true });
     if (!product) throw validationError('BurgerPrints imported product was not found');
+    if (!product.imageUrl && variants[0].imageUrl) {
+      await updateVendorProduct(product._id || product.id, { imageUrl: variants[0].imageUrl }, authContext);
+    }
     for (let i = 1; i < variants.length; i += 500) {
       const batch = variants.slice(i, i + 500).map((row) => ({ code: normalizeCode(row.sku), name: `${row.name} - ${[row.size, row.color].filter(Boolean).join(' / ')}`,
         sku: row.sku, size: row.size, color: row.color, baseCostAmount: Math.round(Number(row.baseCostAmount) * 100) }));
@@ -870,7 +880,8 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
       result.createdCostCenters += saved.upsertedCount;
       result.updatedCostCenters += saved.modifiedCount;
     }
-    await costCenterRepository.updateBurgerprintsFacilities(vendorId, product._id || product.id, variants);
+    await costCenterRepository.updateBurgerprintsFacilities(vendorId, product._id || product.id,
+      variants.map((row) => ({ ...row, printMethod: row.facilityPrintMethod })));
   }
   result.created = result.createdProducts + result.createdCostCenters;
   await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT_IMPORT',

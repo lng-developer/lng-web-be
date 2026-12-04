@@ -1,4 +1,5 @@
 const shipmentPublic = require('../../shipment/public');
+const { printMethodValues } = require('../../../shared/constants/printMethods');
 
 const CONNECTION_PROBE_ORDER_ID = '__connection_test__';
 
@@ -278,6 +279,25 @@ function getAdapter(adapterKey) {
       const body = await response.json().catch(() => ({}));
       if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.variations)) throw new Error('BURGERPRINTS product request failed');
       return body.data;
+    },
+    async fetchFacilityPrintMethods(productId) {
+      const query = new URLSearchParams({ shortCode: productId, option: 'MANUAL' });
+      const response = await fetch(`https://burgerprints.com/catalog/api/catalog/catalogsV2/fulfillment-option?${query}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
+      const body = await response.json();
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.manualOptionList)) {
+        throw new Error('BurgerPrints facility catalog unavailable');
+      }
+      const methods = new Map();
+      for (const facility of body.data.manualOptionList) {
+        const advertised = Array.isArray(facility?.highlights) ? facility.highlights : [];
+        const known = [...new Set(advertised.map((value) => String(value).trim().toUpperCase())
+          .filter((value) => value !== 'OTHER' && printMethodValues.includes(value)))];
+        if (facility?.id && known.length === 1) methods.set(facility.id, known[0]);
+      }
+      return methods;
     },
     async fetchTracking({ credential, externalOrderId } = {}) {
       const adapter = shipmentPublic.getVendorTrackingAdapter(provider);

@@ -98,7 +98,7 @@ function toVendorCostCenterDto(costCenter, { detail = false } = {}) {
     vendorColor: costCenter.vendorColor || null,
     standardSize: costCenter.standardSize || null,
     standardColor: costCenter.standardColor || null,
-    printMethod: costCenter.printMethod || null,
+    printMethod: costCenter.printMethod || costCenter.metadata?.burgerprints?.printMethod || null,
     attributes: costCenter.attributes || {},
     weight: costCenter.weight ?? null,
     weightUnit: costCenter.weightUnit || null,

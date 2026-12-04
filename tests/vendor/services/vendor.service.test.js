@@ -823,10 +823,16 @@ describe('vendor.service', () => {
     });
     await service.updateVendorIntegrationConfig(vendorId, { providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2', authType: 'API_KEY', accessToken: 'test-token' });
     integrationRepository.findByVendorId.mockResolvedValue({ ...storedConfig, status: 'CONNECTED' });
-    const variations = Array.from({ length: 1002 }, (_, i) => ({ sku: `BASE-${i}`, color: 'Black', size: 'L', price: '12' }));
-    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', variations }) });
+    const imageUrl = 'https://example.com/base.png';
+    const variations = Array.from({ length: 1002 }, (_, i) => ({ sku: `BASE-${i}`, color: 'Black', size: 'L', price: '12', partner_id: 'p1', partner_name: 'Facility' }));
+    integrationAdapterRegistry.getAdapter.mockReturnValue({
+      fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', url: imageUrl, variations }),
+      fetchFacilityPrintMethods: jest.fn().mockResolvedValue(new Map([['p1', 'DTF']])),
+    });
     productRepository.findByCode.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: productId, vendorId, name: 'Shirt' });
     productRepository.create.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', baseCostAmount: 1200 });
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', imageUrl: null });
+    productRepository.update.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', imageUrl });
     costCenterRepository.findByProductAndCode.mockResolvedValue(null);
     costCenterRepository.create.mockResolvedValue({ _id: costCenterId });
     costCenterRepository.bulkUpsertBurgerprints.mockImplementation(async (_vendor, _product, batch) => ({ upsertedCount: batch.length, modifiedCount: 0 }));
@@ -836,6 +842,9 @@ describe('vendor.service', () => {
     expect(result).toMatchObject({ total: 1002, createdCostCenters: 1002 });
     expect(costCenterRepository.bulkUpsertBurgerprints).toHaveBeenCalledTimes(3);
     expect(costCenterRepository.bulkUpsertBurgerprints.mock.calls[0][2][0]).toMatchObject({ sku: 'BASE-1', baseCostAmount: 1200 });
+    expect(productRepository.update).toHaveBeenCalledWith(productId, { imageUrl });
+    expect(costCenterRepository.updateBurgerprintsFacilities).toHaveBeenCalledWith(vendorId, productId,
+      expect.arrayContaining([expect.objectContaining({ sku: 'BASE-0', partnerId: 'p1', printMethod: 'DTF' })]));
   });
 
   test('reads Lenful catalog and tracking without refreshing or persisting credentials', async () => {
