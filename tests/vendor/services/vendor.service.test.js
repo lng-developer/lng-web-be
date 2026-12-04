@@ -28,6 +28,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
 
 jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository', () => ({
   bulkUpsertBurgerprints: jest.fn(),
+  updateBurgerprintsFacilities: jest.fn(),
   countByProduct: jest.fn(),
   create: jest.fn(),
   createMany: jest.fn(),
@@ -803,6 +804,15 @@ describe('vendor.service', () => {
     });
     expect(credential.refreshToken).toBeUndefined();
     expect(integrationRepository.findByVendorId).toHaveBeenCalledWith(vendorId);
+  });
+
+  test('limits verified BurgerPrints Standard shipping to eligible US orders', () => {
+    const rate = { domesticShipping: { economyAmount: 515, additionalAmount: 229 } };
+    const us = { shippingAddress: { countryCode: 'US' }, shippingService: { level: 'Standard' } };
+    expect(service.getBurgerprintsStandardShipping(us, rate)).toEqual(rate.domesticShipping);
+    expect(service.getBurgerprintsStandardShipping({ ...us, shippingService: { level: 'Express' } }, rate)).toBeNull();
+    expect(service.getBurgerprintsStandardShipping({ shippingAddress: { countryCode: 'CA' } }, rate)).toBeNull();
+    expect(service.getBurgerprintsStandardShipping(us, { domesticShipping: { economyAmount: 0, additionalAmount: 0 } })).toBeNull();
   });
 
   test('imports BurgerPrints variant price as dollars and preserves SKU', async () => {

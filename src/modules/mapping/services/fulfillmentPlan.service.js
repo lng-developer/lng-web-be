@@ -237,7 +237,7 @@ function normalizePrintMethod(value) {
 function supportsPrintMethod(candidate = {}, printMethod) {
   const normalized = normalizePrintMethod(printMethod);
   if (!normalized) return true;
-  const candidateMethod = normalizePrintMethod(candidate.printMethod);
+  const candidateMethod = normalizePrintMethod(candidate.printMethod || candidate.metadata?.burgerprints?.printMethod);
   if (candidateMethod === normalized) return true;
   if (normalized === "OTHER" && !candidateMethod) return true;
   return false;
@@ -308,7 +308,7 @@ function shippingProfileFor(order = {}, costCenter = {}) {
     : { name: 'international', rates: profiles.international || {} };
 }
 
-function buildCostEstimate({ costCenter = {}, item = {}, order = {}, skuMapping = {}, customerInputs = {}, normalizedInputs = [] } = {}) {
+function buildCostEstimate({ vendor, costCenter = {}, item = {}, order = {}, skuMapping = {}, customerInputs = {}, normalizedInputs = [] } = {}) {
   const priority = hasPrioritySignal(item, customerInputs, normalizedInputs);
   const twoSided = isTwoSidedConfig(skuMapping.configCode);
   const twoPosition = isTwoPositionConfig(skuMapping.configCode);
@@ -316,7 +316,11 @@ function buildCostEstimate({ costCenter = {}, item = {}, order = {}, skuMapping 
     || hasEmbroiderySignal(customerInputs, normalizedInputs);
   const additionalCosts = costCenter.additionalCosts || {};
   const quantity = Math.max(1, Number(item.quantity) || 1);
-  const shipping = shippingProfileFor(order, costCenter);
+  const burgerprints = vendorPublic.isBurgerprintsVendor(vendor);
+  const burgerprintsRates = burgerprints ? vendorPublic.getBurgerprintsStandardShipping(order, costCenter) : null;
+  const shipping = burgerprints
+    ? { name: burgerprintsRates ? 'domestic' : null, rates: burgerprintsRates || {} }
+    : shippingProfileFor(order, costCenter);
   const lines = [
     { code: 'BASE_COST', label: 'Base cost', amount: moneyAmount(costCenter.baseCostAmount) * quantity },
     {
@@ -346,6 +350,7 @@ function buildCostEstimate({ costCenter = {}, item = {}, order = {}, skuMapping 
       priority,
       lngFulfillmentFeeAmount: config.finance.lngFulfillmentFeeAmount,
       shippingProfile: shipping.name,
+      ...(burgerprints ? { shippingRateKnown: Boolean(burgerprintsRates) } : {}),
       shippingAdditionalUnitAmount: moneyAmount(shipping.rates.additionalAmount),
       quantity,
     },
@@ -445,6 +450,7 @@ async function syncOrderItemQuantity(orderItemId, quantity, { session } = {}) {
       if (!costCenter) throw conflict('Selected vendor cost center is unavailable for quantity update');
       const signals = snapshot.costEstimate?.signals || {};
       snapshot.costEstimate = buildCostEstimate({
+        vendor: snapshot.vendor,
         costCenter: { ...costCenter, ...vendorPublic.selectCostRate(costCenter, order?.orderedAt) },
         item: { ...snapshot.orderItem, fulfillmentOptions: { priorityProduction: signals.priority === true } },
         order: order || {},
@@ -746,7 +752,8 @@ function costEstimateAmount(candidate) {
 function buildAutoMatch(preview) {
   if (!canPersistVendorSelection(preview)) return null;
   const highConfidenceCandidates = preview.costCenterCandidates
-    .filter((candidate) => candidate.confidence === confidenceLevels.HIGH);
+    .filter((candidate) => candidate.confidence === confidenceLevels.HIGH
+      && candidate.costEstimate?.signals?.shippingRateKnown !== false);
   const routedCandidates = highConfidenceCandidates
     .filter((candidate) => (candidate.routingSpecificity || 0) > 0);
   const candidates = routedCandidates.length > 0 ? routedCandidates : highConfidenceCandidates;
