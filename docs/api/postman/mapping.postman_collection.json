@@ -14,10 +14,6 @@
       "value": ""
     },
     {
-      "key": "previewId",
-      "value": ""
-    },
-    {
       "key": "id",
       "value": "64c000000000000000000001"
     },
@@ -72,6 +68,10 @@
     {
       "key": "internalTemplateId",
       "value": "64c000000000000000000021"
+    },
+    {
+      "key": "previewId",
+      "value": ""
     }
   ],
   "item": [
@@ -1100,38 +1100,144 @@
               ]
             }
           }
-        }
-      ]
-    },
-    {
-      "name": "Seller Mapping Activation",
-      "item": [
+        },
         {
-          "name": "Preview seller mapping",
+          "name": "POST /api/mapping/sku-normalize-rules/:id/activate",
           "request": {
+            "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
             "method": "POST",
-            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{}" },
-            "url": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activation-preview"
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activate",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mapping",
+                "sku-normalize-rules",
+                "{{id}}",
+                "activate"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"previewId\": \"{{previewId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         },
         {
-          "name": "Enable seller mapping from preview",
+          "name": "POST /api/mapping/sku-normalize-rules/:id/activation-preview",
           "request": {
+            "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
             "method": "POST",
-            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
-            "header": [{ "key": "Content-Type", "value": "application/json" }],
-            "body": { "mode": "raw", "raw": "{\"previewId\":\"{{previewId}}\"}" },
-            "url": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activate"
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activation-preview",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mapping",
+                "sku-normalize-rules",
+                "{{id}}",
+                "activation-preview"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
           }
         },
         {
-          "name": "Get seller mapping backfill",
+          "name": "GET /api/mapping/sku-normalize-rules/:id/backfill",
           "request": {
+            "description": "Bearer token required. Permissions (ANY): MAPPING:READ, MAPPING:WRITE.",
             "method": "GET",
-            "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{accessToken}}", "type": "string" }] },
-            "url": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/backfill"
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/backfill",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "mapping",
+                "sku-normalize-rules",
+                "{{id}}",
+                "backfill"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
           }
         }
       ]
