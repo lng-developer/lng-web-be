@@ -829,6 +829,30 @@ async function getBurgerprintsCatalog(vendorId, query = {}) {
   return integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchCatalog({ credential, query });
 }
 
+async function resolveBurgerprintsCatalogSkus(credential, items) {
+  if (items.some(({ productId, sku }) => !productId || !sku)) {
+    throw validationError('BurgerPrints product code and catalog SKU are required for each item');
+  }
+
+  const adapter = integrationAdapterRegistry.getAdapter('BURGERPRINTS');
+  const productIds = [...new Set(items.map(({ productId }) => productId))];
+  const productSkus = await Promise.all(productIds.map(async (productId) => {
+    const product = await adapter.fetchProduct({ credential, productId });
+    return [productId, new Set(product.variations.map((variant) => variant.sku).filter(Boolean))];
+  }));
+  const skusByProduct = new Map(productSkus);
+
+  return items.map(({ productId, sku }) => {
+    const normalizedSku = normalizeCode(sku);
+    const matches = [...skusByProduct.get(productId)].filter((candidate) => normalizeCode(candidate) === normalizedSku);
+    if (matches.length !== 1) {
+      const reason = matches.length ? 'ambiguous' : 'not found';
+      throw validationError(`BurgerPrints catalog SKU ${sku} is ${reason} for product ${productId}`);
+    }
+    return matches[0];
+  });
+}
+
 async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, authContext) {
   await assertVendorActive(vendorId);
   const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
@@ -2558,6 +2582,7 @@ module.exports = {
   getMangoteeCatalog,
   importMangoteeCatalogProducts,
   getBurgerprintsCatalog,
+  resolveBurgerprintsCatalogSkus,
   importBurgerprintsCatalogProducts,
   getPrintwayCatalog,
   importPrintwayCatalogProducts,
