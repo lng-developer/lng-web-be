@@ -837,12 +837,20 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
   for (const product of products) {
     const detail = await adapter.fetchProduct({ credential, productId: product.id });
     if (!detail.short_code || !detail.name || !detail.variations.length) throw validationError('BurgerPrints product has no usable variations');
+    const methods = await adapter.fetchFacilityPrintMethods(detail.short_code).catch(() => {
+      logger.warn('burgerprints_facility_catalog_unavailable', { productCode: detail.short_code });
+      return new Map();
+    });
+    const imageUrl = typeof detail.url === 'string' && URL.canParse(detail.url)
+      && new URL(detail.url).protocol === 'https:' ? detail.url : null;
     for (const variant of detail.variations) {
       if (!variant.sku || variant.price === undefined || variant.price === null || variant.price === '') throw validationError('BurgerPrints variation is missing SKU or price');
       const price = Number(variant.price);
       if (!Number.isFinite(price) || price < 0) throw validationError('BurgerPrints variation has an invalid price');
       rows.push({ code: detail.short_code, name: detail.name, sku: variant.sku, costCenterCode: variant.sku,
-        size: variant.size || '', color: variant.color || '', baseCostAmount: price.toFixed(2), currency: 'USD' });
+        size: variant.size || '', color: variant.color || '', baseCostAmount: price.toFixed(2), currency: 'USD',
+        imageUrl, partnerId: variant.partner_id, partnerName: variant.partner_name,
+        facilityPrintMethod: methods.get(variant.partner_id) });
     }
   }
   const result = { total: rows.length, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
@@ -862,6 +870,9 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
     if (first.failed.length) continue;
     const product = await productRepository.findByCode({ vendorId, code, includeInactive: true });
     if (!product) throw validationError('BurgerPrints imported product was not found');
+    if (!product.imageUrl && variants[0].imageUrl) {
+      await updateVendorProduct(product._id || product.id, { imageUrl: variants[0].imageUrl }, authContext);
+    }
     for (let i = 1; i < variants.length; i += 500) {
       const batch = variants.slice(i, i + 500).map((row) => ({ code: normalizeCode(row.sku), name: `${row.name} - ${[row.size, row.color].filter(Boolean).join(' / ')}`,
         sku: row.sku, size: row.size, color: row.color, baseCostAmount: Math.round(Number(row.baseCostAmount) * 100) }));
@@ -869,6 +880,8 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
       result.createdCostCenters += saved.upsertedCount;
       result.updatedCostCenters += saved.modifiedCount;
     }
+    await costCenterRepository.updateBurgerprintsFacilities(vendorId, product._id || product.id,
+      variants.map((row) => ({ ...row, printMethod: row.facilityPrintMethod })));
   }
   result.created = result.createdProducts + result.createdCostCenters;
   await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT_IMPORT',
@@ -1954,8 +1967,24 @@ async function listActiveVendorProductsByVendor(vendorId, { productTypeGroupId }
   }));
 }
 
-async function getVendorProductOptions(productId, { size, color } = {}) {
-  const [, costCenters] = await Promise.all([
+function isBurgerprintsVendor(vendor = {}) {
+  return vendor?.providerKey === 'BURGERPRINTS' || vendor?.code === 'BURGERPRINTS';
+}
+
+function getBurgerprintsStandardShipping(order = {}, costCenter = {}) {
+  const service = `${order.shippingService?.level || ''} ${order.shippingService?.name || ''}`.toUpperCase();
+  if (String(order.shippingAddress?.countryCode || '').toUpperCase() !== 'US'
+    || !/\b(?:STANDARD|STD)\b/.test(service)
+    || /EXPEDITED|PRIORITY|EXPRESS|ECONOMY|OVERNIGHT|NEXT.DAY|TWO.DAY/.test(service)) return null;
+  const { economyAmount, additionalAmount } = costCenter.domesticShipping || {};
+  return Number.isInteger(economyAmount) && economyAmount > 0
+    && Number.isInteger(additionalAmount) && additionalAmount >= 0
+    ? { economyAmount, additionalAmount }
+    : null;
+}
+
+async function getVendorProductOptions(productId, { size, color, countryCode, shippingService, orderedAt } = {}) {
+  const [product, costCenters] = await Promise.all([
     assertActiveVendorProduct(productId),
     costCenterRepository.listOptionsByProduct(productId),
   ]);
@@ -1972,15 +2001,27 @@ async function getVendorProductOptions(productId, { size, color } = {}) {
   ));
   const unique = (values) => [...new Set(values.filter(Boolean))].sort();
 
-  const toCandidate = (row) => ({
-    id: String(row._id || row.id),
-    code: row.code,
-    sku: row.sku,
-    size: row.standardSize || null,
-    color: row.standardColor || null,
-    baseCostAmount: row.baseCostAmount,
-    currency: row.currency,
-  });
+  const burgerprints = isBurgerprintsVendor(product?.vendorId);
+  const toCandidate = (row) => {
+    const rate = burgerprints && orderedAt ? selectCostRate(row, orderedAt) : row;
+    return {
+      id: String(row._id || row.id),
+      code: row.code,
+      sku: row.sku,
+      size: row.standardSize || null,
+      color: row.standardColor || null,
+      baseCostAmount: rate.baseCostAmount,
+      currency: rate.currency,
+      ...(burgerprints ? {
+        facilityName: row.metadata?.burgerprints?.partnerName || null,
+        printMethod: row.printMethod || row.metadata?.burgerprints?.printMethod || null,
+        standardShipping: orderedAt ? getBurgerprintsStandardShipping({
+          shippingAddress: { countryCode },
+          shippingService: { name: shippingService },
+        }, rate) : null,
+      } : {}),
+    };
+  };
   return {
     dimensions: { hasSize, hasColor },
     options: {
@@ -2483,6 +2524,8 @@ module.exports = {
   searchActiveVendors,
   listActiveVendorProductsByVendor,
   getVendorProductOptions,
+  isBurgerprintsVendor,
+  getBurgerprintsStandardShipping,
   getVendorProduct,
   createVendorProduct,
   updateVendorProduct,

@@ -52,6 +52,8 @@ jest.mock('../../../src/modules/vendor/public', () => ({
   listActiveVendorCostCentersByIds: jest.fn(),
   searchVendorCostCenters: jest.fn(),
   selectCostRate: jest.fn(),
+  isBurgerprintsVendor: ({ code } = {}) => code === 'BURGERPRINTS',
+  getBurgerprintsStandardShipping: (order, row) => order.shippingAddress.countryCode === 'US' && row.domesticShipping?.economyAmount > 0 ? row.domesticShipping : null,
 }));
 
 jest.mock('../../../src/modules/production/public', () => ({
@@ -2987,6 +2989,29 @@ describe('fulfillmentPlan.service', () => {
       vendorCostCenterId: '660000000000000000005302',
       confidence: 'HIGH',
     });
+  });
+
+  test('skips BurgerPrints candidates with unverified shipping in Auto and keeps them visible in preview', async () => {
+    orderPublic.findById.mockResolvedValueOnce({
+      ...await orderPublic.findById(),
+      shippingAddress: { countryCode: 'US' },
+    });
+    vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValueOnce([{
+      ...vendorProduct,
+      vendorId: { ...vendorProduct.vendorId, code: 'BURGERPRINTS' },
+    }]);
+    const unpriced = { ...costCenter, _id: '660000000000000000005308', baseCostAmount: 1,
+      domesticShipping: { economyAmount: 0, additionalAmount: 0 } };
+    const priced = { ...costCenter, domesticShipping: { economyAmount: 515, additionalAmount: 229 } };
+    vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValueOnce([unpriced, priced]);
+
+    const result = await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
+
+    expect(result.autoMatch).toMatchObject({ vendorCostCenterId: String(priced._id) });
+    expect(result.costCenterCandidates).toEqual(expect.arrayContaining([expect.objectContaining({
+      id: unpriced._id,
+      costEstimate: expect.objectContaining({ signals: expect.objectContaining({ shippingRateKnown: false }) }),
+    })]));
   });
 
   test('preview auto matches when vendor product has uniform color (e.g. Mica) and buyer custom does not provide color', async () => {
