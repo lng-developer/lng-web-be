@@ -22,6 +22,7 @@ jest.mock('../../../src/modules/media/public', () => ({
 
 jest.mock('../../../src/modules/vendor/public', () => ({
   listActiveVendorCostCentersByIds: jest.fn(),
+  resolveBurgerprintsCatalogSkus: jest.fn(),
   getVendorIntegrationAssignment: jest.fn(),
   getVendorIntegrationCredential: jest.fn(),
 }));
@@ -170,6 +171,7 @@ describe('vendorSubmission.service', () => {
       vendorId, providerKey: 'MERCHIZE', baseUrl: 'https://vendor.example', accessToken: 'token',
     });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MERCHIZE', status: 'CONNECTED' });
+    vendorPublic.resolveBurgerprintsCatalogSkus.mockResolvedValue([]);
     notificationPublic.notify.mockResolvedValue({ delivered: true, id: 'notification-1' });
     submitRegistry.getAdapter.mockReturnValue({
       provider: 'MERCHIZE',
@@ -823,7 +825,7 @@ describe('vendorSubmission.service', () => {
 
   test.each([true, false])('BurgerPrints sandbox metadata reaches %s dry run and dispatch', async (sandbox) => {
     const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
-      vendorCostCenter: { sku: 'BP-SKU' },
+      vendorCostCenter: { sku: 'USBCC1717DTF-BLACK-L' },
       fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
       orderSnapshot: { shippingAddress: { name: 'Jane', addressLine1: 'Main', city: 'Austin',
         stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
@@ -832,14 +834,33 @@ describe('vendorSubmission.service', () => {
     repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
     repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...row, ...patch }));
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED', metadata: { sandbox } });
+    vendorPublic.resolveBurgerprintsCatalogSkus.mockResolvedValue(['USBCC1717DTF-Black-L']);
     const realAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter');
     const adapter = { ...realAdapter, submitPayload: jest.fn().mockResolvedValue({ provider: 'BURGERPRINTS', externalId: 'BP-1' }) };
     submitRegistry.getAdapter.mockReturnValue(adapter);
 
     const preview = await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
-    expect(preview.payload.sandbox).toBe(sandbox);
+    expect(preview.payload).toMatchObject({ sandbox, items: [{ catalog_sku: 'USBCC1717DTF-Black-L' }] });
     await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
-    expect(adapter.submitPayload).toHaveBeenCalledWith(expect.objectContaining({ sandbox }), expect.any(Object));
+    expect(adapter.submitPayload).toHaveBeenCalledWith(expect.objectContaining({
+      sandbox, items: [expect.objectContaining({ catalog_sku: 'USBCC1717DTF-Black-L' })],
+    }), expect.any(Object));
+    expect(vendorPublic.resolveBurgerprintsCatalogSkus).toHaveBeenCalledWith(
+      expect.any(Object), [{ productId: 'PRODUCT_1', sku: 'USBCC1717DTF-BLACK-L' }],
+    );
+  });
+
+  test('does not send to BurgerPrints when catalog SKU resolution fails', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    vendorPublic.resolveBurgerprintsCatalogSkus.mockRejectedValue(new Error('BurgerPrints catalog SKU not found'));
+    const adapter = submitRegistry.getAdapter();
+
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+      .rejects.toThrow('BurgerPrints catalog SKU not found');
+
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
+    expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'],
+      expect.objectContaining({ status: 'FAILED' }));
   });
 
   test('rejects a provider that does not match the mapped vendor snapshot', async () => {
