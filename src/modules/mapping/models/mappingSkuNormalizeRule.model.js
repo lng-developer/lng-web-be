@@ -50,6 +50,7 @@ const mappingSkuNormalizeRuleSchema = new mongoose.Schema(
       uppercase: true,
       trim: true,
     },
+    ordersEffectiveFrom: { type: String, default: null },
     amazonAdsEffectiveFrom: { type: String, default: null },
     priority: { type: Number, default: 100, min: 0 },
     status: {

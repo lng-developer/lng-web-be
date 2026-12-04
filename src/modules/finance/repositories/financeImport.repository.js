@@ -616,6 +616,9 @@ async function listRefundReviewRecords(query = {}) {
 }
 
 async function upsertAdsSpend(payload) {
+  if (payload.sellerEmployeeCode !== undefined) {
+    payload = { ...payload, sellerMappingBackfill: null };
+  }
   const scope = {
     shopId: payload.shopId,
     salesChannelCode: payload.salesChannelCode,
@@ -645,6 +648,18 @@ async function upsertAdsSpend(payload) {
     if (raced) return raced;
     throw error;
   }
+}
+
+function refreshImportedAdsSeller(row, sellerEmployeeCode) {
+  return AdsSpendDaily.updateOne({
+    _id: row._id,
+    importBatchId: row.importBatchId,
+    sourceRef: row.sourceRef,
+    sellerEmployeeCode: row.sellerEmployeeCode,
+    sellerMappingBackfill: null,
+    campaignName: row.campaignName,
+    portfolioName: row.portfolioName,
+  }, { $set: { sellerEmployeeCode } }, { timestamps: false, runValidators: true });
 }
 
 async function reconcileMissingAdsSpendToZero({
@@ -783,6 +798,7 @@ async function sumRefundsByOrderItem(orderItemId) {
 }
 
 module.exports = {
+  refreshImportedAdsSeller,
   buildScopeFilter,
   completeImportBatch,
   createImportBatch,

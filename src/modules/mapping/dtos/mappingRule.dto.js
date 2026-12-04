@@ -92,6 +92,7 @@ function toSkuNormalizeRuleDto(rule) {
     appliesWhenValues: rule.appliesWhenValues || [],
     outputAction: rule.outputAction,
     replacementValue: rule.replacementValue || null,
+    ordersEffectiveFrom: rule.ordersEffectiveFrom || null,
     amazonAdsEffectiveFrom: rule.amazonAdsEffectiveFrom || null,
     priority: rule.priority ?? 100,
     status: rule.status,

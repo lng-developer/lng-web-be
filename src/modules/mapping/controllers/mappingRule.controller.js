@@ -1,6 +1,7 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
 const service = require('../services/mappingRule.service');
 const {
+  activateSellerMappingSchema,
   createNormalizationRuleSchema,
   createSemanticRuleSchema,
   createSkuConfigRuleSchema,
@@ -206,6 +207,28 @@ async function updateSkuNormalizeRule(req, res) {
   });
 }
 
+async function previewSellerMappingActivation(req, res) {
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.previewSellerMappingActivation(req.params.id, req.auth),
+  });
+}
+
+async function activateSellerMappingRule(req, res) {
+  const payload = assertValid(activateSellerMappingSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.activateSellerMappingRule(req.params.id, payload, req.auth),
+  });
+}
+
+async function getSellerMappingBackfill(req, res) {
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.getSellerMappingBackfill(req.params.id, req.auth),
+  });
+}
+
 async function listAuthorableShops(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
@@ -231,6 +254,9 @@ async function listRuleHistory(req, res) {
 }
 
 module.exports = {
+  activateSellerMappingRule,
+  getSellerMappingBackfill,
+  previewSellerMappingActivation,
   createNormalizationRule,
   createSemanticRule,
   createSkuConfigRule,
