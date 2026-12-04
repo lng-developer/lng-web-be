@@ -28,6 +28,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
 
 jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository', () => ({
   bulkUpsertBurgerprints: jest.fn(),
+  bulkAppendBurgerprintsShipping: jest.fn(),
   updateBurgerprintsFacilities: jest.fn(),
   countByProduct: jest.fn(),
   create: jest.fn(),
@@ -815,6 +816,51 @@ describe('vendor.service', () => {
     expect(service.getBurgerprintsStandardShipping(us, { domesticShipping: { economyAmount: 0, additionalAmount: 0 } })).toBeNull();
   });
 
+  test('syncs BurgerPrints shipping once per facility and versions only changed rates', async () => {
+    productRepository.findById.mockResolvedValue({
+      _id: productId, code: 'USG18500', name: 'Hoodie', status: 'ACTIVE',
+      vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
+    });
+    const shipping = { economyAmount: 805, additionalAmount: 299 };
+    const fetchFacilityShipping = jest.fn().mockResolvedValueOnce(shipping).mockResolvedValueOnce(null);
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchFacilityShipping });
+    const facility = (partnerId) => ({ burgerprints: { partnerId } });
+    costCenterRepository.listByProduct.mockResolvedValue([
+      { _id: costCenterId, __v: 3, sku: 'UPDATE', baseCostAmount: 1400, metadata: facility('Sierra') },
+      { _id: 'same', __v: 4, sku: 'SAME', domesticShipping: shipping, metadata: facility('Sierra') },
+      { _id: 'missing', __v: 5, sku: 'MISSING', domesticShipping: shipping, metadata: facility('Spire') },
+    ]);
+    costCenterRepository.bulkAppendBurgerprintsShipping.mockResolvedValue(1);
+    await expect(service.syncVendorProductFromIntegration(productId, {})).resolves.toMatchObject({
+      total: 3, matched: 2, updated: 1, missing: ['MISSING'],
+    });
+    expect(fetchFacilityShipping.mock.calls).toEqual([['USG18500', 'Sierra'], ['USG18500', 'Spire']]);
+    expect(costCenterRepository.bulkAppendBurgerprintsShipping).toHaveBeenCalledWith([
+      expect.objectContaining({ id: costCenterId, version: 3, domesticShipping: shipping,
+        costRateHistory: expect.arrayContaining([expect.objectContaining({
+          version: 2, baseCostAmount: 1400, domesticShipping: shipping,
+        })]),
+      }),
+    ]);
+  });
+
+  test('preserves the local outbound error when syncing BurgerPrints shipping', async () => {
+    productRepository.findById.mockResolvedValue({
+      _id: productId, code: 'USG18500', status: 'ACTIVE',
+      vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
+    });
+    const blocked = Object.assign(new Error('Outbound integrations are disabled in this environment'), { code: 'OUTBOUND_BLOCKED' });
+    integrationAdapterRegistry.getAdapter.mockReturnValue({
+      fetchFacilityShipping: jest.fn().mockRejectedValue(blocked),
+    });
+    costCenterRepository.listByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'HOODIE', metadata: { burgerprints: { partnerId: 'Sierra' } } },
+    ]);
+
+    await expect(service.syncVendorProductFromIntegration(productId, {})).rejects.toBe(blocked);
+    expect(costCenterRepository.bulkAppendBurgerprintsShipping).not.toHaveBeenCalled();
+  });
+
   test('imports BurgerPrints variant price as dollars and preserves SKU', async () => {
     let storedConfig;
     integrationRepository.upsertByVendorAndProvider.mockImplementation(async (payload) => {
@@ -828,6 +874,7 @@ describe('vendor.service', () => {
     integrationAdapterRegistry.getAdapter.mockReturnValue({
       fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', url: imageUrl, variations }),
       fetchFacilityPrintMethods: jest.fn().mockResolvedValue(new Map([['p1', 'DTF']])),
+      fetchFacilityShipping: jest.fn().mockResolvedValue({ economyAmount: 805, additionalAmount: 299 }),
     });
     productRepository.findByCode.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: productId, vendorId, name: 'Shirt' });
     productRepository.create.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', baseCostAmount: 1200 });
@@ -836,12 +883,20 @@ describe('vendor.service', () => {
     costCenterRepository.findByProductAndCode.mockResolvedValue(null);
     costCenterRepository.create.mockResolvedValue({ _id: costCenterId });
     costCenterRepository.bulkUpsertBurgerprints.mockImplementation(async (_vendor, _product, batch) => ({ upsertedCount: batch.length, modifiedCount: 0 }));
+    costCenterRepository.listByProduct.mockResolvedValue([{
+      _id: costCenterId, __v: 0, sku: 'BASE-0', baseCostAmount: 1200,
+      metadata: { burgerprints: { partnerId: 'p1' } },
+    }]);
+    costCenterRepository.bulkAppendBurgerprintsShipping.mockResolvedValue(1);
     const result = await service.importBurgerprintsCatalogProducts({ vendorId, products: [{ id: 'BASE' }] }, {});
     expect(result.failed).toEqual([]);
     expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({ sku: 'BASE-0', baseCostAmount: 1200 }));
     expect(result).toMatchObject({ total: 1002, createdCostCenters: 1002 });
     expect(costCenterRepository.bulkUpsertBurgerprints).toHaveBeenCalledTimes(3);
     expect(costCenterRepository.bulkUpsertBurgerprints.mock.calls[0][2][0]).toMatchObject({ sku: 'BASE-1', baseCostAmount: 1200 });
+    expect(costCenterRepository.bulkAppendBurgerprintsShipping).toHaveBeenCalledWith([expect.objectContaining({
+      id: costCenterId, domesticShipping: { economyAmount: 805, additionalAmount: 299 },
+    })]);
     expect(productRepository.update).toHaveBeenCalledWith(productId, { imageUrl });
     expect(costCenterRepository.updateBurgerprintsFacilities).toHaveBeenCalledWith(vendorId, productId,
       expect.arrayContaining([expect.objectContaining({ sku: 'BASE-0', partnerId: 'p1', printMethod: 'DTF' })]));

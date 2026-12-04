@@ -2991,6 +2991,42 @@ describe('fulfillmentPlan.service', () => {
     });
   });
 
+  test.each([false, true])('ranks BurgerPrints facilities by total cost with routing=%s', async (routed) => {
+    const burgerprintsVendor = { _id: '660000000000000000004613', code: 'BURGERPRINTS' };
+    const product = { ...vendorProduct, vendorId: burgerprintsVendor };
+    orderPublic.findById.mockResolvedValueOnce({
+      ...await orderPublic.findById(),
+      shippingAddress: { countryCode: 'US' },
+    });
+    vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValueOnce([product]);
+    if (routed) {
+      mappingRuleService.listActiveVendorRoutingRulesForContext.mockResolvedValueOnce([
+        { vendorId: burgerprintsVendor._id, priority: 1, specificity: 1 },
+      ]);
+    }
+    const expensive = {
+      ...costCenter,
+      _id: '660000000000000000005310',
+      baseCostAmount: 300,
+      domesticShipping: { economyAmount: 1000, additionalAmount: 600 },
+    };
+    const cheapest = {
+      ...costCenter,
+      _id: '660000000000000000005311',
+      baseCostAmount: 500,
+      domesticShipping: { economyAmount: 450, additionalAmount: 100 },
+    };
+    const unpriced = { ...cheapest, _id: '660000000000000000005312', baseCostAmount: 1, domesticShipping: null };
+    vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValueOnce([unpriced, expensive, cheapest]);
+
+    const result = await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
+
+    expect(result.autoMatch).toMatchObject({ vendorCostCenterId: cheapest._id });
+    expect(result.costCenterCandidates.map(({ id }) => id)).toEqual([
+      cheapest._id, expensive._id, unpriced._id,
+    ]);
+  });
+
   test('skips BurgerPrints candidates with unverified shipping in Auto and keeps them visible in preview', async () => {
     orderPublic.findById.mockResolvedValueOnce({
       ...await orderPublic.findById(),

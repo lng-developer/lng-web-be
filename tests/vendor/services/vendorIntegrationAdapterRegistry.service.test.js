@@ -22,6 +22,26 @@ describe('vendorIntegrationAdapterRegistry.service', () => {
     expect(toVendorCostCenterDto({ metadata }).printMethod).toBe('DTF');
     expect(toVendorCostCenterDto({ metadata, printMethod: 'DTG' }).printMethod).toBe('DTG');
   });
+  test('only uses complete US Standard rates from the facility shipping tab', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { data: [
+        { countryCode: 'CA', details: [{ method: 'standard', firstItemPrice: '2.00', additionalItemPrice: '1.00' }] },
+        { countryCode: 'US', details: [
+          { method: 'express', firstItemPrice: '16.00', additionalItemPrice: '5.00' },
+          { method: 'standard', firstItemPrice: '8.05', additionalItemPrice: '2.99' },
+        ] },
+      ] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { data: [
+        { countryCode: 'US', details: [{ method: 'standard', firstItemPrice: '8.05', additionalItemPrice: null }] },
+      ] } }) });
+    const adapter = getAdapter('BURGERPRINTS');
+    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).resolves.toEqual({
+      economyAmount: 805, additionalAmount: 299,
+    });
+    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).resolves.toBeNull();
+    expect(global.fetch.mock.calls[0][0]).toContain('short_code=USG18500&tab=shipping&partnerId=partner');
+  });
+
   test('verifies BurgerPrints credentials using its authenticated endpoint', async () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ is_success: true }) });
     await expect(getAdapter('BURGERPRINTS').testConnection({ credential: { accessToken: 'test-key' } }))
