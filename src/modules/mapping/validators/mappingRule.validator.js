@@ -95,6 +95,13 @@ const skuNormalizeRuleBody = {
   appliesWhenValues: Joi.array().min(1).items(Joi.string().trim().max(40)).required(),
   outputAction: Joi.string().valid(...Object.values(skuNormalizeOutputActions)).required(),
   replacementValue: Joi.string().trim().uppercase().max(80).allow(null, ''),
+  amazonAdsEffectiveFrom: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).custom((value, helpers) => {
+    const day = new Date(value);
+    if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== value) {
+      return helpers.error('any.invalid');
+    }
+    return value;
+  }).allow(null),
   priority: Joi.number().integer().min(0),
   status: Joi.string().valid(...Object.values(recordStatuses)),
 };

@@ -12,6 +12,7 @@ jest.mock('../../src/modules/order/public', () => ({
 
 jest.mock('../../src/modules/mapping/public', () => ({
   getFulfillmentPlanForOrderItem: jest.fn(),
+  normalizeAmazonAdsSellerRows: async (rows) => rows,
 }));
 
 jest.mock('../../src/modules/shipment/public', () => ({

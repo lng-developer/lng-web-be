@@ -519,7 +519,10 @@ async function importAds(text, rawContext = {}, authContext) {
   const rows = parsed.rows.filter((row) => !allowedImportKeys || allowedImportKeys.has(row.importKey));
   const summary = summaryFromParsed(context, { ...parsed, rows });
 
-  for (const row of rows) {
+  const mappedRows = context.dryRun
+    ? rows
+    : await require('../../mapping/public').normalizeAmazonAdsSellerRows(rows, context);
+  for (const row of mappedRows) {
     await processAdsRow(row, context, summary);
   }
 
