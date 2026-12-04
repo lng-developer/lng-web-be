@@ -82,11 +82,12 @@ test('starts one serial worker per provider plus legacy drain and closes every w
   config.shipment.trackingQueueEnabled = true;
   try {
     const workers = worker.startVendorTrackingWorker();
-    expect(workers).toHaveLength(7);
+    expect(workers).toHaveLength(8);
     expect(createWorker).toHaveBeenCalledWith('vendor-tracking-mangotee', expect.any(Function), { concurrency: 1 });
+    expect(createWorker).toHaveBeenCalledWith('vendor-tracking-burgerprints', expect.any(Function), { concurrency: 1 });
     expect(worker.startVendorTrackingWorker()).toBe(workers);
     await worker.stopVendorTrackingWorker();
-    expect(close).toHaveBeenCalledTimes(7);
+    expect(close).toHaveBeenCalledTimes(8);
   } finally { config.shipment.trackingQueueEnabled = false; }
 });
 
