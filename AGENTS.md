@@ -149,6 +149,7 @@ npm test -- --runInBand
 
 ## Git & PR Lifecycle Rules
 
+- Use a draft PR for work in progress and follow [.github/CI.md](.github/CI.md) for targeted checks, partial reruns, and the full gate on the final PR revision.
 - Follow `CONTRIBUTING.md` when present.
 - Do not commit directly to `main` or `develop` unless the user explicitly asks for that exact action.
 - **NEVER automatically merge a Pull Request into `develop` or `main`** without explicit user confirmation/testing. Always create a branch, push, open the PR, provide the PR link, and wait for the user to review and test.
