@@ -4448,6 +4448,46 @@
               }
             },
             {
+              "name": "GET /api/design/tasks/psd-export.csv",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): DESIGN:READ, DESIGN:WRITE, DESIGN:WORK, DESIGN:REVIEW, DESIGN:PSD_REQUEST. Exports all matching PSD tasks and includes scale-file and distinct-order totals by priority.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/design/tasks/psd-export.csv?salesChannelCode=AMAZON&requireAsin=true",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "design",
+                    "tasks",
+                    "psd-export.csv"
+                  ],
+                  "query": [
+                    {
+                      "key": "salesChannelCode",
+                      "value": "AMAZON"
+                    },
+                    {
+                      "key": "requireAsin",
+                      "value": "true"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
               "name": "GET /api/design/tasks/export.csv",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): DESIGN:READ, DESIGN:WRITE, DESIGN:WORK, DESIGN:REVIEW.",

@@ -97,6 +97,37 @@ const notificationPublic = require('../../../src/modules/notification/public');
 const service = require('../../../src/modules/design/services/designTask.service');
 
 describe('designTask.service', () => {
+  test('exports matching PSD rows across pages and totals the listings within each priority', async () => {
+    const auth = { accountId: 'manager', permissions: ['DESIGN:READ'] };
+    const task = (_id, asin, listingId, priority) => ({ _id, listingId, priority, shopId: 'shop-1',
+      taskType: 'PSD_TEMPLATE', status: 'REQUESTED', listingSnapshot: { asin, salesChannelCode: 'AMAZON' } });
+    const tasks = [task('psd-1', 'B001', 'listing-1', 'URGENT'),
+      task('psd-2', 'B001', 'listing-1', 'URGENT'), task('psd-3', 'B002', 'listing-2', 'NORMAL')];
+    repository.list.mockResolvedValue({ items: tasks, total: 3, page: 2, limit: 1 });
+    repository.listAsinGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
+      { _id: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
+    ] });
+    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups) => groups.map(({ asin }) => ({
+      asin, totalFileCount: ['B001', 'URGENT'].includes(asin) ? 5 : 2,
+      orderCount: asin === 'URGENT' ? 3 : 1,
+    })));
+
+    const report = await service.exportPsdTasksCsv({ page: 2, limit: 1, search: 'SKU',
+      status: 'REQUESTED', salesChannelCode: 'AMAZON', assignedDesignerId: 'designer',
+      requireAsin: true, sortBy: 'totalFileCount', sortOrder: 'asc' }, auth);
+
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ taskType: 'PSD_TEMPLATE',
+      search: 'SKU', status: 'REQUESTED', salesChannelCode: 'AMAZON', requireAsin: true,
+      assignedDesignerId: 'designer' }), { paginate: false });
+    const lines = report.content.split('\r\n');
+    expect(lines[1]).toContain('B002');
+    expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
+    expect(lines).toEqual(expect.arrayContaining(['Priority,Total scale files,Total orders', 'URGENT,5,3', 'NORMAL,2,1']));
+    expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
+      { asin: 'URGENT', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
+    ], { sellerCode: undefined, includeOrderCount: true });
+  });
   test('Etsy totals stay separate from identical Amazon ids and sort globally within seller scope', async () => {
     const auth = { accountId: 'seller-a', scopes: [{ roles: ['SALES'], scopeType: 'team', permissions: ['DESIGN:READ'] }] };
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });
