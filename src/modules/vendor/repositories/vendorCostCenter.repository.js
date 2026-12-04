@@ -70,6 +70,25 @@ async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
   return VendorCostCenter.bulkWrite(operations, { ordered: false });
 }
 
+async function updateBurgerprintsFacilities(vendorId, vendorProductId, rows) {
+  const operations = rows.filter((row) => row.partnerId && row.partnerName).map((row) => ({
+    updateOne: {
+      filter: { vendorId, vendorProductId, code: row.sku.trim().toUpperCase() },
+      update: { $set: {
+        'metadata.burgerprints.partnerId': row.partnerId,
+        'metadata.burgerprints.partnerName': row.partnerName,
+        ...(row.printMethod ? { 'metadata.burgerprints.printMethod': row.printMethod } : {}),
+      } },
+    },
+  }));
+  let modifiedCount = 0;
+  for (let i = 0; i < operations.length; i += 500) {
+    const result = await VendorCostCenter.bulkWrite(operations.slice(i, i + 500), { ordered: false });
+    modifiedCount += result.modifiedCount;
+  }
+  return modifiedCount;
+}
+
 async function countAll() {
   return VendorCostCenter.countDocuments();
 }
@@ -129,7 +148,7 @@ async function listActiveMatchProbesByProducts(vendorProductIds = []) {
     vendorProductId: { $in: vendorProductIds },
     status: recordStatuses.ACTIVE,
   })
-    .select('_id vendorProductId vendorId sku lngCode vendorSize vendorColor standardSize standardColor printMethod attributes')
+    .select('_id vendorProductId vendorId sku lngCode vendorSize vendorColor standardSize standardColor printMethod attributes metadata.burgerprints.printMethod')
     .lean();
 }
 
@@ -146,7 +165,7 @@ async function listOptionsByProduct(vendorProductId) {
     vendorProductId,
     status: recordStatuses.ACTIVE,
   })
-    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency')
+    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod metadata.burgerprints domesticShipping costRateHistory')
     .sort({ code: 1, _id: 1 })
     .lean();
 }
@@ -385,6 +404,7 @@ async function deleteByProduct(vendorProductId) {
 
 module.exports = {
   bulkUpsertBurgerprints,
+  updateBurgerprintsFacilities,
   create,
   createMany,
   countAll,

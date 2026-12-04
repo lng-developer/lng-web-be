@@ -7,9 +7,21 @@ jest.mock('../../../src/modules/shipment/services/vendorTrackingAdapterRegistry.
 }));
 
 const { fetchLenfulOrder, getAdapter } = require('../../../src/modules/vendor/services/vendorIntegrationAdapterRegistry.service');
-const { toLenfulOrderDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
+const { toLenfulOrderDto, toVendorCostCenterDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
 
 describe('vendorIntegrationAdapterRegistry.service', () => {
+  test('uses a single advertised technique as the BurgerPrints print method fallback', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: 200, data: { manualOptionList: [
+      { id: 'clear', highlights: ['DTF', 'Worldwide Shipping'] },
+      { id: 'ambiguous', highlights: ['DTF', 'DTG'] },
+      { id: 'missing' },
+    ] } }) });
+    const methods = await getAdapter('BURGERPRINTS').fetchFacilityPrintMethods('USG5000');
+    expect([...methods]).toEqual([['clear', 'DTF']]);
+    const metadata = { burgerprints: { printMethod: methods.get('clear') } };
+    expect(toVendorCostCenterDto({ metadata }).printMethod).toBe('DTF');
+    expect(toVendorCostCenterDto({ metadata, printMethod: 'DTG' }).printMethod).toBe('DTG');
+  });
   test('verifies BurgerPrints credentials using its authenticated endpoint', async () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ is_success: true }) });
     await expect(getAdapter('BURGERPRINTS').testConnection({ credential: { accessToken: 'test-key' } }))
