@@ -11,11 +11,18 @@ const createSubmissionSchema = Joi.object({
   shopId: objectIdSchema.required(),
   agentId: objectIdSchema.required(),
   shipmentIds: Joi.array().items(objectIdSchema).min(1).max(200).required(),
+  allowBacklogTrackingFallback: Joi.boolean().optional(),
 });
 
 const previewSubmissionSchema = Joi.object({
   shopId: objectIdSchema.required(),
   shipmentIds: Joi.array().items(objectIdSchema).min(1).max(200).optional(),
+  allowBacklogTrackingFallback: Joi.boolean().optional(),
+  page: Joi.number().integer().min(1).optional(),
+  limit: Joi.number().integer().min(1).max(100).optional(),
+  search: Joi.string().trim().max(100).allow('').optional(),
+  filter: Joi.string().valid('PENDING', 'CONFIRMED', 'ALL').optional(),
+  rowStatus: Joi.string().valid('statusReady', 'statusMissingData', 'statusSubmitted', 'statusFailed', 'statusConfirmed').optional(),
 });
 
 const listSubmissionsQuerySchema = paginationSchema.keys({

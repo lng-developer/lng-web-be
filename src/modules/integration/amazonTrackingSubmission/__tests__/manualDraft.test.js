@@ -17,9 +17,9 @@ const input = { shopId, shipmentIds };
 let shipments;
 beforeEach(() => {
   jest.resetAllMocks();
-  shipments = shipmentIds.map((_id, i) => ({ _id, shopId, orderId: '507f1f77bcf86cd799439016', orderItemId: itemIds[i], externalOrderId: '113-1967256-1428220', status: 'SHIPPED', carrier: 'USPS', trackingNumber: '9214490374008505154599', shippedAt: '2026-11-19T09:45:20Z', marketplaceConfirmationStatus: 'CONFIRMED' }));
+  shipments = shipmentIds.map((_id, i) => ({ _id, shopId, orderId: '507f1f77bcf86cd799439016', orderItemId: itemIds[i], externalOrderId: '113-1967256-1428220', status: 'SHIPPED', carrier: 'USPS Ground Advantage', trackingNumber: '9214490374008505154599', reportedShippedAt: '2026-11-19T09:45:20Z', marketplaceConfirmationStatus: 'CONFIRMED' }));
   shipmentPublic.findByIds.mockImplementation(async () => shipments);
-  shipmentPublic.normalizeTrackingForAmazon.mockImplementation(async s => ({ ...s, carrierCode: 'USPS', shipDate: '2026-11-19', shipMethod: 'USPS Ground Advantage' }));
+  shipmentPublic.normalizeTrackingForAmazon.mockImplementation(jest.requireActual('../../../shipment/public').normalizeTrackingForAmazon);
   orderPublic.findItemsForMarketplaceConfirmation.mockResolvedValue(itemIds.map((_id, i) => ({ _id, externalItemId: `17576883483024${i}`, quantity: i + 1, marketplaceQuantity: i + 1 })));
   repository.create.mockImplementation(async data => ({ _id: '507f1f77bcf86cd799439017', ...data }));
 });
@@ -41,7 +41,7 @@ describe('manual tracking draft', () => {
     expect(shipmentPublic.updateMarketplaceConfirmation).not.toHaveBeenCalled();
   });
   test('reuses the same draft on repeat creation', async () => {
-    repository.findDraftByChecksum.mockResolvedValue({ _id: 'existing', status: 'DRAFT' });
+    repository.findDraftByChecksum.mockResolvedValue({ _id: 'existing', status: 'DRAFT', explicitTrackingData: true });
     await expect(service.createManualDraft(input, auth)).resolves.toMatchObject({ id: 'existing', status: 'DRAFT' });
     expect(repository.create).not.toHaveBeenCalled();
   });

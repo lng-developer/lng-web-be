@@ -12,7 +12,8 @@ const trackingSubmissionRowSchema = new mongoose.Schema({
   carrier: { type: String, default: null },
   carrierName: { type: String, default: null },
   trackingNumber: { type: String, required: true },
-  shipMethod: { type: String, default: 'Standard' },
+  shipMethod: { type: String, required: true },
+  trackingFallbackApplied: { type: Boolean, default: false },
 }, { _id: false });
 
 const amazonTrackingSubmissionSchema = new mongoose.Schema({
@@ -31,6 +32,7 @@ const amazonTrackingSubmissionSchema = new mongoose.Schema({
   tsv: { type: String, required: true },
   rowCount: { type: Number, required: true },
   checksum: { type: String, required: true },
+  explicitTrackingData: { type: Boolean, default: false },
   status: {
     type: String,
     enum: Object.values(amazonTrackingSubmissionStatuses),

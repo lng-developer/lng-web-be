@@ -11,7 +11,7 @@ async function findById(id) {
 }
 
 async function findDraftByChecksum(shopId, checksum) {
-  return AmazonTrackingSubmission.findOne({ shopId, checksum, status: 'DRAFT' }).lean();
+  return AmazonTrackingSubmission.findOne({ shopId, checksum, status: 'DRAFT', explicitTrackingData: true }).lean();
 }
 
 async function findByCommandId(commandId) {

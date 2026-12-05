@@ -1,11 +1,9 @@
 jest.mock('../repositories/extensionCommand.repository');
 jest.mock('../../../auth/public', () => ({ canAccessScope: jest.fn() }));
-jest.mock('../../../shipment/public', () => ({ findReadyForMarketplaceUpload: jest.fn() }));
-jest.mock('../../amazonTrackingSubmission/public', () => ({ createSubmission: jest.fn() }));
+jest.mock('../../amazonTrackingSubmission/public', () => ({ createSubmission: jest.fn(), planScheduledBatch: jest.fn() }));
 
 const repository = require('../repositories/extensionCommand.repository');
 const authPublic = require('../../../auth/public');
-const shipmentPublic = require('../../../shipment/public');
 const amazonTrackingSubmissionPublic = require('../../amazonTrackingSubmission/public');
 const service = require('../services/extensionCommand.service');
 
@@ -15,6 +13,7 @@ describe('extension tracking schedules', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     authPublic.canAccessScope.mockReturnValue(true);
+    amazonTrackingSubmissionPublic.planScheduledBatch.mockResolvedValue({ shipmentIds: [], warning: null });
   });
 
   test('upserts a tracking schedule', async () => {
@@ -41,16 +40,15 @@ describe('extension tracking schedules', () => {
   test('requestTrackingScheduleNow creates submission when shipments are ready', async () => {
     repository.findAgentById.mockResolvedValue({ _id: 'agent-1', shopId: 'shop-1', lastSeenAt: new Date() });
     repository.hasActiveTrackingCommand.mockResolvedValue(false);
-    shipmentPublic.findReadyForMarketplaceUpload.mockResolvedValue([
-      { _id: 'ship-1' },
-      { _id: 'ship-2' },
-    ]);
+    amazonTrackingSubmissionPublic.planScheduledBatch.mockResolvedValue({
+      shipmentIds: ['ship-1', 'ship-2'], warning: null,
+    });
     amazonTrackingSubmissionPublic.createSubmission.mockResolvedValue({ id: 'sub-1' });
 
     const result = await service.requestTrackingScheduleNow('agent-1', { accountId: 'acc-1' });
 
     expect(amazonTrackingSubmissionPublic.createSubmission).toHaveBeenCalledWith(
-      { shopId: 'shop-1', agentId: 'agent-1', shipmentIds: ['ship-1', 'ship-2'] },
+      { shopId: 'shop-1', agentId: 'agent-1', shipmentIds: ['ship-1', 'ship-2'], allowBacklogTrackingFallback: true },
       { accountId: 'acc-1' },
     );
     expect(result).toEqual({
@@ -64,7 +62,6 @@ describe('extension tracking schedules', () => {
   test('requestTrackingScheduleNow returns queued false when no shipments ready', async () => {
     repository.findAgentById.mockResolvedValue({ _id: 'agent-1', shopId: 'shop-1', lastSeenAt: new Date() });
     repository.hasActiveTrackingCommand.mockResolvedValue(false);
-    shipmentPublic.findReadyForMarketplaceUpload.mockResolvedValue([]);
 
     const result = await service.requestTrackingScheduleNow('agent-1', { accountId: 'acc-1' });
 
@@ -76,6 +73,18 @@ describe('extension tracking schedules', () => {
     });
   });
 
+  test('Run now reports the unmatched tracking and does not queue a batch', async () => {
+    repository.findAgentById.mockResolvedValue({ _id: 'agent-1', shopId: 'shop-1', lastSeenAt: new Date() });
+    repository.hasActiveTrackingCommand.mockResolvedValue(false);
+    amazonTrackingSubmissionPublic.planScheduledBatch.mockResolvedValue({
+      shipmentIds: [], warning: 'Order 114-9835087-5870624, tracking UUS123: missing_ship_method.',
+    });
+
+    await expect(service.requestTrackingScheduleNow('agent-1', { accountId: 'acc-1' }))
+      .rejects.toThrow(/114-9835087-5870624.*UUS123/);
+    expect(amazonTrackingSubmissionPublic.createSubmission).not.toHaveBeenCalled();
+  });
+
   test('dispatchDueTrackingSchedules batches due shipments and creates submission', async () => {
     repository.listDueTrackingSchedules.mockResolvedValue([
       { _id: 'sched-1', shopId: 'shop-1', agentId: { _id: 'agent-1', lastSeenAt: now }, intervalMinutes: 120 },
@@ -83,15 +92,15 @@ describe('extension tracking schedules', () => {
     repository.claimDueTrackingSchedule.mockResolvedValue(true);
     repository.findAgentById.mockResolvedValue({ _id: 'agent-1', lastSeenAt: now });
     repository.hasActiveTrackingCommand.mockResolvedValue(false);
-    shipmentPublic.findReadyForMarketplaceUpload.mockResolvedValue([
-      { _id: 'ship-1' },
-    ]);
+    amazonTrackingSubmissionPublic.planScheduledBatch.mockResolvedValue({
+      shipmentIds: ['ship-1'], warning: null,
+    });
     amazonTrackingSubmissionPublic.createSubmission.mockResolvedValue({ id: 'sub-1' });
 
     await service.dispatchDueTrackingSchedules(now);
 
     expect(amazonTrackingSubmissionPublic.createSubmission).toHaveBeenCalledWith(
-      { shopId: 'shop-1', agentId: 'agent-1', shipmentIds: ['ship-1'] },
+      { shopId: 'shop-1', agentId: 'agent-1', shipmentIds: ['ship-1'], allowBacklogTrackingFallback: true },
       { system: true, permissions: ['ORDERS:WRITE'] },
     );
     expect(repository.markTrackingScheduleQueued).toHaveBeenCalledWith('sched-1', now, { batchCount: 1 });
@@ -108,6 +117,26 @@ describe('extension tracking schedules', () => {
     await service.dispatchDueTrackingSchedules(now);
 
     expect(repository.postponeTrackingSchedule).toHaveBeenCalledWith('sched-1', now, 'AGENT_OFFLINE');
+    expect(amazonTrackingSubmissionPublic.createSubmission).not.toHaveBeenCalled();
+  });
+
+  test('dispatchDueTrackingSchedules records the unmatched tracking and blocks the entire shop batch', async () => {
+    repository.listDueTrackingSchedules.mockResolvedValue([
+      { _id: 'sched-1', shopId: 'shop-1', agentId: 'agent-1', intervalMinutes: 120 },
+    ]);
+    repository.claimDueTrackingSchedule.mockResolvedValue(true);
+    repository.findAgentById.mockResolvedValue({ _id: 'agent-1', lastSeenAt: now });
+    repository.hasActiveTrackingCommand.mockResolvedValue(false);
+    amazonTrackingSubmissionPublic.planScheduledBatch.mockResolvedValue({
+      shipmentIds: [], warning: 'Order 114-9835087-5870624, tracking UUS123: missing_ship_method.',
+    });
+
+    await service.dispatchDueTrackingSchedules(now);
+
+    expect(repository.postponeTrackingSchedule).toHaveBeenCalledWith(
+      'sched-1', now, expect.stringMatching(/114-9835087-5870624.*UUS123/),
+    );
+    expect(repository.markTrackingScheduleQueued).not.toHaveBeenCalled();
     expect(amazonTrackingSubmissionPublic.createSubmission).not.toHaveBeenCalled();
   });
 });

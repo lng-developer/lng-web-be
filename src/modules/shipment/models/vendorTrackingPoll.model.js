@@ -12,7 +12,7 @@ const schema = new mongoose.Schema({
   pendingUpdate: { type: new mongoose.Schema({
     identity: String, guardKey: String, observed: String, provider: String, shipmentStatus: String, trackingNumber: String,
     vendorOrderCode: String,
-    carrier: String, trackingUrl: String, shippedAt: Date,
+    carrier: String, trackingUrl: String, shippedAt: Date, reportedShippedAt: Date, vendorShipDate: String,
   }, { _id: false }), default: undefined },
 }, { timestamps: true, collection: 'vendortrackingpolls' });
 schema.index({ nextCheckAt: 1, _id: 1 });

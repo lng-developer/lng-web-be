@@ -5,7 +5,6 @@ const errorCodes = require('../../../../shared/constants/errorCodes');
 const { generateRandomToken, hashString } = require('../../../../shared/utils/crypto');
 const logger = require('../../../../shared/utils/logger');
 const authPublic = require('../../../auth/public');
-const shipmentPublic = require('../../../shipment/public');
 const amazonTrackingSubmissionPublic = require('../../amazonTrackingSubmission/public');
 const repository = require('../repositories/extensionCommand.repository');
 const { extensionCommandTypes, extensionCommandStatuses } = require('../constants/extensionCommand.constants');
@@ -477,19 +476,20 @@ async function requestTrackingScheduleNow(agentId, auth) {
   if (await repository.hasActiveTrackingCommand(agentId)) {
     throw conflict('A tracking upload command is already in progress for this extension agent');
   }
-  const readyShipments = await shipmentPublic.findReadyForMarketplaceUpload(agent.shopId, { limit: 100 });
-  if (!readyShipments || !readyShipments.length) {
+  const { shipmentIds, warning } = await amazonTrackingSubmissionPublic.planScheduledBatch(agent.shopId);
+  if (warning) throw conflict(warning);
+  if (!shipmentIds.length) {
     return {
       message: 'No pending shipments ready for upload',
       batchCount: 0,
       queued: false,
     };
   }
-  const shipmentIds = readyShipments.map((s) => s._id || s.id);
   const result = await amazonTrackingSubmissionPublic.createSubmission({
     shopId: agent.shopId,
     agentId,
     shipmentIds,
+    allowBacklogTrackingFallback: true,
   }, auth);
   return {
     message: `Queued ${shipmentIds.length} shipments for upload to Amazon`,
@@ -520,17 +520,22 @@ async function dispatchDueTrackingSchedules(now = new Date()) {
       await repository.postponeTrackingSchedule(schedule._id, now, 'ACTIVE_TRACKING_COMMAND');
       continue;
     }
-    const readyShipments = await shipmentPublic.findReadyForMarketplaceUpload(schedule.shopId, { limit: 100 });
-    if (!readyShipments || !readyShipments.length) {
-      await repository.markTrackingScheduleQueued(schedule._id, now, { batchCount: 0 });
-      continue;
-    }
-    const shipmentIds = readyShipments.map((s) => s._id || s.id);
     try {
+      const { shipmentIds, warning } = await amazonTrackingSubmissionPublic.planScheduledBatch(schedule.shopId);
+      if (warning) {
+        await repository.postponeTrackingSchedule(schedule._id, now, warning);
+        logger.warn('tracking_schedule_carrier_unmatched', { scheduleId: schedule._id, message: warning });
+        continue;
+      }
+      if (!shipmentIds.length) {
+        await repository.markTrackingScheduleQueued(schedule._id, now, { batchCount: 0 });
+        continue;
+      }
       await amazonTrackingSubmissionPublic.createSubmission({
         shopId: schedule.shopId,
         agentId,
         shipmentIds,
+        allowBacklogTrackingFallback: true,
       }, { system: true, permissions: ['ORDERS:WRITE'] });
       await repository.markTrackingScheduleQueued(schedule._id, now, { batchCount: shipmentIds.length });
     } catch (err) {

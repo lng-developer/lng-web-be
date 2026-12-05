@@ -6,27 +6,35 @@ const {
 function normalizeLngGroupTracking(externalOrderId, payload = {}) {
   const order = payload.data || payload;
   const shipment = order.shipment || {};
-  const packageInfo = (order.packages || []).find((entry) => cleanString(entry?.trackingNumber))
-    || order.packages?.[0]
+  const packages = Array.isArray(order.packages) ? order.packages.filter(Boolean) : [];
+  const packageInfo = packages.find((entry) => cleanString(entry.trackingNumber))
+    || packages[0]
     || {};
+  const shippedAt = cleanString(
+    shipment.actualShipAt || packageInfo.shippedAt || packageInfo.shipDate || packageInfo.shipdate
+    || order.shippedAt || order.shipDate || order.shipdate,
+  );
+  const trackingNumber = cleanString(shipment.trackingNumber || order.trackingNumber || packageInfo.trackingNumber);
+  const trackingSource = [shipment, order, packageInfo].find(entry => trackingNumber
+    && cleanString(entry.trackingNumber) === trackingNumber);
+  const matchingPackages = packages.filter(entry => !/^(cancelled|canceled|voided|failed_create)$/i.test(cleanString(entry.status))
+    && cleanString(entry.trackingNumber) === trackingNumber);
+  const dateSource = packages.length
+    ? (matchingPackages.length === 1 ? matchingPackages[0] : null)
+    : trackingSource;
+  const vendorShipDate = cleanString(dateSource?.shipDate || dateSource?.shipdate);
   return {
     provider: 'LNG_GROUP',
     externalOrderId: cleanString(order.externalOrderId || externalOrderId),
     vendorExternalOrderId: cleanString(order.fulfillmentOrderId || order.vendorExternalOrderId),
     carrier: cleanString(shipment.carrierCode || order.carrierCode || order.carrier || packageInfo.carrier),
-    trackingNumber: cleanString(shipment.trackingNumber || order.trackingNumber || packageInfo.trackingNumber),
+    trackingNumber,
     trackingUrl: cleanString(shipment.labelUrl || packageInfo.trackingUrl || order.trackingUrl),
     vendorStatus: cleanString(shipment.status || packageInfo.status || order.orderStatus || order.eventType).toUpperCase(),
     rawStatus: cleanString(shipment.status || packageInfo.status || order.orderStatus || order.eventType),
-    shippedAt: cleanString(
-      shipment.actualShipAt
-      || packageInfo.shippedAt
-      || packageInfo.shipDate
-      || packageInfo.shipdate
-      || order.shippedAt
-      || order.shipDate
-      || order.shipdate
-    ),
+    shippedAt,
+    reportedShippedAt: cleanString(trackingSource?.actualShipAt || trackingSource?.shippedAt),
+    vendorShipDate: trackingNumber && Number.isFinite(Date.parse(vendorShipDate)) ? vendorShipDate : '',
   };
 }
 
