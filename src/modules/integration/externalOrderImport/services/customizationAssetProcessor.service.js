@@ -158,7 +158,8 @@ async function syncListingPreviewImage(orderItemId, extractResult) {
   if (String(item.listingId || '') !== String(listingId)) {
     await orderPublic.updateItemListingId(orderItemId, listingId);
   }
-  await orderPublic.syncOrderWorkbenchListingImage(listingId, listing.productImageUrl || productImageUrl);
+  const displayImageUrl = catalogPublic.resolveListingDisplayImage(listing) || productImageUrl;
+  await orderPublic.syncOrderWorkbenchListingImage(listingId, displayImageUrl);
 }
 
 async function processCustomizationAssets(payload = {}, { isFinalAttempt = false } = {}) {

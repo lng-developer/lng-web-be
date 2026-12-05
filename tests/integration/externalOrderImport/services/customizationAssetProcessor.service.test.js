@@ -9,6 +9,7 @@ jest.mock('../../../../src/modules/order/public', () => ({
 
 jest.mock('../../../../src/modules/catalog/public', () => ({
   findOrCreateDraftListingForOrderItem: jest.fn(),
+  resolveListingDisplayImage: jest.requireActual('../../../../src/modules/catalog/services/listingImage.service').resolveListingDisplayImage,
 }));
 
 jest.mock('../../../../src/modules/customization/public', () => ({
@@ -173,5 +174,23 @@ describe('customizationAssetProcessor.service', () => {
       'listing-1',
       'https://m.media-amazon.com/images/I/preview.png',
     );
+  });
+
+  test('keeps the configured main listing image when a new customization preview arrives', async () => {
+    const previewImageUrl = 'https://m.media-amazon.com/images/I/manual-main.png';
+    catalogPublic.findOrCreateDraftListingForOrderItem.mockResolvedValue({
+      id: 'listing-1',
+      previewImageUrl,
+      productImageUrl: 'https://example.com/amazon-sync.png',
+    });
+    customizationPublic.extractZipImagesForOrderItem.mockResolvedValue({
+      payload: { parsedData: { amazonCustomization: {
+        customerInputs: { listingPreviewImageUrl: 'https://m.media-amazon.com/images/I/new-order.png' },
+      } } },
+    });
+
+    await processCustomizationAssets(payload);
+
+    expect(orderPublic.syncOrderWorkbenchListingImage).toHaveBeenCalledWith('listing-1', previewImageUrl);
   });
 });
