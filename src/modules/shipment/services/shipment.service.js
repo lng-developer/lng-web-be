@@ -689,6 +689,7 @@ async function fetchVendorTracking(identity, options, apply) {
         ...options,
         credential,
         orderExternalOrderId,
+        ...(identity.externalItemId ? { externalItemId: identity.externalItemId } : {}),
         ...(config.shipment?.trackingQueueEnabled ? { signal: AbortSignal.timeout(45000) } : {}),
       });
       if (renewGuard && !await renewGuard()) throw conflict('Vendor tracking guard expired');
@@ -736,6 +737,17 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     return { applied: true, shipment: toShipmentDto(existing) };
   }
 
+  if (update.provider === 'LNG_GROUP' && trackingNumber && !nextStatus) {
+    if (!existing) existing = await createFromVendorSubmission(vendorSubmissionId, authContext, poll);
+    if (existing.status !== shipmentStatuses.TRACKING_PENDING) return { applied: true, shipment: toShipmentDto(existing) };
+    assertCanAccessShop(existing.shopId, shipmentPermissions.WRITE, authContext);
+    const updated = await writeShipment(poll, repository.updateStatusIfCurrent, existing._id || existing.id,
+      shipmentStatuses.TRACKING_PENDING, { carrier, trackingNumber, trackingUrl, note: update.note || null });
+    if (!updated) return { applied: false, reason: 'SHIPMENT_CHANGED', shipment: toShipmentDto(existing) };
+    await recordShipmentOperation({ action: 'SHIPMENT_LABEL_TRACKING_RECORDED', shipment: updated, authContext });
+    return { applied: true, shipment: toShipmentDto(updated) };
+  }
+
   if (!existing && nextStatus === shipmentStatuses.CANCELLED) {
     existing = await createFromVendorSubmission(vendorSubmissionId, authContext, poll);
   }
@@ -746,6 +758,7 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     }
     if (
       (!trackingNumber || trackingUnchanged || existing.status === shipmentStatuses.EXCEPTION)
+      && nextStatus !== shipmentStatuses.SHIPPED
       && statusTransitions[existing.status]?.has(nextStatus)
     ) {
       const statusNote = nextStatus === shipmentStatuses.CANCELLED
@@ -759,6 +772,11 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
         }, authContext, poll),
       };
     }
+  }
+
+  if (update.provider === 'LNG_GROUP' && [shipmentStatuses.EXCEPTION, shipmentStatuses.RETURNED].includes(nextStatus)
+    && (!existing || existing.status === shipmentStatuses.TRACKING_PENDING)) {
+    return { applied: false, reason: 'HANDOFF_NOT_CONFIRMED', shipment: existing ? toShipmentDto(existing) : null };
   }
 
   if (!trackingNumber) {
