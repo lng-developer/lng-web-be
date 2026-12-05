@@ -1,5 +1,9 @@
 const crypto = require('crypto');
-jest.mock('../../../order/public', () => ({ findItemsForMarketplaceConfirmation: jest.fn(), findItemsByIds: jest.fn() }));
+jest.mock('../../../order/public', () => ({
+  findItemsForMarketplaceConfirmation: jest.fn(),
+  findItemsByIds: jest.fn(),
+  listItemsByOrderIds: jest.fn(),
+}));
 jest.mock('../../../shipment/public');
 jest.mock('../../../auth/public');
 jest.mock('../repositories/amazonTrackingSubmission.repository');
@@ -12,6 +16,7 @@ const repository = require('../repositories/amazonTrackingSubmission.repository'
 const commands = require('../../extensionCommand/repositories/extensionCommand.repository');
 
 const shopId = '507f1f77bcf86cd799439011';
+const orderId = '507f1f77bcf86cd799439021';
 const itemIds = ['507f1f77bcf86cd799439012', '507f1f77bcf86cd799439013'];
 const shipmentIds = ['507f1f77bcf86cd799439014', '507f1f77bcf86cd799439015'];
 const auth = { permissions: ['ORDERS:WRITE', 'ORDERS:READ'] };
@@ -19,11 +24,13 @@ let items;
 let shipments;
 beforeEach(() => {
   jest.resetAllMocks();
+  shipment.normalizeTrackingForAmazon.mockImplementation(jest.requireActual('../../../shipment/public').normalizeTrackingForAmazon);
   authPort.canAccessScope.mockReturnValue(true);
-  items = itemIds.map((_id, index) => ({ _id, externalItemId: `17576883483024${index}`, quantity: 2, quantityOverride: 2, marketplaceQuantity: 1 }));
-  shipments = shipmentIds.map((_id, index) => ({ _id, shopId, orderItemId: itemIds[index], externalOrderId: '111-5476345-6321833', status: 'SHIPPED', carrier: 'USPS', trackingNumber: `TRACK${index}`, shippedAt: new Date('2026-11-26'), marketplaceConfirmationStatus: 'PENDING' }));
+  items = itemIds.map((_id, index) => ({ _id, orderId, externalItemId: `17576883483024${index}`, quantity: 2, quantityOverride: 2, marketplaceQuantity: 1 }));
+  shipments = shipmentIds.map((_id, index) => ({ _id, shopId, orderId, orderItemId: itemIds[index], externalOrderId: '111-5476345-6321833', status: 'SHIPPED', carrier: 'USPS Ground Advantage', trackingNumber: `TRACK${index}`, reportedShippedAt: new Date('2026-11-26'), marketplaceConfirmationStatus: 'PENDING' }));
   order.findItemsByIds.mockImplementation(async () => items);
   order.findItemsForMarketplaceConfirmation.mockImplementation(async () => items);
+  order.listItemsByOrderIds.mockImplementation(async () => items);
   shipment.findByIds.mockImplementation(async () => shipments);
   repository.create.mockImplementation(async (data) => ({ _id: 'draft', ...data }));
 });
@@ -58,12 +65,33 @@ test('preview does not group an unresolved item into an order-wide confirmation'
   const result = await service.previewSubmission({ shopId, shipmentIds }, auth);
   expect(result.tsv.trim().split('\r\n')[1].split('\t').slice(1, 3)).toEqual([items[1].externalItemId, '1']);
   expect(result.items.some(row => row.issues.includes('missing_marketplace_quantity'))).toBe(true);
+  expect(new Set(result.items.map(row => row.key)).size).toBe(result.items.length);
 });
 
-test('preserves order-level blank quantity for a common tracking number', async () => {
+test('only confirms the selected items even when they share a tracking number', async () => {
   shipments[1].trackingNumber = shipments[0].trackingNumber;
-  const result = await service.previewSubmission({ shopId, shipmentIds }, auth);
-  expect(result.tsv.trim().split('\r\n')[1].split('\t').slice(1, 3)).toEqual(['', '']);
+  shipment.findByIds.mockResolvedValue([shipments[0]]);
+  const selection = { shopId, shipmentIds: [shipmentIds[0]] };
+  const result = await service.previewSubmission(selection, auth);
+  const toItems = tsv => tsv.trim().split('\r\n').slice(1).map(line => line.split('\t').slice(1, 3));
+  expect(toItems(result.tsv)).toEqual([[items[0].externalItemId, '1']]);
+  commands.findAgentById.mockResolvedValue({ _id: 'agent', shopId });
+  commands.createCommand.mockResolvedValue({ _id: 'command' });
+  repository.updateById.mockResolvedValue({ _id: 'draft' });
+  await service.createSubmission({ ...selection, agentId: 'agent' }, auth);
+  expect(toItems(repository.create.mock.calls[0][0].tsv)).toEqual(toItems(result.tsv));
+});
+
+test('groups a complete order with matching shipment details in both preview and upload', async () => {
+  shipments[1].trackingNumber = shipments[0].trackingNumber;
+  const preview = await service.previewSubmission({ shopId, shipmentIds }, auth);
+  expect(preview.rowCount).toBe(1);
+  expect(preview.items[0]).toMatchObject({ shipmentIds, itemCount: 2, externalItemId: '', quantity: '' });
+  commands.findAgentById.mockResolvedValue({ _id: 'agent', shopId });
+  commands.createCommand.mockResolvedValue({ _id: 'command' });
+  repository.updateById.mockResolvedValue({ _id: 'draft' });
+  await service.createSubmission({ shopId, shipmentIds, agentId: 'agent' }, auth);
+  expect(repository.create.mock.calls[0][0].tsv).toBe(preview.tsv);
 });
 
 test('blocks draft and automatic dispatch when an overridden item has no original evidence', async () => {
@@ -76,7 +104,7 @@ test('blocks draft and automatic dispatch when an overridden item has no origina
 });
 
 function oldDraft(quantity = 2) {
-  return { _id: '507f1f77bcf86cd799439016', shopId, status: 'DRAFT', rows: [{ shipmentId: shipmentIds[0], orderItemId: itemIds[0], externalOrderId: shipments[0].externalOrderId, externalItemId: items[0].externalItemId }],
+  return { _id: '507f1f77bcf86cd799439016', shopId, status: 'DRAFT', explicitTrackingData: true, rows: [{ shipmentId: shipmentIds[0], orderItemId: itemIds[0], externalOrderId: shipments[0].externalOrderId, externalItemId: items[0].externalItemId }],
     tsv: `order-id\torder-item-id\tquantity\r\n${shipments[0].externalOrderId}\t${items[0].externalItemId}\t${quantity}\r\n` };
 }
 
@@ -104,4 +132,14 @@ test('blocks a queued stale payload before the extension receives its TSV', asyn
   commands.findCommandById.mockResolvedValue({ _id: 'command', agentId: 'agent', leaseTokenHash: crypto.createHash('sha256').update('lease').digest('hex') });
   repository.findByCommandId.mockResolvedValue(oldDraft());
   await expect(service.getLeasedPayload('command', { clientId: 'client', leaseToken: 'lease' }, { tokenType: 'EXTENSION', extensionTokenId: 'token' })).rejects.toThrow(/recreate/i);
+});
+
+test('blocks legacy upload files even when marketplace quantities match', async () => {
+  commands.findAgentForToken.mockResolvedValue({ _id: 'agent' });
+  commands.findCommandById.mockResolvedValue({ _id: 'command', agentId: 'agent', leaseTokenHash: crypto.createHash('sha256').update('lease').digest('hex') });
+  const legacy = { ...oldDraft(1), explicitTrackingData: false };
+  repository.findByCommandId.mockResolvedValue(legacy);
+  repository.findById.mockResolvedValue(legacy);
+  await expect(service.getLeasedPayload('command', { clientId: 'client', leaseToken: 'lease' }, { tokenType: 'EXTENSION', extensionTokenId: 'token' })).rejects.toThrow(/explicit shipping details/);
+  await expect(service.getSubmission('draft', auth)).rejects.toThrow(/explicit shipping details/);
 });

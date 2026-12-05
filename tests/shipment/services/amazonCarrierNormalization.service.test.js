@@ -1,34 +1,97 @@
-const amazonCarrierNormalization = require('../../../src/modules/shipment/services/amazonCarrierNormalization.service');
+const { normalizeForAmazon } = require('../../../src/modules/shipment/services/amazonCarrierNormalization.service');
 
-describe('amazonCarrierNormalization.service', () => {
-  it('forces LNG Group tracking to USPS First Class without an external carrier lookup', () => {
-    const result = amazonCarrierNormalization.normalizeForAmazon({
-      provider: 'LNG_GROUP',
-      carrier: 'VIETTEL_POST',
-      trackingNumber: ' 9214490374008505127296 ',
-      shippedAt: new Date('2026-11-18T08:00:00Z'),
-    }, { now: new Date('2026-11-18T12:00:00Z') });
+describe('Amazon tracking normalization', () => {
+  const input = {
+    trackingNumber: 'UUS6C41260683407764',
+    reportedShippedAt: new Date('2026-11-18T08:00:00Z'),
+  };
+  const options = { now: new Date('2026-11-18T12:00:00Z') };
 
-    expect(result).toEqual({
-      trackingNumber: '9214490374008505127296',
-      carrier: 'USPS',
-      carrierCode: 'USPS',
-      carrierName: 'USPS',
-      shipMethod: 'USPS First Class',
-      shipDate: '2026-11-18',
+  it.each([
+    ['UniUni Standard', 'UniUni'],
+    ['UPS Mail Innovations', 'UPS Mail Innovations'],
+    ['USPS Ground Advantage', 'USPS'],
+    ['USPS Priority Mail', 'USPS'],
+  ])('preserves the explicit service %s', (shipMethod, carrierCode) => {
+    expect(normalizeForAmazon({ ...input, carrier: shipMethod }, options)).toMatchObject({
+      carrierCode, shipMethod, shipDate: '2026-11-18', trackingNumber: input.trackingNumber,
     });
   });
 
-  it('does not force non-LNG providers to USPS', () => {
-    const result = amazonCarrierNormalization.normalizeForAmazon({
-      provider: 'MERCHIZE',
-      carrier: 'VIETTEL_POST',
-      trackingNumber: 'CUSTOM12345',
-      shippedAt: new Date('2026-11-18T08:00:00Z'),
-    }, { now: new Date('2026-11-18T12:00:00Z') });
+  it.each([null, 'GKE_LOGISTICS', 'UniUni', 'USPS', 'Unrecognized carrier'])(
+    'does not derive a carrier or service for %s from UUS',
+    carrier => {
+      expect(normalizeForAmazon({ ...input, carrier }, options)).toMatchObject({ carrierCode: '', shipMethod: '' });
+    },
+  );
 
-    expect(result.carrierCode).toBe('Other');
-    expect(result.carrierName).toBe('Viettel Post');
-    expect(result.shipMethod).toBe('Standard');
+  it.each([
+    ['9214490374008505485044', 'VIETTEL_POST', 'USPS', 'USPS Ground Advantage'],
+    ['UUS6C41260683407764', 'GKE_LOGISTICS', 'UniUni', 'UniUni Standard'],
+  ])('allows the selected backlog rule for %s', (trackingNumber, carrier, code, service) => {
+    expect(normalizeForAmazon({ ...input, provider: 'LNG_GROUP', carrier, trackingNumber }, {
+      ...options, allowBacklogTrackingFallback: true,
+    })).toMatchObject({ carrierCode: code, shipMethod: service, trackingFallbackApplied: true });
+  });
+
+  it.each(['BURGERPRINTS', 'MERCHIZE'])('maps vendor-reported USPS for %s', provider => {
+    expect(normalizeForAmazon({
+      provider,
+      carrier: 'usps',
+      trackingNumber: '9200190384072911791856',
+      shippedAt: '2026-12-04T10:45:18.965Z',
+    }, { now: new Date('2026-12-05T12:00:00Z'), allowBacklogTrackingFallback: true }))
+      .toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', shipDate: '2026-12-04' });
+  });
+
+  it('does not infer a ship date or override an explicit service in backlog mode', () => {
+    const backlog = { ...options, allowBacklogTrackingFallback: true };
+    expect(normalizeForAmazon({
+      ...input, provider: 'LNG_GROUP', carrier: 'GKE_LOGISTICS', reportedShippedAt: null,
+    }, backlog)).toMatchObject({ carrierCode: 'UniUni', shipDate: '' });
+    expect(normalizeForAmazon({
+      ...input, provider: 'LNG_GROUP', carrier: 'USPS Priority Mail',
+    }, backlog)).toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Priority Mail', trackingFallbackApplied: false });
+  });
+
+  it.each([undefined, 'invalid', '2026-02-30', '2026-11-19'])('does not substitute a ship date for %s', reportedShippedAt => {
+    expect(normalizeForAmazon({ ...input, shippedAt: input.reportedShippedAt, reportedShippedAt }, options).shipDate).toBe('');
+  });
+
+  it('uses the LNG Group vendor date and formats it in Pacific time', () => {
+    const shipment = {
+      ...input, provider: 'LNG_GROUP', carrier: 'GKE_LOGISTICS', reportedShippedAt: null,
+      vendorShipDate: '2026-11-18T01:36:47.065Z',
+    };
+    expect(normalizeForAmazon(shipment, options).shipDate).toBe('2026-11-17');
+    expect(normalizeForAmazon(shipment, { ...options, allowBacklogTrackingFallback: true }))
+      .toMatchObject({ shipDate: '2026-11-17', carrierCode: 'UniUni', shipMethod: 'UniUni Standard' });
+  });
+
+  it('checks a date-only label date against the current Pacific calendar day', () => {
+    const shipment = {
+      ...input, provider: 'LNG_GROUP', carrier: 'GKE_LOGISTICS', reportedShippedAt: null,
+      vendorShipDate: '2026-12-04',
+    };
+    const opts = { now: new Date('2026-12-04T01:00:00Z'), allowBacklogTrackingFallback: true };
+    expect(normalizeForAmazon(shipment, opts).shipDate).toBe('');
+    opts.now = new Date('2026-12-05T01:00:00Z');
+    expect(normalizeForAmazon(shipment, opts).shipDate).toBe('2026-12-04');
+    expect(normalizeForAmazon({ ...shipment, vendorShipDate: '2026-12-05' }, opts).shipDate).toBe('');
+  });
+
+  it('uses the LNG Group label date even with an explicit shipping service, without guessing a missing date', () => {
+    const shipment = {
+      ...input, provider: 'LNG_GROUP', carrier: 'USPS Ground Advantage',
+      vendorShipDate: '2026-11-17', shippedAt: '2026-11-18T01:00:00Z',
+    };
+    expect(normalizeForAmazon(shipment, options).shipDate).toBe('2026-11-17');
+    expect(normalizeForAmazon({ ...shipment, vendorShipDate: null, reportedShippedAt: null }, {
+      ...options, allowBacklogTrackingFallback: true,
+    }).shipDate).toBe('');
+  });
+
+  it.each(['UUS\t123', 'UUS123\n'])('does not rewrite the malformed tracking number %j', trackingNumber => {
+    expect(normalizeForAmazon({ ...input, trackingNumber }, options).trackingNumber).toBe('');
   });
 });

@@ -69,6 +69,7 @@ const updateTrackingSchema = Joi.object({
   carrier: Joi.string().trim().min(1).max(80).required(),
   trackingNumber: Joi.string().trim().min(1).max(160).required(),
   trackingUrl: Joi.string().trim().uri().max(1000).allow(null, ''),
+  shippedAt: Joi.date().iso(),
   note: Joi.string().trim().max(1000).allow(null, ''),
 });
 
