@@ -87,6 +87,32 @@ describe('vendorTrackingAdapterRegistry.service', () => {
     })).toMatchObject({ trackingNumber: '', carrier: '' });
   });
 
+  test('uses the active LNG Group package that contains the item', () => {
+    const body = { data: { orderStatus: 'IN_PROCESSING', trackingNumber: 'old-label', packages: [
+      { status: 'CANCELLED', trackingNumber: 'old-label', externalItemIds: ['a'] },
+      { status: 'IN_TRANSIT', trackingNumber: 'other-label', externalItemIds: ['b'] },
+      { status: 'LABEL_READY', trackingNumber: 'replacement-label', carrier: 'VIETTEL_POST',
+        shipDate: '2026-12-02T09:30:10Z', externalItemIds: ['a'] },
+    ] } };
+    expect(lngGroupAdapter.normalizeLngGroupTracking('order', body, { externalItemId: 'a' }))
+      .toMatchObject({ vendorStatus: 'LABEL_READY', trackingNumber: 'replacement-label', shippedAt: '' });
+    expect(lngGroupAdapter.normalizeLngGroupTracking('order', body, { externalItemId: 'unknown' }))
+      .toMatchObject({ vendorStatus: '', trackingNumber: '' });
+    expect(lngGroupAdapter.normalizeLngGroupTracking('order', body))
+      .toMatchObject({ vendorStatus: '', trackingNumber: '' });
+    expect(lngGroupAdapter.normalizeLngGroupTracking('order', { data: {
+      ...body.data, orderStatus: 'CANCELLED',
+    } }, { externalItemId: 'a' })).toMatchObject({ vendorStatus: '', trackingNumber: '' });
+  });
+
+  test('does not cancel an LNG Group order based on an obsolete package', () => {
+    const packages = [{ status: 'CANCELLED', trackingNumber: 'old-label', externalItemIds: ['a'] }];
+    expect(lngGroupAdapter.normalizeLngGroupTracking('order', { data: { orderStatus: 'IN_PROCESSING', packages } }))
+      .toMatchObject({ vendorStatus: '', trackingNumber: '' });
+    expect(lngGroupAdapter.normalizeLngGroupTracking('order', { data: { orderStatus: 'CANCELLED', packages } }))
+      .toMatchObject({ vendorStatus: 'CANCELLED', trackingNumber: '' });
+  });
+
   test('uses MangoTee tracking event created_at for shippedAt', () => {
     expect(mangoteeAdapter.normalizeMangoteeTracking('AMZ-2', {
       data: {
