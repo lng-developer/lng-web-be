@@ -97,7 +97,8 @@ async function syncWorkbenchFulfillmentPlan(plan, options = {}) {
   if (fulfillmentPlan.listing?.id) {
     patch.listing = {
       ...fulfillmentPlan.listing,
-      productImageUrl: catalogListing?.productImageUrl || fulfillmentPlan.listing.productImageUrl || null,
+      productImageUrl: catalogListing?.previewImageUrl || catalogListing?.productImageUrl
+        || fulfillmentPlan.listing.productImageUrl || null,
     };
   }
   await orderPublic.updateOrderWorkbenchItem(
