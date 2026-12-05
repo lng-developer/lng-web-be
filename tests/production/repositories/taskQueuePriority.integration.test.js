@@ -48,3 +48,51 @@ test('design ranks urgency explicitly and keeps older pending work ahead of rece
   const result = await design.list({ sortBy: 'urgency', page: 1, limit: 10 });
   expect(result.items.map(x => x.brief)).toEqual(['urgent older', 'urgent newer', 'high', 'normal', 'completed']);
 });
+
+test('task filtering and export match filename and QC on the same output file inside the readable shop', async () => {
+  const id = () => new mongoose.Types.ObjectId();
+  const shop = id();
+  const asset = id();
+  const output = (outputAssetId, qcStatus) => ({ _id: id(), outputAssetId, qcStatus });
+  const task = (shopId, fileChecks) => ({
+    _id: id(), shopId, status: 'QC_PENDING',
+    orderItemSnapshot: { salesChannelCode: 'ETSY', sku: 'FILE-TEST' }, fileChecks,
+  });
+  const matching = task(shop, [output(asset, 'PASSED')]);
+  const missing = task(shop, [{ _id: id(), inputAssetId: id(), outputAssetId: null }]);
+  await ProductionTask.collection.insertMany([
+    matching, missing,
+    task(shop, [output(asset, 'REJECTED'), output(id(), 'PASSED')]),
+    task(id(), [output(asset, 'PASSED')]),
+  ]);
+  const scope = { shopIds: [shop], salesChannelCode: 'ETSY' };
+  const query = { ...scope, outputAssetIds: [String(asset)], fileQcStatus: 'PASSED' };
+  const page = await production.list(query);
+  const exported = await production.listForExport(query);
+  expect(page.total).toBe(1);
+  expect(page.items.map((row) => row._id)).toEqual([matching._id]);
+  expect(exported.map((row) => row._id)).toEqual([matching._id]);
+  expect((await production.summarize(query)).total).toBe(1);
+  expect((await production.list({ ...scope, fileOutput: 'MISSING' })).items.map((row) => row._id))
+    .toEqual([missing._id]);
+});
+
+test('PSD file links include legacy submissions and keep requester scope in the export', async () => {
+  const id = () => new mongoose.Types.ObjectId();
+  const requester = id();
+  const submitter = id();
+  const asset = id();
+  const task = (requestedByAccountId, submittedAssetIds, taskType = 'PSD_TEMPLATE') => ({
+    _id: id(), taskType, requestedByAccountId, submittedAssetIds,
+    submittedBy: submitter, submittedAt: new Date('2026-12-02'),
+    listingSnapshot: { salesChannelCode: 'ETSY' },
+  });
+  const ideaAsset = id();
+  await DesignTask.collection.insertMany([task(requester, [asset]), task(id(), [id()]), task(requester, [ideaAsset], 'IDEA')]);
+  const query = { requestedByAccountIds: [requester], salesChannelCode: 'ETSY', submitterId: submitter };
+  const list = await design.listTaskFileLinks(query);
+  const exportedPsd = await design.listTaskFileLinks({ ...query, taskType: 'PSD_TEMPLATE' }, { exportLimit: 5001 });
+  expect(list).toMatchObject({ total: 2, byRole: { SUBMISSION: 2 }, submitterIds: [submitter] });
+  expect(list.items.map((row) => row.fileLinks.assetId)).toEqual(expect.arrayContaining([asset, ideaAsset]));
+  expect(exportedPsd.items.map((row) => row.fileLinks.assetId)).toEqual([asset]);
+});

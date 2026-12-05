@@ -54,10 +54,10 @@ async function findByProviderAssetIds(provider, providerAssetIds = []) {
   return MediaAsset.find({ provider, providerAssetId: { $in: providerAssetIds } }).lean();
 }
 
-async function findIdsByOriginalFilename(search) {
+async function findIdsByOriginalFilename(search, limit = 5000) {
   const regex = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(search));
   if (!regex) return [];
-  const rows = await MediaAsset.find({ originalFilename: regex }).select('_id').limit(5000).lean();
+  const rows = await MediaAsset.find({ originalFilename: regex }).select('_id').limit(limit).lean();
   return rows.map((row) => String(row._id));
 }
 

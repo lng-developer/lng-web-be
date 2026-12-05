@@ -7,6 +7,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const { normalizePagination } = require('../../../shared/utils/pagination');
+const { MAX_REPORT_ROWS, assertReportSize, reportCsv } = require('../../../shared/utils/reportCsv');
 const logger = require('../../../shared/utils/logger');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
@@ -436,6 +437,9 @@ async function applyReadScope(query, authContext) {
       && (hasAnyPermission(authContext, [DESIGN_WORK_PERMISSION])
         || hasAnyScopedPermission(authContext, [DESIGN_WORK_PERMISSION]))
     ) {
+      if (query.assignedDesignUserId && String(query.assignedDesignUserId) !== String(authContext.accountId)) {
+        return null;
+      }
       return { ...query, assignedDesignUserId: authContext.accountId };
     }
     return null;
@@ -784,6 +788,37 @@ function isScoredScaleOutput(check = {}) {
   return check.sourceType !== productionSourceTypes.PSD_TEMPLATE
     && check.qcStatus === productionQcStatuses.PASSED
     && Boolean(check.outputAssetId);
+}
+
+function scaleAssetUploader(asset) {
+  const metadata = asset?.metadata;
+  const isTrackedUpload = metadata?.source === 'PRODUCTION_SCALED_OUTPUT'
+    || metadata?.source === 'MEDIA_UPLOAD'
+    || (asset?.provider === 'wasabi' && asset.assetPurpose === 'PRINT_READY' && metadata?.multipartUploadId);
+  return isTrackedUpload && mongoose.isObjectIdOrHexString(metadata.uploadedBy) ? toId(metadata.uploadedBy) : null;
+}
+
+async function loadScaleAssetUploaders(checks) {
+  if (!checks.length) return new Map();
+  const assets = await mediaPublic.getAssetsByIds(checks.map((check) => toId(check.outputAssetId)));
+  return new Map(assets.map((asset) => [toId(asset), scaleAssetUploader(asset)]));
+}
+
+function scaleScoreOutputs(checks, uploaders, scaleDifficultyLevel, scoredAt) {
+  return checks.map((check) => {
+    const assetId = toId(check.outputAssetId);
+    return {
+      fileCheckId: toId(check),
+      assetId,
+      workerId: uploaders.get(assetId) || toId(check.outputWorkerId),
+      contextSnapshot: {
+        slotKey: check.slotKey,
+        slotLabel: check.slotLabel || null,
+        scaleDifficultyLevel,
+      },
+      scoredAt,
+    };
+  }).filter((output) => output.workerId);
 }
 
 function preserveExistingScaledOutputs(fileChecks = [], existingFileChecks = []) {
@@ -2083,6 +2118,9 @@ function normalizeListQuery(query = {}) {
     result.designAssignmentStatus = String(query.designAssignmentStatus).trim().toUpperCase();
   }
   if (query.search) result.search = String(query.search).trim();
+  if (query.fileOutput) result.fileOutput = query.fileOutput;
+  if (query.fileQcStatus) result.fileQcStatus = query.fileQcStatus;
+  if (query.outputFilename) result.outputFilename = String(query.outputFilename).trim();
   if (query.sort) result.sort = String(query.sort).trim();
   ['dateFrom', 'dateTo', 'assignedAtFrom', 'assignedAtTo', 'readyAtFrom', 'readyAtTo'].forEach((field) => {
     if (query[field]) result[field] = query[field] instanceof Date ? query[field] : new Date(query[field]);
@@ -2119,10 +2157,16 @@ function normalizeListQuery(query = {}) {
   return result;
 }
 
-async function withVariantScaleDifficultyFilter(query = {}) {
-  if (!query.scaleDifficultyLevel) return query;
-  const listingVariantIds = await catalogPublic.listListingVariantIdsByScaleDifficulty(query.scaleDifficultyLevel);
-  return { ...query, listingVariantIds };
+async function resolveListFilters(query) {
+  const filters = normalizeListQuery(query);
+  if (filters.scaleDifficultyLevel) {
+    filters.listingVariantIds = await catalogPublic.listListingVariantIdsByScaleDifficulty(filters.scaleDifficultyLevel);
+  }
+  if (filters.outputFilename) {
+    filters.outputAssetIds = await mediaPublic.findAssetIdsByOriginalFilename(filters.outputFilename, MAX_REPORT_ROWS + 1);
+    assertReportSize(filters.outputAssetIds);
+  }
+  return filters;
 }
 
 async function currentScaleDifficultyLevel(task = {}) {
@@ -2141,12 +2185,17 @@ async function currentScaleDifficultyLevel(task = {}) {
   return task.listingSnapshot?.scaleDifficulty?.level || 'NORMAL';
 }
 
-async function listTasks(query = {}, authContext) {
+async function listTasks(query = {}, authContext, options) {
+  return listTasksWithFilters(await resolveListFilters(query), authContext, options);
+}
+
+async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = false, ...pagination } = {}) {
   const startedAt = Date.now();
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const isQcView = normalizedQuery.view === 'QC';
   const scopedQuery = await applyReadScope(normalizedQuery, authContext);
   if (!scopedQuery) return emptyTaskList(normalizedQuery);
-  const result = await repository.list(scopedQuery);
+  const result = pagination.maxLimit ? await repository.list(scopedQuery, pagination) : await repository.list(scopedQuery);
+  if (forCsv) assertReportSize(result.total);
   const baseItems = await attachEtsyListingIds(await attachOrderSnapshots(await attachCustomizationSnapshots(result.items, authContext)));
   const [
     shopItems,
@@ -2157,7 +2206,7 @@ async function listTasks(query = {}, authContext) {
     attachShops(baseItems),
     attachProductionUsers(baseItems),
     attachListingVariantScaleDifficulties(baseItems),
-    query.view === 'QC' ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
+    isQcView ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
   ]);
   const items = baseItems.map((item, index) => ({
     ...item,
@@ -2168,12 +2217,13 @@ async function listTasks(query = {}, authContext) {
     orderOwnerUser: userItems[index]?.orderOwnerUser ?? item.orderOwnerUser ?? null,
     sellerUser: userItems[index]?.sellerUser ?? item.sellerUser ?? null,
     listingSnapshot: difficultyItems[index]?.listingSnapshot || item.listingSnapshot,
-    ...(query.view === 'QC' ? {} : { vendorSubmission: vendorItems[index]?.vendorSubmission || null }),
+    ...(isQcView ? {} : { vendorSubmission: vendorItems[index]?.vendorSubmission || null }),
   }));
   const response = {
-    items: query.view === 'QC'
-      ? items.map(toQcTaskSummaryDto)
-      : items.map(toProductionTaskSummaryDto),
+    items: items.map((item) => {
+      if (forCsv) return { ...toProductionTaskSummaryDto(item), orderId: toId(item.orderId) };
+      return isQcView ? toQcTaskSummaryDto(item) : toProductionTaskSummaryDto(item);
+    }),
     total: result.total,
     page: result.page,
     limit: result.limit,
@@ -2188,7 +2238,7 @@ async function listTasks(query = {}, authContext) {
 
 async function summarizeTasks(query = {}, authContext) {
   const startedAt = Date.now();
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const normalizedQuery = await resolveListFilters(query);
   const scopedQuery = await applyReadScope(normalizedQuery, authContext);
   if (!scopedQuery) return emptyTaskSummary();
   const summary = await repository.summarize(scopedQuery);
@@ -2201,9 +2251,13 @@ async function summarizeTasks(query = {}, authContext) {
 }
 
 async function summarizeQueueCounts(query = {}, authContext) {
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const normalizedQuery = await resolveListFilters(query);
   const baseQuery = {
     ...(normalizedQuery.search ? { search: normalizedQuery.search } : {}),
+    ...(normalizedQuery.fileOutput ? { fileOutput: normalizedQuery.fileOutput } : {}),
+    ...(normalizedQuery.fileQcStatus ? { fileQcStatus: normalizedQuery.fileQcStatus } : {}),
+    ...(normalizedQuery.outputAssetIds ? { outputAssetIds: normalizedQuery.outputAssetIds } : {}),
+    ...(normalizedQuery.assignedDesignUserId ? { assignedDesignUserId: normalizedQuery.assignedDesignUserId } : {}),
     ...(normalizedQuery.salesChannelCode ? { salesChannelCode: normalizedQuery.salesChannelCode } : {}),
     ...(normalizedQuery.shopId ? { shopId: normalizedQuery.shopId } : {}),
     ...(normalizedQuery.designType ? { designType: normalizedQuery.designType } : {}),
@@ -2359,9 +2413,11 @@ async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authCont
   assertScaleMutationAllowed(task);
   const asset = await mediaPublic.assertMediaAssetExists(mediaAssetId);
   const current = findCheck(task, fileCheckId);
+  const requiresBinding = multipart || Boolean(asset?.metadata?.multipartUploadId);
+  const priorUploader = toId(current.outputAssetId) === toId(mediaAssetId) ? toId(current.outputWorkerId) : null;
   const checkPatch = {
     outputAssetId: mediaAssetId,
-    outputWorkerId: authContext.accountId || null,
+    outputWorkerId: requiresBinding ? authContext.accountId : scaleAssetUploader(asset) || priorUploader,
     scaleStatus: productionScaleStatuses.SCALED,
     qcStatus: productionQcStatuses.NOT_READY,
     blockers: (current.blockers || []).filter((blocker) => ![
@@ -2377,7 +2433,7 @@ async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authCont
     blockers: current.blockers || [],
   };
   const updated = await withProductionOperation(async (session) => {
-    if (multipart || asset?.metadata?.multipartUploadId) {
+    if (requiresBinding) {
       await mediaPublic.bindProductionOutput(mediaAssetId, {
         accountId: authContext.accountId, taskId: toId(task), shopId: task.shopId,
       }, session);
@@ -2929,23 +2985,17 @@ async function submitQc(taskId, payload = {}, authContext) {
     changes: { qcStatus: { from: task.qcStatus || null, to: productionQcStatuses.PASSED } },
   });
   let scoreWarning = null;
-  const scaleDifficultyLevel = await currentScaleDifficultyLevel(updated);
-  const scoreOutputs = (updated.fileChecks || [])
-    .filter(isScoredScaleOutput)
-    .map((check) => ({
-      fileCheckId: toId(check),
-      assetId: toId(check.outputAssetId),
-      workerId: toId(check.outputWorkerId) || toId(updated.assignedDesignUserId) || toId(authContext?.accountId),
-      contextSnapshot: {
-        slotKey: check.slotKey,
-        slotLabel: check.slotLabel || null,
-        scaleDifficultyLevel,
-      },
-      scoredAt: now,
-    }))
-    .filter((output) => output.workerId);
-  if (scoreOutputs.length) {
-    try {
+  try {
+    const checks = (updated.fileChecks || []).filter(isScoredScaleOutput);
+    const scaleDifficultyLevel = await currentScaleDifficultyLevel(updated);
+    const uploaders = await loadScaleAssetUploaders(checks);
+    const outputs = scaleScoreOutputs(checks, uploaders, scaleDifficultyLevel, now);
+    if (outputs.length < checks.length) {
+      logger.warn('production_work_score_uploader_missing', {
+        taskId: toId(updated), skipped: checks.length - outputs.length,
+      });
+    }
+    if (outputs.length) {
       await workScorePublic.recordProductionScaleScores({
         productionTaskId: toId(updated),
         shopId: toId(updated.shopId),
@@ -2957,14 +3007,14 @@ async function submitQc(taskId, payload = {}, authContext) {
           productImageUrl: taskProductImageUrl(updated),
           scaleDifficultyLevel,
         },
-        outputs: scoreOutputs,
+        outputs,
         scoredBy: authContext?.accountId || null,
         scoredAt: now,
       });
-    } catch (error) {
-      logger.error('production_work_score_creation_failed', { taskId: toId(updated), error });
-      scoreWarning = { code: 'SCORE_CREATION_FAILED' };
     }
+  } catch (error) {
+    logger.error('production_work_score_creation_failed', { taskId: toId(updated), error });
+    scoreWarning = { code: 'SCORE_CREATION_FAILED' };
   }
   await triggerVendorSubmissionForReadyTask(taskId, authContext);
   const dto = toProductionTaskDto(updated);
@@ -2974,6 +3024,7 @@ async function submitQc(taskId, payload = {}, authContext) {
 
 async function listWorkScoreCandidates({ limit = 100 } = {}) {
   const tasks = await repository.listQcPassedForWorkScore(limit);
+  const uploaders = await loadScaleAssetUploaders(tasks.flatMap((task) => (task.fileChecks || []).filter(isScoredScaleOutput)));
   return Promise.all(tasks.map(async (task) => {
     const scaleDifficultyLevel = await currentScaleDifficultyLevel(task);
     return {
@@ -2987,20 +3038,9 @@ async function listWorkScoreCandidates({ limit = 100 } = {}) {
         productImageUrl: taskProductImageUrl(task),
         scaleDifficultyLevel,
       },
-      outputs: (task.fileChecks || [])
-        .filter(isScoredScaleOutput)
-        .map((check) => ({
-          fileCheckId: toId(check),
-          assetId: toId(check.outputAssetId),
-          workerId: toId(check.outputWorkerId) || toId(task.assignedDesignUserId),
-          contextSnapshot: {
-            slotKey: check.slotKey,
-            slotLabel: check.slotLabel || null,
-            scaleDifficultyLevel,
-          },
-          scoredAt: task.qcAt || task.updatedAt,
-        }))
-        .filter((output) => output.workerId),
+      outputs: scaleScoreOutputs(
+        (task.fileChecks || []).filter(isScoredScaleOutput), uploaders, scaleDifficultyLevel, task.qcAt || task.updatedAt,
+      ),
     };
   }));
 }
@@ -3112,25 +3152,13 @@ function exportDateStamp() {
   return new Date().toISOString().slice(0, 10);
 }
 
-function csvCell(value) {
-  if (value === null || value === undefined) return '';
-  const text = String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
-}
-
-function csvRows(headers = [], rows = []) {
-  return [
-    headers.map(csvCell).join(','),
-    ...rows.map((row) => row.map(csvCell).join(',')),
-  ].join('\r\n').concat('\r\n');
-}
-
 function userLabel(user = null) {
   return user?.fullName || user?.employeeCode || null;
 }
 
 async function exportTasksCsv(query = {}, authContext) {
-  const result = await listTasks({ ...query, page: 1, limit: query.limit || 5000 }, authContext);
+  const filters = await resolveListFilters({ ...query, page: 1, limit: MAX_REPORT_ROWS });
+  const { items } = await listTasksWithFilters(filters, authContext, { maxLimit: MAX_REPORT_ROWS, forCsv: true });
   const headers = [
     'Task ID',
     'Shop',
@@ -3152,8 +3180,19 @@ async function exportTasksCsv(query = {}, authContext) {
     'Ready at',
     'Sent to vendor at',
     'Updated at',
+    'Order item ID',
+    'PSD asset ID',
+    'Output file links',
   ];
-  const rows = (result.items || []).map((task) => [
+  const matchingAssetIds = filters.outputAssetIds && new Set(filters.outputAssetIds.map(String));
+  const tasks = items.map((task) => ({
+    ...task,
+    psdAssetId: task.scaleContext?.use.psdTemplate.assetId || null,
+    outputFiles: task.scaledOutputs.filter((check) => check.sourceType !== productionSourceTypes.PSD_TEMPLATE
+      && (!matchingAssetIds || matchingAssetIds.has(check.outputAssetId))
+      && (!filters.fileQcStatus || check.qcStatus === filters.fileQcStatus)),
+  }));
+  const rows = tasks.map((task) => [
     task.id,
     task.shopName || task.shop?.name,
     task.orderItem?.externalOrderId,
@@ -3174,17 +3213,67 @@ async function exportTasksCsv(query = {}, authContext) {
     task.readyAt,
     task.sentToVendorAt,
     task.updatedAt,
+    task.orderItemId,
+    task.psdAssetId,
+    task.outputFiles.length,
   ]);
 
-  return {
-    filename: `production-tasks-${exportDateStamp()}.csv`,
-    contentType: 'text/csv; charset=utf-8',
-    content: csvRows(headers, rows),
-  };
+  const orders = new Set();
+  const orderItems = new Set();
+  const files = new Set();
+  const byPsd = new Map();
+  let fileLinks = 0;
+  let qcPassed = 0;
+  let qcRejected = 0;
+  for (const task of tasks) {
+    if (!byPsd.has(task.psdAssetId)) {
+      byPsd.set(task.psdAssetId, { orders: new Set(), orderItems: new Set(), files: new Set(), links: 0 });
+    }
+    const psd = byPsd.get(task.psdAssetId);
+    if (task.orderId) {
+      orders.add(task.orderId);
+      psd.orders.add(task.orderId);
+    }
+    if (task.orderItemId) {
+      orderItems.add(task.orderItemId);
+      psd.orderItems.add(task.orderItemId);
+    }
+    for (const file of task.outputFiles) {
+      files.add(file.outputAssetId);
+      psd.files.add(file.outputAssetId);
+      if (file.qcStatus === productionQcStatuses.PASSED) qcPassed += 1;
+      if (file.qcStatus === productionQcStatuses.REJECTED) qcRejected += 1;
+    }
+    fileLinks += task.outputFiles.length;
+    psd.links += task.outputFiles.length;
+  }
+  const psdIds = [...byPsd.keys()].filter(Boolean);
+  const psdAssets = psdIds.length ? await mediaPublic.getAssetsByIds(psdIds) : [];
+  const psdFilenames = new Map(psdAssets.map((asset) => [toId(asset), asset.originalFilename]));
+
+  return reportCsv(`production-tasks-${exportDateStamp()}.csv`, headers, [
+    ...rows,
+    [],
+    ['Metric', 'Total'],
+    ['Total tasks', tasks.length],
+    ['Total orders', orders.size],
+    ['Total order items', orderItems.size],
+    ['Total fulfill qty', tasks.reduce((sum, task) => sum + (task.fulfillQty || 0), 0)],
+    ['Total PSD assets', psdIds.length],
+    ['Total uploaded files', files.size],
+    ['Total output file links', fileLinks],
+    ['QC passed file links', qcPassed],
+    ['QC rejected file links', qcRejected],
+    [],
+    ['PSD asset ID', 'PSD filename', 'Orders', 'Order items', 'Uploaded files', 'Output file links'],
+    ...[...byPsd].map(([assetId, group]) => [
+      assetId || 'No PSD', psdFilenames.get(assetId), group.orders.size, group.orderItems.size, group.files.size, group.links,
+    ]),
+  ]);
 }
 
 async function exportQcTasksExcel(query = {}, authContext) {
-  const normalizedQuery = await withVariantScaleDifficultyFilter(normalizeListQuery(query));
+  const normalizedQuery = await resolveListFilters(query);
   const scopedQuery = await applyReadScope({ ...normalizedQuery, view: 'QC' }, authContext);
   const headers = ['Task ID', 'Shop', 'Order ID', 'SKU', 'Title', 'QC Status', 'Production Status', 'Scale Status', 'Order Date', 'Shipping Type', 'Fulfill Name', 'Seller', 'Vendor Submission'];
 
