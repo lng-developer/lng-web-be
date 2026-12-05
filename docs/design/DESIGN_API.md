@@ -96,8 +96,10 @@ Response item fields FE should use:
 
 ### Export the PSD task queue
 
-`GET /api/design/tasks/psd-export.csv` accepts the list filters and sort order. It
-exports every matching PSD task within the requester's queue access. The summary
+`GET /api/design/tasks/psd-export.xlsx` accepts the list filters and sort order.
+The workbook contains every matching task within the requester's queue access
+in the **PSD Tasks** sheet and totals in the **Priority Summary** sheet.
+`GET /api/design/tasks/psd-export.csv` returns the same report as CSV. The summary
 counts scale files and distinct non-cancelled orders for the listings in each
 PSD task priority. A listing repeated within one priority is counted once.
 

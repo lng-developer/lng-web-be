@@ -59,6 +59,14 @@ async function exportPsdTasksCsv(req, res) {
   res.status(httpStatus.OK).send(result.content);
 }
 
+async function exportPsdTasksXlsx(req, res) {
+  const query = assertValid(listTasksQuerySchema, req.query);
+  const result = await service.exportPsdTasksXlsx(query, req.auth);
+  res.setHeader('Content-Type', result.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+  res.status(httpStatus.OK).send(result.content);
+}
+
 async function uploadAsset(req, res) {
   const asset = await mediaPublic.storeUploadedFile(req.file, {
     source: 'DESIGN_SUBMISSION', uploadedBy: req.auth?.accountId || null,
@@ -287,6 +295,7 @@ module.exports = {
   createTask,
   deleteTask,
   exportPsdTasksCsv,
+  exportPsdTasksXlsx,
   exportTasksCsv,
   getAssignees,
   getTask,

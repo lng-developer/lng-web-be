@@ -1221,6 +1221,46 @@
           }
         },
         {
+          "name": "GET /api/design/tasks/psd-export.xlsx",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): DESIGN:READ, DESIGN:WRITE, DESIGN:WORK, DESIGN:REVIEW, DESIGN:PSD_REQUEST.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/design/tasks/psd-export.xlsx?salesChannelCode=AMAZON&requireAsin=true",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "design",
+                "tasks",
+                "psd-export.xlsx"
+              ],
+              "query": [
+                {
+                  "key": "salesChannelCode",
+                  "value": "AMAZON"
+                },
+                {
+                  "key": "requireAsin",
+                  "value": "true"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
           "name": "GET /api/design/tasks/export.csv",
           "request": {
             "description": "Bearer token required. Permissions (ANY): DESIGN:READ, DESIGN:WRITE, DESIGN:WORK, DESIGN:REVIEW.",

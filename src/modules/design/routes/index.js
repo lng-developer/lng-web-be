@@ -142,6 +142,13 @@ router.get(
 );
 
 router.get(
+  '/tasks/psd-export.xlsx',
+  authPublic.authenticate,
+  requirePsdRequestRead,
+  asyncHandler(controller.exportPsdTasksXlsx),
+);
+
+router.get(
   '/tasks/workload',
   authPublic.authenticate,
   requireRead,

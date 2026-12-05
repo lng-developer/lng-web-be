@@ -709,7 +709,7 @@ function designerName(designer = null) {
   return designer?.fullName || designer?.id || null;
 }
 
-async function exportPsdTasksCsv(query = {}, authContext) {
+async function getPsdExportData(query, authContext) {
   const { items, priorityTotals } = await listTasks({
     ...query, taskType: designTaskTypes.PSD_TEMPLATE, view: 'table',
   }, authContext, { paginate: false, includePriorityTotals: true });
@@ -729,12 +729,43 @@ async function exportPsdTasksCsv(query = {}, authContext) {
     task.listing?.seller?.employeeCode,
     task.asinType,
   ]);
+  return { headers, rows, priorityTotals };
+}
+
+const psdPriorityHeaders = ['Priority', 'Total scale files', 'Total orders', 'Total order items', 'Scaled slots', 'Pending scale slots', 'Total PSD tasks'];
+
+async function exportPsdTasksCsv(query = {}, authContext) {
+  const { headers, rows, priorityTotals } = await getPsdExportData(query, authContext);
   return reportCsv(`psd-tasks-${new Date().toISOString().slice(0, 10)}.csv`, headers, [
     ...rows,
     [],
-    ['Priority', 'Total scale files', 'Total orders', 'Total order items', 'Scaled slots', 'Pending scale slots', 'Total PSD tasks'],
+    psdPriorityHeaders,
     ...priorityTotals,
   ]);
+}
+
+async function exportPsdTasksXlsx(query = {}, authContext) {
+  const { headers, rows, priorityTotals } = await getPsdExportData(query, authContext);
+  const writeExcelFile = require('write-excel-file/node');
+  const heading = (values) => values.map((value) => ({ value, fontWeight: 'bold' }));
+  const content = await writeExcelFile([
+    {
+      sheet: 'PSD Tasks',
+      data: [heading(headers), ...rows],
+      columns: [32, 20, 26, 18, 16, 24, 14, 14, 22, 24, 14, 14].map((width) => ({ width })),
+      stickyRowsCount: 1,
+    },
+    {
+      sheet: 'Priority Summary',
+      data: [heading(psdPriorityHeaders), ...priorityTotals],
+      columns: [16, 20, 16, 20, 16, 23, 18].map((width) => ({ width })),
+    },
+  ]).toBuffer();
+  return {
+    filename: `psd-tasks-${new Date().toISOString().slice(0, 10)}.xlsx`,
+    contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    content,
+  };
 }
 
 async function exportTasksCsv(query = {}, authContext) {
@@ -1837,6 +1868,7 @@ module.exports = {
   createTask,
   deleteTask,
   exportPsdTasksCsv,
+  exportPsdTasksXlsx,
   exportTasksCsv,
   getAssignees,
   getTask,
