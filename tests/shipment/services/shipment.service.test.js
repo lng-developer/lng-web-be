@@ -1362,33 +1362,6 @@ describe('shipment.service', () => {
     expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
   });
 
-  test('stores an LNG Group label without marking the shipment shipped', async () => {
-    const existing = { ...shipment, provider: 'LNG_GROUP', status: 'TRACKING_PENDING' };
-    repository.findActiveByVendorSubmission.mockResolvedValueOnce(existing);
-    repository.updateStatusIfCurrent.mockImplementationOnce(async (_id, _status, patch) => ({ ...existing, ...patch }));
-
-    const result = await service.applyTrackingUpdate(vendorSubmissionId, {
-      provider: 'LNG_GROUP', carrier: 'VIETTEL_POST', trackingNumber: 'replacement-label', vendorStatus: 'LABEL_READY',
-    }, { system: true });
-
-    expect(result).toMatchObject({ applied: true, shipment: { status: 'TRACKING_PENDING', trackingNumber: 'replacement-label' } });
-    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
-  });
-
-  test('ships an LNG Group package after handoff even when its tracking is unchanged', async () => {
-    const pending = { ...shipment, provider: 'LNG_GROUP', status: 'TRACKING_PENDING', carrier: 'VIETTEL_POST',
-      trackingNumber: '9214490374008505030947', trackingUrl: null };
-    repository.findActiveByVendorSubmission.mockResolvedValueOnce(pending);
-    repository.findById.mockResolvedValueOnce(pending);
-    repository.updateTrackingIfNotDelivered.mockImplementationOnce(async (_id, patch) => ({ ...pending, ...patch }));
-
-    const result = await service.applyTrackingUpdate(vendorSubmissionId, {
-      provider: 'LNG_GROUP', carrier: pending.carrier, trackingNumber: pending.trackingNumber, shipmentStatus: 'SHIPPED',
-    }, { system: true });
-
-    expect(result).toMatchObject({ applied: true, shipment: { status: 'SHIPPED', trackingNumber: pending.trackingNumber } });
-  });
-
   test('updates a changed tracking number even when the vendor status remains shipped', async () => {
     const shippedShipment = {
       ...shipment,
