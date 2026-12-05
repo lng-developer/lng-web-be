@@ -141,7 +141,7 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
       'orderSnapshot.status': { $ne: 'CANCELLED' },
       ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
       $or: branches.map((branch) => branch.match) } },
-    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
+    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1, orderItemId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
       case: branch.condition, then: branch.asin,
     })), default: null } }, checks: { $filter: {
       input: { $ifNull: ['$fileChecks', []] }, as: 'check', cond: { $and: [
@@ -151,7 +151,10 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
       ] },
     } } } },
     { $group: { _id: '$asin', productionTaskCount: { $sum: 1 },
-      ...(includeOrderCount ? { orderIds: { $addToSet: '$orderId' } } : {}),
+      ...(includeOrderCount ? {
+        orderIds: { $addToSet: { $toString: '$orderId' } },
+        orderItemIds: { $addToSet: { $toString: '$orderItemId' } },
+      } : {}),
       // shortcut: unknown output slots count as one minimum; use exact slots when checks are populated.
       totalFileCount: { $sum: { $cond: [
         { $and: [{ $eq: [{ $size: '$checks' }, 0] }, { $eq: ['$scaleStatus', 'NEED_SCALE'] }] },
@@ -162,7 +165,10 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
           { $not: [{ $in: ['QC_REJECTED', { $ifNull: ['$$check.blockers', []] }] }] }] },
       } } } } } },
     { $project: { _id: 0, asin: '$_id', productionTaskCount: 1, totalFileCount: 1, scaledFileCount: 1,
-      ...(includeOrderCount ? { orderCount: { $size: { $setDifference: ['$orderIds', [null]] } } } : {}) } },
+      ...(includeOrderCount ? {
+        orderCount: { $size: { $setDifference: ['$orderIds', [null]] } },
+        orderItemCount: { $size: { $setDifference: ['$orderItemIds', [null]] } },
+      } : {}) } },
   ]);
 }
 
@@ -293,6 +299,21 @@ function buildFilter(query = {}) {
     };
   }
   if (query.salesChannelCode) filter['orderItemSnapshot.salesChannelCode'] = query.salesChannelCode;
+  const hasOutput = { outputAssetId: { $exists: true, $ne: null } };
+  if (query.fileOutput === 'MISSING') {
+    andClauses.push({ fileChecks: { $not: { $elemMatch: hasOutput } } });
+  }
+  if (query.fileOutput === 'PRESENT' || query.fileQcStatus || query.outputAssetIds) {
+    andClauses.push({
+      fileChecks: {
+        $elemMatch: {
+          ...hasOutput,
+          ...(query.outputAssetIds ? { outputAssetId: { $in: query.outputAssetIds.map(toObjectId) } } : {}),
+          ...(query.fileQcStatus ? { qcStatus: query.fileQcStatus } : {}),
+        },
+      },
+    });
+  }
   if (query.psdReadyOnly === true) {
     andClauses.push({
       fileChecks: {
@@ -411,10 +432,10 @@ function urgencyPipeline(filter, skip, limit) {
   ];
 }
 
-async function list(query = {}) {
+async function list(query = {}, { maxLimit = 100 } = {}) {
   const filter = buildFilter(query);
 
-  const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit });
   const [items, total] = await Promise.all([
     query.sort === 'urgency'
       ? ProductionTask.aggregate([...urgencyPipeline(filter, getPaginationOffset({ page, limit }), limit),

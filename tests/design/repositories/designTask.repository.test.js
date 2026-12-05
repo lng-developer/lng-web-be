@@ -73,10 +73,10 @@ describe('designTask.repository', () => {
     expect(repository.buildSort({ sortBy: 'bad', sortOrder: 'asc' })).toEqual({ updatedAt: -1, _id: -1 });
   });
 
-  test('listPsdFileLinks enforces PSD_TEMPLATE and paginates flattened file roles in the database', async () => {
-    mockAggregate.mockResolvedValue([{ items: [], total: [{ count: 0 }] }]);
+  test('listTaskFileLinks filters by task type and paginates flattened file roles in the database', async () => {
+    mockAggregate.mockResolvedValue([{ items: [], byRole: [{ _id: 'APPROVED', count: 23 }] }]);
 
-    await repository.listPsdFileLinks({ role: 'APPROVED', page: 2, limit: 10 });
+    const result = await repository.listTaskFileLinks({ taskType: 'PSD_TEMPLATE', role: 'APPROVED', page: 2, limit: 10 });
 
     const pipeline = mockAggregate.mock.calls[0][0];
     const serialized = JSON.stringify(pipeline);
@@ -87,16 +87,34 @@ describe('designTask.repository', () => {
     expect(serialized).toContain('APPROVED');
     expect(facet).toEqual(expect.objectContaining({
       items: expect.any(Array),
-      total: [{ $count: 'count' }],
+      byRole: [{ $group: { _id: '$fileLinks.role', count: { $sum: 1 } } }],
     }));
+    expect(result).toMatchObject({ total: 23, byRole: { APPROVED: 23 } });
+    expect(facet.items[0]).toEqual({ $match: { 'fileLinks.role': 'APPROVED' } });
     expect(serialized).toContain('$skip');
     expect(serialized).toContain('$limit');
   });
 
-  test('listPsdFileLinks filters and stably sorts createdAt by the link relationship date', async () => {
+  test('PSD file export uses the same role and submitter filters without page limits', async () => {
+    const submitter = new mongoose.Types.ObjectId();
+    mockAggregate.mockResolvedValue([]);
+
+    await repository.listTaskFileLinks({
+      role: 'SUBMISSION', salesChannelCode: 'ETSY', submitterId: String(submitter), page: 4, limit: 10,
+    }, { exportLimit: 5001 });
+
+    const [pipeline] = mockAggregate.mock.lastCall;
+    expect(pipeline[0].$match).toMatchObject({ 'listingSnapshot.salesChannelCode': 'ETSY' });
+    expect(pipeline).toContainEqual({ $match: { 'fileLinks.submittedBy': submitter } });
+    expect(pipeline).toContainEqual({ $match: { 'fileLinks.role': 'SUBMISSION' } });
+    expect(pipeline.at(-1)).toEqual({ $limit: 5001 });
+    expect(pipeline.some((stage) => stage.$skip || stage.$facet)).toBe(false);
+  });
+
+  test('listTaskFileLinks filters and stably sorts createdAt by the link relationship date', async () => {
     mockAggregate.mockResolvedValue([{ items: [], total: [{ count: 0 }] }]);
 
-    await repository.listPsdFileLinks({
+    await repository.listTaskFileLinks({
       dateFrom: '2026-07-01',
       dateTo: '2026-07-14',
       sortBy: 'createdAt',
@@ -124,18 +142,18 @@ describe('designTask.repository', () => {
 
     mockAggregate.mockClear();
     mockAggregate.mockResolvedValue([{ items: [], total: [{ count: 0 }] }]);
-    await repository.listPsdFileLinks({ sortBy: 'submittedAt', sortOrder: 'asc' });
+    await repository.listTaskFileLinks({ sortBy: 'submittedAt', sortOrder: 'asc' });
 
     pipeline = mockAggregate.mock.calls[0][0];
     sort = pipeline.find((stage) => stage.$facet).$facet.items[0].$sort;
     expect(sort).toEqual({ 'fileLinks.linkedAt': 1, _id: 1, linkIdentity: 1 });
   });
 
-  test('listPsdFileLinks searches by normalized task reference without projecting it', async () => {
+  test('listTaskFileLinks searches by normalized task reference without projecting it', async () => {
     const taskId = '660000000000000000510001';
     mockAggregate.mockResolvedValue([{ items: [], total: [{ count: 0 }] }]);
 
-    await repository.listPsdFileLinks({ search: `  ${taskId}  ` });
+    await repository.listTaskFileLinks({ search: `  ${taskId}  ` });
 
     const pipeline = mockAggregate.mock.calls[0][0];
     const searchMatch = pipeline.find((stage) => stage.$match?.$or).$match;

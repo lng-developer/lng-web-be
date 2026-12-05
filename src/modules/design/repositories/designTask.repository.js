@@ -18,9 +18,10 @@ function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
 }
 
-function endOfDay(value) {
+function fileDateUpperBound(value) {
   const date = new Date(value);
-  date.setUTCHours(23, 59, 59, 999);
+  // Date-only clients use an inclusive UTC day. ISO timestamps already contain a boundary.
+  if (date.toISOString().endsWith('T00:00:00.000Z')) date.setUTCHours(23, 59, 59, 999);
   return date;
 }
 
@@ -292,22 +293,14 @@ async function countActiveByDesigner(query = {}) {
   }));
 }
 
-async function listPsdFileLinks(query = {}) {
+async function listTaskFileLinks(query = {}, { exportLimit } = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
-  const taskMatch = {
-    ...(query.sellerRequestedByAccountId ? { $and: buildFilter(query).$and } : {}),
-    taskType: designTaskTypes.PSD_TEMPLATE,
-    ...(query.shopId ? { shopId: toObjectId(query.shopId) } : {}),
-    ...(query.shopIds ? { shopId: { $in: query.shopIds.map(toObjectId) } } : {}),
-    ...(query.assignedDesignerId
-      ? { assignedDesignerId: toObjectId(query.assignedDesignerId) }
-      : {}),
-    ...(query.assignedDesignerIds
-      ? { assignedDesignerId: { $in: query.assignedDesignerIds.map(toObjectId) } }
-      : {}),
-    ...(query.taskStatus ? { status: query.taskStatus } : {}),
-  };
-  const normalizedSearch = normalizeSearchTerm(query.search);
+  const { search, dateFrom, dateTo, ...taskQuery } = query;
+  const taskMatch = buildFilter({
+    ...taskQuery,
+    status: query.taskStatus,
+  });
+  const normalizedSearch = normalizeSearchTerm(search);
   const searchRegex = buildCaseInsensitivePrefixRegex(normalizedSearch);
   const basePipeline = [
     { $match: taskMatch },
@@ -315,6 +308,7 @@ async function listPsdFileLinks(query = {}) {
       $project: {
         taskType: 1,
         status: 1,
+        title: 1,
         listingId: 1,
         listingSnapshot: 1,
         assignedDesignerId: 1,
@@ -323,7 +317,7 @@ async function listPsdFileLinks(query = {}) {
           $concatArrays: [
             {
               $map: {
-                input: '$referenceAssetIds',
+                input: { $ifNull: ['$referenceAssetIds', []] },
                 as: 'assetId',
                 in: {
                   assetId: '$$assetId',
@@ -336,19 +330,34 @@ async function listPsdFileLinks(query = {}) {
             },
             {
               $reduce: {
-                input: '$submissions',
+                input: {
+                  $cond: [
+                    { $gt: [{ $size: { $ifNull: ['$submissions', []] } }, 0] },
+                    { $filter: { input: '$submissions', cond: { $ne: ['$$this.status', 'REMOVED'] } } },
+                    [{
+                      version: 1,
+                      assetIds: '$submittedAssetIds',
+                      submittedBy: '$submittedBy',
+                      submittedAt: '$submittedAt',
+                      approvedAssetId: '$approvedAssetId',
+                      approvedAt: '$approvedAt',
+                    }],
+                  ],
+                },
                 initialValue: [],
                 in: {
                   $concatArrays: [
                     '$$value',
                     {
                       $map: {
-                        input: '$$this.assetIds',
+                        input: { $ifNull: ['$$this.assetIds', []] },
                         as: 'assetId',
                         in: {
                           assetId: '$$assetId',
                           role: 'SUBMISSION',
-                          submissionId: '$$this._id',
+                          submissionId: { $ifNull: ['$$this._id', null] },
+                          submittedBy: '$$this.submittedBy',
+                          submittedAt: '$$this.submittedAt',
                           version: '$$this.version',
                           linkedAt: '$$this.submittedAt',
                         },
@@ -356,11 +365,13 @@ async function listPsdFileLinks(query = {}) {
                     },
                     {
                       $cond: [
-                        { $ne: ['$$this.approvedAssetId', null] },
+                        { $ne: [{ $ifNull: ['$$this.approvedAssetId', null] }, null] },
                         [{
                           assetId: '$$this.approvedAssetId',
                           role: 'APPROVED',
-                          submissionId: '$$this._id',
+                          submissionId: { $ifNull: ['$$this._id', null] },
+                          submittedBy: '$$this.submittedBy',
+                          submittedAt: '$$this.submittedAt',
                           version: '$$this.version',
                           linkedAt: '$$this.approvedAt',
                         }],
@@ -376,17 +387,16 @@ async function listPsdFileLinks(query = {}) {
       },
     },
     { $unwind: '$fileLinks' },
-    ...(query.dateFrom || query.dateTo
+    ...(dateFrom || dateTo
       ? [{
           $match: {
             'fileLinks.linkedAt': {
-              ...(query.dateFrom ? { $gte: new Date(query.dateFrom) } : {}),
-              ...(query.dateTo ? { $lte: endOfDay(query.dateTo) } : {}),
+              ...(dateFrom ? { $gte: new Date(dateFrom) } : {}),
+              ...(dateTo ? { $lte: fileDateUpperBound(dateTo) } : {}),
             },
           },
         }]
       : []),
-    ...(query.role ? [{ $match: { 'fileLinks.role': query.role } }] : []),
     ...(searchRegex
       ? [{
           $match: {
@@ -399,6 +409,7 @@ async function listPsdFileLinks(query = {}) {
               { 'listingSnapshot.asin': searchRegex },
               { 'listingSnapshot.etsyListingId': searchRegex },
               { 'listingSnapshot.title': searchRegex },
+              { title: searchRegex },
             ],
           },
         }]
@@ -418,22 +429,42 @@ async function listPsdFileLinks(query = {}) {
     },
   ];
   const direction = query.sortOrder === 'asc' ? 1 : -1;
+  const sort = { $sort: { 'fileLinks.linkedAt': direction, _id: direction, linkIdentity: direction } };
+  const roleFilter = query.role ? [{ $match: { 'fileLinks.role': query.role } }] : [];
+  const submitterFilter = query.submitterId ? [{
+    $match: { 'fileLinks.submittedBy': toObjectId(query.submitterId) },
+  }] : [];
+  if (exportLimit) {
+    const items = await DesignTask.aggregate([
+      ...basePipeline, ...submitterFilter, ...roleFilter, sort, { $limit: exportLimit },
+    ]);
+    return { items };
+  }
   const [result = {}] = await DesignTask.aggregate([
     ...basePipeline,
     {
       $facet: {
         items: [
-          { $sort: { 'fileLinks.linkedAt': direction, _id: direction, linkIdentity: direction } },
+          ...submitterFilter,
+          ...roleFilter,
+          sort,
           { $skip: getPaginationOffset({ page, limit }) },
           { $limit: limit },
         ],
-        total: [{ $count: 'count' }],
+        byRole: [...submitterFilter, { $group: { _id: '$fileLinks.role', count: { $sum: 1 } } }],
+        submitters: [
+          { $match: { 'fileLinks.submittedBy': { $exists: true, $ne: null } } },
+          { $group: { _id: '$fileLinks.submittedBy' } },
+        ],
       },
     },
   ]);
+  const byRole = Object.fromEntries((result.byRole || []).map(({ _id, count }) => [_id, count]));
   return {
     items: result.items || [],
-    total: result.total?.[0]?.count || 0,
+    byRole,
+    submitterIds: (result.submitters || []).map(({ _id }) => _id),
+    total: query.role ? byRole[query.role] || 0 : Object.values(byRole).reduce((sum, count) => sum + count, 0),
     page,
     limit,
   };
@@ -478,6 +509,6 @@ module.exports = {
   getWorkload,
   list,
   listApprovedForWorkScore,
-  listPsdFileLinks,
+  listTaskFileLinks,
   updateById,
 };

@@ -13,19 +13,19 @@ beforeAll(async () => {
 }, 60000);
 afterAll(async () => { await mongoose.disconnect(); await server?.stop(); });
 
-test('counts unique non-cancelled orders across listings in a priority group', async () => {
+test('counts non-cancelled orders and order items separately across listings', async () => {
   const shopId = id(); const listingId = id(); const secondListingId = id(); const orderId = id();
-  const task = (order, listing, extra = {}) => ({ orderId: order, shopId, status: 'NEED_SCALE',
+  const task = (order, listing, extra = {}) => ({ orderId: order, orderItemId: id(), shopId, status: 'NEED_SCALE',
     scaleStatus: 'NEED_SCALE', listingSnapshot: { id: String(listing) }, ...extra });
   await ProductionTask.collection.insertMany([
-    task(orderId, listingId), task(orderId, secondListingId), task(id(), listingId),
+    task(orderId, listingId), task(String(orderId), secondListingId), task(id(), listingId),
     task(id(), listingId, { orderSnapshot: { status: 'CANCELLED' } }),
     task(id(), secondListingId, { status: 'CANCELLED' }),
   ]);
   const listings = [listingId, secondListingId].map((listing) => ({ listingId: listing, shopId }));
 
   expect(await production.summarizeScaleFilesByListings([{ asin: 'URGENT', listings }], { includeOrderCount: true }))
-    .toEqual([{ asin: 'URGENT', productionTaskCount: 3, totalFileCount: 3, scaledFileCount: 0, orderCount: 2 }]);
+    .toEqual([{ asin: 'URGENT', productionTaskCount: 3, totalFileCount: 3, scaledFileCount: 0, orderCount: 2, orderItemCount: 3 }]);
 });
 
 test('lists and counts only matching tasks with an ASIN when required', async () => {
