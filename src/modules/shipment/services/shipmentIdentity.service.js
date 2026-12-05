@@ -46,11 +46,6 @@ function deriveTrackingIdentity(submission = {}) {
   if (orderExternalOrderId) {
     identity.orderExternalOrderId = orderExternalOrderId;
   }
-  if (provider === 'LNG_GROUP') {
-    const externalItemId = String(submission.payloadSnapshot?.orderItem?.externalItemId
-      || submission.payloadSnapshot?.orderItemSnapshot?.externalItemId || '').trim();
-    if (externalItemId) identity.externalItemId = externalItemId;
-  }
   return identity;
 }
 
