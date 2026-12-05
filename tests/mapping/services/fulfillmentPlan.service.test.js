@@ -1501,7 +1501,16 @@ describe('fulfillmentPlan.service', () => {
     expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith([costCenterId]);
   });
 
-  test('keeps the current catalog main image when mapping syncs the workbench', async () => {
+  test.each([
+    ['https://m.media-amazon.com/images/I/preview.jpg', 'https://m.media-amazon.com/images/I/preview.jpg'],
+    [null, 'https://res.cloudinary.com/lng/listing-main.jpg'],
+  ])('syncs the workbench listing image with catalog preview %s', async (previewImageUrl, expectedImageUrl) => {
+    catalogPublic.getListingById.mockResolvedValue({
+      ...listing,
+      previewImageUrl,
+      productImageUrl: 'https://res.cloudinary.com/lng/listing-main.jpg',
+    });
+
     await service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
       vendorCostCenterId: costCenterId,
@@ -1513,7 +1522,7 @@ describe('fulfillmentPlan.service', () => {
       orderItemId,
       expect.objectContaining({
         listing: expect.objectContaining({
-          productImageUrl: 'https://res.cloudinary.com/lng/listing-main.jpg',
+          productImageUrl: expectedImageUrl,
         }),
       }),
       { source: 'MAPPING' },
