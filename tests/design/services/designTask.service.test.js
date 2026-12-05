@@ -96,11 +96,14 @@ const auditPublic = require('../../../src/modules/audit/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const service = require('../../../src/modules/design/services/designTask.service');
 
+const { text } = require('node:stream/consumers');
+const { fromBufferPromise } = require('yauzl');
+
 describe('designTask.service', () => {
-  test('exports matching PSD rows across pages and totals the listings within each priority', async () => {
+  test.each(['Csv', 'Xlsx'])('exports matching PSD rows across pages and totals each priority (%s)', async (format) => {
     const auth = { accountId: 'manager', permissions: ['DESIGN:READ'] };
     const task = (_id, asin, listingId, priority) => ({ _id, listingId, priority, shopId: 'shop-1',
-      taskType: 'PSD_TEMPLATE', status: 'REQUESTED', listingSnapshot: { asin, salesChannelCode: 'AMAZON' } });
+      taskType: 'PSD_TEMPLATE', status: 'REQUESTED', listingSnapshot: { asin, sku: '=1+1', salesChannelCode: 'AMAZON' } });
     const tasks = [task('psd-1', 'B001', 'listing-1', 'URGENT'),
       task('psd-2', 'B001', 'listing-1', 'NORMAL'), task('psd-3', 'B002', 'listing-2', 'NORMAL')];
     repository.list.mockResolvedValue({ items: tasks, total: 3, page: 2, limit: 1 });
@@ -115,20 +118,46 @@ describe('designTask.service', () => {
       orderItemCount: listings.length === 2 ? 5 : 4,
     })));
 
-    const report = await service.exportPsdTasksCsv({ page: 2, limit: 1, search: 'SKU',
+    const report = await service['exportPsdTasks' + format]({ page: 2, limit: 1, search: 'SKU',
       status: 'REQUESTED', salesChannelCode: 'AMAZON', assignedDesignerId: 'designer',
       requireAsin: true, sortBy: 'totalFileCount', sortOrder: 'asc' }, auth);
 
     expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ taskType: 'PSD_TEMPLATE',
       search: 'SKU', status: 'REQUESTED', salesChannelCode: 'AMAZON', requireAsin: true,
       assignedDesignerId: 'designer' }), { paginate: false });
-    const lines = report.content.split('\r\n');
-    expect(lines[1]).toContain('B002');
-    expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
-    expect(lines).toEqual(expect.arrayContaining([
-      'Priority,Total scale files,Total orders,Total order items,Scaled slots,Pending scale slots,Total PSD tasks',
-      'URGENT,5,3,4,0,5,1', 'NORMAL,7,3,5,0,7,2', 'ALL,7,3,5,0,7,3',
-    ]));
+    if (format === 'Csv') {
+      const lines = report.content.split('\r\n');
+      expect(lines[1]).toContain('B002');
+      expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
+      expect(lines).toEqual(expect.arrayContaining([
+        'Priority,Total scale files,Total orders,Total order items,Scaled slots,Pending scale slots,Total PSD tasks',
+        'URGENT,5,3,4,0,5,1', 'NORMAL,7,3,5,0,7,2', 'ALL,7,3,5,0,7,3',
+      ]));
+    } else {
+      expect(report.filename).toMatch(/^psd-tasks-\d{4}-\d{2}-\d{2}\.xlsx$/);
+      expect(report.contentType).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      const zip = await fromBufferPromise(report.content, { lazyEntries: true });
+      const xml = new Map();
+      for await (const entry of zip.eachEntry()) {
+        if (/^xl\/(?:workbook|sharedStrings|worksheets\/sheet[12])\.xml$/.test(entry.fileName)) {
+          xml.set(entry.fileName, await text(await zip.openReadStreamPromise(entry)));
+        }
+      }
+      expect(xml.get('xl/workbook.xml')).toContain('name="PSD Tasks"');
+      expect(xml.get('xl/workbook.xml')).toContain('name="Priority Summary"');
+      const detail = xml.get('xl/worksheets/sheet1.xml');
+      const summary = xml.get('xl/worksheets/sheet2.xml');
+      expect(detail.match(/<row\b/g)).toHaveLength(4);
+      expect(detail).toMatch(/<c\b[^>]*r="B2"[^>]*t="(?:inlineStr|s|str)"/);
+      expect(detail).toMatch(/<c\b[^>]*r="D2"[^>]*><v>2<\/v>/);
+      expect(detail + xml.get('xl/sharedStrings.xml')).toContain('=1+1');
+      expect(detail).not.toMatch(/<f[ >]/);
+      expect(summary).toMatch(/<c\b[^>]*r="B2"[^>]*><v>7<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="C2"[^>]*><v>3<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="G2"[^>]*><v>3<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="B3"[^>]*><v>5<\/v>/);
+      expect(summary + xml.get('xl/sharedStrings.xml')).toContain('Total PSD tasks');
+    }
     expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
       { asin: 'URGENT', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
     ], { sellerCode: undefined, includeOrderCount: true });

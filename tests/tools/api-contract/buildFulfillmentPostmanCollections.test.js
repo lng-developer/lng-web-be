@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildFulfillmentPostmanCollections');
 
-const expectedCounts = { design: 31, production: 31, vendorSubmission: 15, shipment: 18 };
+const expectedCounts = { design: 32, production: 31, vendorSubmission: 15, shipment: 18 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('fulfillment Postman collections', () => {
@@ -29,9 +29,9 @@ describe('fulfillment Postman collections', () => {
     ]));
   });
 
-  test('PSD export uses bearer auth and includes queue filters in its example', () => {
+  test.each(['csv', 'xlsx'])('PSD %s export uses bearer auth and queue filters', (format) => {
     const exportRequest = requests(buildCollection('design'))
-      .find(({ name }) => name === 'GET /api/design/tasks/psd-export.csv').request;
+      .find(({ name }) => name === `GET /api/design/tasks/psd-export.${format}`).request;
     expect(exportRequest.auth.type).toBe('bearer');
     expect(exportRequest.url.query).toEqual([
       { key: 'salesChannelCode', value: 'AMAZON' },
