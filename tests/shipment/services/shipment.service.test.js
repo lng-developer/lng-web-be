@@ -50,6 +50,8 @@ jest.mock('../../../src/modules/shipment/repositories/shipment.repository', () =
   updateById: jest.fn(),
   updateStatusIfCurrent: jest.fn(),
   updateTrackingIfNotDelivered: jest.fn(),
+  updatePendingTracking: jest.fn(),
+  updateVendorShipDateIfCurrent: jest.fn(),
   touchLastCheckedAtByVendorSubmission: jest.fn(),
 }));
 
@@ -69,6 +71,44 @@ const { getTrackingAdapter } = require('../../../src/modules/shipment/services/v
 const service = require('../../../src/modules/shipment/services/shipment.service');
 
 describe('shipment.service', () => {
+  test('ships a pending LNG Group package when its tracking and label date are present', async () => {
+    const existing = {
+      ...shipment, provider: 'LNG_GROUP', status: 'TRACKING_PENDING',
+      carrier: 'VIETTEL_POST', trackingNumber: '9214490374008505426733', trackingUrl: null, shippedAt: null,
+    };
+    const vendorShipDate = '2026-12-05T03:03:21.222Z';
+    repository.findActiveByVendorSubmission.mockResolvedValue(existing);
+    repository.updateVendorShipDateIfCurrent.mockResolvedValue({ ...existing, vendorShipDate });
+    repository.findById.mockResolvedValue({ ...existing, vendorShipDate });
+    repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => ({ ...existing, ...patch }));
+    repository.updatePendingTracking.mockImplementation(async (_id, patch) => ({ ...existing, ...patch }));
+
+    const result = await service.applyTrackingUpdate(vendorSubmissionId, {
+      provider: 'LNG_GROUP', shipmentStatus: 'TRACKING_PENDING', carrier: existing.carrier,
+      trackingNumber: existing.trackingNumber, vendorShipDate,
+    }, { system: true });
+
+    expect(result.shipment).toMatchObject({ status: 'SHIPPED', vendorShipDate });
+    expect(repository.updateVendorShipDateIfCurrent).toHaveBeenCalledWith(existing, vendorShipDate);
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId, expect.objectContaining({
+      status: 'SHIPPED', shippedAt: new Date(vendorShipDate),
+    }));
+  });
+
+  test.each([null, 'invalid', '2099-01-01'])('keeps LNG Group tracking pending when label date is %s', async vendorShipDate => {
+    const existing = { ...shipment, provider: 'LNG_GROUP', status: 'TRACKING_PENDING' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(existing);
+    repository.findById.mockResolvedValue(existing);
+    repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => ({ ...existing, ...patch }));
+    repository.updatePendingTracking.mockImplementation(async (_id, patch) => ({ ...existing, ...patch }));
+    const result = await service.applyTrackingUpdate(vendorSubmissionId, {
+      provider: 'LNG_GROUP', shipmentStatus: 'TRACKING_PENDING', carrier: 'GKE_LOGISTICS',
+      trackingNumber: '9214490374008505426733', vendorShipDate,
+    }, { system: true });
+    expect(result.shipment.status).toBe('TRACKING_PENDING');
+    expect(orderPublic.transitionItemStatus).not.toHaveBeenCalledWith(orderItemId, 'SHIPPED', expect.anything());
+  });
+
   test('stores Merchize code and submitted reference even before tracking is available', async () => {
     repository.findActiveByVendorSubmission.mockResolvedValue(shipment);
     getTrackingAdapter.mockReturnValue({ fetchTrackingByExternalOrderId: jest.fn().mockResolvedValue({
@@ -176,6 +216,7 @@ describe('shipment.service', () => {
     repository.updateById.mockImplementation(async (_id, patch) => ({ ...shipment, ...patch }));
     repository.updateStatusIfCurrent.mockImplementation(async (_id, _currentStatus, patch) => ({ ...shipment, ...patch }));
     repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => ({ ...shipment, ...patch }));
+    repository.updatePendingTracking.mockImplementation(async (_id, patch) => ({ ...shipment, ...patch }));
     repository.touchLastCheckedAtByVendorSubmission.mockResolvedValue(shipment);
     notificationPublic.notify.mockResolvedValue({ delivered: true, id: 'notification-1' });
     getTrackingAdapter.mockReturnValue({

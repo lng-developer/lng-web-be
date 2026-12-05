@@ -9,7 +9,7 @@ const orderPublic = require('../../../order/public');
 const repository = require('../repositories/amazonTrackingSubmission.repository');
 const extensionCommandRepository = require('../../extensionCommand/repositories/extensionCommand.repository');
 const { extensionCommandTypes, extensionCommandStatuses } = require('../../extensionCommand/constants/extensionCommand.constants');
-const { amazonTrackingSubmissionStatuses, normalizeCarrierCode } = require('../constants/amazonTrackingSubmission.constants');
+const { amazonTrackingSubmissionStatuses } = require('../constants/amazonTrackingSubmission.constants');
 const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto } = require('../dtos/amazonTrackingSubmission.dto');
 
 const forbidden = () => new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
@@ -47,21 +47,6 @@ async function validateCommandLease(commandId, agentId, leaseToken) {
   return command;
 }
 
-function formatDate(dateInput, now = new Date()) {
-  const nowDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
-  const nowIsoDate = nowDate.toISOString().split('T')[0];
-
-  if (!dateInput) return nowIsoDate;
-  const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
-  if (Number.isNaN(d.getTime())) return nowIsoDate;
-
-  const targetIsoDate = d.toISOString().split('T')[0];
-  if (targetIsoDate > nowIsoDate) {
-    return nowIsoDate;
-  }
-  return targetIsoDate;
-}
-
 function buildTsvFeed(feedRows) {
   const templateHeaders = [
     'order-id',
@@ -91,9 +76,9 @@ function buildTsvFeed(feedRows) {
     r.quantity || '',
     r.shipDate || '',
     r.carrierCode || '',
-    r.carrierCode === 'Other' ? (r.carrier || 'Other') : '',
+    r.carrierName,
     r.trackingNumber || '',
-    r.shipMethod || 'Standard',
+    r.shipMethod,
     '', // transparency_code
     '', // ship_from_address_name
     '', // ship_from_address_line1
@@ -112,72 +97,53 @@ function buildTsvFeed(feedRows) {
   return { tsv, checksum, filename };
 }
 
-async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
+async function prepareFeedRows(shipments, {
+  shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false, validateOnly = false,
+} = {}) {
   const orderItemIds = [...new Set(shipments.map((s) => s.orderItemId).filter(Boolean).map(String))];
   const orderItems = orderItemIds.length ? await orderPublic.findItemsForMarketplaceConfirmation(orderItemIds) : [];
   const orderItemById = new Map(orderItems.map((i) => [String(i._id || i.id), i]));
-
-  const normalizedList = await Promise.all(
-    shipments.map(async (shipment) => {
-      if (!shipment.trackingNumber || !shipment.carrier) return null;
-      if (typeof shipmentPublic.normalizeTrackingForAmazon !== 'function') return null;
-      try {
-        return await shipmentPublic.normalizeTrackingForAmazon({
-          trackingNumber: shipment.trackingNumber,
-          carrier: shipment.carrier,
-          provider: shipment.provider,
-          shippedAt: shipment.shippedAt,
-        });
-      } catch (_err) {
-        return null;
-      }
-    })
-  );
 
   const validRows = [];
   const validShipmentIds = [];
   const skippedRows = [];
 
-  for (let idx = 0; idx < shipments.length; idx++) {
-    const shipment = shipments[idx];
-    const normalized = normalizedList[idx];
-
+  for (const shipment of shipments) {
+    const { carrier, carrierCode, carrierName, shipDate, shipMethod, trackingNumber, trackingFallbackApplied, trackingCarrierMismatch } =
+      await shipmentPublic.normalizeTrackingForAmazon(shipment, { allowBacklogTrackingFallback });
     const isWrongShop = Boolean(shopId && String(shipment.shopId) !== String(shopId));
     const isNotShipped = shipment.status !== 'SHIPPED';
-    const isMissingDetails = !shipment.externalOrderId || !shipment.carrier || !shipment.trackingNumber || !shipment.shippedAt;
+    const confirmationStatus = shipment.marketplaceConfirmationStatus || 'PENDING';
 
     if (strict) {
       if (isWrongShop) throw badRequest(`Shipment ${shipment._id} does not belong to shop ${shopId}`);
       if (isNotShipped) throw badRequest(`Shipment ${shipment._id} is not in SHIPPED status`);
-      if (isMissingDetails) throw badRequest(`Shipment ${shipment._id} is missing tracking details (carrier, trackingNumber, or shippedAt)`);
     }
 
     const issues = [];
     if (isWrongShop) issues.push('wrong_shop');
     if (isNotShipped) issues.push('not_shipped');
     if (!shipment.externalOrderId) issues.push('missing_order_id');
-    if (!shipment.carrier) issues.push('missing_carrier');
-    if (!shipment.trackingNumber) issues.push('missing_tracking_number');
-    if (!shipment.shippedAt) issues.push('missing_shipped_at');
-
-    const shipDate = normalized?.shipDate || formatDate(shipment.shippedAt);
-    const resolvedCarrier = normalized?.carrier || shipment.carrier || 'Other';
-    const carrierCode = normalized?.carrierCode || normalizeCarrierCode(resolvedCarrier);
-    let shipMethod = normalized?.shipMethod || 'Standard';
-    if (carrierCode === 'USPS' && shipMethod === 'Standard') {
-      shipMethod = 'USPS First Class';
-    } else if (carrierCode === 'UPS' && shipMethod === 'Standard') {
-      shipMethod = 'UPS Ground';
-    } else if (carrierCode === 'FedEx' && shipMethod === 'Standard') {
-      shipMethod = 'FedEx Ground';
+    if (!carrierCode) issues.push('missing_carrier');
+    if (!shipMethod) issues.push('missing_ship_method');
+    if (!trackingNumber) issues.push('missing_tracking_number');
+    if (trackingCarrierMismatch) issues.push('tracking_carrier_mismatch');
+    if (!shipDate) issues.push('missing_shipped_at');
+    if (strict && allowBacklogTrackingFallback && !['PENDING', 'FAILED'].includes(confirmationStatus)) {
+      issues.push('tracking_already_submitted');
     }
-
-    const carrierName = carrierCode === 'Other' ? (resolvedCarrier || 'Other') : '';
+    if (strict && issues.length) {
+      throw badRequest(`Shipment ${shipment._id} has incomplete or unverified tracking details (${issues.join(', ')})`);
+    }
     const item = shipment.orderItemId ? orderItemById.get(String(shipment.orderItemId)) : null;
     const marketplaceQuantity = item?.marketplaceQuantity;
     if (shipment.orderItemId && (!Number.isSafeInteger(marketplaceQuantity) || marketplaceQuantity < 1)) {
       if (strict) throw badRequest(`Original marketplace quantity is unavailable for item ${shipment.orderItemId}; reimport the source order before uploading tracking`);
       issues.push('missing_marketplace_quantity');
+    }
+    if (keepSelectedItems && shipment.orderItemId && !item?.externalItemId) {
+      if (strict) throw badRequest(`Original marketplace item ID is unavailable for item ${shipment.orderItemId}`);
+      issues.push('missing_marketplace_item_id');
     }
 
     const row = {
@@ -188,12 +154,13 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
       externalItemId: item?.externalItemId || null,
       quantity: marketplaceQuantity || null,
       shipDate,
-      carrier: resolvedCarrier,
+      carrier,
       carrierCode,
       carrierName,
-      trackingNumber: normalized?.trackingNumber || shipment.trackingNumber || '',
+      trackingNumber: issues.length ? shipment.trackingNumber || '' : trackingNumber,
       shipMethod,
-      marketplaceConfirmationStatus: shipment.marketplaceConfirmationStatus || 'PENDING',
+      trackingFallbackApplied,
+      marketplaceConfirmationStatus: confirmationStatus,
       marketplaceConfirmedAt: shipment.marketplaceConfirmedAt || null,
       isReady: issues.length === 0,
       issues,
@@ -207,6 +174,8 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
     }
   }
 
+  if (validateOnly) return { validShipmentIds, skippedRows };
+
   // Group validRows by externalOrderId
   const rowsByOrder = new Map();
   for (const row of validRows) {
@@ -215,16 +184,38 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
     rowsByOrder.get(key).push(row);
   }
 
+  const allItemIdsByOrder = new Map();
+  if (keepSelectedItems) {
+    const orderIds = [...new Set(validRows.filter(row => row.orderId && row.orderItemId).map(row => String(row.orderId)))];
+    if (orderIds.length) {
+      const allItems = await orderPublic.listItemsByOrderIds(orderIds, { limitPerOrder: Infinity });
+      for (const item of allItems) {
+        const orderId = String(item.orderId);
+        if (!allItemIdsByOrder.has(orderId)) allItemIdsByOrder.set(orderId, []);
+        allItemIdsByOrder.get(orderId).push(String(item._id));
+      }
+    }
+  }
+
   const feedRows = [];
   for (const [, orderRows] of rowsByOrder) {
-    const trackingNumbers = new Set(orderRows.map((r) => r.trackingNumber));
+    const first = orderRows[0];
+    const trackingDetails = new Set(orderRows.map(r => JSON.stringify([r.trackingNumber, r.carrierCode, r.carrierName, r.shipMethod, r.shipDate, r.marketplaceConfirmationStatus])));
     const allConfirmed = orderRows.every((r) => r.marketplaceConfirmationStatus === 'CONFIRMED');
     const hasSubmitted = orderRows.some((r) => r.marketplaceConfirmationStatus === 'SUBMITTED');
     const groupStatus = allConfirmed ? 'CONFIRMED' : hasSubmitted ? 'SUBMITTED' : (orderRows[0].marketplaceConfirmationStatus || 'PENDING');
 
-    if (trackingNumbers.size === 1 && !skippedRows.some(row => row.externalOrderId === orderRows[0].externalOrderId)) {
+    // Order-wide rows confirm every marketplace item, including any absent from the selection.
+    const allItemIds = allItemIdsByOrder.get(String(first.orderId));
+    const selectedItemIds = new Set(orderRows.map(row => String(row.orderItemId)));
+    const coversOrder = allItemIds?.length === orderRows.length
+      && orderRows.every(row => String(row.orderId) === String(first.orderId))
+      && allItemIds.every(id => selectedItemIds.has(id));
+    const requiresItemRows = keepSelectedItems && orderRows.some(row => row.orderItemId) && !coversOrder;
+    if (!requiresItemRows && trackingDetails.size === 1 && !skippedRows.some(row => row.externalOrderId === first.externalOrderId)) {
       feedRows.push({
         ...orderRows[0],
+        trackingFallbackApplied: orderRows.some(row => row.trackingFallbackApplied),
         itemCount: orderRows.length,
         shipmentIds: orderRows.map((r) => r.shipmentId),
         externalItemId: '',
@@ -264,6 +255,22 @@ async function prepareFeedRows(shipments, { shopId, strict = false } = {}) {
   };
 }
 
+async function planScheduledBatch(shopId) {
+  const shipments = await shipmentPublic.findShippedByShop(shopId, { limit: 0, pendingMarketplaceOnly: true });
+  const { validShipmentIds, skippedRows } = await prepareFeedRows(shipments, {
+    shopId, allowBacklogTrackingFallback: true, keepSelectedItems: true, validateOnly: true,
+  });
+  const unmatched = skippedRows[0];
+  if (!unmatched) return { shipmentIds: validShipmentIds.slice(0, 100), warning: null };
+
+  const order = String(unmatched.externalOrderId || unmatched.shipmentId).slice(0, 100);
+  const tracking = String(unmatched.trackingNumber || '(missing)').slice(0, 100);
+  return {
+    shipmentIds: [],
+    warning: `Amazon auto-upload paused. Order ${order}, tracking ${tracking}: ${unmatched.issues.join(', ')}.`,
+  };
+}
+
 async function createManualDraft(payload = {}, authContext) {
   assertValidObjectId(payload.shopId, 'shopId');
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:WRITE');
@@ -293,7 +300,7 @@ async function createManualDraft(payload = {}, authContext) {
   validRows.sort((a, b) => `${a.externalOrderId}:${a.externalItemId}`.localeCompare(`${b.externalOrderId}:${b.externalItemId}`));
   const { tsv, checksum, filename } = buildTsvFeed(validRows);
   const existing = await repository.findDraftByChecksum(payload.shopId, checksum);
-  if (existing) return toSubmissionDto(existing);
+  if (existing?.explicitTrackingData) return toSubmissionDto(existing);
   return toSubmissionDto(await repository.create({
     shopId: payload.shopId,
     agentId: null,
@@ -304,6 +311,7 @@ async function createManualDraft(payload = {}, authContext) {
     tsv,
     checksum,
     rowCount: validRows.length,
+    explicitTrackingData: true,
     status: amazonTrackingSubmissionStatuses.DRAFT,
   }));
 }
@@ -317,10 +325,15 @@ async function createSubmission(payload, authContext) {
 
   const shipments = await shipmentPublic.findByIds(payload.shipmentIds);
   if (!shipments.length) throw notFound('No shipments found');
+  if (payload.allowBacklogTrackingFallback && shipments.length !== payload.shipmentIds.length) {
+    throw badRequest('Select existing, unique shipments for backlog upload');
+  }
 
   const { validRows, validShipmentIds, feedRows } = await prepareFeedRows(shipments, {
     shopId: payload.shopId,
     strict: true,
+    keepSelectedItems: true,
+    allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback,
   });
 
   const { tsv, checksum, filename } = buildTsvFeed(feedRows);
@@ -335,6 +348,7 @@ async function createSubmission(payload, authContext) {
     tsv,
     rowCount: feedRows.length,
     checksum,
+    explicitTrackingData: true,
     status: amazonTrackingSubmissionStatuses.PENDING,
   });
 
@@ -370,12 +384,12 @@ async function createSubmission(payload, authContext) {
 
 async function previewSubmission(payload, authContext) {
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:READ');
-
+  const paged = Number.isInteger(payload.page);
   let shipments = [];
   if (Array.isArray(payload.shipmentIds) && payload.shipmentIds.length > 0) {
     shipments = await shipmentPublic.findByIds(payload.shipmentIds);
   } else if (typeof shipmentPublic.findShippedByShop === 'function') {
-    shipments = await shipmentPublic.findShippedByShop(payload.shopId, { limit: 200 });
+    shipments = await shipmentPublic.findShippedByShop(payload.shopId, { limit: paged ? 0 : 200 });
   } else if (typeof shipmentPublic.findReadyForMarketplaceUpload === 'function') {
     shipments = await shipmentPublic.findReadyForMarketplaceUpload(payload.shopId, { limit: 200 });
   }
@@ -385,6 +399,7 @@ async function previewSubmission(payload, authContext) {
       items: [],
       tsv: '',
       rowCount: 0,
+      ...(paged ? { total: 0, counts: { pending: 0, confirmed: 0, all: 0 } } : {}),
       summary: {
         totalOrders: 0,
         totalShipments: 0,
@@ -399,10 +414,33 @@ async function previewSubmission(payload, authContext) {
   const { feedRows, allDisplayRows } = await prepareFeedRows(shipments, {
     shopId: payload.shopId,
     strict: false,
+    keepSelectedItems: Array.isArray(payload.shipmentIds) && payload.shipmentIds.length > 0,
+    allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback,
   });
 
-  const readyFeedRows = feedRows.filter(
-    (r) => r.isReady && r.marketplaceConfirmationStatus !== 'CONFIRMED' && r.marketplaceConfirmationStatus !== 'SUBMITTED'
+  const countOrders = rows => new Set(rows.map(row => row.externalOrderId || String(row.shipmentId))).size;
+  const counts = {
+    all: countOrders(allDisplayRows),
+    confirmed: countOrders(allDisplayRows.filter(r => r.marketplaceConfirmationStatus === 'CONFIRMED')),
+    pending: countOrders(allDisplayRows.filter(r => r.marketplaceConfirmationStatus !== 'CONFIRMED')),
+  };
+  const query = String(payload.search || '').trim().toLowerCase();
+  const filteredRows = paged ? allDisplayRows.filter(row => {
+    const status = row.marketplaceConfirmationStatus;
+    if (payload.filter === 'PENDING' && status === 'CONFIRMED') return false;
+    if (payload.filter === 'CONFIRMED' && status !== 'CONFIRMED') return false;
+    const rowStatus = status === 'CONFIRMED' ? 'statusConfirmed' : status === 'SUBMITTED' ? 'statusSubmitted'
+      : status === 'FAILED' ? 'statusFailed' : row.isReady ? 'statusReady' : 'statusMissingData';
+    if (payload.rowStatus && payload.rowStatus !== rowStatus) return false;
+    return !query || [row.externalOrderId, row.trackingNumber, row.carrier, row.carrierCode, row.carrierName]
+      .some(value => String(value || '').toLowerCase().includes(query));
+  }) : allDisplayRows;
+  const limit = Math.min(Math.max(Number(payload.limit) || 20, 1), 100);
+  const pageRows = paged ? filteredRows.slice((payload.page - 1) * limit, payload.page * limit) : filteredRows;
+  const readyFeedRows = (paged ? pageRows : feedRows).filter(
+    (r) => r.isReady
+      && r.marketplaceConfirmationStatus !== 'CONFIRMED'
+      && r.marketplaceConfirmationStatus !== 'SUBMITTED',
   );
   const { tsv } = buildTsvFeed(readyFeedRows);
 
@@ -415,7 +453,8 @@ async function previewSubmission(payload, authContext) {
   ).size;
 
   return toPreviewDto({
-    items: allDisplayRows,
+    items: pageRows,
+    ...(paged ? { total: filteredRows.length, counts } : {}),
     tsv,
     rowCount: readyFeedRows.length,
     summary: {
@@ -434,6 +473,7 @@ async function getLeasedPayload(commandId, body, authContext) {
   const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
   const submission = await repository.findByCommandId(command._id);
   if (!submission) throw notFound('Tracking submission not found for command');
+  if (!submission.explicitTrackingData) throw conflict('Recreate this tracking batch with explicit shipping details before uploading.');
   await assertStoredMarketplaceQuantities(submission);
   return toLeasedPayloadDto(submission);
 }
@@ -579,6 +619,9 @@ async function getSubmission(submissionId, authContext) {
   const submission = await repository.findById(submissionId);
   if (!submission) throw notFound('Submission not found');
   if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: String(submission.shopId) })) throw forbidden();
+  if (submission.status === amazonTrackingSubmissionStatuses.DRAFT && !submission.explicitTrackingData) {
+    throw conflict('Recreate this tracking draft with explicit shipping details before downloading.');
+  }
   await assertStoredMarketplaceQuantities(submission);
   return toSubmissionDetailDto(submission);
 }
@@ -601,6 +644,7 @@ async function failSubmissionByCommandId(commandId, errorMessage) {
 module.exports = {
   createManualDraft,
   createSubmission,
+  planScheduledBatch,
   previewSubmission,
   failSubmissionByCommandId,
   getLeasedPayload,

@@ -80,11 +80,17 @@ describe('vendorTrackingAdapterRegistry.service', () => {
       vendorStatus: 'IN_TRANSIT',
       rawStatus: 'IN_TRANSIT',
       shippedAt: '',
+      reportedShippedAt: '',
+      vendorShipDate: '',
     });
 
     expect(lngGroupAdapter.normalizeLngGroupTracking('113-6964403-3922666', {
       data: { packages: [] },
     })).toMatchObject({ trackingNumber: '', carrier: '' });
+
+    expect(lngGroupAdapter.normalizeLngGroupTracking('113-6964403-3922666', {
+      data: { packages: [{ trackingNumber: '9214490374008505030947', shippedAt: null, shipDate: '2026-12-04' }] },
+    })).toMatchObject({ shippedAt: '2026-12-04', reportedShippedAt: '', vendorShipDate: '2026-12-04' });
   });
 
   test('uses MangoTee tracking event created_at for shippedAt', () => {

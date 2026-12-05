@@ -71,7 +71,7 @@ async function updateTracking(req, res) {
   const payload = assertValid(updateTrackingSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.updateTracking(req.params.id, payload, auditAuth(req)),
+    data: await service.updateTracking(req.params.id, { ...payload, reportedShippedAt: payload.shippedAt }, auditAuth(req)),
   });
 }
 

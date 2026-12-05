@@ -41,6 +41,7 @@ function toSubmissionDetailDto(sub) {
       carrierName: row.carrierName || null,
       trackingNumber: row.trackingNumber,
       shipMethod: row.shipMethod,
+      trackingFallbackApplied: row.trackingFallbackApplied === true,
     })),
   };
 }
@@ -49,7 +50,7 @@ function toPreviewDto(data) {
   if (!data) return null;
   return {
     items: (data.items || []).map((r) => ({
-      key: r.key || `${r.externalOrderId}__${r.trackingNumber || r.shipmentId}`,
+      key: r.key || `${r.externalOrderId}__${r.trackingNumber || ''}__${toId(r.shipmentId)}`,
       shipmentId: toId(r.shipmentId),
       orderId: toId(r.orderId),
       orderItemId: toId(r.orderItemId),
@@ -63,6 +64,7 @@ function toPreviewDto(data) {
       carrierName: r.carrierName || '',
       trackingNumber: r.trackingNumber || '',
       shipMethod: r.shipMethod || '',
+      trackingFallbackApplied: r.trackingFallbackApplied === true,
       itemCount: r.itemCount || 1,
       marketplaceConfirmationStatus: r.marketplaceConfirmationStatus || 'PENDING',
       marketplaceConfirmedAt: r.marketplaceConfirmedAt || null,
@@ -71,6 +73,7 @@ function toPreviewDto(data) {
     })),
     tsv: data.tsv || '',
     rowCount: data.rowCount || 0,
+    ...(data.total !== undefined ? { total: data.total, counts: data.counts } : {}),
     summary: data.summary || {
       totalOrders: 0,
       totalShipments: 0,

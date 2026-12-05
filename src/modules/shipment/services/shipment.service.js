@@ -19,6 +19,7 @@ const {
 const repository = require('../repositories/shipment.repository');
 const { getTrackingAdapter } = require('./vendorTrackingAdapterRegistry.service');
 const { normalizeShipmentStatus } = require('./vendorTrackingNormalizer.service');
+const { normalizeForAmazon } = require('./amazonCarrierNormalization.service');
 const {
   assertMatchingTrackingIdentity,
   deriveTrackingIdentity,
@@ -452,6 +453,12 @@ async function updateTracking(shipmentId, payload = {}, authContext, poll) {
 
   const shipment = await loadShipment(shipmentId);
   assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  const suppliedShipDate = asDateOrNull(payload.reportedShippedAt);
+  const reportedShippedAt = Number.isFinite(suppliedShipDate?.getTime())
+    ? suppliedShipDate
+    : (shipment.trackingNumber === trackingNumber ? shipment.reportedShippedAt : null);
+  const vendorShipDate = payload.vendorShipDate
+    || (shipment.trackingNumber === trackingNumber ? shipment.vendorShipDate || null : null);
   if (shipment.status === shipmentStatuses.RETURNED) {
     if (shipment.carrier === carrier && shipment.trackingNumber === trackingNumber) {
       return toShipmentDto(shipment);
@@ -473,6 +480,8 @@ async function updateTracking(shipmentId, payload = {}, authContext, poll) {
     && shipment.carrier === carrier
     && shipment.trackingNumber === trackingNumber
     && (shipment.trackingUrl || null) === trackingUrl
+    && String(shipment.reportedShippedAt || '') === String(reportedShippedAt || '')
+    && (shipment.vendorShipDate || null) === vendorShipDate
   ) {
     await repairTrackingSideEffects(shipment, carrier, trackingNumber, authContext, poll);
     return toShipmentDto(shipment);
@@ -527,15 +536,19 @@ async function resolveSafeShipDate(shipment, vendorShippedAt) {
   if (shipment.status === shipmentStatuses.EXCEPTION) {
     throw conflict('Exception shipment tracking cannot be changed', { status: shipment.status });
   }
+  const keepPending = payload.keepTrackingPending && shipment.status === shipmentStatuses.TRACKING_PENDING;
   const vendorShippedAt = payload.shippedAt ? new Date(payload.shippedAt) : null;
-  const shippedAt = await resolveSafeShipDate(shipment, vendorShippedAt);
-  const updated = await writeShipment(poll, repository.updateTrackingIfNotDelivered, shipmentId, {
+  const shippedAt = keepPending ? null : payload.useVendorLabelDate ? vendorShippedAt : await resolveSafeShipDate(shipment, vendorShippedAt);
+  const nextTrackingStatus = keepPending ? shipmentStatuses.TRACKING_PENDING : shipmentStatuses.SHIPPED;
+  const updated = await writeShipment(poll, keepPending ? repository.updatePendingTracking : repository.updateTrackingIfNotDelivered, shipmentId, {
     carrier,
     trackingNumber,
     trackingUrl,
     note: payload.note ? String(payload.note).trim() : null,
-    status: shipmentStatuses.SHIPPED,
+    status: nextTrackingStatus,
     shippedAt,
+    reportedShippedAt: reportedShippedAt || null,
+    vendorShipDate,
   });
   if (!updated) {
     const current = await repository.findById(shipmentId);
@@ -559,10 +572,10 @@ async function resolveSafeShipDate(shipment, vendorShippedAt) {
   }
   await recordShipmentOperation({
     action: 'SHIPMENT_TRACKING_UPDATED', shipment: updated, authContext,
-    changes: { status: { from: shipment.status, to: shipmentStatuses.SHIPPED } },
+    changes: { status: { from: shipment.status, to: nextTrackingStatus } },
     metadata: { carrier },
   });
-  await repairTrackingSideEffects(updated, carrier, trackingNumber, authContext, poll);
+  if (!keepPending) await repairTrackingSideEffects(updated, carrier, trackingNumber, authContext, poll);
   return toShipmentDto(updated);
 }
 
@@ -725,11 +738,31 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
   const trackingUnchanged = Boolean(existing && trackingNumber
     && existing.carrier === carrier
     && existing.trackingNumber === trackingNumber
-    && (existing.trackingUrl || null) === trackingUrl);
-  const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus));
+    && (existing.trackingUrl || null) === trackingUrl
+    && (!update.reportedShippedAt
+      || asDateOrNull(existing.reportedShippedAt)?.getTime() === asDateOrNull(update.reportedShippedAt)?.getTime()));
+  const vendorShipDate = update.provider === 'LNG_GROUP' && Number.isFinite(Date.parse(update.vendorShipDate))
+    ? update.vendorShipDate
+    : null;
+  const labelDate = vendorShipDate || (existing?.trackingNumber === trackingNumber ? existing.vendorShipDate : null);
+  const normalized = normalizeForAmazon({ provider: 'LNG_GROUP', trackingNumber, vendorShipDate: labelDate });
+  const lngReady = update.provider === 'LNG_GROUP' && Boolean(normalized.trackingNumber && normalized.shipDate);
+  const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus)
+    && !(lngReady && existing.status === shipmentStatuses.TRACKING_PENDING));
 
   if (existing?.status === shipmentStatuses.CANCELLED) {
     return { applied: false, reason: 'SHIPMENT_CANCELLED', shipment: toShipmentDto(existing) };
+  }
+
+  if (trackingUnchanged && vendorShipDate && existing.vendorShipDate !== vendorShipDate
+      && !terminalShipmentStatuses.has(existing.status)) {
+    const updated = await writeShipment(poll, repository.updateVendorShipDateIfCurrent, existing, vendorShipDate);
+    if (!updated) return { applied: false, reason: 'SHIPMENT_CHANGED', shipment: toShipmentDto(existing) };
+    await recordShipmentOperation({
+      action: 'SHIPMENT_TRACKING_UPDATED', shipment: updated, authContext,
+      changes: { vendorShipDate: { from: existing.vendorShipDate || null, to: vendorShipDate } },
+    });
+    existing = updated;
   }
 
   if (existing && statusUnchanged && (!trackingNumber || trackingUnchanged)) {
@@ -745,7 +778,8 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
       return { applied: true, shipment: toShipmentDto(existing) };
     }
     if (
-      (!trackingNumber || trackingUnchanged || existing.status === shipmentStatuses.EXCEPTION)
+      nextStatus !== shipmentStatuses.SHIPPED
+      && (!trackingNumber || trackingUnchanged || existing.status === shipmentStatuses.EXCEPTION)
       && statusTransitions[existing.status]?.has(nextStatus)
     ) {
       const statusNote = nextStatus === shipmentStatuses.CANCELLED
@@ -783,7 +817,11 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     carrier,
     trackingNumber,
     trackingUrl,
-    shippedAt: update.shippedAt || null,
+    shippedAt: lngReady ? labelDate : update.shippedAt || null,
+    reportedShippedAt: update.reportedShippedAt,
+    vendorShipDate,
+    keepTrackingPending: update.provider === 'LNG_GROUP' && !lngReady,
+    useVendorLabelDate: lngReady,
     note: update.note || null,
   }, authContext, poll);
   if (nextStatus && nextStatus !== shipmentStatuses.SHIPPED && shipment.status !== nextStatus) {
@@ -846,6 +884,9 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
         provider, shipmentStatus, vendorOrderCode: tracking.vendorOrderCode, trackingNumber: tracking.trackingNumber,
         carrier: tracking.carrier, trackingUrl: tracking.trackingUrl,
         shippedAt: shippedAt && Number.isFinite(shippedAt.getTime()) ? shippedAt : null,
+        reportedShippedAt: tracking.reportedShippedAt && Number.isFinite(Date.parse(tracking.reportedShippedAt))
+          ? new Date(tracking.reportedShippedAt) : null,
+        vendorShipDate: tracking.vendorShipDate || null,
       });
       if (!saved) return { reason: 'LEASE_LOST' };
     }
