@@ -30,6 +30,8 @@ const listSubmissionsQuerySchema = paginationSchema.keys({
   shopId: objectIdSchema.optional(),
 });
 
+const commandTrackingResultParamsSchema = Joi.object({ commandId: objectIdSchema.required() });
+
 const leasePayloadBodySchema = Joi.object({
   clientId: Joi.string().trim().required(),
   label: Joi.string().trim().required(),
@@ -54,6 +56,7 @@ module.exports = {
   createSubmissionSchema,
   previewSubmissionSchema,
   listSubmissionsQuerySchema,
+  commandTrackingResultParamsSchema,
   leasePayloadBodySchema,
   recordBatchBodySchema,
   terminalBodySchema,

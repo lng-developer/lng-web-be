@@ -10,7 +10,8 @@ const repository = require('../repositories/amazonTrackingSubmission.repository'
 const extensionCommandRepository = require('../../extensionCommand/repositories/extensionCommand.repository');
 const { extensionCommandTypes, extensionCommandStatuses } = require('../../extensionCommand/constants/extensionCommand.constants');
 const { amazonTrackingSubmissionStatuses } = require('../constants/amazonTrackingSubmission.constants');
-const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto } = require('../dtos/amazonTrackingSubmission.dto');
+const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto, toCommandTrackingResultDto } = require('../dtos/amazonTrackingSubmission.dto');
+const { getAmazonTrackingOutcomes } = require('./amazonTrackingReport');
 
 const forbidden = () => new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
 const notFound = (message) => new AppError(message, httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
@@ -646,6 +647,13 @@ async function getSubmission(submissionId, authContext) {
   return toSubmissionDetailDto(submission);
 }
 
+async function getCommandTrackingResult(commandId, authContext) {
+  const submission = await repository.findByCommandId(commandId);
+  if (!submission) return null;
+  if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: String(submission.shopId) })) throw forbidden();
+  return toCommandTrackingResultDto(submission, getAmazonTrackingOutcomes(submission));
+}
+
 async function failSubmissionByCommandId(commandId, errorMessage) {
   const submission = await repository.findByCommandId(commandId);
   if (!submission) return;
@@ -674,4 +682,5 @@ module.exports = {
   markTerminal,
   listSubmissions,
   getSubmission,
+  getCommandTrackingResult,
 };
