@@ -524,8 +524,32 @@ async function listOrderProfitability(query = {}) {
       : query.costCoverage === 'COMPLETE'
         ? [{ $match: { missingCostCount: 0 } }]
         : [];
+  const actualCostUsed = { $cond: [
+    { $eq: ['$calculationVersion', 2] },
+    { $eq: ['$costSource', 'ACTUAL'] },
+    { $ne: [{ $ifNull: ['$actualVendorTotalAmount', null] }, null] },
+  ] };
+  const costCurrencyMatches = (field) => ({ $eq: [{ $ifNull: [field, '$currency'] }, '$currency'] });
+  const breakdownAmount = (actualField, estimate) => ({ $cond: [
+    actualCostUsed,
+    { $cond: [costCurrencyMatches('$actualVendorCurrency'), actualField, null] },
+    { $cond: [costCurrencyMatches('$estimatedCostCurrency'), estimate, null] },
+  ] });
+  const estimateShippingLines = { $filter: {
+    input: { $ifNull: ['$costLines', []] },
+    cond: { $in: ['$$this.code', ['SHIPPING_ECONOMY', 'SHIPPING_ADDITIONAL', 'VENDOR_SHIPPING']] },
+  } };
+  const estimateShippingAmount = { $let: { vars: { lines: estimateShippingLines }, in: { $cond: [
+    { $gt: [{ $size: '$$lines' }, 0] }, { $sum: '$$lines.amount' },
+    { $cond: [{ $and: [{ $eq: ['$financialStatus', 'CANCELLED'] }, { $eq: ['$totalCostAmount', 0] }] }, 0, null] },
+  ] } } };
+
   const [result = {}] = await FinanceSnapshot.aggregate([
     { $match: buildFilter(query) },
+    { $set: {
+      productCostBreakdown: breakdownAmount('$actualVendorBaseCostAmount', '$baseCostAmount'),
+      shippingCostBreakdown: breakdownAmount('$actualVendorShippingAmount', estimateShippingAmount),
+    } },
     ...canonicalStages(),
     {
       $group: {
@@ -548,6 +572,10 @@ async function listOrderProfitability(query = {}) {
         departmentName: { $addToSet: { $ifNull: ['$departmentName', null] } },
         departmentCode: { $addToSet: { $ifNull: ['$departmentCode', null] } },
         itemCount: { $sum: 1 },
+        productCostBreakdown: { $sum: '$productCostBreakdown' },
+        shippingCostBreakdown: { $sum: '$shippingCostBreakdown' },
+        productCostCount: { $sum: { $cond: [{ $isNumber: '$productCostBreakdown' }, 1, 0] } },
+        shippingCostCount: { $sum: { $cond: [{ $isNumber: '$shippingCostBreakdown' }, 1, 0] } },
         revenueAmount: { $sum: '$customerPaidAmount' },
         storedProfitAmount: { $sum: '$grossProfitAmount' },
         estimatedFulfillmentCostAmount: { $sum: '$estimatedFulfillmentCostAmount' },
@@ -632,6 +660,10 @@ async function listOrderProfitability(query = {}) {
         revenueAmount: 1,
         netRevenueAmount: 1,
         baseCostAmount: 1,
+        costBreakdown: {
+          productAmount: { $cond: [{ $eq: ['$productCostCount', '$itemCount'] }, '$productCostBreakdown', null] },
+          shippingAmount: { $cond: [{ $eq: ['$shippingCostCount', '$itemCount'] }, '$shippingCostBreakdown', null] },
+        },
         totalCostAmount: { $cond: [{ $eq: ['$missingCostCount', 0] }, '$totalCostAmount', null] },
         lngFulfillmentFeeAmount: { $cond: [{ $eq: ['$missingCostCount', 0] }, '$lngFulfillmentFeeAmount', null] },
         shippingCostAmount: { $cond: [{ $eq: ['$missingCostCount', 0] }, '$shippingCostAmount', null] },
