@@ -215,6 +215,7 @@ module.exports = {
   authorizePermissions,
   authorizeScopedPermission,
   canAccessScope,
+  isScopeActive,
   isSuperAdmin,
   authorizeAnyPermission,
   authorizeAnyGlobalPermission,

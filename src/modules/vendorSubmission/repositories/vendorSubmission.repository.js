@@ -156,6 +156,10 @@ async function list(query = {}) {
   return toPaginatedResult({ items, total, page, limit });
 }
 
+function findFulfillmentRecords(ids) {
+  return VendorSubmission.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
+}
+
 async function listSubmittedForTracking(query = {}) {
   const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 100);
   return VendorSubmission.aggregate([
@@ -402,6 +406,8 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 }
 
 module.exports = {
+  fulfillmentCollection: VendorSubmission.collection.name,
+  findFulfillmentRecords,
   listCostBundle,
   listPendingVendorCosts,
   recordVendorOrderCode,

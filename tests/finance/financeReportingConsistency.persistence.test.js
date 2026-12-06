@@ -21,6 +21,33 @@ test('does not turn unknown stored profit into zero when cost is present', async
   expect(orders.summaryByCurrency[0].profitAmount).toBeNull();
   expect(orders.summaryByCurrency[0].totalCostAmount).toBe(200);
 });
+
+test('uses the matching product and shipping amounts for estimates and actual vendor costs', async () => {
+  const orderId = new mongoose.Types.ObjectId();
+  const incompleteOrderId = new mongoose.Types.ObjectId();
+  const estimate = {
+    shopId: new mongoose.Types.ObjectId(), currency: 'USD', estimatedCostCurrency: 'USD',
+    salesChannelCode: 'AMAZON', marketplaceCode: 'US', orderedAt: new Date(), customerPaidAmount: 3000,
+    baseCostAmount: 1000, totalCostAmount: 1690, costStatus: 'PRESENT',
+    costLines: [{ code: 'SHIPPING_ECONOMY', amount: 450 }, { code: 'SHIPPING_ADDITIONAL', amount: 240 }],
+  };
+  const legacyActual = { ...estimate, actualVendorTotalAmount: 1200, actualVendorBaseCostAmount: 1200,
+    actualVendorCurrency: 'USD', actualVendorShippingAmount: 0 };
+  await Snapshot.create([
+    { ...estimate, ...calculateSnapshotFinancials(estimate), orderId, orderItemId: new mongoose.Types.ObjectId() },
+    { ...legacyActual, orderId, orderItemId: new mongoose.Types.ObjectId() },
+    { ...legacyActual, actualVendorShippingAmount: null, orderId: incompleteOrderId,
+      orderItemId: new mongoose.Types.ObjectId() },
+  ]);
+
+  const { items } = await repository.listOrderProfitability({});
+  expect(items.find(row => row.orderId.equals(orderId))).toMatchObject({
+    totalCostAmount: 2890, costBreakdown: { productAmount: 2200, shippingAmount: 690 },
+  });
+  expect(items.find(row => row.orderId.equals(incompleteOrderId))).toMatchObject({
+    totalCostAmount: 1200, costBreakdown: { productAmount: 1200, shippingAmount: null },
+  });
+});
 test('item, order, daily and seller totals agree independently of pagination', async () => {
   const shopId = new mongoose.Types.ObjectId();
   const orderId = new mongoose.Types.ObjectId();

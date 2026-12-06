@@ -516,10 +516,16 @@ async function summarizeSalesByAsins(asins = []) {
 
 async function findIdsBySellerCode(employeeCode) {
   if (!employeeCode) return [];
-  return OrderItem.distinct('_id', { sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' } });
+  return OrderItem.distinct('_id', sellerSkuFilter(employeeCode));
+}
+
+function sellerSkuFilter(employeeCode) {
+  return { sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' } };
 }
 
 module.exports = {
+  get orderItemCollection() { return OrderItem.collection.name; },
+  sellerSkuFilter,
   pageFinanceItems,
   findItemListingRefs,
   updateQuantity,

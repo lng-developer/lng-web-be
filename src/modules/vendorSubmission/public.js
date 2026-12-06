@@ -1,6 +1,22 @@
 const service = require('./services/vendorSubmission.service');
+const repository = require('./repositories/vendorSubmission.repository');
+const { toVendorSubmissionDto } = require('./dtos/vendorSubmission.dto');
+const { vendorSubmissionPermissions, vendorSubmissionStatuses } = require('./constants/vendorSubmission.constants');
 
 const publicPort = {
+  fulfillmentReadSource: {
+    permission: vendorSubmissionPermissions.READ,
+    collection: repository.fulfillmentCollection,
+    externalOrderIdFields: [
+      '$payloadSnapshot.orderItem.externalOrderId',
+      '$payloadSnapshot.orderItemSnapshot.externalOrderId',
+      '$payloadSnapshot.externalOrderId',
+      '$payloadSnapshot.orderSnapshot.externalOrderId',
+    ],
+    statuses: vendorSubmissionStatuses,
+    listByIds: repository.findFulfillmentRecords,
+    toDto: toVendorSubmissionDto,
+  },
   previewCostForOrderItem: service.previewCostForOrderItem,
   recordVendorOrderCode: service.recordVendorOrderCode,
   cancel: service.cancel,

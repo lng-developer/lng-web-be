@@ -115,6 +115,28 @@ describe('orderWorkbenchProjection.repository', () => {
     expect(result).toEqual({ items: [{ orderId: 'order-1' }], total: 7, page: 2, limit: 3, totalItems: 7 });
   });
 
+  test('prioritizes tracking pending deadlines without applying the SLA sort to other orders', async () => {
+    OrderWorkbenchProjection.aggregate.mockResolvedValue([]);
+    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
+
+    const shopId = '660000000000000000000201';
+    await repository.findPage({ shopId, sort: 'shipByDate', page: 2, limit: 10 });
+
+    const [pipeline] = OrderWorkbenchProjection.aggregate.mock.calls[0];
+    expect(String(pipeline[0].$match.shopId)).toBe(shopId);
+    expect(typeof pipeline[0].$match.shopId).toBe('object');
+    expect(pipeline[0].$match).not.toHaveProperty('items.item.status');
+    expect(pipeline[1].$set.trackingPending.$and).toContainEqual({
+      $in: ['TRACKING_PENDING', { $ifNull: ['$items.item.status', []] }],
+    });
+    expect(pipeline[2].$set.trackingSlaDate.$cond[2]).toBeNull();
+    expect(pipeline.slice(3, 6)).toEqual([
+      { $sort: { trackingPending: -1, trackingSlaMissing: 1, trackingSlaDate: 1, orderedAt: -1, _id: -1 } },
+      { $skip: 10 },
+      { $limit: 10 },
+    ]);
+  });
+
   test('filters and counts New orders by orderedAt from the last 24 hours', async () => {
     const now = new Date('2026-09-05T12:00:00.000Z');
     jest.useFakeTimers().setSystemTime(now);
@@ -206,6 +228,7 @@ describe('orderWorkbenchProjection.repository', () => {
       search: 'nurse',
       employeeCode: 'J2501',
       vendorId: 'vendor-1',
+      stage: 'TRACKING_PENDING',
     });
 
     expect(OrderWorkbenchProjection.aggregate).toHaveBeenCalledWith(expect.arrayContaining([
@@ -213,6 +236,7 @@ describe('orderWorkbenchProjection.repository', () => {
         $match: expect.objectContaining({
           shopId: { $in: ['shop-1'] },
           'items.item.sku': { $regex: '^J2501-', $options: 'i' },
+          'items.item.status': 'TRACKING_PENDING',
           $or: expect.any(Array),
           $and: expect.any(Array),
         }),

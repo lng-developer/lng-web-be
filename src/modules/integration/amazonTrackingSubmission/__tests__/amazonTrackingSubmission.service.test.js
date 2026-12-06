@@ -326,6 +326,36 @@ describe('AmazonTrackingSubmission Service', () => {
   });
 
   describe('previewSubmission', () => {
+    it('orders pending shipments by the order deadline before pagination and keeps missing dates last', async () => {
+      const expiry = ['2026-12-04T10:00:00.000Z', '2026-12-10T10:00:00.000Z'];
+      const orderIds = ['507f1f77bcf86cd799439017', '507f1f77bcf86cd799439018', '507f1f77bcf86cd799439019'];
+      const shipments = [shipmentId1, shipmentId2, submissionId].map((_id, index) => ({
+        _id, shopId, orderId: orderIds[index], status: 'SHIPPED', externalOrderId: `111-9262337-588500${index}`,
+        carrier: 'USPS Ground Advantage', trackingNumber: '9214490416421821282411',
+        reportedShippedAt: new Date('2026-12-02T09:26:50Z'), marketplaceConfirmationStatus: 'PENDING',
+      }));
+      const orderPublic = require('../../../order/public');
+      const findOrders = jest.spyOn(orderPublic, 'findOrdersByIds').mockResolvedValue([
+        { _id: orderIds[1], shopId, shipByDate: new Date(expiry[1]) },
+        { _id: orderIds[2], shopId, shipByDate: new Date(expiry[0]) },
+      ]);
+      shipmentPublic.findShippedByShop.mockResolvedValue(shipments);
+      const query = { shopId, page: 1, limit: 2, filter: 'PENDING', sort: 'shipByDate' };
+      try {
+        const page = await service.previewSubmission(query, authUser);
+        expect(page.items.map(({ orderId, shipByDate }) => [orderId, shipByDate])).toEqual([
+          [orderIds[2], expiry[0]], [orderIds[1], expiry[1]],
+        ]);
+        const last = await service.previewSubmission({ ...query, page: 2 }, authUser);
+        expect(last.items[0]).toMatchObject({ orderId: orderIds[0], shipByDate: null });
+        const reverse = await service.previewSubmission({ ...query, sort: '-shipByDate' }, authUser);
+        expect(reverse.items.map(({ orderId }) => orderId)).toEqual([orderIds[1], orderIds[2]]);
+        expect(page.tsv.split('\r\n')[0]).not.toContain('shipByDate');
+      } finally {
+        findOrders.mockRestore();
+      }
+    });
+
     it('counts one order with multiple shipment rows while keeping row pagination', async () => {
       const base = {
         shopId, status: 'SHIPPED', externalOrderId: '111-9262337-5885002',

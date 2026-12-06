@@ -59,6 +59,7 @@ function toPreviewDto(data) {
       externalItemId: r.externalItemId || '',
       quantity: r.quantity !== undefined && r.quantity !== null && r.quantity !== '' ? String(r.quantity) : '',
       shipDate: r.shipDate || '',
+      shipByDate: r.shipByDate || null,
       carrier: r.carrier || '',
       carrierCode: r.carrierCode || '',
       carrierName: r.carrierName || '',
@@ -96,9 +97,28 @@ function toLeasedPayloadDto(sub) {
   };
 }
 
+function toCommandTrackingResultDto(sub, { importedCount, failedCount, issues, rows, outcomes }) {
+  return {
+    batchId: sub.amazonBatchId || null,
+    status: sub.status,
+    rowCount: sub.rowCount,
+    importedCount,
+    failedCount,
+    issues,
+    rows: rows.map((row, index) => ({
+      orderId: row.externalOrderId,
+      itemId: row.externalItemId || null,
+      trackingNumber: row.trackingNumber,
+      carrier: row.carrierName || row.carrierCode || null,
+      ...outcomes[index],
+    })),
+  };
+}
+
 module.exports = {
   toSubmissionDto,
   toSubmissionDetailDto,
   toLeasedPayloadDto,
   toPreviewDto,
+  toCommandTrackingResultDto,
 };

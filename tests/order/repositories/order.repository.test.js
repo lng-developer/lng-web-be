@@ -25,6 +25,22 @@ describe('order.repository list', () => {
       expect.objectContaining({ $match: expect.objectContaining({ externalOrderId: '113-7301293-4168246' }) }),
     ]));
   });
+
+  test('uses the tracking pending SLA sort after the item lookup in the source workbench', async () => {
+    await repository.listWorkbench({ sort: '-shipByDate', page: 2, limit: 10 });
+    const pipeline = listItemsPipeline();
+    const index = pipeline.findIndex((stage) => stage.$sort);
+    const [source] = Order.aggregate.mock.calls[0];
+    expect(source[1].$lookup?.as).toBe('items');
+    expect(pipeline[index - 2].$set.trackingPending.$and).toContainEqual({
+      $in: ['TRACKING_PENDING', { $ifNull: ['$items.status', []] }],
+    });
+    expect(pipeline.slice(index, index + 3)).toEqual([
+      { $sort: { trackingPending: -1, trackingSlaMissing: 1, trackingSlaDate: -1, orderedAt: -1, _id: -1 } },
+      { $skip: 10 },
+      { $limit: 10 },
+    ]);
+  });
   beforeEach(() => {
     jest.clearAllMocks();
     Order.aggregate.mockImplementation(async (pipeline = []) => {
@@ -390,7 +406,7 @@ describe('order.repository list', () => {
       OPEN_CASE: 1,
     }]);
 
-    const result = await repository.countByTabs({ shopId: '660000000000000000000201' });
+    const result = await repository.countByTabs({ shopId: '660000000000000000000201', stage: 'TRACKING_PENDING' });
 
     expect(Order.aggregate).toHaveBeenCalledTimes(1);
     const pipeline = Order.aggregate.mock.calls[0][0];
@@ -398,6 +414,7 @@ describe('order.repository list', () => {
     expect(pipeline[1]).toEqual(expect.objectContaining({
       $lookup: expect.objectContaining({ from: 'orderitems' }),
     }));
+    expect(pipeline[2]).toEqual({ $match: { 'items.status': 'TRACKING_PENDING' } });
     const groupStage = pipeline.find((stage) => stage.$group);
     const projectStage = pipeline.find((stage) => stage.$project);
     expect(groupStage).toEqual(expect.objectContaining({ $group: expect.any(Object) }));

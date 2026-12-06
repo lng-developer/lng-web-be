@@ -248,6 +248,10 @@ async function findByIds(shipmentIds = []) {
   return Shipment.find({ _id: { $in: shipmentIds } }).lean();
 }
 
+function findFulfillmentRecords(ids) {
+  return Shipment.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
+}
+
 async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId }) {
   return Shipment.updateMany(
     { _id: { $in: shipmentIds } },
@@ -271,6 +275,8 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  fulfillmentCollection: Shipment.collection.name,
+  findFulfillmentRecords,
   recordVendorOrderIdentity,
   buildFilter,
   create,

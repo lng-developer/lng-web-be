@@ -17,6 +17,7 @@ const organization = require('./organization');
 const audit = require('./audit');
 const report = require('./report');
 const vendorSubmission = require('./vendorSubmission');
+const fulfillment = require('./fulfillment');
 const hr = require('./hr');
 const notification = require('./notification');
 const chat = require('./chat');
@@ -42,6 +43,7 @@ const modules = {
   audit,
   report,
   vendorSubmission,
+  fulfillment,
   hr,
   notification,
   chat,
@@ -74,6 +76,7 @@ router.use('/organization', organization.router);
 router.use('/audit', audit.router);
 router.use('/reports', report.router);
 router.use('/vendor-submissions', vendorSubmission.router);
+router.use('/fulfillment', fulfillment.router);
 router.use('/hr', hr.router);
 router.use('/notifications', notification.router);
 router.use('/chat', chat.router);

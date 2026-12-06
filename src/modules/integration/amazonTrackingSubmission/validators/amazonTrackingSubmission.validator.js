@@ -22,12 +22,15 @@ const previewSubmissionSchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100).optional(),
   search: Joi.string().trim().max(100).allow('').optional(),
   filter: Joi.string().valid('PENDING', 'CONFIRMED', 'ALL').optional(),
+  sort: Joi.string().valid('shipByDate', '-shipByDate').optional(),
   rowStatus: Joi.string().valid('statusReady', 'statusMissingData', 'statusSubmitted', 'statusFailed', 'statusConfirmed').optional(),
 });
 
 const listSubmissionsQuerySchema = paginationSchema.keys({
   shopId: objectIdSchema.optional(),
 });
+
+const commandTrackingResultParamsSchema = Joi.object({ commandId: objectIdSchema.required() });
 
 const leasePayloadBodySchema = Joi.object({
   clientId: Joi.string().trim().required(),
@@ -53,6 +56,7 @@ module.exports = {
   createSubmissionSchema,
   previewSubmissionSchema,
   listSubmissionsQuerySchema,
+  commandTrackingResultParamsSchema,
   leasePayloadBodySchema,
   recordBatchBodySchema,
   terminalBodySchema,

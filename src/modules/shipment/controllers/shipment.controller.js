@@ -7,6 +7,7 @@ const {
   exportShipmentsQuerySchema,
   listWebhookLogsQuerySchema,
   listShipmentsQuerySchema,
+  recheckSelectedShipmentsSchema,
   summaryQuerySchema,
   updateStatusSchema,
   updateTrackingSchema,
@@ -98,6 +99,14 @@ async function recheckShipment(req, res) {
   });
 }
 
+async function recheckSelectedShipments(req, res) {
+  const { shipmentIds } = assertValid(recheckSelectedShipmentsSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.recheckSelectedShipments(shipmentIds, auditAuth(req)),
+  });
+}
+
 async function recheckSubmittedVendorTracking(req, res) {
   const payload = assertValid(vendorTrackingBatchRecheckSchema, req.body);
   if (payload.limit) payload.limit = Math.min(payload.limit, 100);
@@ -167,6 +176,7 @@ module.exports = {
   listVendorWebhookLogs,
   listShipments,
   getTrackingSyncConfig,
+  recheckSelectedShipments,
   recheckSubmittedVendorTracking,
   recheckVendorTracking,
   recheckShipment,
