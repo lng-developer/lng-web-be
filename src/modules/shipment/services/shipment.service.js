@@ -853,7 +853,9 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
   if (submission.provider === 'BURGERPRINTS' && (submission.payloadSnapshot?.bundledSubmissionIds?.length > 1
     || Number(submission.payloadSnapshot?.fulfillQty) !== 1)) {
     if (poll) return { applied: false, reason: MANUAL_TRACKING_ALLOCATION_REQUIRED };
-    throw conflict('BurgerPrints orders with multiple or unknown units require manual tracking allocation');
+    throw conflict('BurgerPrints orders with multiple or unknown units require manual tracking allocation', {
+      reason: MANUAL_TRACKING_ALLOCATION_REQUIRED,
+    });
   }
   const identity = assertMatchingTrackingIdentity(deriveTrackingIdentity(submission), payload);
   const { provider, vendorExternalOrderId: externalOrderId } = identity;
@@ -965,10 +967,54 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
   }
 }
 
+async function recheckAuthorizedShipment(shipment, authContext) {
+  try {
+    return await recheckVendorTracking({ vendorSubmissionId: String(shipment.vendorSubmissionId) }, authContext);
+  } catch (error) {
+    if (error.details?.reason !== MANUAL_TRACKING_ALLOCATION_REQUIRED) throw error;
+    return {
+      applied: false,
+      reason: MANUAL_TRACKING_ALLOCATION_REQUIRED,
+      shipment: toShipmentDto(shipment),
+    };
+  }
+}
+
 async function recheckShipment(shipmentId, authContext) {
   const shipment = await loadShipment(shipmentId);
   assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
-  return recheckVendorTracking({ vendorSubmissionId: String(shipment.vendorSubmissionId) }, authContext);
+  return recheckAuthorizedShipment(shipment, authContext);
+}
+
+async function recheckSelectedShipments(shipmentIds, authContext) {
+  const shipments = await repository.findByIds(shipmentIds);
+  const shipmentsById = new Map(shipments.map(shipment => [String(shipment._id), shipment]));
+  for (const shipmentId of shipmentIds) {
+    const shipment = shipmentsById.get(shipmentId);
+    if (!shipment) throw notFound('Shipment not found');
+    assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  }
+
+  const items = [];
+  for (const shipmentId of shipmentIds) {
+    const shipment = shipmentsById.get(shipmentId);
+    if (terminalShipmentStatuses.has(shipment.status)) {
+      items.push({ shipmentId, status: 'SKIPPED', reason: `SHIPMENT_${shipment.status}` });
+      continue;
+    }
+    try {
+      const { applied, reason } = await recheckAuthorizedShipment(shipment, authContext);
+      items.push({ shipmentId, status: applied ? 'APPLIED' : 'SKIPPED', ...(reason && { reason }) });
+    } catch (error) {
+      logger.warn('shipment_selected_recheck_failed', {
+        shipmentId,
+        requestId: authContext?.auditContext?.requestId,
+        code: error?.code || errorCodes.INTERNAL_SERVER_ERROR,
+      });
+      items.push({ shipmentId, status: 'FAILED', reason: 'TRACKING_RECHECK_FAILED' });
+    }
+  }
+  return { items };
 }
 
 function compactBatchError(error) {
@@ -1180,6 +1226,7 @@ module.exports = {
   updateMarketplaceConfirmation,
   listShipments,
   listSummariesByOrderItemIds,
+  recheckSelectedShipments,
   recheckSubmittedVendorTracking,
   recheckVendorTracking,
   recheckShipment,

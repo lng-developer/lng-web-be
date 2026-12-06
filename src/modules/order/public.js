@@ -13,9 +13,18 @@ const orderRecheckJobService = require('./services/orderRecheckJob.service');
 const orderSellerBackfillService = require('./services/orderSellerBackfill.service');
 const orderTrackingDeadlineScannerService = require('./services/orderTrackingDeadlineScanner.service');
 const { addressValidationStatuses } = require('./constants/orderStatuses');
+const { personalSellerCode, personalSellerItemIds } = require('./services/orderAccess.service');
 
 const publicPort = {
-  personalSellerItemIds: require('./services/orderAccess.service').personalSellerItemIds,
+  personalSellerItemIds,
+  personalSellerCode,
+  get fulfillmentOrderIdentity() {
+    return {
+      orderCollection: require('./models/order.model').collection.name,
+      orderItemCollection: orderItemRepository.orderItemCollection,
+      sellerSkuFilter: orderItemRepository.sellerSkuFilter,
+    };
+  },
   assertMarketplaceAllowsFulfillment: require('./services/orderFulfillmentGuard.service').assertMarketplaceAllowsFulfillment,
   processListingImage: require('./services/etsyListingImage.service').processListingImage,
   importExternalOrder: orderImportService.importExternalOrder,

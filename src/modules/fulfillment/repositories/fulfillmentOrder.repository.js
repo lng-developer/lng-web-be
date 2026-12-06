@@ -1,0 +1,178 @@
+const mongoose = require('mongoose');
+const { escapeRegex } = require('../../../shared/utils/search');
+const { getPaginationOffset } = require('../../../shared/utils/pagination');
+
+function objectId(input) {
+  return { $convert: { input, to: 'objectId', onError: null, onNull: null } };
+}
+
+function dateValue(input) {
+  return { $convert: { input, to: 'date', onError: null, onNull: null } };
+}
+
+function nonemptyString(input) {
+  return { $cond: [
+    { $eq: [input, ''] },
+    null,
+    { $convert: { input, to: 'string', onError: null, onNull: null } },
+  ] };
+}
+
+function searchRegex(value) {
+  if (!value) return null;
+  const digits = /^[\d\s-]+$/.test(value) && value.match(/\d/g);
+  return new RegExp(digits ? digits.join('[\\s-]*') : escapeRegex(value), 'i');
+}
+
+function sourceStages(source, identity, query) {
+  const { shopIds, sellerFilter } = source.scope;
+  const validShopIds = shopIds?.filter((id) => mongoose.isObjectIdOrHexString(id)).map((id) => id.toLowerCase());
+  const selectedShopIds = query.shopId
+    ? [query.shopId].filter((id) => !validShopIds || validShopIds.includes(id))
+    : validShopIds;
+  const linkedItem = { $arrayElemAt: ['$linkedItems', 0] };
+  return [
+    ...(selectedShopIds ? [{ $match: { shopId: { $in: selectedShopIds.flatMap((id) => [id, id.toUpperCase(), new mongoose.Types.ObjectId(id)]) } } }] : []),
+    { $project: {
+      kind: { $literal: source.kind },
+      orderId: objectId('$orderId'),
+      orderItemId: objectId('$orderItemId'),
+      originalOrderId: { $ifNull: ['$orderId', null] },
+      originalItemId: { $ifNull: ['$orderItemId', null] },
+      shopId: objectId('$shopId'),
+      status: { $ifNull: ['$status', null] },
+      externalOrderId: { $ifNull: [...source.externalOrderIdFields.map(nonemptyString), null] },
+      updatedAt: { $ifNull: [dateValue('$updatedAt'), dateValue('$createdAt')] },
+      ...(source.kind === 'submissions' && { lastSubmittedAt: dateValue('$submittedAt') }),
+      ...(source.kind === 'shipments' && {
+        lastShippedAt: dateValue('$shippedAt'),
+        ...(query.trackingNumber && { trackingNumber: nonemptyString('$trackingNumber') }),
+      }),
+      ...(query.provider && { provider: { $toUpper: nonemptyString('$provider') } }),
+    } },
+    { $match: { shopId: { $ne: null } } },
+    // Only legacy records missing an order ID and personal-seller scopes need an item lookup.
+    { $set: { itemLookupId: sellerFilter ? '$orderItemId' : { $cond: [{ $eq: ['$orderId', null] }, '$orderItemId', null] } } },
+    { $lookup: {
+      from: identity.orderItemCollection,
+      localField: 'itemLookupId',
+      foreignField: '_id',
+      let: { shopId: '$shopId' },
+      pipeline: [
+        { $match: { ...sellerFilter, $expr: { $eq: [objectId('$shopId'), '$$shopId'] } } },
+        { $project: { orderId: objectId('$orderId') } },
+      ],
+      as: 'linkedItems',
+    } },
+    { $set: { linkedItem } },
+    ...(sellerFilter ? [{ $match: { $expr: { $and: [
+      { $ne: [{ $ifNull: ['$linkedItem.orderId', null] }, null] },
+      { $or: [{ $eq: ['$orderId', null] }, { $eq: ['$orderId', '$linkedItem.orderId'] }] },
+    ] } } }] : []),
+    { $set: { orderId: { $ifNull: ['$orderId', '$linkedItem.orderId', null] } } },
+    { $match: { orderId: { $ne: null } } },
+  ];
+}
+
+function orderIdentityStages(identity) {
+  return [
+    { $lookup: {
+      from: identity.orderCollection,
+      localField: '_id.orderId',
+      foreignField: '_id',
+      let: { shopId: '$_id.shopId' },
+      pipeline: [
+        { $match: { $expr: { $eq: [objectId('$shopId'), '$$shopId'] } } },
+        { $project: { _id: 0, externalOrderId: nonemptyString('$externalOrderId') } },
+      ],
+      as: 'order',
+    } },
+    { $set: { externalOrderId: { $ifNull: [{ $arrayElemAt: ['$order.externalOrderId', 0] }, '$externalOrderId', null] } } },
+    { $unset: 'order' },
+  ];
+}
+
+function progressMatch(progress) {
+  switch (progress) {
+    case 'SUBMISSION_FAILED': return { submissionFailed: 1 };
+    case 'TRACKING_PENDING': return { trackingPending: 1 };
+    case 'READY': return { ready: 1 };
+    case 'DELIVERED': return { delivered: { $gt: 0 }, $expr: { $eq: ['$delivered', '$activeShipments'] } };
+    default: return null;
+  }
+}
+
+function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider }) {
+  const submission = { $eq: ['$kind', 'submissions'] };
+  const shipment = { $eq: ['$kind', 'shipments'] };
+  const activeShipment = { $and: [shipment, { $ne: ['$status', statuses.shipments.CANCELLED] }] };
+  return { $group: {
+    _id: { orderId: '$orderId', shopId: '$shopId' },
+    externalOrderId: { $max: '$externalOrderId' },
+    updatedAt: { $max: '$updatedAt' },
+    lastSubmittedAt: { $max: '$lastSubmittedAt' },
+    lastShippedAt: { $max: '$lastShippedAt' },
+    itemIds: { $addToSet: '$orderItemId' },
+    refs: { $push: { id: '$_id', kind: '$kind', itemId: '$originalItemId', orderId: '$originalOrderId' } },
+    submissionFailed: { $max: { $cond: [{ $and: [submission, { $in: ['$status', [statuses.submissions.FAILED, statuses.submissions.NEEDS_REVIEW]] }] }, 1, 0] } },
+    ready: { $max: { $cond: [{ $and: [submission, { $eq: ['$status', statuses.submissions.READY] }] }, 1, 0] } },
+    trackingPending: { $max: { $cond: [{ $and: [shipment, { $eq: ['$status', statuses.shipments.TRACKING_PENDING] }] }, 1, 0] } },
+    activeShipments: { $sum: { $cond: [activeShipment, 1, 0] } },
+    delivered: { $sum: { $cond: [{ $and: [shipment, { $eq: ['$status', statuses.shipments.DELIVERED] }] }, 1, 0] } },
+    ...(externalOrderRegex && { sourceMatchesSearch: { $max: { $cond: [{ $regexMatch: {
+      input: { $ifNull: ['$externalOrderId', ''] }, regex: externalOrderRegex,
+    } }, 1, 0] } } }),
+    ...(provider && { providerMatches: { $max: { $cond: [{ $eq: ['$provider', { $literal: provider }] }, 1, 0] } } }),
+    ...(trackingNumberRegex && { trackingNumberMatches: { $max: { $cond: [{ $and: [
+      activeShipment,
+      { $regexMatch: { input: { $ifNull: ['$trackingNumber', ''] }, regex: trackingNumberRegex } },
+    ] }, 1, 0] } } }),
+  } };
+}
+
+async function list(query, sources, identity, statuses) {
+  const [first, ...others] = sources;
+  if (!first) return { rows: [], total: 0 };
+  const { provider, trackingNumber, dateFrom, dateTo, sort = '-updatedAt' } = query;
+  const externalOrderRegex = searchRegex(query.externalOrderId);
+  const trackingNumberRegex = trackingNumber && new RegExp(escapeRegex(trackingNumber), 'i');
+  const filter = {
+    ...progressMatch(query.progress),
+    ...(provider && { providerMatches: 1 }),
+    ...(trackingNumberRegex && { trackingNumberMatches: 1 }),
+    ...((dateFrom || dateTo) && { updatedAt: {
+      ...(dateFrom && { $gte: new Date(`${dateFrom}T00:00:00.000Z`) }),
+      ...(dateTo && { $lte: new Date(`${dateTo}T23:59:59.999Z`) }),
+    } }),
+  };
+  const descending = sort.startsWith('-');
+  const sortField = descending ? sort.slice(1) : sort;
+  const pipeline = [
+    ...sourceStages(first, identity, query),
+    ...others.map((source) => ({ $unionWith: { coll: source.collection, pipeline: sourceStages(source, identity, query) } })),
+    groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider }),
+    ...(Object.keys(filter).length ? [{ $match: filter }] : []),
+    ...(externalOrderRegex ? [
+      ...orderIdentityStages(identity),
+      { $match: { $or: [{ externalOrderId: externalOrderRegex }, { sourceMatchesSearch: 1 }] } },
+    ] : []),
+    { $facet: {
+      rows: [
+        { $set: { missingSortDate: { $eq: [`$${sortField}`, null] } } },
+        { $sort: { missingSortDate: 1, [sortField]: descending ? -1 : 1, '_id.orderId': -1, '_id.shopId': -1 } },
+        { $skip: getPaginationOffset(query) },
+        { $limit: query.limit },
+        ...(!externalOrderRegex ? orderIdentityStages(identity) : []),
+        { $project: {
+          externalOrderId: 1, refs: 1, updatedAt: 1, lastSubmittedAt: 1, lastShippedAt: 1,
+          itemCount: { $size: { $setDifference: ['$itemIds', [null]] } },
+        } },
+      ],
+      total: [{ $count: 'count' }],
+    } },
+  ];
+  const [result] = await mongoose.connection.collection(first.collection).aggregate(pipeline, { allowDiskUse: true }).toArray();
+  return { rows: result?.rows || [], total: result?.total[0]?.count || 0 };
+}
+
+module.exports = { list };

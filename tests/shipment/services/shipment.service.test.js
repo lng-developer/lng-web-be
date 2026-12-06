@@ -43,6 +43,7 @@ jest.mock('../../../src/modules/shipment/repositories/shipment.repository', () =
   recordVendorOrderIdentity: jest.fn(),
   findActiveByVendorSubmission: jest.fn(),
   findById: jest.fn(),
+  findByIds: jest.fn(),
   findByOrderItem: jest.fn(),
   list: jest.fn(),
   listByOrderItemIds: jest.fn(),
@@ -235,9 +236,70 @@ describe('shipment.service', () => {
   test('does not assign an ambiguous BurgerPrints bundled tracking number', async () => {
     vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
       payloadSnapshot: { ...submittedSubmission.payloadSnapshot, bundledSubmissionIds: [vendorSubmissionId, 'other'] } });
-    await expect(service.recheckVendorTracking({ vendorSubmissionId }, { system: true }))
-      .rejects.toThrow('manual tracking allocation');
+    await expect(service.recheckShipment(shipmentId, { system: true })).resolves.toMatchObject({
+      applied: false,
+      reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED',
+      shipment: { id: shipmentId, status: 'TRACKING_PENDING', trackingNumber: null },
+    });
     expect(getTrackingAdapter).not.toHaveBeenCalled();
+    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+  });
+
+  test('selected recheck preflights every shop before rechecking any shipment', async () => {
+    const otherId = '660000000000000000130010';
+    repository.findByIds.mockResolvedValue([shipment, {
+      ...shipment, _id: otherId, shopId: '660000000000000000130011',
+    }]);
+    authPublic.canAccessScope.mockImplementation((_auth, _permission, scope) => scope.scopeId === shopId);
+
+    await expect(service.recheckSelectedShipments([shipmentId, otherId], { permissions: [], scopes: [] }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(vendorSubmissionPublic.getById).not.toHaveBeenCalled();
+    expect(getTrackingAdapter).not.toHaveBeenCalled();
+  });
+
+  test('selected recheck reports provider failures and BurgerPrints manual review by shipment', async () => {
+    const manualId = '660000000000000000130010';
+    const appliedId = '660000000000000000130012';
+    const manualSubmissionId = '660000000000000000130011';
+    const appliedSubmissionId = '660000000000000000130013';
+    const selection = [shipmentId, manualId, appliedId];
+    const appliedShipment = { ...shipment, _id: appliedId, vendorSubmissionId: appliedSubmissionId };
+    repository.findByIds.mockResolvedValue([
+      appliedShipment,
+      { ...shipment, _id: manualId, vendorSubmissionId: manualSubmissionId },
+      shipment,
+    ]);
+    repository.findActiveByVendorSubmission.mockResolvedValue(appliedShipment);
+    repository.findById.mockResolvedValue(appliedShipment);
+    repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => ({ ...appliedShipment, ...patch }));
+    vendorSubmissionPublic.getById.mockImplementation(async id => id === manualSubmissionId
+      ? { ...submittedSubmission, provider: 'BURGERPRINTS', payloadSnapshot: { fulfillQty: 2 } }
+      : { ...submittedSubmission, id });
+    const adapter = getTrackingAdapter();
+    getTrackingAdapter.mockClear();
+    adapter.fetchTrackingByExternalOrderId.mockRejectedValueOnce(new Error('vendor credential detail'));
+    const result = await service.recheckSelectedShipments(selection, { permissions: ['SHIPMENTS:WRITE'] });
+
+    expect(result).toEqual({ items: [
+      { shipmentId, status: 'FAILED', reason: 'TRACKING_RECHECK_FAILED' },
+      { shipmentId: manualId, status: 'SKIPPED', reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' },
+      { shipmentId: appliedId, status: 'APPLIED' },
+    ] });
+    expect(repository.findByIds).toHaveBeenCalledWith(selection);
+    expect(vendorSubmissionPublic.getById.mock.calls.flat())
+      .toEqual([vendorSubmissionId, manualSubmissionId, appliedSubmissionId]);
+    expect(adapter.fetchTrackingByExternalOrderId).toHaveBeenCalledTimes(2);
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledTimes(1);
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(appliedId, expect.any(Object));
+  });
+
+  test('selected recheck does not follow a cancelled shipment to another shipment with the same vendor submission', async () => {
+    repository.findByIds.mockResolvedValue([{ ...shipment, status: 'CANCELLED' }]);
+    await expect(service.recheckSelectedShipments([shipmentId], { permissions: ['SHIPMENTS:WRITE'] }))
+      .resolves.toEqual({ items: [{ shipmentId, status: 'SKIPPED', reason: 'SHIPMENT_CANCELLED' }] });
+    expect(vendorSubmissionPublic.getById).not.toHaveBeenCalled();
   });
 
   test('does not assign BurgerPrints tracking to an item with multiple units', async () => {
