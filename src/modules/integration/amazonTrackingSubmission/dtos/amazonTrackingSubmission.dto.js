@@ -59,6 +59,7 @@ function toPreviewDto(data) {
       externalItemId: r.externalItemId || '',
       quantity: r.quantity !== undefined && r.quantity !== null && r.quantity !== '' ? String(r.quantity) : '',
       shipDate: r.shipDate || '',
+      shipByDate: r.shipByDate || null,
       carrier: r.carrier || '',
       carrierCode: r.carrierCode || '',
       carrierName: r.carrierName || '',
