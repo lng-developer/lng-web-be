@@ -10,7 +10,8 @@ const repository = require('../repositories/amazonTrackingSubmission.repository'
 const extensionCommandRepository = require('../../extensionCommand/repositories/extensionCommand.repository');
 const { extensionCommandTypes, extensionCommandStatuses } = require('../../extensionCommand/constants/extensionCommand.constants');
 const { amazonTrackingSubmissionStatuses } = require('../constants/amazonTrackingSubmission.constants');
-const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto } = require('../dtos/amazonTrackingSubmission.dto');
+const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto, toCommandTrackingResultDto } = require('../dtos/amazonTrackingSubmission.dto');
+const { getAmazonTrackingOutcomes } = require('./amazonTrackingReport');
 
 const forbidden = () => new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
 const notFound = (message) => new AppError(message, httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
@@ -382,6 +383,23 @@ async function createSubmission(payload, authContext) {
   return toSubmissionDto(updatedSubmission);
 }
 
+async function sortPendingPreviewByDeadline(rows, { shopId, sort }) {
+  const orderIds = [...new Set(rows.filter(row => row.orderId && !row.issues.includes('wrong_shop'))
+    .map(row => String(row.orderId)))];
+  const orders = orderIds.length ? await orderPublic.findOrdersByIds(orderIds) : [];
+  const deadlines = new Map(orders.filter(order => String(order.shopId) === String(shopId))
+    .map(order => [String(order._id), order.shipByDate ? new Date(order.shipByDate).getTime() : NaN]));
+  const direction = sort === '-shipByDate' ? -1 : 1;
+
+  return rows.map(row => {
+    const deadline = deadlines.get(String(row.orderId));
+    return { ...row, shipByDate: Number.isFinite(deadline) ? new Date(deadline).toISOString() : null };
+  }).sort((a, b) => {
+    if (!a.shipByDate || !b.shipByDate) return Number(!a.shipByDate) - Number(!b.shipByDate);
+    return direction * a.shipByDate.localeCompare(b.shipByDate);
+  });
+}
+
 async function previewSubmission(payload, authContext) {
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:READ');
   const paged = Number.isInteger(payload.page);
@@ -435,8 +453,11 @@ async function previewSubmission(payload, authContext) {
     return !query || [row.externalOrderId, row.trackingNumber, row.carrier, row.carrierCode, row.carrierName]
       .some(value => String(value || '').toLowerCase().includes(query));
   }) : allDisplayRows;
+  const sortedRows = paged && payload.filter === 'PENDING' && payload.sort
+    ? await sortPendingPreviewByDeadline(filteredRows, payload)
+    : filteredRows;
   const limit = Math.min(Math.max(Number(payload.limit) || 20, 1), 100);
-  const pageRows = paged ? filteredRows.slice((payload.page - 1) * limit, payload.page * limit) : filteredRows;
+  const pageRows = paged ? sortedRows.slice((payload.page - 1) * limit, payload.page * limit) : sortedRows;
   const readyFeedRows = (paged ? pageRows : feedRows).filter(
     (r) => r.isReady
       && r.marketplaceConfirmationStatus !== 'CONFIRMED'
@@ -626,6 +647,13 @@ async function getSubmission(submissionId, authContext) {
   return toSubmissionDetailDto(submission);
 }
 
+async function getCommandTrackingResult(commandId, authContext) {
+  const submission = await repository.findByCommandId(commandId);
+  if (!submission) return null;
+  if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: String(submission.shopId) })) throw forbidden();
+  return toCommandTrackingResultDto(submission, getAmazonTrackingOutcomes(submission));
+}
+
 async function failSubmissionByCommandId(commandId, errorMessage) {
   const submission = await repository.findByCommandId(commandId);
   if (!submission) return;
@@ -654,4 +682,5 @@ module.exports = {
   markTerminal,
   listSubmissions,
   getSubmission,
+  getCommandTrackingResult,
 };

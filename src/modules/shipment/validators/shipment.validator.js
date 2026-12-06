@@ -109,6 +109,10 @@ const vendorTrackingBatchRecheckSchema = Joi.object({
   perVendor: Joi.boolean(),
 });
 
+const recheckSelectedShipmentsSchema = Joi.object({
+  shipmentIds: Joi.array().items(objectId.lowercase()).min(1).max(100).unique().required(),
+}).required();
+
 const trackingSyncConfigSchema = Joi.object({
   enabled: Joi.boolean().required(),
   intervalMinutes: Joi.number().integer().valid(5, 15, 30, 60).required(),
@@ -119,6 +123,7 @@ module.exports = {
   exportShipmentsQuerySchema,
   listWebhookLogsQuerySchema,
   listShipmentsQuerySchema,
+  recheckSelectedShipmentsSchema,
   summaryQuerySchema,
   trackingSyncConfigSchema,
   updateStatusSchema,

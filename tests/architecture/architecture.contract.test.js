@@ -20,6 +20,7 @@ const moduleNames = [
   'audit',
   'report',
   'vendorSubmission',
+  'fulfillment',
 ];
 
 const requiredModuleEntries = [

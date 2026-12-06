@@ -69,6 +69,10 @@ function toFinanceOrderProfitabilityDto(row = {}) {
     totalCostAmount: nullableNumber(row.totalCostAmount),
     lngFulfillmentFeeAmount: nullableNumber(row.lngFulfillmentFeeAmount),
     shippingCostAmount: nullableNumber(row.shippingCostAmount),
+    costBreakdown: {
+      productAmount: row.missingCostCount ? null : nullableNumber(row.costBreakdown?.productAmount),
+      shippingAmount: row.missingCostCount ? null : nullableNumber(row.costBreakdown?.shippingAmount),
+    },
     vendorAdditionalCostAmount: nullableNumber(row.vendorAdditionalCostAmount),
     marketplaceFeeAmount: numberValue(row.marketplaceFeeAmount),
     refundAmount: numberValue(row.refundAmount),
