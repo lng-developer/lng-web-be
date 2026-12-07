@@ -892,7 +892,14 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
     if (durableJob && !claim) return null;
     const { item, result, changed } = await calculateAndUpsertOrderItem(orderItemId, authContext, session);
     const batchIds = claim?.batchIds || (importBatchId ? [importBatchId] : []);
-    if (changed || !batchIds.length) {
+    let verifiedBatches = 0;
+    if (!claim || await requests.complete(claim, session)) {
+      for (const batchId of batchIds) {
+        const batch = await financeImportRepository.markImportBatchRecalculationCompleted(batchId, orderItemId, { session });
+        if (batch) verifiedBatches += 1;
+      }
+    }
+    if (changed || !batchIds.length || verifiedBatches !== batchIds.length) {
       await recordRecalculationAudit(
         {
           action: 'FINANCE_ORDER_ITEM_RECALCULATED',
@@ -906,11 +913,6 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
         httpContext,
         session,
       );
-    }
-    if (!claim || await requests.complete(claim, session)) {
-      for (const batchId of batchIds) {
-        await financeImportRepository.markImportBatchRecalculationCompleted(batchId, orderItemId, { session });
-      }
     }
     return result;
   };

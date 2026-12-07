@@ -111,6 +111,7 @@ describe('finance snapshot audit transaction', () => {
     shipmentPublic.getShipmentByOrderItem.mockResolvedValue(null);
     financeImportRepository.sumFeesByOrderItem.mockResolvedValue(null);
     financeImportRepository.sumRefundsByOrderItem.mockResolvedValue(null);
+    financeImportRepository.markImportBatchRecalculationCompleted.mockResolvedValue({ _id: batchId });
     const auditSpy = jest.spyOn(auditPublic, 'record');
     const runBatch = async () => {
       await requests.request({ orderItemId, importBatchId: batchId, reason: 'IMPORT' });
@@ -131,6 +132,9 @@ describe('finance snapshot audit transaction', () => {
     expect(auditSpy).toHaveBeenCalledTimes(2);
     await service.recalculateOrderItem(orderItemId, { system: true });
     expect(auditSpy).toHaveBeenCalledTimes(3);
+    financeImportRepository.markImportBatchRecalculationCompleted.mockResolvedValueOnce(null);
+    await runBatch();
+    expect(auditSpy).toHaveBeenCalledTimes(4);
   });
 
   test('rolls back the first order snapshot when the second item fails', async () => {

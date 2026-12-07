@@ -628,7 +628,7 @@ async function withAuthorizedAssetLocalReadFile(assetId, authContext, callback) 
 async function getAssetsByIds(assetIds = []) {
   const ids = [...new Set((assetIds || []).filter(Boolean).map(String))];
   if (!ids.length) return [];
-  return repository.findByIds(ids);
+  return (await repository.findByIds(ids)).filter((asset) => asset.ownerType !== 'EXTERNAL_ORDER_IMPORT');
 }
 
 async function findAssetsByProviderAssetIds(provider, providerAssetIds = []) {
@@ -689,7 +689,7 @@ async function readAssetBuffer(assetId) {
 
 async function assertMediaAssetExists(assetId) {
   const mediaAsset = await repository.findById(assetId);
-  if (!mediaAsset) {
+  if (!mediaAsset || mediaAsset.ownerType === 'EXTERNAL_ORDER_IMPORT') {
     throw new AppError('Media asset not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
   return mediaAsset;
