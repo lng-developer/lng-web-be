@@ -115,7 +115,8 @@ describe('designTask.service', () => {
       asin,
       totalFileCount: listings.length === 2 ? 7 : (['B001', 'URGENT'].includes(asin) ? 5 : 2),
       orderCount: 3,
-      orderItemCount: listings.length === 2 ? 5 : 4,
+      orderItemCount: listings.length === 2 ? 5 : (asin === 'B002' ? 1 : 4),
+      pendingOrderItemCount: 1,
     })));
 
     const dateFrom = '2026-10-31T17:00:00.000Z';
@@ -132,8 +133,8 @@ describe('designTask.service', () => {
       expect(lines[1]).toContain('B002');
       expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
       expect(lines).toEqual(expect.arrayContaining([
-        'Priority,Total scale files,Total orders,Total order items,Scaled slots,Pending scale slots,Total PSD tasks',
-        'URGENT,5,3,4,0,5,1', 'NORMAL,7,3,5,0,7,2', 'ALL,7,3,5,0,7,3',
+        'Priority,Total order items,Total orders,Items with no pending scale,Items pending scale,Total PSD tasks',
+        'URGENT,4,3,3,1,1', 'NORMAL,5,3,4,1,2', 'ALL,5,3,4,1,3',
       ]));
     } else {
       expect(report.filename).toMatch(/^psd-tasks-\d{4}-\d{2}-\d{2}\.xlsx$/);
@@ -151,13 +152,13 @@ describe('designTask.service', () => {
       const summary = xml.get('xl/worksheets/sheet2.xml');
       expect(detail.match(/<row\b/g)).toHaveLength(4);
       expect(detail).toMatch(/<c\b[^>]*r="B2"[^>]*t="(?:inlineStr|s|str)"/);
-      expect(detail).toMatch(/<c\b[^>]*r="D2"[^>]*><v>2<\/v>/);
+      expect(detail).toMatch(/<c\b[^>]*r="D2"[^>]*><v>1<\/v>/);
       expect(detail + xml.get('xl/sharedStrings.xml')).toContain('=1+1');
       expect(detail).not.toMatch(/<f[ >]/);
-      expect(summary).toMatch(/<c\b[^>]*r="B2"[^>]*><v>7<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="B2"[^>]*><v>5<\/v>/);
       expect(summary).toMatch(/<c\b[^>]*r="C2"[^>]*><v>3<\/v>/);
-      expect(summary).toMatch(/<c\b[^>]*r="G2"[^>]*><v>3<\/v>/);
-      expect(summary).toMatch(/<c\b[^>]*r="B3"[^>]*><v>5<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="F2"[^>]*><v>3<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="B3"[^>]*><v>4<\/v>/);
       expect(summary + xml.get('xl/sharedStrings.xml')).toContain('Total PSD tasks');
     }
     expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
@@ -166,8 +167,62 @@ describe('designTask.service', () => {
     expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
       { asin: 'B001', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
       { asin: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
-    ], { sellerCode: undefined, dateFrom, dateTo });
+    ], { sellerCode: undefined, dateFrom, dateTo, includeOrderCount: true });
   });
+  test('XLSX summarizes designers and platforms without counting shared listings twice in All', async () => {
+    const auth = { permissions: ['DESIGN:READ'] };
+    const dateFrom = '2026-10-31T17:00:00.000Z';
+    const dateTo = '2026-11-30T16:59:59.999Z';
+    const task = (_id, code, listingId, assignedDesignerId, salesChannelCode = 'AMAZON') => ({ _id, listingId, assignedDesignerId,
+      shopId: 'shop-1', taskType: 'PSD_TEMPLATE', priority: 'NORMAL', status: 'REQUESTED',
+      listingSnapshot: { salesChannelCode, [salesChannelCode === 'ETSY' ? 'etsyListingId' : 'asin']: code } });
+    repository.list.mockResolvedValue({ items: [
+      task('p1', 'B001', 'l1', 'bob'), task('p2', 'B001', 'l1', 'alice'),
+      task('p3', 'B001', 'l1', 'alice'), task('p4', 'B001', 'l2', null, 'ETSY'),
+    ] });
+    repository.listAsinGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'l1', shopId: 'shop-1' }] },
+    ] });
+    repository.listListingGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'l2', shopId: 'shop-1' }] },
+    ] });
+    hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
+      { accountId: 'bob', fullName: 'Bob' }, { accountId: 'alice', fullName: 'Alice' },
+    ]);
+    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups, options) => {
+      expect(options).toMatchObject({ dateFrom, dateTo, includeOrderCount: true });
+      return groups.map(({ asin, listings }) => ({ asin,
+        orderItemCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 2 : 1), 0),
+        pendingOrderItemCount: listings.filter(({ listingId }) => listingId === 'l1').length,
+        totalFileCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 4 : 2), 0),
+        scaledFileCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 3 : 1), 0),
+      }));
+    });
+
+    const report = await service.exportPsdTasksXlsx({ dateFrom, dateTo }, auth);
+    const zip = await fromBufferPromise(report.content, { lazyEntries: true });
+    const xml = new Map();
+    for await (const entry of zip.eachEntry()) {
+      if (['xl/workbook.xml', 'xl/sharedStrings.xml', 'xl/worksheets/sheet3.xml', 'xl/worksheets/sheet4.xml'].includes(entry.fileName)) {
+        xml.set(entry.fileName, await text(await zip.openReadStreamPromise(entry)));
+      }
+    }
+    expect(xml.get('xl/workbook.xml')).toContain('name="Designer Summary"');
+    const summary = xml.get('xl/worksheets/sheet3.xml');
+    const rowNumbers = (sheet) => [...sheet.matchAll(/<row\b[^>]*>(.*?)<\/row>/g)].slice(1)
+      .map(([, row]) => [...row.matchAll(/<c\b[^>]*r="[B-F]\d+"[^>]*><v>(\d+)<\/v>/g)].map(([, value]) => Number(value)));
+    expect(rowNumbers(summary)).toEqual([[4, 2, 3, 2, 1], [2, 1, 2, 1, 1], [1, 1, 2, 1, 1], [1, 1, 1, 1, 0]]);
+    expect(xml.get('xl/workbook.xml')).toContain('name="Platform Summary"');
+    const platforms = xml.get('xl/worksheets/sheet4.xml');
+    expect(rowNumbers(platforms)).toEqual([[4, 2, 3, 2, 1], [3, 1, 2, 1, 1], [1, 1, 1, 1, 0]]);
+    for (const channel of ['AMAZON', 'ETSY']) {
+      expect(platforms + (xml.get('xl/sharedStrings.xml') || '')).toContain('>' + channel + '<');
+    }
+    for (const designer of ['All', 'Alice', 'Bob', 'Unassigned']) {
+      expect(summary + (xml.get('xl/sharedStrings.xml') || '')).toContain('>' + designer + '<');
+    }
+  });
+
   test('Etsy totals stay separate from identical Amazon ids and sort globally within seller scope', async () => {
     const auth = { accountId: 'seller-a', scopes: [{ roles: ['SALES'], scopeType: 'team', permissions: ['DESIGN:READ'] }] };
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });

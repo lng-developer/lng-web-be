@@ -154,24 +154,33 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
           hasAsset('$$check.outputAssetId'), { $in: ['$$check.scaleStatus', ['NEED_SCALE', 'SCALED']] }] },
       ] },
     } } } },
+    { $set: {
+      // shortcut: unknown output slots count as one minimum; use exact slots when checks are populated.
+      requiredSlots: { $cond: [
+        { $and: [{ $eq: [{ $size: '$checks' }, 0] }, { $eq: ['$scaleStatus', 'NEED_SCALE'] }] },
+        1, { $size: '$checks' },
+      ] },
+      scaledSlots: { $size: { $filter: { input: '$checks', as: 'check',
+        cond: { $and: [hasAsset('$$check.outputAssetId'), { $ne: ['$$check.qcStatus', 'REJECTED'] },
+          { $not: [{ $in: ['QC_REJECTED', { $ifNull: ['$$check.blockers', []] }] }] }] },
+      } } },
+    } },
     { $group: { _id: '$asin', productionTaskCount: { $sum: 1 },
       ...(includeOrderCount ? {
         orderIds: { $addToSet: { $toString: '$orderId' } },
         orderItemIds: { $addToSet: { $toString: '$orderItemId' } },
+        pendingOrderItemIds: { $addToSet: { $cond: [
+          { $lt: ['$scaledSlots', '$requiredSlots'] }, { $toString: '$orderItemId' }, null,
+        ] } },
       } : {}),
-      // shortcut: unknown output slots count as one minimum; use exact slots when checks are populated.
-      totalFileCount: { $sum: { $cond: [
-        { $and: [{ $eq: [{ $size: '$checks' }, 0] }, { $eq: ['$scaleStatus', 'NEED_SCALE'] }] },
-        1, { $size: '$checks' },
-      ] } },
-      scaledFileCount: { $sum: { $size: { $filter: { input: '$checks', as: 'check',
-        cond: { $and: [hasAsset('$$check.outputAssetId'), { $ne: ['$$check.qcStatus', 'REJECTED'] },
-          { $not: [{ $in: ['QC_REJECTED', { $ifNull: ['$$check.blockers', []] }] }] }] },
-      } } } } } },
+      totalFileCount: { $sum: '$requiredSlots' },
+      scaledFileCount: { $sum: '$scaledSlots' },
+    } },
     { $project: { _id: 0, asin: '$_id', productionTaskCount: 1, totalFileCount: 1, scaledFileCount: 1,
       ...(includeOrderCount ? {
         orderCount: { $size: { $setDifference: ['$orderIds', [null]] } },
         orderItemCount: { $size: { $setDifference: ['$orderItemIds', [null]] } },
+        pendingOrderItemCount: { $size: { $setDifference: ['$pendingOrderItemIds', [null]] } },
       } : {}) } },
   ]);
 }
