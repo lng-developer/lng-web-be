@@ -63,6 +63,7 @@ const externalOrderImportJobSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    skippedArchiveSha256: { type: String, match: /^[a-f0-9]{64}$/ },
     sourceFileId: {
       type: mongoose.Schema.Types.ObjectId,
       default: null,

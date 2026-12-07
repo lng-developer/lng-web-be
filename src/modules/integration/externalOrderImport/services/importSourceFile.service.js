@@ -113,7 +113,26 @@ async function restoreRawRows(job, records) {
   });
 }
 
+async function readArchivedSkippedRows(job) {
+  const { BSON } = require('mongoose').mongo;
+  const { gunzipSync } = require('node:zlib');
+  const { createHash } = require('node:crypto');
+  const body = await media.readSkippedImportArchive(String(job._id), job.skippedArchiveSha256);
+  if (createHash('sha256').update(body).digest('hex') !== job.skippedArchiveSha256) {
+    throw new Error('Skipped import archive checksum mismatch');
+  }
+  const bytes = gunzipSync(body, { maxOutputLength: 4 * 1024 * 1024 });
+  const rows = [];
+  const end = BSON.deserializeStream(bytes, 0, job.skippedCount, rows, 0, {});
+  if (end !== bytes.length || rows.some(row => String(row.importJobId) !== String(job._id)
+    || row.importStatus !== 'SKIPPED' || row.postImportStatus !== 'SKIPPED')) {
+    throw new Error('Invalid skipped import archive');
+  }
+  return rows;
+}
+
 module.exports = {
+  readArchivedSkippedRows,
   archiveLegacySourceForJob,
   compactCompletedJob,
   compactSkippedAmazonRows,

@@ -70,6 +70,7 @@ const authPublic = require('../../../../src/modules/auth/public');
 const orderPublic = require('../../../../src/modules/order/public');
 const mappingPublic = require('../../../../src/modules/mapping/public');
 const productionPublic = require('../../../../src/modules/production/public');
+jest.mock('../../../../src/modules/media/public', () => ({ readSkippedImportArchive: jest.fn() }));
 const service = require('../../../../src/modules/integration/externalOrderImport/services/externalOrderImport.service');
 
 describe('externalOrderImport.service issue workflow', () => {
@@ -96,6 +97,49 @@ describe('externalOrderImport.service issue workflow', () => {
     orderPublic.findItemById.mockResolvedValue(null);
     mappingPublic.listFulfillmentPlansByOrderItemIds.mockResolvedValue([]);
     productionPublic.listTaskSummariesByOrderItemIds.mockResolvedValue([]);
+  });
+
+  describe('archived skipped rows', () => {
+    const id = '660000000000000000000601';
+    const { BSON } = require('mongoose').mongo;
+    const media = require('../../../../src/modules/media/public');
+    const archived = { importJobId: new BSON.ObjectId(id), rowNumber: 2, normalizeStatus: 'NORMALIZED', importStatus: 'SKIPPED', postImportStatus: 'SKIPPED' };
+    const buffer = require('node:zlib').gzipSync(BSON.serialize(archived));
+    const sha = require('node:crypto').createHash('sha256').update(buffer).digest('hex');
+    const auth = { system: true };
+    beforeEach(() => {
+      jobRepository.findById.mockResolvedValue({ _id: id, shopId, status: 'COMPLETED', skippedArchiveSha256: sha,
+        skippedCount: 1, totalRecords: 1, parsedCount: 1, importedCount: 0, failedCount: 0 });
+      media.readSkippedImportArchive.mockResolvedValue(buffer);
+    });
+
+    test('keeps all-skipped job totals and prevents reimport from both entry points', async () => {
+      const job = await service.getImportJob(id, auth);
+      expect(job.summary.rawRecords).toMatchObject({ total: 1, skipped: 1 });
+      expect(job.summary.postImport.skipped).toBe(1);
+      expect(media.readSkippedImportArchive).not.toHaveBeenCalled();
+      for (const ctx of [auth, { permissions: ['ORDERS:WRITE'] }]) {
+        await expect(service.retryImportJob(id, ctx)).resolves.toMatchObject({ status: 'COMPLETED', replayedRawRecords: 0 });
+      }
+      expect(jobRepository.updateStatus).not.toHaveBeenCalled();
+      expect(externalOrderImportQueue.enqueueImportJob).not.toHaveBeenCalled();
+    });
+
+    test('orders merged rows before pagination and filters the archive', async () => {
+      rawRecordRepository.listAllByJob.mockResolvedValue([{ rowNumber: 1, importStatus: 'IMPORTED' }]);
+      const page = await service.listImportJobRawRecords(id, { page: 2, limit: 1 }, auth);
+      expect(page).toMatchObject({ total: 2, items: [{ rowNumber: 2 }] });
+      const filtered = await service.listImportJobRawRecords(id, { importStatus: 'SKIPPED' }, auth);
+      expect(filtered).toMatchObject({ total: 1, items: [{ rowNumber: 2 }] });
+    });
+
+    test('rejects corrupted archive and checks shop before reading storage', async () => {
+      authPublic.canAccessScope.mockReturnValue(false);
+      await expect(service.listImportJobRawRecords(id, {}, {})).rejects.toThrow('Forbidden');
+      expect(media.readSkippedImportArchive).not.toHaveBeenCalled();
+      media.readSkippedImportArchive.mockResolvedValue(Buffer.from('corrupt'));
+      await expect(service.listImportJobRawRecords(id, {}, auth)).rejects.toThrow(/checksum/);
+    });
   });
 
   afterEach(() => {
