@@ -1,5 +1,6 @@
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   getById: jest.fn(),
+  guardSubmittedTrackingWrite: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   listSubmittedForTracking: jest.fn(),
   cancelAfterExternalCancellation: jest.fn(),
@@ -40,6 +41,7 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 
 jest.mock('../../../src/modules/shipment/repositories/shipment.repository', () => ({
   create: jest.fn(),
+  withTrackingWrite: jest.fn(),
   recordVendorOrderIdentity: jest.fn(),
   findActiveByVendorSubmission: jest.fn(),
   findById: jest.fn(),
@@ -196,6 +198,8 @@ describe('shipment.service', () => {
     jest.resetAllMocks();
     authPublic.canAccessScope.mockReturnValue(true);
     vendorSubmissionPublic.getById.mockResolvedValue(submittedSubmission);
+    vendorSubmissionPublic.guardSubmittedTrackingWrite.mockResolvedValue(true);
+    repository.withTrackingWrite.mockImplementation(mutate => mutate());
     vendorPublic.getVendorIntegrationCredential.mockResolvedValue({
       baseUrl: 'https://vendor.test', accessToken: 'vendor-token',
     });
@@ -374,6 +378,31 @@ describe('shipment.service', () => {
     }));
   });
 
+  test('replays projection and cancellation effects when cancellation committed before projection failed', async () => {
+    let current = { ...shipment };
+    repository.findActiveByVendorSubmission.mockImplementation(async () => current);
+    repository.findById.mockImplementation(async () => current);
+    repository.updateStatusIfCurrent.mockImplementation(async (_id, _oldStatus, patch) => {
+      current = { ...current, ...patch };
+      return current;
+    });
+    orderPublic.updateOrderWorkbenchItem.mockRejectedValueOnce(new Error('projection interrupted'));
+    const fetch = jest.fn().mockResolvedValue({ shipmentStatus: 'CANCELLED' });
+    getTrackingAdapter.mockReturnValue({ fetchTrackingByExternalOrderId: fetch });
+    const poll = { renew: async () => true, write: mutate => mutate(null),
+      remember: async update => { poll.pending = update; return true; } };
+    const check = () => service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+
+    await expect(check()).rejects.toThrow('projection interrupted');
+    expect(current.status).toBe('CANCELLED');
+    expect(vendorSubmissionPublic.cancelAfterExternalCancellation).not.toHaveBeenCalled();
+
+    await expect(check()).resolves.toMatchObject({ reason: 'NO_LONGER_ELIGIBLE' });
+    expect(orderPublic.updateOrderWorkbenchItem).toHaveBeenCalledTimes(2);
+    expect(vendorSubmissionPublic.cancelAfterExternalCancellation).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   test('a replay respects the manual client lock and preserves a newer carrier and URL', async () => {
     const config = require('../../../src/config');
     const evalRedis = jest.fn().mockResolvedValue(2);
@@ -442,11 +471,58 @@ describe('shipment.service', () => {
     expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
   });
 
+  test.each(['batch', 'worker'])('the %s polls a replacement when the older shipment is cancelled', async mode => {
+    const oldShipment = { ...shipment, vendorSubmissionId: '660000000000000000130019', status: 'CANCELLED' };
+    repository.findByOrderItem.mockResolvedValue(oldShipment);
+    vendorSubmissionPublic.listSubmittedForTracking.mockResolvedValue([submittedSubmission]);
+    const fetch = getTrackingAdapter().fetchTrackingByExternalOrderId;
+    const poll = { renew: async () => true, remember: async () => true, write: mutate => mutate(null) };
+
+    const result = mode === 'batch'
+      ? (await service.recheckSubmittedVendorTracking({}, { system: true })).items[0]
+      : await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject(mode === 'batch' ? { status: 'APPLIED' } : { applied: true });
+    expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({ vendorSubmissionId }), ...(mode === 'worker' ? [null] : []));
+    expect(repository.findByOrderItem).not.toHaveBeenCalled();
+  });
+
+  test.each(['batch', 'worker'])('the %s cannot persist tracking if cancellation wins after the vendor call', async mode => {
+    vendorSubmissionPublic.guardSubmittedTrackingWrite.mockResolvedValue(false);
+    vendorSubmissionPublic.listSubmittedForTracking.mockResolvedValue([submittedSubmission]);
+    const fetch = getTrackingAdapter().fetchTrackingByExternalOrderId;
+    const poll = { renew: async () => true, remember: async () => true, write: mutate => mutate({}) };
+
+    const result = mode === 'batch'
+      ? (await service.recheckSubmittedVendorTracking({}, { system: true })).items[0]
+      : await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ reason: 'NO_LONGER_ELIGIBLE' });
+    expect(vendorSubmissionPublic.guardSubmittedTrackingWrite).toHaveBeenCalledWith(
+      vendorSubmissionId, expect.objectContaining({ provider: 'MERCHIZE' }), mode === 'worker' ? {} : undefined,
+    );
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+  });
+
   test('worker skips a completed shipment before an outbound request', async () => {
-    repository.findByOrderItem.mockResolvedValue({ status: 'DELIVERED' });
+    repository.findActiveByVendorSubmission.mockResolvedValue({ status: 'DELIVERED' });
     const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, {});
     expect(result.reason).toBe('NO_LONGER_ELIGIBLE');
     expect(getTrackingAdapter().fetchTrackingByExternalOrderId).not.toHaveBeenCalled();
+  });
+
+  test('rejects rematch if tracking was attached to its shipment before cancellation', async () => {
+    const session = {};
+    repository.findActiveByVendorSubmission.mockResolvedValue({ ...shipment, trackingNumber: 'SHIP-ALREADY' });
+
+    await expect(service.cancelUntrackedForVendorRematch(vendorSubmissionId, 'Vendor declined', { system: true }, session))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.findActiveByVendorSubmission).toHaveBeenCalledWith(vendorSubmissionId, session);
+    expect(repository.updateStatusIfCurrent).not.toHaveBeenCalled();
   });
 
   test('creates tracking pending shipment from submitted vendor submission', async () => {
@@ -1649,8 +1725,8 @@ describe('shipment.service', () => {
       },
     });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'PRINTWAY', status: 'CONNECTED' });
-    repository.findByOrderItem.mockImplementation(async (id) => (
-      id === deliveredOrderItemId
+    repository.findActiveByVendorSubmission.mockImplementation(async (id) => (
+      id === '660000000000000000130009'
         ? { _id: '660000000000000000130013', status: 'DELIVERED', orderItemId: id }
         : null
     ));
@@ -1714,7 +1790,7 @@ describe('shipment.service', () => {
       orderItemId,
       shopId,
     }]);
-    repository.findByOrderItem.mockResolvedValueOnce({
+    repository.findActiveByVendorSubmission.mockResolvedValueOnce({
       _id: shipmentId,
       orderItemId,
       status: 'RETURNED',
@@ -1740,7 +1816,7 @@ describe('shipment.service', () => {
       orderItemId,
       shopId,
     }]);
-    repository.findByOrderItem.mockResolvedValueOnce({
+    repository.findActiveByVendorSubmission.mockResolvedValueOnce({
       _id: shipmentId,
       orderItemId,
       status: 'CANCELLED',
@@ -1757,6 +1833,7 @@ describe('shipment.service', () => {
       reason: 'SHIPMENT_CANCELLED',
     })]);
     expect(fetchTrackingByExternalOrderId).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
     expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
     expect(repository.updateStatusIfCurrent).not.toHaveBeenCalled();
   });
@@ -1770,7 +1847,7 @@ describe('shipment.service', () => {
       orderItemId,
       shopId,
     }]);
-    repository.findByOrderItem.mockResolvedValueOnce({
+    repository.findActiveByVendorSubmission.mockResolvedValueOnce({
       _id: shipmentId,
       orderItemId,
       status: 'SHIPPED',
@@ -1790,6 +1867,7 @@ describe('shipment.service', () => {
       reason: 'SHIPMENT_ALREADY_TRACKED',
     })]);
     expect(fetchTrackingByExternalOrderId).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
     expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
   });
 

@@ -7,6 +7,7 @@ const status = require('./orderItemStatusTransition.service');
 const orderAccess = require('./orderAccess.service');
 const workbench = require('./orderWorkbenchProjection.service');
 const orderCostCenterStatus = require('./orderCostCenterStatus.service');
+const { withOrderOperation } = require('./orderOperationAudit.service');
 const { orderItemStatuses } = require('../constants/orderStatuses');
 
 const vendorSubmission = require('../../vendorSubmission/public');
@@ -21,7 +22,7 @@ async function recoverForVendorRematch(orderItemId, payload = {}, authContext = 
   const order = item && await orderRepository.findById(item.orderId);
   if (!item || !order) throw new AppError('Order item not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   await orderAccess.assertCanWriteOrder(order, authContext);
-  const submission = await vendorSubmission.getByOrderItemId(orderItemId);
+  const submission = await vendorSubmission.getByOrderItemId(orderItemId, { preferActive: true });
   const isSubmitted = submission?.status === 'SUBMITTED';
 
   if (isSubmitted && !payload.externalCancellationConfirmed) {
@@ -30,17 +31,21 @@ async function recoverForVendorRematch(orderItemId, payload = {}, authContext = 
   if (submission && !['READY', 'PENDING', 'SUBMITTED', 'CANCELLED'].includes(submission.status)) {
     throw conflict('Only ready, submitted or cancelled vendor orders can be reset for rematch', { status: submission?.status || null });
   }
-  const currentShipment = await shipment.getShipmentByOrderItem(orderItemId);
-  if (currentShipment && (currentShipment.trackingNumber || currentShipment.marketplaceConfirmationStatus !== 'PENDING')) {
-    throw conflict('Cannot reset an order with tracking or marketplace confirmation');
-  }
   const reason = payload.reason || 'Reset for vendor rematch';
   const requireRework = Boolean(payload.requireRework);
-  if (isSubmitted) {
-    await vendorSubmission.cancelAfterExternalCancellation(submission.id, { cancelReason: reason }, authContext);
-    if (currentShipment) await shipment.updateStatus(currentShipment.id, { status: 'CANCELLED', note: reason }, authContext);
-  } else if (submission && submission.status !== 'CANCELLED') {
-    await vendorSubmission.cancel(submission.id, { cancelReason: reason }, authContext);
+  if (isSubmitted || submission?.status === 'CANCELLED') {
+    await withOrderOperation(async session => {
+      if (isSubmitted) {
+        await vendorSubmission.cancelAfterExternalCancellation(submission.id, { cancelReason: reason }, authContext, session);
+      }
+      await shipment.cancelUntrackedForVendorRematch(submission.id, reason, authContext, session);
+    });
+  } else {
+    const currentShipment = await shipment.getShipmentByOrderItem(orderItemId);
+    if (currentShipment && (currentShipment.trackingNumber || currentShipment.marketplaceConfirmationStatus !== 'PENDING')) {
+      throw conflict('Cannot reset an order with tracking or marketplace confirmation');
+    }
+    if (submission) await vendorSubmission.cancel(submission.id, { cancelReason: reason }, authContext);
   }
   await production.cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, requireRework }, authContext);
   await mapping.resetFulfillmentPlanForVendorRematch(orderItemId, authContext);

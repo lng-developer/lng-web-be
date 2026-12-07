@@ -44,6 +44,10 @@ function buildFilter(query = {}) {
   return filter;
 }
 
+function withTrackingWrite(mutate) {
+  return Shipment.db.transaction(mutate);
+}
+
 async function create(payload, session) {
   const shipment = await new Shipment(payload).save({ session });
   return shipment.toObject();
@@ -53,8 +57,9 @@ async function findById(shipmentId) {
   return Shipment.findById(shipmentId).lean();
 }
 
-async function findActiveByVendorSubmission(vendorSubmissionId) {
-  return Shipment.findOne({ vendorSubmissionId }).lean();
+async function findActiveByVendorSubmission(vendorSubmissionId, session) {
+  const query = Shipment.findOne({ vendorSubmissionId });
+  return (session ? query.session(session) : query).lean();
 }
 
 async function findByOrderItem(orderItemId) {
@@ -218,8 +223,8 @@ async function updatePendingTracking(shipmentId, patch, session) {
 async function touchLastCheckedAtByVendorSubmission(vendorSubmissionId, lastCheckedAt, session) {
   return Shipment.findOneAndUpdate(
     { vendorSubmissionId },
-    { $set: { lastCheckedAt }, $inc: { __v: 1 } },
-    { returnDocument: 'after', runValidators: true, session },
+    { $max: { lastCheckedAt } },
+    { returnDocument: 'after', runValidators: true, timestamps: false, session },
   ).lean();
 }
 
@@ -275,6 +280,7 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  withTrackingWrite,
   fulfillmentCollection: Shipment.collection.name,
   findFulfillmentRecords,
   recordVendorOrderIdentity,

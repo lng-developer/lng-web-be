@@ -917,10 +917,13 @@ async function recordFailedRequest(orderItemId, version, error) {
   });
 }
 
-async function updateActualVendorCost(orderItemId, vendorCost = {}) {
+async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource } = {}) {
   const item = await orderPublic.findItemById(orderItemId);
   if (!item) return null;
-  return withOrderGuard(item.orderId, (session) => applyActualVendorCost(orderItemId, vendorCost, { session }));
+  return withOrderGuard(item.orderId, async (session) => {
+    if (persistSource && !await persistSource(session)) return null;
+    return applyActualVendorCost(orderItemId, vendorCost, { session });
+  });
 }
 
 async function applyActualVendorCost(orderItemId, vendorCost, options) {

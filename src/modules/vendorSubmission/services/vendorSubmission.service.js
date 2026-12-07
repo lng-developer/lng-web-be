@@ -1,4 +1,4 @@
-const { trySyncSubmittedCosts } = require('./vendorOrderCost.service');
+const { persistSubmittedVendorCost, trySyncSubmittedCosts } = require('./vendorOrderCost.service');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
@@ -13,7 +13,6 @@ const orderPublic = require('../../order/public');
 const productionPublic = require('../../production/public');
 const mediaPublic = require('../../media/public');
 const vendorPublic = require('../../vendor/public');
-const financePublic = require('../../finance/public');
 const submitRegistry = require('./submitAdapters/registry');
 const vendorOrderId = require('./vendorOrderId.service');
 const {
@@ -303,7 +302,7 @@ function auditReasonProvided(value) {
   return Boolean(String(value || '').trim());
 }
 
-async function recordSubmissionOperation({ action, submission, authContext = {}, changes = null, metadata = {} }) {
+async function recordSubmissionOperation({ action, submission, authContext = {}, changes = null, metadata = {}, session }) {
   const entityId = String(submission._id || submission.id);
   try {
     await auditPublic.record({
@@ -322,8 +321,9 @@ async function recordSubmissionOperation({ action, submission, authContext = {},
       changes,
       metadata,
       deduplicationKey: `operations:${action.toLowerCase()}:${entityId}:${auditMutationIdentity(submission, authContext)}`,
-    }, {});
+    }, session ? { session } : {});
   } catch (error) {
+    if (session) throw error;
     logger.warn('vendor_submission_audit_write_failed', { action, entityId, error });
   }
 }
@@ -1031,15 +1031,24 @@ async function cancel(submissionId, payload = {}, authContext) {
   return toVendorSubmissionDto(updated, { detail: true });
 }
 
-async function cancelAfterExternalCancellation(submissionId, payload = {}, authContext) {
+async function cancelAfterExternalCancellation(submissionId, payload = {}, authContext, session) {
   const submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
   if (submission.status === vendorSubmissionStatuses.CANCELLED) return toVendorSubmissionDto(submission, { detail: true });
   if (submission.status !== vendorSubmissionStatuses.SUBMITTED) throw conflict('Only submitted vendor submissions can be externally cancelled');
   const reason = String(payload.cancelReason || '').trim();
   if (!reason) throw validationError('Cancellation reason is required');
-  const updated = await repository.updateById(submissionId, { status: vendorSubmissionStatuses.CANCELLED, cancelledBy: authContext?.accountId || null, cancelledAt: new Date(), cancelReason: reason, statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.CANCELLED, authContext, reason) });
-  await recordSubmissionOperation({ action: 'VENDOR_SUBMISSION_CANCELLED', submission: updated, authContext, changes: { status: { from: submission.status, to: vendorSubmissionStatuses.CANCELLED } }, metadata: { externalCancellationConfirmed: true } });
+  const updated = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTED], {
+    status: vendorSubmissionStatuses.CANCELLED,
+    cancelledBy: authContext?.accountId || null,
+    cancelledAt: new Date(),
+    cancelReason: reason,
+    statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.CANCELLED, authContext, reason),
+  }, session);
+  if (!updated) throw conflict('Vendor submission changed during cancellation');
+  await recordSubmissionOperation({ action: 'VENDOR_SUBMISSION_CANCELLED', submission: updated, authContext,
+    changes: { status: { from: submission.status, to: vendorSubmissionStatuses.CANCELLED } },
+    metadata: { externalCancellationConfirmed: true }, session });
   return toVendorSubmissionDto(updated, { detail: true });
 }
 
@@ -1118,8 +1127,11 @@ async function syncVendorCosts(primary) {
     const rows = await previewVendorCosts(primary);
     if (rows.length && rows.every((row) => row.vendorCost.source === 'MANGOTEE_ORDER_RESPONSE')) {
       for (const row of rows) {
-        const updated = await financePublic.updateActualVendorCost(row.orderItemId, row.vendorCost);
-        if (updated) await repository.updateById(row.submissionId, { vendorCost: row.vendorCost });
+        await persistSubmittedVendorCost({
+          ...row,
+          provider: primary.provider,
+          vendorExternalOrderId: primary.vendorExternalOrderId,
+        });
       }
       return;
     }
@@ -1486,18 +1498,25 @@ async function getByProductionTaskId(productionTaskId) {
   return toVendorSubmissionDto(await repository.findByProductionTaskId(productionTaskId), { detail: true });
 }
 
-async function getByOrderItemId(orderItemId) {
+async function getByOrderItemId(orderItemId, options) {
   assertValidObjectId(orderItemId, 'orderItemId');
-  return toVendorSubmissionDto(await repository.findByOrderItemId(orderItemId), { detail: true });
+  return toVendorSubmissionDto(await repository.findByOrderItemId(orderItemId, options), { detail: true });
 }
 
-async function getByProviderExternalOrderId({ provider, vendorExternalOrderId } = {}) {
+async function listSubmittedHistoryForTracking(orderItemId) {
+  assertValidObjectId(orderItemId, 'orderItemId');
+  const submissions = await repository.listSubmittedHistoryForTracking(orderItemId);
+  return submissions.map(submission => toVendorSubmissionDto(submission, { detail: true }));
+}
+
+async function getByProviderExternalOrderId({ provider, vendorExternalOrderId, orderItemId } = {}) {
   const normalizedProvider = String(provider || '').trim().toUpperCase();
   const normalizedExternalOrderId = String(vendorExternalOrderId || '').trim();
   if (!normalizedProvider || !normalizedExternalOrderId) return null;
   return toVendorSubmissionDto(await repository.findByProviderExternalOrderId({
     provider: normalizedProvider,
     vendorExternalOrderId: normalizedExternalOrderId,
+    ...(orderItemId && { orderItemId }),
   }), { detail: true });
 }
 
@@ -1530,6 +1549,7 @@ module.exports = {
   getSubmission,
   listSubmissions,
   listSubmittedForTracking,
+  listSubmittedHistoryForTracking,
   listTrackingDiscoveryPage,
   listLatestByProductionTaskIds,
   markFailed,
