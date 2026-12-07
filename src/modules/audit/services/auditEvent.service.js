@@ -38,6 +38,7 @@ function notFound() {
 }
 
 async function record(payload, { session } = {}) {
+  if (require('../../../config').auditEventsEnabled === false) return null;
   const value = validateAndSanitizeAuditEvent(payload);
   return toAuditEventDto(await repository.upsertByDeduplicationKey(value, { session }));
 }

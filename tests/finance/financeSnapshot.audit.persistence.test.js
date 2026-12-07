@@ -140,15 +140,26 @@ describe('finance snapshot audit transaction', () => {
     expect(write).not.toHaveBeenCalled();
     expect(auditSpy).toHaveBeenCalledTimes(1);
 
+    const newPlanId = String(new mongoose.Types.ObjectId());
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({
+      id: newPlanId,
+      costEstimate: { currency: 'USD', totalAmount: 2000, lines: [{ code: 'BASE_COST', amount: 2000 }] },
+    });
+    await runBatch();
+    expect(String((await FinanceSnapshot.findOne({ orderItemId }).lean()).fulfillmentPlanId)).toBe(newPlanId);
+    expect(auditSpy).toHaveBeenCalledTimes(1);
+
     financeImportRepository.sumRefundsByOrderItem.mockResolvedValue(100);
     await runBatch();
     expect(auditSpy).toHaveBeenCalledTimes(2);
-    expect(write).toHaveBeenCalledTimes(1);
+    expect(auditSpy.mock.calls[1][0].changes).toMatchObject({ refundAmount: { before: 0, after: 100 } });
+    expect(write).toHaveBeenCalledTimes(2);
     await service.recalculateOrderItem(orderItemId, { system: true });
     expect(auditSpy).toHaveBeenCalledTimes(3);
     financeImportRepository.markImportBatchRecalculationCompleted.mockResolvedValueOnce(null);
     await runBatch();
     expect(auditSpy).toHaveBeenCalledTimes(4);
+    expect(auditSpy.mock.calls[3][0].changes).toMatchObject({ batchProgress: { expected: 1, verified: 0 } });
   });
 
   test('rolls back the first order snapshot when the second item fails', async () => {
