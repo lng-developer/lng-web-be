@@ -792,6 +792,19 @@ describe('shipment.service', () => {
     expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
   });
 
+  test('backfills a matching BurgerPrints label without recording an actual handoff', async () => {
+    const existing = { ...shipment, status: 'SHIPPED', provider: 'BURGERPRINTS', carrier: 'usps',
+      trackingNumber: '9235990374015300614928', trackingUrl: null, shippedAt: new Date('2025-12-08') };
+    repository.findActiveByVendorSubmission.mockResolvedValue(existing);
+    repository.findById.mockResolvedValue(existing);
+    const vendorShipDate = '2025-12-06T13:43:03.000Z';
+    await service.applyTrackingUpdate(vendorSubmissionId, { provider: 'BURGERPRINTS',
+      trackingNumber: existing.trackingNumber, carrier: existing.carrier, vendorShipDate }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId, expect.objectContaining({
+      shippedAt: new Date(vendorShipDate), vendorShipDate, reportedShippedAt: null,
+    }));
+  });
+
   test('BurgerPrints polls again for the actual ship date and replaces a legacy SLA', async () => {
     const existing = { ...shipment, provider: 'BURGERPRINTS', status: 'SHIPPED',
       trackingNumber: '9234690384072901271339', carrier: 'usps', shippedAt: new Date('2025-02-10') };
