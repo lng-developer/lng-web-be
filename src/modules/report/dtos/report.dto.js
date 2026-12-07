@@ -348,7 +348,12 @@ function toOperationsOverviewDto({
   return { orderItemsByStatus, productionByStatus, productionBlockers, vendorSubmissionsByStatus, shipmentsByStatus };
 }
 
+function toProductSalesRowDto({ _id: { type, size, color }, units, unknownQuantityLines }) {
+  return { type, size, color, units, unknownQuantityLines };
+}
+
 module.exports = {
+  toProductSalesRowDto,
   toAdsChannelPerformanceDto,
   toAdsDailyDto,
   toAdsSellerAttributionDto,

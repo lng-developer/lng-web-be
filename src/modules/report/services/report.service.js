@@ -15,6 +15,7 @@ const {
   toAdsSellerAttributionDto,
   toAdsSellerDailyDto,
   toBuyerInsightsDto,
+  toProductSalesRowDto,
   toFinanceBySellerDto,
   toFinanceCoverageDto,
   toFinanceSellerDailyDto,
@@ -333,6 +334,16 @@ async function getFinanceCoverage(query = {}, authContext) {
   const scopedQuery = applyReportScope(query, authContext, { financeDimensions: true });
   const result = scopedQuery ? await financePublic.summarizeQuality(scopedQuery, systemContext(authContext)) : [];
   return result.map(toFinanceCoverageDto);
+}
+
+async function getProductSales({ month }, authContext) {
+  const dateFrom = new Date(`${month}-01T00:00:00+07:00`);
+  const [year, monthNumber] = month.split('-').map(Number);
+  const endExclusive = Date.UTC(year, monthNumber, 1) - 7 * 60 * 60 * 1000;
+  const scoped = applyReportScope({ dateFrom, dateTo: new Date(endExclusive - 1) }, authContext);
+  if (!scoped) return [];
+  const rows = await orderPublic.summarizeProductSales(scoped);
+  return rows.map(toProductSalesRowDto);
 }
 
 async function getBuyerInsights(query = {}, authContext) {
@@ -901,6 +912,7 @@ async function exportReportCsv(query = {}, authContext) {
 }
 
 module.exports = {
+  getProductSales,
   exportReportCsv,
   getAdsChannelPerformance,
   getAdsDaily,
