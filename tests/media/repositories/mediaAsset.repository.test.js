@@ -19,6 +19,16 @@ describe('mediaAsset repository list', () => {
     }, { $set: { ownerType: 'PRODUCTION_TASK', ownerId: 'task', shopId: 'shop' } },
     { session, returnDocument: 'after', runValidators: true });
   });
+  test('cannot reassign an order report archive to chat', async () => {
+    MediaAsset.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+    await repository.attachToChat('asset', 'conversation');
+    expect(MediaAsset.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: 'asset', ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } },
+      { $set: { ownerType: 'CHAT', ownerId: 'conversation' } },
+      expect.any(Object),
+    );
+  });
+
   test('filters assets and applies pagination', async () => {
     const lean = jest.fn().mockResolvedValue([{ originalFilename: 'design.psd' }]);
     const limit = jest.fn(() => ({ lean }));

@@ -2,6 +2,7 @@ const { connectDatabase, disconnectDatabase } = require('../../../../config/data
 const orderPublic = require('../../../order/public');
 const jobRepository = require('../repositories/externalOrderImportJob.repository');
 const rawRecordRepository = require('../repositories/externalOrderRawRecord.repository');
+const { restoreRawRows } = require('../services/importSourceFile.service');
 const {
   mapAmazonOrderReportRowsToExternalOrderDtos,
 } = require('../sources/manualExcel/amazonOrderReport.mapper');
@@ -47,17 +48,27 @@ function summarizeDto(dto) {
 }
 
 async function buildRepairDto(externalOrderId) {
-  const rawRecords = await rawRecordRepository.listByExternalOrderId(externalOrderId);
+  const records = await rawRecordRepository.listByExternalOrderId(externalOrderId);
 
-  if (rawRecords.length === 0) {
+  if (records.length === 0) {
     throw new Error(`No raw records found for externalOrderId ${externalOrderId}`);
   }
 
-  const job = await jobRepository.findById(rawRecords[0].importJobId);
+  const job = await jobRepository.findById(records[0].importJobId);
 
   if (!job) {
-    throw new Error(`Import job not found for raw record ${toId(rawRecords[0])}`);
+    throw new Error(`Import job not found for raw record ${toId(records[0])}`);
   }
+
+  const missingByJob = Map.groupBy(records.filter((record) => record.rawRecord == null), (record) => toId(record.importJobId));
+  const restoredById = new Map();
+  for (const [jobId, missing] of missingByJob) {
+    const sourceJob = jobId === toId(job) ? job : await jobRepository.findById(jobId);
+    if (!sourceJob) throw new Error(`Import job not found for compacted raw records in ${jobId}`);
+    const restored = await restoreRawRows(sourceJob, missing);
+    for (const record of restored) restoredById.set(toId(record), record);
+  }
+  const rawRecords = records.map((record) => restoredById.get(toId(record)) || record);
 
   const dtos = mapAmazonOrderReportRowsToExternalOrderDtos(
     rawRecords.map((rawRecord) => rawRecord.rawRecord),

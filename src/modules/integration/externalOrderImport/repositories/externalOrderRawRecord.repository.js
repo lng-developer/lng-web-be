@@ -193,7 +193,30 @@ async function listByExternalOrderId(externalOrderId) {
     .lean();
 }
 
+function skippedAmazonPayloadFilter(importJobId) {
+  return { importJobId, source: 'AMAZON_EXTENSION_REPORT', importStatus: 'SKIPPED', postImportStatus: 'SKIPPED', rawRecord: { $exists: true } };
+}
+
+function listSkippedAmazonPayloads(importJobId) {
+  return ExternalOrderRawRecord.find(skippedAmazonPayloadFilter(importJobId))
+    .select('_id rowNumber rawRecordHash').lean();
+}
+
+async function removeSkippedAmazonPayloads(importJobId, rows) {
+  const filter = skippedAmazonPayloadFilter(importJobId);
+  const result = await ExternalOrderRawRecord.bulkWrite(rows.map(({ _id, rowNumber, rawRecordHash }) => ({
+    updateOne: {
+      filter: { ...filter, _id, rowNumber, rawRecordHash },
+      update: { $unset: { rawRecord: 1 } },
+      timestamps: false,
+    },
+  })), { ordered: false });
+  return result.modifiedCount;
+}
+
 module.exports = {
+  listSkippedAmazonPayloads,
+  removeSkippedAmazonPayloads,
   async summarizeOutcomes(jobIds) {
     return ExternalOrderRawRecord.aggregate([
       { $match: { importJobId: { $in: jobIds.map(id => new mongoose.Types.ObjectId(id)) }, importStatus: 'IMPORTED' } },
