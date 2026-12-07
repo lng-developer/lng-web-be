@@ -372,3 +372,37 @@ describe('vendorTrackingAdapterRegistry.service', () => {
     delete process.env.MERCHIZE_ACCESS_TOKEN;
   });
 });
+
+describe('vendor order package selection', () => {
+  const codes = ['940000000001', '940000000002'];
+  test.each([
+    ['Printway', () => normalizePrintwayTracking('A', { data: [{ order_name: 'A', trackings: codes.map(trackingNumber => ({ trackingNumber })) }] })],
+    ['Lenful', () => normalizeLenfulTracking('A', { data: codes.map(number => ({ order_number: 'A', number })) })],
+    ['LNG Group', () => lngGroupAdapter.normalizeLngGroupTracking('A', { packages: codes.map(trackingNumber => ({ trackingNumber })) })],
+    ['Merchize', () => merchizeAdapter.normalizeMerchizeOrderDetail('A', { data: [{ external_number: 'A', shipment_statuses: codes.map(tracking_number => ({ tracking_number })) }] })],
+    ['MangoTee', () => mangoteeAdapter.normalizeMangoteeTracking('A', { events: codes.map(tracking_number => ({ tracking_number })) })],
+  ])('%s requires manual allocation for conflicting codes', (_, normalize) => {
+    expect(normalize).toThrow(expect.objectContaining({ manualAllocation: true }));
+  });
+
+  test('Merchfox rejects conflicting tracking records', async () => {
+    const response = { code: 0, data: { tracking: codes.map(number => ({ number })) } };
+    const mock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => response });
+    try {
+      await expect(getTrackingAdapter('MERCHFOX').fetchTrackingByExternalOrderId('A', {
+        credential: { baseUrl: 'https://test.invalid', apiKey: 'key', apiSecret: 'secret' },
+      })).rejects.toMatchObject({ manualAllocation: true });
+    } finally { mock.mockRestore(); }
+  });
+
+  test('LNG Group ignores voided packages even when listed first', () => {
+    const packages = [{ trackingNumber: codes[0], status: 'VOIDED' }, { trackingNumber: codes[1], shipDate: '2026-12-04' }];
+    expect(lngGroupAdapter.normalizeLngGroupTracking('A', { packages })).toMatchObject({
+      trackingNumber: codes[1], vendorShipDate: '2026-12-04',
+    });
+  });
+  test('duplicate Lenful numbers and empty rows resolve to the tracked row', () => {
+    const data = ['', codes[0], codes[0]].map(number => ({ order_number: 'A', number }));
+    expect(normalizeLenfulTracking('A', { data }).trackingNumber).toBe(codes[0]);
+  });
+});

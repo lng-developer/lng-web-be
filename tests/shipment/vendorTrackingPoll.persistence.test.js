@@ -123,3 +123,15 @@ test('discovery reopens previously blocked BurgerPrints polls', async () => {
   await polls.discover([id], now, 'BURGERPRINTS');
   expect(await polls.claim(id, 'new', now)).toBeTruthy();
 });
+
+test('finds submitted vendor order siblings without bundle metadata and excludes unrelated rows', async () => {
+  const objectId = () => new mongoose.Types.ObjectId();
+  const scope = { shopId: objectId(), orderId: objectId(), provider: 'MANGOTEE', vendorExternalOrderId: 'X' };
+  const rows = [{}, {}, { status: 'CANCELLED' }, { provider: 'LENFUL' }, { orderId: objectId() },
+    { shopId: objectId() }, { vendorExternalOrderId: 'Y' }].map(overrides => ({
+    _id: objectId(), productionTaskId: objectId(), orderItemId: objectId(), status: 'SUBMITTED', ...scope, ...overrides,
+  }));
+  await VendorSubmission.collection.insertMany(rows);
+  const ids = await vendorSubmission.listTrackingSiblingIds(scope);
+  expect(ids.sort()).toEqual(rows.slice(0, 2).map(row => String(row._id)).sort());
+});

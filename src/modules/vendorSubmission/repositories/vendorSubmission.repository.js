@@ -85,6 +85,14 @@ async function findById(submissionId) {
   return VendorSubmission.findById(submissionId).lean();
 }
 
+async function listTrackingSiblingIds({ shopId, orderId, provider, vendorExternalOrderId }) {
+  if (!shopId || !orderId || !provider || !vendorExternalOrderId) return [];
+  const rows = await VendorSubmission.find({
+    shopId, orderId, provider, vendorExternalOrderId, status: vendorSubmissionStatuses.SUBMITTED,
+  }).select('_id').lean();
+  return rows.map(row => String(row._id));
+}
+
 function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId }) {
   return VendorSubmission.find({ provider, vendorExternalOrderId, orderId, shopId }).lean();
 }
@@ -514,6 +522,7 @@ module.exports = {
   fulfillmentCollection: VendorSubmission.collection.name,
   findFulfillmentRecords,
   findCancelledFulfillmentRecords,
+  listTrackingSiblingIds,
   listCostBundle,
   listPendingVendorCosts,
   recordVendorCostCheck,

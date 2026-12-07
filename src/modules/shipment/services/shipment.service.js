@@ -687,7 +687,7 @@ async function applyStatusEffects(updated, authContext, poll) {
   }
 }
 
-async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, ...options }, apply) {
+async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, key, ...options }, apply) {
   let applicationError;
   const { provider, vendorId, vendorExternalOrderId, orderExternalOrderId } = identity;
   try {
@@ -713,7 +713,6 @@ async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, ...
     const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor tracking credentials are not configured', { provider, vendorId });
     const guardKey = config.shipment?.trackingQueueEnabled ? clientGuardKey(credential) : undefined;
-    const key = trackingOrderKey(identity);
     const fetch = async (renewGuard) => {
       onRequest();
       let lookup = lookups.get(key);
@@ -870,8 +869,8 @@ function guardedVendorTrackingWrite(submission, poll) {
   };
 }
 
-function trackingOrderKey({ shopId, orderId, provider, vendorId, vendorExternalOrderId }) {
-  return JSON.stringify([shopId, orderId, provider, vendorId, vendorExternalOrderId]);
+function trackingOrderKey({ shopId, orderId, provider, vendorId, vendorExternalOrderId }, storedOrderId) {
+  return JSON.stringify([shopId, orderId, provider, vendorId, storedOrderId || vendorExternalOrderId]);
 }
 
 async function recheckVendorTracking(payload = {}, authContext, poll, batch = { lookups: new Map() }, siblingOf) {
@@ -886,7 +885,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
   if (!submission) throw notFound('Vendor submission not found');
   assertCanAccessShop(submission.shopId, shipmentPermissions.WRITE, authContext);
   if (siblingOf) {
-    if (submission.status !== 'SUBMITTED' || trackingOrderKey(deriveTrackingIdentity(submission)) !== siblingOf) return;
+    if (submission.status !== 'SUBMITTED' || trackingOrderKey(deriveTrackingIdentity(submission), submission.vendorExternalOrderId) !== siblingOf) return;
     const current = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
     if (!current || current.trackingNumber || shouldSkipShipment(current)) return;
   }
@@ -909,6 +908,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
   }
   const identity = assertMatchingTrackingIdentity(deriveTrackingIdentity(submission), payload);
   const { provider, vendorExternalOrderId: externalOrderId } = identity;
+  const key = trackingOrderKey(identity, submission.vendorExternalOrderId);
   const identityKey = crypto.createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   const guardedWrite = guardedVendorTrackingWrite(submission, poll);
   let requestedAt;
@@ -1015,18 +1015,21 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
         : await apply(pending);
     }
     const result = await fetchVendorTracking(identity, {
-      lookups: batch.lookups, snapshot,
+      lookups: batch.lookups, snapshot, key,
       onRequest: () => { requestedAt = new Date(); },
       waitForAdmission: !poll,
       vendorOrderCode: submission.vendorOrderCode,
       dateFrom: asDateOrNull(payload.dateFrom),
       dateTo: asDateOrNull(payload.dateTo),
     }, apply);
-    if (!poll && !siblingOf && result.applied && result.tracking?.trackingNumber) {
-      for (const id of new Set(snapshot?.bundledSubmissionIds || [])) {
+    if (!poll && !siblingOf && result.applied && result.tracking?.trackingNumber && !batch.expanded?.has(key)) {
+      batch.expanded ||= new Set();
+      batch.expanded.add(key);
+      const siblings = await vendorSubmissionPublic.listTrackingSiblingIds(submission);
+      for (const id of new Set([...siblings, ...(snapshot?.bundledSubmissionIds || [])])) {
         if (String(id) === String(payload.vendorSubmissionId) || batch.selected?.has(String(id))) continue;
         try {
-          await recheckVendorTracking({ vendorSubmissionId: String(id) }, authContext, null, batch, trackingOrderKey(identity));
+          await recheckVendorTracking({ vendorSubmissionId: String(id) }, authContext, null, batch, key);
         } catch (error) {
           logger.warn('shipment_sibling_recheck_failed', { vendorSubmissionId: id, code: error.code });
         }

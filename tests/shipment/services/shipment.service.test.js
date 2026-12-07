@@ -1,5 +1,6 @@
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   getById: jest.fn(),
+  listTrackingSiblingIds: jest.fn(),
   guardSubmittedTrackingWrite: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   listSubmittedForTracking: jest.fn(),
@@ -196,6 +197,7 @@ describe('shipment.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    vendorSubmissionPublic.listTrackingSiblingIds.mockResolvedValue([]);
     authPublic.canAccessScope.mockReturnValue(true);
     vendorSubmissionPublic.getById.mockResolvedValue(submittedSubmission);
     vendorSubmissionPublic.guardSubmittedTrackingWrite.mockResolvedValue(true);
@@ -265,10 +267,11 @@ describe('shipment.service', () => {
     const rows = ids.map((id, index) => ({
       ...submittedSubmission, id, provider: 'BURGERPRINTS',
       orderItemId: id,
-      payloadSnapshot: { fulfillQty: 1, bundledSubmissionIds: ids,
+      payloadSnapshot: { fulfillQty: 1,
         vendorProduct: { vendor: { id: index === 2 ? 'other-vendor' : vendorId } } },
     }));
     vendorSubmissionPublic.getById.mockImplementation(async id => rows.find(row => row.id === id));
+    vendorSubmissionPublic.listTrackingSiblingIds.mockResolvedValue(ids);
     vendorSubmissionPublic.listSubmittedForTracking.mockResolvedValue(rows);
     repository.findActiveByVendorSubmission.mockImplementation(async id => ({ ...shipment, _id: id, vendorSubmissionId: id }));
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });

@@ -274,7 +274,24 @@ function normalizeVendorTrackingPayload(provider, payload = {}) {
   };
 }
 
+function selectTracking(rows, getNumber = row => row.trackingNumber || row.tracking_number) {
+  const active = rows.filter(row => row && !/^(cancelled|canceled|voided|failed_create)$/i.test(cleanString(row.status)));
+  let selected;
+  let number;
+  for (const row of active) {
+    const candidate = cleanString(getNumber(row));
+    if (!candidate) continue;
+    if (number && number !== candidate) {
+      throw Object.assign(new Error('Ambiguous vendor tracking numbers'), { manualAllocation: true });
+    }
+    number = candidate;
+    selected ||= row;
+  }
+  return selected || active[0] || {};
+}
+
 module.exports = {
+  selectTracking,
   cleanString,
   collectTrackingCandidates,
   isValidTrackingNumber,
