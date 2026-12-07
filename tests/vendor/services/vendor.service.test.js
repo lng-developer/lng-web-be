@@ -103,6 +103,28 @@ describe('vendor.service', () => {
   const costCenterId = '660000000000000000000701';
   const groupId = '660000000000000000000301';
 
+  test('shares BurgerPrints stock checks across concurrent requests and leaves other vendors alone', async () => {
+    const burgerprintsId = '660000000000000000000599';
+    const burgerprints = { _id: burgerprintsId, code: 'BURGERPRINTS' };
+    const settings = {
+      vendorId: burgerprintsId, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2',
+    };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (update) => update);
+    await service.updateVendorIntegrationConfig(burgerprintsId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const cfg = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...cfg, ...settings, status: 'CONNECTED' });
+    const fetchOutOfStockSkus = jest.fn().mockResolvedValue(new Set(['AS-XL']));
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchOutOfStockSkus });
+    const choices = [{ sku: 'As-XL' }, { sku: 'ZI-XL' }];
+    const results = await Promise.all([
+      service.filterAvailableVendorCostCenters(burgerprints, choices),
+      service.filterAvailableVendorCostCenters(burgerprints, choices),
+      service.filterAvailableVendorCostCenters({ code: 'OTHER' }, choices),
+    ]);
+    expect(results).toEqual([[choices[1]], [choices[1]], choices]);
+    expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+  });
+
   test('resolves legacy BurgerPrints SKUs by product and preserves catalog case', async () => {
     const credential = { accessToken: 'test-key' };
     const fetchProduct = jest.fn()
