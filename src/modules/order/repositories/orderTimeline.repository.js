@@ -67,7 +67,26 @@ async function listQuantityUpdates(orderItemIds, { session } = {}) {
   return query.lean();
 }
 
+async function firstTrackingDates(shipments) {
+  const expected = new Map(shipments.map(row => [String(row._id), row]));
+  const events = await OrderTimeline.find({
+    orderId: { $in: shipments.map(row => row.orderId) },
+    source: 'SHIPMENT', eventType: 'TRACKING_AVAILABLE',
+    'metadata.trackingNumber': { $in: shipments.map(row => row.trackingNumber) },
+  }).select('shopId orderId idempotencyKey metadata.trackingNumber createdAt').lean();
+  const dates = new Map();
+  for (const event of events) {
+    const id = /^SHIPMENT_TRACKING_AVAILABLE:([a-f0-9]{24}):/.exec(event.idempotencyKey)?.[1];
+    const row = expected.get(id);
+    if (!row || String(row.shopId) !== String(event.shopId) || String(row.orderId) !== String(event.orderId)
+      || event.metadata?.trackingNumber !== row.trackingNumber || !event.createdAt) continue;
+    if (!dates.has(id) || event.createdAt < dates.get(id)) dates.set(id, event.createdAt);
+  }
+  return dates;
+}
+
 module.exports = {
+  firstTrackingDates,
   listQuantityUpdates,
   create,
   createOnce,

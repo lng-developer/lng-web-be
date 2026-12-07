@@ -24,7 +24,7 @@ function trackingForItem(rows, items, snapshot) {
   return rows.find(row => numbers.has(cleanString(row.tracking_code)));
 }
 
-function actualShipTime(value) {
+function parseVendorTime(value) {
   const iso = cleanString(value).replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z');
   if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(iso)) return null;
   const date = new Date(iso);
@@ -34,18 +34,19 @@ function actualShipTime(value) {
   return date.toISOString();
 }
 
-function shipmentTime(rows, detail, trackingNumber, single) {
-  if (!trackingNumber) return null;
+function shipmentDates(rows, detail, trackingNumber, single) {
+  if (!trackingNumber) return { shippedAt: null, vendorShipDate: null };
   // create_tracking_date records label creation, which can precede carrier handoff.
   const items = Array.isArray(detail?.items) ? detail.items : [];
   const records = [...rows, ...(Array.isArray(detail?.trackings) ? detail.trackings : []),
     ...items.flatMap(item => item?.trackings || [])];
-  const times = new Set(records
-    .filter(row => cleanString(row?.tracking_code || row?.code) === trackingNumber)
-    .map(row => actualShipTime(row.shipped_at || row.shipped_date || row.shippedAt))
-    .filter(Boolean));
-  if (times.size) return times.size === 1 ? [...times][0] : null;
-  return single ? actualShipTime(detail?.shipped_at || detail?.shipped_date || detail?.shippedAt) : null;
+  const matching = records.filter(row => cleanString(row?.tracking_code || row?.code) === trackingNumber);
+  const times = new Set(matching.map(row => parseVendorTime(row.shipped_at || row.shipped_date || row.shippedAt)).filter(Boolean));
+  if (times.size > 1) return { shippedAt: null, vendorShipDate: null };
+  const orderTime = single ? parseVendorTime(detail?.shipped_at || detail?.shipped_date || detail?.shippedAt) : null;
+  const shippedAt = [...times][0] || orderTime;
+  const labels = new Set(matching.map(row => parseVendorTime(row.create_tracking_date)).filter(Boolean));
+  return { shippedAt, vendorShipDate: !shippedAt && labels.size === 1 ? [...labels][0] : null };
 }
 
 async function readOrder(url, credential, signal) {
@@ -83,11 +84,11 @@ module.exports = Object.freeze({
     }
     const normalize = (tracking = {}) => {
       const trackingNumber = cleanString(tracking.tracking_code);
-      const shippedAt = shipmentTime(rows, detail, trackingNumber, numbers.size === 1);
+      const { shippedAt, vendorShipDate } = shipmentDates(rows, detail, trackingNumber, numbers.size === 1);
       return {
         provider: 'BURGERPRINTS', externalOrderId, trackingNumber,
         carrier: cleanString(tracking.tracking_carrier), trackingUrl: cleanString(tracking.url),
-        shippedAt, reportedShippedAt: shippedAt, vendorStatus: '',
+        shippedAt, reportedShippedAt: shippedAt, vendorShipDate, vendorStatus: '',
       };
     };
     if (numbers.size <= 1) return normalize(rows.find(row => cleanString(row.tracking_code)));

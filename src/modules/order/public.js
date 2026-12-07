@@ -1,6 +1,7 @@
 const orderImportService = require('./services/orderImport.service');
 const orderRepository = require('./repositories/order.repository');
 const orderItemRepository = require('./repositories/orderItem.repository');
+const orderTimelineRepository = require('./repositories/orderTimeline.repository');
 const orderTimelineService = require('./services/orderTimeline.service');
 const orderAddressValidationService = require('./services/orderAddressValidation.service');
 const orderReadinessService = require('./services/orderReadiness.service');
@@ -66,6 +67,7 @@ const publicPort = {
   updateItemAsin: orderItemStatusTransitionService.updateItemAsin,
   updateItemListingId: orderItemStatusTransitionService.updateItemListingId,
   relinkItemsForCatalogMerge: orderItemRepository.relinkItemsForCatalogMerge,
+  firstTrackingDates: orderTimelineRepository.firstTrackingDates,
   appendTimeline: orderTimelineService.appendTimeline,
   appendTimelineOnce: orderTimelineService.appendTimelineOnce,
   validateAddress: orderAddressValidationService.validateAddress,

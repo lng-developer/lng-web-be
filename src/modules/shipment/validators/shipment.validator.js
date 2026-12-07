@@ -110,6 +110,7 @@ const vendorTrackingBatchRecheckSchema = Joi.object({
 });
 
 const recheckSelectedShipmentsSchema = Joi.object({
+  pendingProvider: Joi.string().trim().uppercase().valid(...SUPPORTED_TRACKING_PROVIDERS),
   shipmentIds: Joi.array().items(objectId.lowercase()).min(1).max(100).unique().required(),
 }).required();
 
