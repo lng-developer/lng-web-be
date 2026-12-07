@@ -72,6 +72,31 @@ afterAll(async () => {
 afterEach(async () => AuditEvent.deleteMany({}));
 
 describe('audit event query persistence', () => {
+  test('important view leaves out routine Finance runs and retains financial changes, failures and security events', async () => {
+    const automatic = { action: 'FINANCE_ORDER_ITEM_RECALCULATED', source: 'SYSTEM', entityType: 'ORDER_ITEM' };
+    const events = [
+      { ...automatic, entityId: 'routine' },
+      { ...automatic, entityId: 'changed', changes: { feeAmount: { before: 50, after: 75 } } },
+      { ...automatic, entityId: 'failed', outcome: 'FAILED' },
+      { ...automatic, entityId: 'manual', source: 'HTTP' },
+      { action: 'AUTH_ACCESS_GRANTED', entityId: 'security', source: 'HTTP' },
+    ];
+    await AuditEvent.collection.insertMany(events.map((event) => rawEvent({
+      _id: new mongoose.Types.ObjectId(), deduplicationKey: event.entityId, ...event,
+    })));
+
+    const validation = listAuditEventsQuerySchema.validate({ importantOnly: 'true', limit: 2 });
+    expect(validation.error).toBeUndefined();
+    const { items, nextCursor } = await repository.list(validation.value);
+    expect(nextCursor).toBeTruthy();
+    const next = listAuditEventsQuerySchema.validate({ importantOnly: 'true', limit: 2, cursor: nextCursor });
+    const later = await repository.list(next.value);
+    expect([...items, ...later.items].map((event) => event.entityId).sort())
+      .toEqual(['changed', 'failed', 'manual', 'security']);
+    expect(later.nextCursor).toBeNull();
+    expect((await repository.list()).items).toHaveLength(5);
+  });
+
   test('default descending pagination uses the managed timeline index without blocking work', async () => {
     await AuditEvent.collection.insertMany(Array.from({ length: 50 }, (_, index) => rawEvent({
       _id: new mongoose.Types.ObjectId(),
