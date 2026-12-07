@@ -118,9 +118,11 @@ describe('designTask.service', () => {
       orderItemCount: listings.length === 2 ? 5 : 4,
     })));
 
+    const dateFrom = '2026-10-31T17:00:00.000Z';
+    const dateTo = '2026-11-30T16:59:59.999Z';
     const report = await service['exportPsdTasks' + format]({ page: 2, limit: 1, search: 'SKU',
       status: 'REQUESTED', salesChannelCode: 'AMAZON', assignedDesignerId: 'designer',
-      requireAsin: true, sortBy: 'totalFileCount', sortOrder: 'asc' }, auth);
+      dateFrom, dateTo, requireAsin: true, sortBy: 'totalFileCount', sortOrder: 'asc' }, auth);
 
     expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ taskType: 'PSD_TEMPLATE',
       search: 'SKU', status: 'REQUESTED', salesChannelCode: 'AMAZON', requireAsin: true,
@@ -160,7 +162,11 @@ describe('designTask.service', () => {
     }
     expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
       { asin: 'URGENT', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
-    ], { sellerCode: undefined, includeOrderCount: true });
+    ], { sellerCode: undefined, dateFrom, dateTo, includeOrderCount: true });
+    expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
+      { asin: 'B001', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
+      { asin: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
+    ], { sellerCode: undefined, dateFrom, dateTo });
   });
   test('Etsy totals stay separate from identical Amazon ids and sort globally within seller scope', async () => {
     const auth = { accountId: 'seller-a', scopes: [{ roles: ['SALES'], scopeType: 'team', permissions: ['DESIGN:READ'] }] };

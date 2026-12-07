@@ -628,13 +628,15 @@ async function listTasks(query = {}, authContext, { paginate = true, includePrio
 }
 
 async function summarizeListingFiles(groups, scopedQuery, options = {}) {
+  const { dateFrom, dateTo } = scopedQuery;
   let sellerCode;
   if (scopedQuery.sellerRequestedByAccountId) {
     const profile = await hrPublic.getEmployeeProfileByAccountId(scopedQuery.sellerRequestedByAccountId);
     sellerCode = String(profile?.employeeCode || '').trim().toUpperCase();
   }
   const counts = await productionPublic.summarizeScaleFilesByListings(
-    groups.map((group) => ({ asin: group._id, listings: group.listings })), { sellerCode, ...options },
+    groups.map((group) => ({ asin: group._id, listings: group.listings })),
+    { sellerCode, ...(dateFrom || dateTo ? { dateFrom, dateTo } : {}), ...options },
   );
   return new Map(counts.map((row) => [row.asin, row]));
 }

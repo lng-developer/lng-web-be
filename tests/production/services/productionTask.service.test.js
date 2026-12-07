@@ -2595,13 +2595,14 @@ describe('productionTask.service', () => {
     );
   });
 
-  test('CSV counts filtered output assets and groups them by PSD without double-counting orders', async () => {
+  test('CSV counts filtered output assets by PSD and ASIN without double-counting orders', async () => {
     const psdAssetId = '660000000000000000101022';
     const extraAssetId = '660000000000000000101024';
     mediaPublic.getAssetsByIds.mockResolvedValueOnce([{ _id: psdAssetId, originalFilename: 'master.psd' }]);
     mediaPublic.findAssetIdsByOriginalFilename.mockResolvedValueOnce([outputAssetId]);
     const task = (_id, itemId, files) => ({
       _id, orderItemId: itemId, orderId, shopId, fulfillQty: 2,
+      orderItemSnapshot: { asin: 'B001', salesChannelCode: 'AMAZON' },
       listingSnapshot: { psdTemplateAssetId: psdAssetId },
       fileChecks: files.map(([outputAssetId, qcStatus]) => ({ outputAssetId, qcStatus, sourceType: 'CUSTOMER_IMAGE' })),
     });
@@ -2619,6 +2620,8 @@ describe('productionTask.service', () => {
     expect(report.content.split('\r\n')).toEqual(expect.arrayContaining([
       'Total orders,1', 'Total order items,2', 'Total fulfill qty,4',
       'Total uploaded files,1', 'Total output file links,2', 'Total PSD assets,1',
+      'Channel,ASIN / Listing ID,Tasks,Orders,Order items,Uploaded files,Output file links',
+      'AMAZON,B001,2,1,2,1,2',
       'QC passed file links,2', 'QC rejected file links,0', `${psdAssetId},master.psd,1,2,1,2`,
     ]));
   });
