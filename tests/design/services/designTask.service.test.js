@@ -168,6 +168,50 @@ describe('designTask.service', () => {
       { asin: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
     ], { sellerCode: undefined, dateFrom, dateTo });
   });
+  test('XLSX summarizes assigned and unassigned designers without counting shared listings twice in All', async () => {
+    const auth = { permissions: ['DESIGN:READ'] };
+    const dateFrom = '2026-10-31T17:00:00.000Z';
+    const dateTo = '2026-11-30T16:59:59.999Z';
+    const task = (_id, asin, listingId, assignedDesignerId) => ({ _id, listingId, assignedDesignerId,
+      shopId: 'shop-1', taskType: 'PSD_TEMPLATE', priority: 'NORMAL', status: 'REQUESTED',
+      listingSnapshot: { asin, salesChannelCode: 'AMAZON' } });
+    repository.list.mockResolvedValue({ items: [
+      task('p1', 'B001', 'l1', 'bob'), task('p2', 'B001', 'l1', 'alice'),
+      task('p3', 'B001', 'l1', 'alice'), task('p4', 'B002', 'l2', null),
+    ] });
+    repository.listAsinGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'l1', shopId: 'shop-1' }] },
+      { _id: 'B002', listings: [{ listingId: 'l2', shopId: 'shop-1' }] },
+    ] });
+    hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
+      { accountId: 'bob', fullName: 'Bob' }, { accountId: 'alice', fullName: 'Alice' },
+    ]);
+    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups, options) => {
+      expect(options).toMatchObject({ dateFrom, dateTo });
+      return groups.map(({ asin, listings }) => ({ asin,
+        totalFileCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 4 : 2), 0),
+        scaledFileCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 3 : 1), 0),
+      }));
+    });
+
+    const report = await service.exportPsdTasksXlsx({ dateFrom, dateTo, salesChannelCode: 'AMAZON' }, auth);
+    const zip = await fromBufferPromise(report.content, { lazyEntries: true });
+    const xml = new Map();
+    for await (const entry of zip.eachEntry()) {
+      if (['xl/workbook.xml', 'xl/sharedStrings.xml', 'xl/worksheets/sheet3.xml'].includes(entry.fileName)) {
+        xml.set(entry.fileName, await text(await zip.openReadStreamPromise(entry)));
+      }
+    }
+    expect(xml.get('xl/workbook.xml')).toContain('name="Designer Summary"');
+    const summary = xml.get('xl/worksheets/sheet3.xml');
+    const rowNumbers = [...summary.matchAll(/<row\b[^>]*>(.*?)<\/row>/g)].slice(1)
+      .map(([, row]) => [...row.matchAll(/<c\b[^>]*r="[B-F]\d+"[^>]*><v>(\d+)<\/v>/g)].map(([, value]) => Number(value)));
+    expect(rowNumbers).toEqual([[4, 2, 6, 4, 2], [2, 1, 4, 3, 1], [1, 1, 4, 3, 1], [1, 1, 2, 1, 1]]);
+    for (const designer of ['All', 'Alice', 'Bob', 'Unassigned']) {
+      expect(summary + (xml.get('xl/sharedStrings.xml') || '')).toContain('>' + designer + '<');
+    }
+  });
+
   test('Etsy totals stay separate from identical Amazon ids and sort globally within seller scope', async () => {
     const auth = { accountId: 'seller-a', scopes: [{ roles: ['SALES'], scopeType: 'team', permissions: ['DESIGN:READ'] }] };
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });
