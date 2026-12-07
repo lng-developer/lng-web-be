@@ -76,9 +76,9 @@ beforeAll(async () => {
       shipment({ orderId: null, orderItemId: otherItem, provider: 'PRINTWAY', status: 'DELIVERED', trackingNumber: 'AA12.3BB',
         shippedAt: new Date('2025-05-30T01:30:00Z'), updatedAt: new Date('2025-06-03T23:59:59.999Z') }),
       shipment({ orderId: deliveredOrder, orderItemId: deliveredItem, shopId: shopB, vendorSubmissionId: deliveredSubmission,
-        status: 'DELIVERED', trackingNumber: 'AA12x3BB', shippedAt: new Date('2025-04-30T00:00:00Z'), updatedAt: new Date('2025-05-01') }),
+        status: 'DELIVERED', lastCheckedAt: new Date('2025-05-02T10:00:00Z'), trackingNumber: 'AA12x3BB', shippedAt: new Date('2025-04-30T00:00:00Z'), updatedAt: new Date('2025-05-01') }),
       shipment({ orderId: deliveredOrder, orderItemId: deliveredItem, shopId: shopB, vendorSubmissionId: deliveredSubmission,
-        status: 'CANCELLED', trackingNumber: 'VOID-REPLACED', updatedAt: new Date('2025-05-01') }),
+        status: 'CANCELLED', lastCheckedAt: new Date('2025-05-03T10:00:00Z'), trackingNumber: 'VOID-REPLACED', updatedAt: new Date('2025-05-01') }),
       shipment({ orderId: null, orderItemId: mixedItem, shopId: shopB, status: 'EXCEPTION' }),
     ]),
   ]);
@@ -231,4 +231,28 @@ test('rejects unsupported sort and invalid calendar ranges', async () => {
   await list({ sort: 'trackingNumber' }).expect(400);
   await list({ dateFrom: '2025-02-30' }).expect(400);
   await list({ dateFrom: '2025-06-03', dateTo: '2025-06-01' }).expect(400);
+});
+
+test('reports tracking check time for visible current shipments independently of record updates', async () => {
+  const { body } = await list({ externalOrderId: '111-2345678-9012345', shopId: String(shopB) }).expect(200);
+  const row = body.data.items.find((item) => item.orderId === String(deliveredOrder));
+  expect(row.lastTrackingCheckedAt).toBe('2025-05-02T10:00:00.000Z');
+  expect(row.shipments.find((shipment) => shipment.status === 'DELIVERED').lastCheckedAt)
+    .toBe('2025-05-02T10:00:00.000Z');
+  const scoped = await list({}, 'scopedSeller').expect(200);
+  expect(scoped.body.data.items[0].lastTrackingCheckedAt).toBeNull();
+});
+
+test('identifies a superseded shipment for a shipment-only operator without returning submission data', async () => {
+  const cancelled = submission({ orderId: deliveredOrder, orderItemId: deliveredItem, shopId: shopB, status: 'CANCELLED' });
+  const stale = shipment({ orderId: deliveredOrder, orderItemId: deliveredItem, shopId: shopB,
+    vendorSubmissionId: cancelled._id, lastCheckedAt: new Date('2025-05-04T10:00:00Z') });
+  await mongoose.connection.collection('vendorsubmissions').insertOne(cancelled);
+  await mongoose.connection.collection('shipments').insertOne(stale);
+  const { body } = await list({ shopId: String(shopB) }, 'shipmentOnly').expect(200);
+  const row = body.data.items.find((item) => item.orderId === String(deliveredOrder));
+  expect(row.submissions).toEqual([]);
+  expect(row.lastTrackingCheckedAt).toBe('2025-05-02T10:00:00.000Z');
+  expect(row.shipments.find((shipment) => shipment.id === String(stale._id))).toMatchObject({ isCurrent: false });
+  expect(row.shipments.find((shipment) => shipment.status === 'DELIVERED')).toMatchObject({ isCurrent: true });
 });

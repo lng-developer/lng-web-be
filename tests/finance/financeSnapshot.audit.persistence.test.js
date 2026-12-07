@@ -22,6 +22,7 @@ jest.mock('../../src/modules/organization/public', () => ({
   listAccountOrganizationSummaries: jest.fn(),
 }));
 jest.mock('../../src/modules/finance/repositories/financeImport.repository', () => ({
+  markImportBatchRecalculationCompleted: jest.fn(),
   sumFeesByOrderItem: jest.fn(),
   hasAllocatedFeesByOrderItem: jest.fn(),
   sumRefundsByOrderItem: jest.fn(),
@@ -37,6 +38,8 @@ const authPublic = require('../../src/modules/auth/public');
 const hrPublic = require('../../src/modules/hr/public');
 const financeImportRepository = require('../../src/modules/finance/repositories/financeImport.repository');
 const service = require('../../src/modules/finance/services/financeSnapshot.service');
+
+const requests = require('../../src/modules/finance/repositories/financeRecalculationRequest.repository');
 
 let database;
 jest.setTimeout(120000);
@@ -88,6 +91,50 @@ describe('finance snapshot audit transaction', () => {
 
     await expect(FinanceSnapshot.countDocuments({ orderItemId })).resolves.toBe(0);
     await expect(AuditEvent.countDocuments({})).resolves.toBe(0);
+  });
+
+  test('records unchanged automatic calculations on the batch and audits changes and manual runs', async () => {
+    const orderId = new mongoose.Types.ObjectId();
+    const orderItemId = String(new mongoose.Types.ObjectId());
+    const batchId = String(new mongoose.Types.ObjectId());
+    const item = {
+      _id: orderItemId,
+      orderId,
+      shopId: new mongoose.Types.ObjectId(),
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'AMAZON_US',
+      sku: 'SKU-1',
+      price: { itemPriceAmount: 5000, currency: 'USD' },
+    };
+    orderPublic.findItemById.mockResolvedValue(item);
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue(null);
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue(null);
+    financeImportRepository.sumFeesByOrderItem.mockResolvedValue(null);
+    financeImportRepository.sumRefundsByOrderItem.mockResolvedValue(null);
+    financeImportRepository.markImportBatchRecalculationCompleted.mockResolvedValue({ _id: batchId });
+    const auditSpy = jest.spyOn(auditPublic, 'record');
+    const runBatch = async () => {
+      await requests.request({ orderItemId, importBatchId: batchId, reason: 'IMPORT' });
+      await service.processRecalculationRequest(orderItemId);
+    };
+
+    await runBatch();
+    expect(auditSpy).toHaveBeenCalledTimes(1);
+    await runBatch();
+    expect(auditSpy).toHaveBeenCalledTimes(1);
+    expect(financeImportRepository.markImportBatchRecalculationCompleted).toHaveBeenCalledWith(batchId, orderItemId, expect.objectContaining({ session: expect.anything() }));
+
+    await service.processLegacyRecalculationJob(orderItemId, batchId);
+    expect(auditSpy).toHaveBeenCalledTimes(1);
+
+    financeImportRepository.sumRefundsByOrderItem.mockResolvedValue(100);
+    await runBatch();
+    expect(auditSpy).toHaveBeenCalledTimes(2);
+    await service.recalculateOrderItem(orderItemId, { system: true });
+    expect(auditSpy).toHaveBeenCalledTimes(3);
+    financeImportRepository.markImportBatchRecalculationCompleted.mockResolvedValueOnce(null);
+    await runBatch();
+    expect(auditSpy).toHaveBeenCalledTimes(4);
   });
 
   test('rolls back the first order snapshot when the second item fails', async () => {

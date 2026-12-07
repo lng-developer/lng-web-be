@@ -112,24 +112,27 @@ async function resolveSubmission(normalized = {}, body = {}) {
   const vendorSubmissionId = normalized.vendorSubmissionId || body.vendorSubmissionId || body.vendor_submission_id;
   if (vendorSubmissionId) {
     assertValidObjectId(vendorSubmissionId, 'vendorSubmissionId');
-    return vendorSubmissionPublic.getById(vendorSubmissionId);
+    return { submission: await vendorSubmissionPublic.getById(vendorSubmissionId) };
   }
 
   const orderItemId = normalized.orderItemId || body.orderItemId || body.order_item_id;
-  if (orderItemId) {
-    assertValidObjectId(orderItemId, 'orderItemId');
-    return vendorSubmissionPublic.getByOrderItemId(orderItemId);
-  }
-
+  if (orderItemId) assertValidObjectId(orderItemId, 'orderItemId');
   const vendorExternalOrderId = normalized.vendorExternalOrderId || body.vendorExternalOrderId || body.vendor_external_order_id || body.order_id;
   if (vendorExternalOrderId && normalized.provider) {
-    return vendorSubmissionPublic.getByProviderExternalOrderId({
+    return { submission: await vendorSubmissionPublic.getByProviderExternalOrderId({
       provider: normalized.provider,
       vendorExternalOrderId,
-    });
+      ...(orderItemId && { orderItemId }),
+    }) };
   }
 
-  return null;
+  if (orderItemId) {
+    const submissions = await vendorSubmissionPublic.listSubmittedHistoryForTracking(orderItemId);
+    if (submissions.length > 1) return { reason: 'AMBIGUOUS_SUBMISSION' };
+    return { submission: submissions[0] };
+  }
+
+  return {};
 }
 
 function webhookAuthContext() {
@@ -157,9 +160,10 @@ async function receiveVendorWebhook(provider, req) {
 
   let submission;
   try {
-    submission = await resolveSubmission(normalized, body);
+    const resolved = await resolveSubmission(normalized, body);
+    submission = resolved.submission;
     if (!submission) {
-      const result = { reason: 'SUBMISSION_NOT_FOUND' };
+      const result = { reason: resolved.reason || 'SUBMISSION_NOT_FOUND' };
       await writeLog({
         provider,
         outcome: vendorWebhookOutcomes.SKIPPED,
@@ -192,6 +196,7 @@ async function receiveVendorWebhook(provider, req) {
       return { statusCode: httpStatus.OK, data: result };
     }
 
+    const guardedWrite = shipmentService.guardedVendorTrackingWrite(submission);
     const existing = await shipmentRepository.findActiveByVendorSubmission(submission.id);
     if (existing?.status === shipmentStatuses.CANCELLED) {
       const result = {
@@ -235,6 +240,7 @@ async function receiveVendorWebhook(provider, req) {
           existing._id || existing.id,
           { status: shipmentStatus },
           webhookAuthContext(),
+          guardedWrite,
         );
       const result = {
         shipmentId: finalShipment._id || finalShipment.id,
@@ -279,6 +285,7 @@ async function receiveVendorWebhook(provider, req) {
             existing._id || existing.id,
             { status: shipmentStatus },
             webhookAuthContext(),
+            guardedWrite,
           );
           const result = {
             shipmentId: finalShipment.id,
@@ -315,15 +322,15 @@ async function receiveVendorWebhook(provider, req) {
       return { statusCode: httpStatus.ACCEPTED, data: result };
     }
 
-    const shipment = await shipmentService.createFromVendorSubmission(submission.id, webhookAuthContext());
+    const shipment = await shipmentService.createFromVendorSubmission(submission.id, webhookAuthContext(), guardedWrite);
     const updated = await shipmentService.updateTracking(shipment.id, {
       carrier: normalized.carrier || normalizeProviderKey(provider),
       trackingNumber: normalized.trackingNumber,
       trackingUrl: normalized.trackingUrl || null,
       note: `Vendor webhook: ${normalizeProviderKey(provider)}`,
-    }, webhookAuthContext());
+    }, webhookAuthContext(), guardedWrite);
     const finalShipment = shipmentStatus && shipmentStatus !== shipmentStatuses.SHIPPED
-      ? await shipmentService.updateStatus(updated.id, { status: shipmentStatus }, webhookAuthContext())
+      ? await shipmentService.updateStatus(updated.id, { status: shipmentStatus }, webhookAuthContext(), guardedWrite)
       : updated;
 
     const result = {
@@ -345,6 +352,12 @@ async function receiveVendorWebhook(provider, req) {
     });
     return { statusCode: httpStatus.OK, data: result };
   } catch (error) {
+    if (error.details?.reason === 'NO_LONGER_ELIGIBLE') {
+      const result = { reason: 'NO_LONGER_ELIGIBLE', vendorSubmissionId: submission.id };
+      await writeLog({ provider, outcome: vendorWebhookOutcomes.SKIPPED, httpStatus: httpStatus.ACCEPTED,
+        message: result.reason, normalized, submission, rawPayload: body, result, req });
+      return { statusCode: httpStatus.ACCEPTED, data: result };
+    }
     await writeLog({
       provider,
       outcome: vendorWebhookOutcomes.ERROR,

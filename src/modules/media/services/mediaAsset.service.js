@@ -492,6 +492,9 @@ async function canReadProductionTaskAsset(asset, authContext = {}) {
 
 async function assertAssetReadAccess(asset, authContext = {}) {
   const ownerType = String(asset.ownerType || '').toUpperCase();
+  if (ownerType === 'EXTERNAL_ORDER_IMPORT') {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   if (authPublic.personalSellerAccountId?.(authContext) && (
     ['DESIGN', 'DESIGN_TASK', 'PRODUCTION', 'PRODUCTION_TASK', 'CATALOG', 'CATALOG_LISTING', 'CATALOG_LISTING_VARIANT', 'CUSTOMIZATION', 'CUSTOMIZATION_PAYLOAD'].includes(ownerType)
     || asset.metadata?.source === 'DESIGN_SUBMISSION'
@@ -576,6 +579,7 @@ async function getAuthorizedDownloadUrl(assetId, authContext, options = {}) {
 
 async function getPublicAssetUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
+  if (asset.ownerType === 'EXTERNAL_ORDER_IMPORT') return null;
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
   if (asset.provider === 'cloudinary') return asset.secureUrl || null;
   if (asset.provider === 'wasabi') {
@@ -624,7 +628,7 @@ async function withAuthorizedAssetLocalReadFile(assetId, authContext, callback) 
 async function getAssetsByIds(assetIds = []) {
   const ids = [...new Set((assetIds || []).filter(Boolean).map(String))];
   if (!ids.length) return [];
-  return repository.findByIds(ids);
+  return (await repository.findByIds(ids)).filter((asset) => asset.ownerType !== 'EXTERNAL_ORDER_IMPORT');
 }
 
 async function findAssetsByProviderAssetIds(provider, providerAssetIds = []) {
@@ -658,10 +662,7 @@ async function registerExternalAsset(input = {}) {
 
 async function attachAssetsToChat(assetIds = [], conversationId) {
   const ids = [...new Set((assetIds || []).filter(Boolean).map(String))];
-  await Promise.all(ids.map((assetId) => repository.updateById(assetId, {
-    ownerType: 'CHAT',
-    ownerId: conversationId,
-  })));
+  await Promise.all(ids.map((assetId) => repository.attachToChat(assetId, conversationId)));
 }
 
 async function findAssetIdsByOriginalFilename(search, limit) {
@@ -688,7 +689,7 @@ async function readAssetBuffer(assetId) {
 
 async function assertMediaAssetExists(assetId) {
   const mediaAsset = await repository.findById(assetId);
-  if (!mediaAsset) {
+  if (!mediaAsset || mediaAsset.ownerType === 'EXTERNAL_ORDER_IMPORT') {
     throw new AppError('Media asset not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
   return mediaAsset;

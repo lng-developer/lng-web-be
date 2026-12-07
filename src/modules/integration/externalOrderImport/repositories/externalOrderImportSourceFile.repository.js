@@ -25,7 +25,19 @@ async function linkToJob(sourceFileId, importJobId) {
   ).lean();
 }
 
+async function replaceInlineContent(file, assetId) {
+  const result = await ExternalOrderImportSourceFile.updateOne({
+    _id: file._id,
+    importJobId: file.importJobId,
+    fileHash: file.fileHash,
+    assetId: file.assetId || null,
+    contentBase64: { $type: 'string' },
+  }, { $set: { assetId }, $unset: { contentBase64: 1 } });
+  return result.modifiedCount === 1;
+}
+
 module.exports = {
+  replaceInlineContent,
   create,
   findById,
   findByIdWithContent,

@@ -96,7 +96,12 @@ async function markImportBatchRecalculationCompleted(batchId, orderItemId, optio
     $addToSet: { recalculationFinishedItemIds: String(orderItemId) },
     $inc: { recalculationCompleted: 1 },
   }, { returnDocument: 'after', runValidators: true, ...options }).lean();
-  return finalizeImportBatchRecalculation(batch, options);
+  if (batch) return (await finalizeImportBatchRecalculation(batch, options)) || batch;
+  return FinanceImportBatch.findOne({
+    _id: batchId,
+    recalculationFinishedItemIds: String(orderItemId),
+    'recalculationErrors.orderItemId': { $ne: String(orderItemId) },
+  }, { _id: 1 }, options).lean();
 }
 
 async function markImportBatchRecalculationFailed(batchId, orderItemId, error, options) {

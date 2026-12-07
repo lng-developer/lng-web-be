@@ -6,6 +6,7 @@ const jobRepository = require('../repositories/externalOrderImportJob.repository
 const issueRepository = require('../repositories/externalOrderImportIssue.repository');
 const rawRecordRepository = require('../repositories/externalOrderRawRecord.repository');
 const manualExcelImportService = require('../sources/manualExcel/manualExcelImport.service');
+const { compactCompletedJob } = require('./importSourceFile.service');
 const postImportMappingQueue = require('./postImportMappingQueue.service');
 const externalOrderImportQueue = require('./externalOrderImportQueue.service');
 const authPublic = require('../../../auth/public');
@@ -494,6 +495,7 @@ async function processImportJob(jobId, authContext = {}) {
       }),
     };
     await jobRepository.updateStatus(jobId, status, finalPatch);
+    await compactCompletedJob({ ...importJob, status });
 
     return {
       jobId,

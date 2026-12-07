@@ -272,3 +272,28 @@ test('resume crosses a page already covered by snapshots', async () => {
   expect(order.pageItemIds).toHaveBeenLastCalledWith(item._id, 1);
   expect(await requests.findPending(missing)).toBeTruthy();
 });
+
+test('actual vendor cost requires a current source within the Finance transaction', async () => {
+  const item = source();
+  await service.recalculateOrderItem(item._id, { system: true });
+  const before = await Snapshot.findOne({ orderItemId: item._id }).lean();
+  const persistSource = jest.fn(async (session) => {
+    expect(session.inTransaction()).toBe(true);
+    return null;
+  });
+  await expect(service.updateActualVendorCost(item._id, { totalAmount: 1500 }, { persistSource })).resolves.toBeNull();
+  expect(persistSource).toHaveBeenCalledTimes(1);
+  expect(await Snapshot.findOne({ orderItemId: item._id }).lean()).toEqual(before);
+
+  await service.updateActualVendorCost(item._id, { totalAmount: 1500, allocation: { vendorOrderId: 'original' } });
+  const sourceCollection = mongoose.connection.collection('test_vendor_cost_sources');
+  const sourceId = new mongoose.Types.ObjectId();
+  await sourceCollection.insertOne({ _id: sourceId, amount: null });
+  await expect(service.updateActualVendorCost(item._id, { totalAmount: 500, allocation: { vendorOrderId: 'replacement' } }, {
+    persistSource: async (session) => {
+      const result = await sourceCollection.updateOne({ _id: sourceId }, { $set: { amount: 500 } }, { session });
+      return result.matchedCount === 1;
+    },
+  })).rejects.toThrow('reconciliation');
+  expect(await sourceCollection.findOne({ _id: sourceId })).toMatchObject({ amount: null });
+});

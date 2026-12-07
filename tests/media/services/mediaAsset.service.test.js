@@ -510,6 +510,18 @@ describe('mediaAsset.service', () => {
     await expect(service.getPublicAssetUrl('660000000000000000000904')).resolves.toBeNull();
   });
 
+  test('order report archives cannot be read through the generic media API', async () => {
+    const archive = { _id: 'archive', ownerType: 'EXTERNAL_ORDER_IMPORT', shopId: 'shop' };
+    const publicAsset = { _id: 'normal', ownerType: 'CHAT' };
+    repository.findById.mockResolvedValue(archive);
+    repository.findByIds.mockResolvedValue([archive, publicAsset]);
+    authPublic.canAccessScope.mockReturnValue(true);
+    await expect(service.getAuthorizedAsset('archive', { accountId: 'media-reader' })).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.assertMediaAssetExists('archive')).rejects.toMatchObject({ statusCode: 404 });
+    await expect(service.assertMediaAssetReady('archive')).rejects.toMatchObject({ statusCode: 404 });
+    await expect(service.getAssetsByIds(['archive', 'normal'])).resolves.toEqual([publicAsset]);
+  });
+
   test('getAuthorizedAsset rejects cross-shop reads', async () => {
     repository.findById.mockResolvedValueOnce({
       _id: '660000000000000000000901',

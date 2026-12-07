@@ -784,10 +784,10 @@ async function summarizeByTeam(query = {}) {
     .sort((left, right) => String(left.teamCode || '').localeCompare(String(right.teamCode || '')));
 }
 
-async function buildSnapshotPayload(orderItemId, authContext) {
+async function buildSnapshotPayload(orderItemId, authContext, session) {
   const item = await loadOrderItem(orderItemId);
   const [existingSnapshot, sellerDimensions] = await Promise.all([
-    repository.findByOrderItem(orderItemId),
+    session ? repository.findByOrderItem(orderItemId, { session }) : repository.findByOrderItem(orderItemId),
     resolveSellerDimensions(item),
   ]);
   financeAccess.assertSnapshotAccess(
@@ -858,14 +858,19 @@ async function buildSnapshotPayload(orderItemId, authContext) {
     },
     ...(existingSnapshot?.calculationHistory || []),
   ].slice(0, 20);
-  return { item, payload };
+  return { item, payload, existingSnapshot };
+}
+
+function snapshotAuditValues({ calculatedAt, calculationHistory, updatedAt, ...values }) {
+  return values;
 }
 
 async function calculateAndUpsertOrderItem(orderItemId, authContext, session) {
-  const { item, payload } = await buildSnapshotPayload(orderItemId, authContext);
+  const { item, payload, existingSnapshot } = await buildSnapshotPayload(orderItemId, authContext, session);
   const snapshot = await repository.upsertByOrderItem(orderItemId, payload, { session });
   const result = toFinanceSnapshotDto({ ...snapshot, orderPnl: calculateOrderPnl(snapshot) });
-  return { item, result };
+  const changed = !existingSnapshot || !isDeepStrictEqual(snapshotAuditValues(existingSnapshot), snapshotAuditValues(snapshot));
+  return { item, result, changed };
 }
 
 function recalculateOrderItem(orderItemId, authContext, httpContext) {
@@ -876,29 +881,38 @@ function processRecalculationRequest(orderItemId) {
   return recalculateItem(orderItemId, { system: true, worker: true }, null, true);
 }
 
-async function recalculateItem(orderItemId, authContext, httpContext, durableJob) {
+function processLegacyRecalculationJob(orderItemId, importBatchId) {
+  return recalculateItem(orderItemId, { system: true, worker: true }, null, false, importBatchId);
+}
+
+async function recalculateItem(orderItemId, authContext, httpContext, durableJob, importBatchId) {
   const operationId = recalculationOperationId();
   const work = async (session) => {
     const claim = durableJob && await requests.findPending(orderItemId, session);
     if (durableJob && !claim) return null;
-    const { item, result } = await calculateAndUpsertOrderItem(orderItemId, authContext, session);
-    await recordRecalculationAudit(
-      {
-        action: 'FINANCE_ORDER_ITEM_RECALCULATED',
-        entityType: 'ORDER_ITEM',
-        entityId: orderItemId,
-        shopId: item.shopId,
-        metadata: { snapshotStatus: result.snapshotStatus, costStatus: result.cost?.costStatus },
-        operationId,
-      },
-      authContext,
-      httpContext,
-      session,
-    );
-    if (claim && await requests.complete(claim, session)) {
-      for (const batchId of claim.batchIds) {
-        await financeImportRepository.markImportBatchRecalculationCompleted(batchId, orderItemId, { session });
+    const { item, result, changed } = await calculateAndUpsertOrderItem(orderItemId, authContext, session);
+    const batchIds = claim?.batchIds || (importBatchId ? [importBatchId] : []);
+    let verifiedBatches = 0;
+    if (!claim || await requests.complete(claim, session)) {
+      for (const batchId of batchIds) {
+        const batch = await financeImportRepository.markImportBatchRecalculationCompleted(batchId, orderItemId, { session });
+        if (batch) verifiedBatches += 1;
       }
+    }
+    if (changed || !batchIds.length || verifiedBatches !== batchIds.length) {
+      await recordRecalculationAudit(
+        {
+          action: 'FINANCE_ORDER_ITEM_RECALCULATED',
+          entityType: 'ORDER_ITEM',
+          entityId: orderItemId,
+          shopId: item.shopId,
+          metadata: { snapshotStatus: result.snapshotStatus, costStatus: result.cost?.costStatus },
+          operationId,
+        },
+        authContext,
+        httpContext,
+        session,
+      );
     }
     return result;
   };
@@ -917,10 +931,13 @@ async function recordFailedRequest(orderItemId, version, error) {
   });
 }
 
-async function updateActualVendorCost(orderItemId, vendorCost = {}) {
+async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource } = {}) {
   const item = await orderPublic.findItemById(orderItemId);
   if (!item) return null;
-  return withOrderGuard(item.orderId, (session) => applyActualVendorCost(orderItemId, vendorCost, { session }));
+  return withOrderGuard(item.orderId, async (session) => {
+    if (persistSource && !await persistSource(session)) return null;
+    return applyActualVendorCost(orderItemId, vendorCost, { session });
+  });
 }
 
 async function applyActualVendorCost(orderItemId, vendorCost, options) {
@@ -1091,6 +1108,7 @@ module.exports = {
   withOrderGuard,
   recordFailedRequest,
   processRecalculationRequest,
+  processLegacyRecalculationJob,
   calculateCost,
   calculateMargin,
   calculateOrderPnl,
