@@ -625,7 +625,7 @@ async function listTasks(query = {}, authContext, { paginate = true, includePrio
   });
   if (includePriorityTotals || includeDesignerTotals) response.priorityTotals = await summarizePsdPriorityTotals(items, scopedQuery);
   if (includeDesignerTotals) {
-    response.designerTotals = await summarizePsdDesignerTotals(items, response.items, scopedQuery, response.priorityTotals[0]);
+    Object.assign(response, await summarizePsdExportTotals(items, response.items, scopedQuery, response.priorityTotals[0]));
   }
   return response;
 }
@@ -674,35 +674,13 @@ async function summarizePsdPriorityTotals(tasks, scopedQuery) {
   }));
 }
 
-async function summarizePsdDesignerTotals(tasks, taskDtos, scopedQuery, allPriorityTotals) {
-  const unassigned = { name: 'Unassigned', taskCount: 0, codes: new Set(), listings: new Map() };
-  const byDesigner = new Map();
-  const allCodes = new Set();
-  for (const [index, task] of tasks.entries()) {
-    const taskDto = taskDtos[index];
-    const designerId = toId(task.assignedDesignerId);
-    if (designerId && !byDesigner.has(designerId)) {
-      byDesigner.set(designerId, { name: designerName(taskDto.assignedDesigner) || designerId,
-        taskCount: 0, codes: new Set(), listings: new Map() });
-    }
-    const group = designerId ? byDesigner.get(designerId) : unassigned;
-    group.taskCount += 1;
-    const code = String(taskDto.listing?.asin || taskDto.listing?.etsyListingId || '').trim();
-    if (code) {
-      const key = `${taskDto.listing.salesChannelCode || ''}:${code}`;
-      group.codes.add(key);
-      allCodes.add(key);
-    }
-    const listing = psdTaskListing(task);
-    if (listing) group.listings.set(`${listing.shopId}:${listing.listingId}`, listing);
-  }
+function newPsdSummaryGroup(name) {
+  return { name, taskCount: 0, codes: new Set(), listings: new Map() };
+}
 
-  // Reuse the priority total computed from the union of listings across all matching tasks.
-  const [, total, , , scaled, pending, taskCount] = allPriorityTotals;
-  const rows = [['All', taskCount, allCodes.size, total, scaled, pending]];
-  const designers = [...byDesigner.entries()].sort(([leftId, left], [rightId, right]) =>
-    left.name.localeCompare(right.name) || leftId.localeCompare(rightId));
-  for (const [id, group] of [...designers, ['UNASSIGNED', unassigned]]) {
+async function psdSummaryRows(groups, scopedQuery) {
+  const rows = [];
+  for (const [id, group] of groups) {
     const counts = group.listings.size ? await summarizeListingFiles([
       { _id: id, listings: [...group.listings.values()] },
     ], scopedQuery) : new Map();
@@ -710,6 +688,41 @@ async function summarizePsdDesignerTotals(tasks, taskDtos, scopedQuery, allPrior
     rows.push([group.name, group.taskCount, group.codes.size, totalFileCount, scaledFileCount, totalFileCount - scaledFileCount]);
   }
   return rows;
+}
+
+async function summarizePsdExportTotals(tasks, taskDtos, scopedQuery, allPriorityTotals) {
+  const byDesigner = new Map();
+  const byPlatform = new Map();
+  const unassigned = newPsdSummaryGroup('Unassigned');
+  const allCodes = new Set();
+  for (const [index, task] of tasks.entries()) {
+    const taskDto = taskDtos[index];
+    const designerId = toId(task.assignedDesignerId);
+    const platform = taskDto.listing?.salesChannelCode || 'Unspecified';
+    if (designerId && !byDesigner.has(designerId)) {
+      byDesigner.set(designerId, newPsdSummaryGroup(designerName(taskDto.assignedDesigner) || designerId));
+    }
+    if (!byPlatform.has(platform)) byPlatform.set(platform, newPsdSummaryGroup(platform));
+    const code = String(taskDto.listing?.asin || taskDto.listing?.etsyListingId || '').trim();
+    const codeKey = code ? platform + ':' + code : null;
+    if (codeKey) allCodes.add(codeKey);
+    const listing = psdTaskListing(task);
+    for (const group of [designerId ? byDesigner.get(designerId) : unassigned, byPlatform.get(platform)]) {
+      group.taskCount += 1;
+      if (codeKey) group.codes.add(codeKey);
+      if (listing) group.listings.set(listing.shopId + ':' + listing.listingId, listing);
+    }
+  }
+
+  // Priority All already counts the union of listings across the current export scope.
+  const [, total, , , scaled, pending, taskCount] = allPriorityTotals;
+  const all = [taskCount, allCodes.size, total, scaled, pending];
+  const designers = [...byDesigner.entries()].sort(([leftId, left], [rightId, right]) =>
+    left.name.localeCompare(right.name) || leftId.localeCompare(rightId));
+  const designerRows = await psdSummaryRows([...designers, ['UNASSIGNED', unassigned]], scopedQuery);
+  const platforms = [...byPlatform.entries()].sort(([left], [right]) => left.localeCompare(right));
+  const platformRows = platforms.length === 1 ? [[platforms[0][0], ...all]] : await psdSummaryRows(platforms, scopedQuery);
+  return { designerTotals: [['All', ...all], ...designerRows], platformTotals: [['All', ...all], ...platformRows] };
 }
 
 async function listAsinSummary(query = {}, authContext) {
@@ -759,7 +772,7 @@ function designerName(designer = null) {
 }
 
 async function getPsdExportData(query, authContext, { includeDesignerTotals = false } = {}) {
-  const { items, priorityTotals, designerTotals } = await listTasks({
+  const { items, priorityTotals, designerTotals, platformTotals } = await listTasks({
     ...query, taskType: designTaskTypes.PSD_TEMPLATE, view: 'table',
   }, authContext, { paginate: false, includePriorityTotals: true, includeDesignerTotals });
   const headers = ['Product image URL', 'ASIN / Listing ID', 'SKU', 'Total scale files', 'Status',
@@ -778,7 +791,7 @@ async function getPsdExportData(query, authContext, { includeDesignerTotals = fa
     task.listing?.seller?.employeeCode,
     task.asinType,
   ]);
-  return { headers, rows, priorityTotals, designerTotals };
+  return { headers, rows, priorityTotals, designerTotals, platformTotals };
 }
 
 const psdPriorityHeaders = ['Priority', 'Total scale files', 'Total orders', 'Total order items', 'Scaled slots', 'Pending scale slots', 'Total PSD tasks'];
@@ -794,9 +807,11 @@ async function exportPsdTasksCsv(query = {}, authContext) {
 }
 
 async function exportPsdTasksXlsx(query = {}, authContext) {
-  const { headers, rows, priorityTotals, designerTotals } = await getPsdExportData(query, authContext, { includeDesignerTotals: true });
+  const { headers, rows, priorityTotals, designerTotals, platformTotals } = await getPsdExportData(query, authContext, { includeDesignerTotals: true });
   const writeExcelFile = require('write-excel-file/node');
   const heading = (values) => values.map((value) => ({ value, fontWeight: 'bold' }));
+  const summaryMetrics = ['PSD tasks', 'ASINs / Listing IDs', 'Scale slots', 'Scaled slots', 'Pending scale slots'];
+  const summaryColumns = [28, 14, 20, 14, 15, 22].map((width) => ({ width }));
   const content = await writeExcelFile([
     {
       sheet: 'PSD Tasks',
@@ -811,8 +826,14 @@ async function exportPsdTasksXlsx(query = {}, authContext) {
     },
     {
       sheet: 'Designer Summary',
-      data: [heading(['Designer', 'PSD tasks', 'ASINs / Listing IDs', 'Scale slots', 'Scaled slots', 'Pending scale slots']), ...designerTotals],
-      columns: [28, 14, 20, 14, 15, 22].map((width) => ({ width })),
+      data: [heading(['Designer', ...summaryMetrics]), ...designerTotals],
+      columns: summaryColumns,
+      stickyRowsCount: 1,
+    },
+    {
+      sheet: 'Platform Summary',
+      data: [heading(['Platform', ...summaryMetrics]), ...platformTotals],
+      columns: summaryColumns,
       stickyRowsCount: 1,
     },
   ]).toBuffer();

@@ -168,20 +168,22 @@ describe('designTask.service', () => {
       { asin: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
     ], { sellerCode: undefined, dateFrom, dateTo });
   });
-  test('XLSX summarizes assigned and unassigned designers without counting shared listings twice in All', async () => {
+  test('XLSX summarizes designers and platforms without counting shared listings twice in All', async () => {
     const auth = { permissions: ['DESIGN:READ'] };
     const dateFrom = '2026-10-31T17:00:00.000Z';
     const dateTo = '2026-11-30T16:59:59.999Z';
-    const task = (_id, asin, listingId, assignedDesignerId) => ({ _id, listingId, assignedDesignerId,
+    const task = (_id, code, listingId, assignedDesignerId, salesChannelCode = 'AMAZON') => ({ _id, listingId, assignedDesignerId,
       shopId: 'shop-1', taskType: 'PSD_TEMPLATE', priority: 'NORMAL', status: 'REQUESTED',
-      listingSnapshot: { asin, salesChannelCode: 'AMAZON' } });
+      listingSnapshot: { salesChannelCode, [salesChannelCode === 'ETSY' ? 'etsyListingId' : 'asin']: code } });
     repository.list.mockResolvedValue({ items: [
       task('p1', 'B001', 'l1', 'bob'), task('p2', 'B001', 'l1', 'alice'),
-      task('p3', 'B001', 'l1', 'alice'), task('p4', 'B002', 'l2', null),
+      task('p3', 'B001', 'l1', 'alice'), task('p4', 'B001', 'l2', null, 'ETSY'),
     ] });
     repository.listAsinGroups.mockResolvedValue({ items: [
       { _id: 'B001', listings: [{ listingId: 'l1', shopId: 'shop-1' }] },
-      { _id: 'B002', listings: [{ listingId: 'l2', shopId: 'shop-1' }] },
+    ] });
+    repository.listListingGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'l2', shopId: 'shop-1' }] },
     ] });
     hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
       { accountId: 'bob', fullName: 'Bob' }, { accountId: 'alice', fullName: 'Alice' },
@@ -194,19 +196,25 @@ describe('designTask.service', () => {
       }));
     });
 
-    const report = await service.exportPsdTasksXlsx({ dateFrom, dateTo, salesChannelCode: 'AMAZON' }, auth);
+    const report = await service.exportPsdTasksXlsx({ dateFrom, dateTo }, auth);
     const zip = await fromBufferPromise(report.content, { lazyEntries: true });
     const xml = new Map();
     for await (const entry of zip.eachEntry()) {
-      if (['xl/workbook.xml', 'xl/sharedStrings.xml', 'xl/worksheets/sheet3.xml'].includes(entry.fileName)) {
+      if (['xl/workbook.xml', 'xl/sharedStrings.xml', 'xl/worksheets/sheet3.xml', 'xl/worksheets/sheet4.xml'].includes(entry.fileName)) {
         xml.set(entry.fileName, await text(await zip.openReadStreamPromise(entry)));
       }
     }
     expect(xml.get('xl/workbook.xml')).toContain('name="Designer Summary"');
     const summary = xml.get('xl/worksheets/sheet3.xml');
-    const rowNumbers = [...summary.matchAll(/<row\b[^>]*>(.*?)<\/row>/g)].slice(1)
+    const rowNumbers = (sheet) => [...sheet.matchAll(/<row\b[^>]*>(.*?)<\/row>/g)].slice(1)
       .map(([, row]) => [...row.matchAll(/<c\b[^>]*r="[B-F]\d+"[^>]*><v>(\d+)<\/v>/g)].map(([, value]) => Number(value)));
-    expect(rowNumbers).toEqual([[4, 2, 6, 4, 2], [2, 1, 4, 3, 1], [1, 1, 4, 3, 1], [1, 1, 2, 1, 1]]);
+    expect(rowNumbers(summary)).toEqual([[4, 2, 6, 4, 2], [2, 1, 4, 3, 1], [1, 1, 4, 3, 1], [1, 1, 2, 1, 1]]);
+    expect(xml.get('xl/workbook.xml')).toContain('name="Platform Summary"');
+    const platforms = xml.get('xl/worksheets/sheet4.xml');
+    expect(rowNumbers(platforms)).toEqual([[4, 2, 6, 4, 2], [3, 1, 4, 3, 1], [1, 1, 2, 1, 1]]);
+    for (const channel of ['AMAZON', 'ETSY']) {
+      expect(platforms + (xml.get('xl/sharedStrings.xml') || '')).toContain('>' + channel + '<');
+    }
     for (const designer of ['All', 'Alice', 'Bob', 'Unassigned']) {
       expect(summary + (xml.get('xl/sharedStrings.xml') || '')).toContain('>' + designer + '<');
     }
