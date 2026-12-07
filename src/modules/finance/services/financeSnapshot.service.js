@@ -40,9 +40,16 @@ async function withOrderGuard(orderId, work) {
 }
 
 const SHOP_SCOPE_TYPE = 'shop';
+const RECALCULATION_AUDIT_FIELDS = [
+  'currency', 'financialStatus', 'snapshotStatus', 'itemPriceAmount', 'taxAmount', 'shippingAmount',
+  'giftWrapAmount', 'discountAmount', 'customerPaidAmount', 'recognizedNetRevenueAmount',
+  'feeAmount', 'feeSource', 'feeConfidence', 'refundAmount',
+  'baseCostAmount', 'estimatedFulfillmentCostAmount', 'estimatedCostCurrency', 'effectiveFulfillmentCostAmount',
+  'costSource', 'costStatus', 'costBasis', 'missingCostReason', 'profitBeforeAdsAmount',
+];
 
 async function recordRecalculationAudit(
-  { action, entityType, entityId, shopId, metadata, operationId },
+  { action, entityType, entityId, shopId, metadata, operationId, changes = null },
   authContext,
   httpContext,
   session,
@@ -63,7 +70,7 @@ async function recordRecalculationAudit(
       requestId: httpContext?.requestId ? String(httpContext.requestId).slice(0, 200) : null,
       ipAddress: httpContext?.ipAddress || null,
       userAgent: httpContext?.userAgent || null,
-      changes: null,
+      changes,
       metadata,
       deduplicationKey: [
         'finance-recalculation',
@@ -861,12 +868,23 @@ async function buildSnapshotPayload(orderItemId, authContext, session) {
   return { item, payload, existingSnapshot };
 }
 
-async function calculateAndUpsertOrderItem(orderItemId, authContext, session, skipUnchanged = false) {
+function recalculationAuditChanges(previous, snapshot) {
+  const changes = {};
+  for (const field of RECALCULATION_AUDIT_FIELDS) {
+    const before = previous?.[field] ?? null;
+    const after = snapshot[field] ?? null;
+    if (before !== after) changes[field] = { before, after };
+  }
+  return changes;
+}
+
+async function calculateAndUpsertOrderItem(orderItemId, authContext, session, automatic = false) {
   const { item, payload, existingSnapshot } = await buildSnapshotPayload(orderItemId, authContext, session);
-  const unchanged = skipUnchanged && repository.matchesCalculatedValues(existingSnapshot, payload);
+  const unchanged = automatic && repository.matchesCalculatedValues(existingSnapshot, payload);
   const snapshot = unchanged ? existingSnapshot : await repository.upsertByOrderItem(orderItemId, payload, { session });
   const result = toFinanceSnapshotDto({ ...snapshot, orderPnl: calculateOrderPnl(snapshot) });
-  return { item, result, unchanged };
+  const changes = automatic && !unchanged ? recalculationAuditChanges(existingSnapshot, snapshot) : {};
+  return { item, result, changes };
 }
 
 function recalculateOrderItem(orderItemId, authContext, httpContext) {
@@ -889,7 +907,7 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
     const automatic = authContext?.system === true && !authContext.accountId && !httpContext
       && (authContext.worker === true || authContext.source === 'MAPPING');
     const checkedAt = new Date();
-    const { item, result, unchanged } = await calculateAndUpsertOrderItem(orderItemId, authContext, session, automatic);
+    const { item, result, changes } = await calculateAndUpsertOrderItem(orderItemId, authContext, session, automatic);
     const batchIds = claim?.batchIds || (importBatchId ? [importBatchId] : []);
     let verifiedBatches = 0;
     if (!claim || await requests.complete(claim, checkedAt, session)) {
@@ -898,7 +916,10 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
         if (batch) verifiedBatches += 1;
       }
     }
-    if (!unchanged || verifiedBatches !== batchIds.length) {
+    if (verifiedBatches !== batchIds.length) {
+      changes.batchProgress = { expected: batchIds.length, verified: verifiedBatches };
+    }
+    if (!automatic || Object.keys(changes).length) {
       await recordRecalculationAudit(
         {
           action: 'FINANCE_ORDER_ITEM_RECALCULATED',
@@ -906,6 +927,7 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
           entityId: orderItemId,
           shopId: item.shopId,
           metadata: { snapshotStatus: result.snapshotStatus, costStatus: result.cost?.costStatus },
+          changes: automatic ? changes : null,
           operationId,
         },
         authContext,
