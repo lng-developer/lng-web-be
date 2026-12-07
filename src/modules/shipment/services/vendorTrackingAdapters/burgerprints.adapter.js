@@ -24,6 +24,30 @@ function trackingForItem(rows, items, snapshot) {
   return rows.find(row => numbers.has(cleanString(row.tracking_code)));
 }
 
+function actualShipTime(value) {
+  const iso = cleanString(value).replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z');
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(iso)) return null;
+  const date = new Date(iso);
+  const day = new Date(iso.slice(0, 10));
+  if (!Number.isFinite(date.getTime()) || date.getTime() > Date.now()) return null;
+  if (day.toISOString().slice(0, 10) !== iso.slice(0, 10)) return null;
+  return date.toISOString();
+}
+
+function shipmentTime(rows, detail, trackingNumber, single) {
+  if (!trackingNumber) return null;
+  // create_tracking_date records label creation, which can precede carrier handoff.
+  const items = Array.isArray(detail?.items) ? detail.items : [];
+  const records = [...rows, ...(Array.isArray(detail?.trackings) ? detail.trackings : []),
+    ...items.flatMap(item => item?.trackings || [])];
+  const times = new Set(records
+    .filter(row => cleanString(row?.tracking_code || row?.code) === trackingNumber)
+    .map(row => actualShipTime(row.shipped_at || row.shipped_date || row.shippedAt))
+    .filter(Boolean));
+  if (times.size) return times.size === 1 ? [...times][0] : null;
+  return single ? actualShipTime(detail?.shipped_at || detail?.shipped_date || detail?.shippedAt) : null;
+}
+
 async function readOrder(url, credential, signal) {
   const response = await fetch(url, {
     ...(signal && { signal }), headers: { Accept: 'application/json', 'api-key': credential.accessToken },
@@ -47,17 +71,27 @@ module.exports = Object.freeze({
     const rows = await readOrder(url + '/tracking', credential, signal);
     if (!Array.isArray(rows)) throw new Error('BURGERPRINTS tracking request failed');
     const numbers = new Set(rows.map(row => cleanString(row.tracking_code)).filter(Boolean));
-    const normalize = (tracking = {}) => ({
-      provider: 'BURGERPRINTS', externalOrderId,
-      trackingNumber: cleanString(tracking.tracking_code), carrier: cleanString(tracking.tracking_carrier),
-      trackingUrl: cleanString(tracking.url), shippedAt: null, vendorStatus: '',
-    });
-    if (numbers.size <= 1) return normalize(rows.find(row => cleanString(row.tracking_code)));
-    if (!orderExternalOrderId) throw manualAllocation();
-    const detail = await readOrder(url, credential, signal);
-    if (detail.id !== externalOrderId || detail.reference_id !== orderExternalOrderId || !Array.isArray(detail.items)) {
-      throw manualAllocation();
+    let detail;
+    if (numbers.size && orderExternalOrderId) {
+      try {
+        detail = await readOrder(url, credential, signal);
+      } catch (error) {
+        // A single tracking code can still be saved while order detail is unavailable.
+        if (numbers.size > 1 || signal?.aborted || error.vendorHttpStatus === 429) throw error;
+      }
+      if (detail && (detail.id !== externalOrderId || detail.reference_id !== orderExternalOrderId)) throw manualAllocation();
     }
+    const normalize = (tracking = {}) => {
+      const trackingNumber = cleanString(tracking.tracking_code);
+      const shippedAt = shipmentTime(rows, detail, trackingNumber, numbers.size === 1);
+      return {
+        provider: 'BURGERPRINTS', externalOrderId, trackingNumber,
+        carrier: cleanString(tracking.tracking_carrier), trackingUrl: cleanString(tracking.url),
+        shippedAt, reportedShippedAt: shippedAt, vendorStatus: '',
+      };
+    };
+    if (numbers.size <= 1) return normalize(rows.find(row => cleanString(row.tracking_code)));
+    if (!Array.isArray(detail?.items)) throw manualAllocation();
     return { forItem: snapshot => normalize(trackingForItem(rows, detail.items, snapshot)) };
   },
 });

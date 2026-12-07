@@ -240,7 +240,7 @@ async function listSubmittedForTracking(query = {}) {
           { $match: { $expr: { $eq: ['$vendorSubmissionId', '$$vendorSubmissionId'] } } },
           { $sort: { updatedAt: -1, _id: -1 } },
           { $limit: 1 },
-          { $project: { lastCheckedAt: 1, status: 1, trackingNumber: 1, carrier: 1, shippedAt: 1 } },
+          { $project: { lastCheckedAt: 1, status: 1, trackingNumber: 1, carrier: 1, shippedAt: 1, reportedShippedAt: 1, marketplaceConfirmationStatus: 1 } },
         ],
         as: 'trackingShipment',
       },
@@ -254,7 +254,12 @@ async function listSubmittedForTracking(query = {}) {
             $or: [
               { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
               { 'trackingShipment.carrier': { $in: [null, ''] } },
-              { 'trackingShipment.shippedAt': { $in: [null, ''] } },
+              { 'trackingShipment.shippedAt': { $in: [null, ''] }, provider: { $ne: 'BURGERPRINTS' } },
+              {
+                provider: 'BURGERPRINTS',
+                'trackingShipment.reportedShippedAt': null,
+                'trackingShipment.marketplaceConfirmationStatus': { $ne: 'CONFIRMED' },
+              },
               { 'trackingShipment.status': 'TRACKING_PENDING' },
             ],
             'trackingShipment.status': {

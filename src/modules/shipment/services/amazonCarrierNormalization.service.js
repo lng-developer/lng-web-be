@@ -28,7 +28,7 @@ function normalizeForAmazon(
   const trackingCarrierMismatch = Boolean(explicitMethod && matchedCarrier
     && ['USPS', 'UniUni'].includes(carrierCode) && carrierCode !== matchedCarrier);
   const sourceDate = (provider === 'LNG_GROUP' && vendorShipDate) || reportedShippedAt
-    || (fallback && provider !== 'LNG_GROUP' ? shippedAt : null);
+    || (fallback && provider === 'MERCHIZE' ? shippedAt : null);
   const date = sourceDate ? new Date(sourceDate) : null;
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate);
   const shipDate = date && Number.isFinite(date.getTime()) && date <= now

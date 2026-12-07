@@ -780,6 +780,29 @@ describe('shipment.service', () => {
     expect(result.status).toBe('SHIPPED');
   });
 
+  test('a date recheck cannot replace the existing BurgerPrints tracking number', async () => {
+    const existing = { ...shipment, provider: 'BURGERPRINTS', status: 'SHIPPED',
+      trackingNumber: '9234690384072901271339', carrier: 'usps', shippedAt: new Date('2025-02-10') };
+    repository.findActiveByVendorSubmission.mockResolvedValue(existing);
+    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 1 } });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    await expect(service.recheckShipment(shipmentId, { system: true }))
+      .resolves.toMatchObject({ applied: false, reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' });
+    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+  });
+
+  test('BurgerPrints polls again for the actual ship date and replaces a legacy SLA', async () => {
+    const existing = { ...shipment, provider: 'BURGERPRINTS', status: 'SHIPPED',
+      trackingNumber: '9234690384072901271339', carrier: 'usps', shippedAt: new Date('2025-02-10') };
+    repository.findById.mockResolvedValue(existing);
+    expect(service.shouldSkipShipment(existing)).toBe(false);
+    const reportedShippedAt = new Date('2025-02-09T18:00:00Z');
+    await service.updateTracking(shipmentId, { ...existing, reportedShippedAt }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId,
+      expect.objectContaining({ shippedAt: reportedShippedAt, reportedShippedAt }));
+  });
+
   test('tracking update resolves safe shippedAt from order SLA shipByDate when vendor provides no date', async () => {
     const pastSlaDate = new Date('2026-11-10T12:00:00.000Z');
     if (typeof orderPublic.findById === 'function') {
