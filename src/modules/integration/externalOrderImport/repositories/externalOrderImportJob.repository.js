@@ -49,11 +49,12 @@ async function findShopIdsByIds(jobIds = []) {
 }
 
 async function updateStatus(jobId, status, patch = {}) {
-  return ExternalOrderImportJob.findByIdAndUpdate(
-    jobId,
+  // A cleanup transaction may have archived the job after the worker loaded it.
+  return ExternalOrderImportJob.findOneAndUpdate(
+    { _id: jobId, skippedArchiveSha256: { $exists: false } },
     { $set: { status, ...patch } },
     { returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean().orFail();
 }
 
 async function updateCounters(jobId, countersPatch) {
