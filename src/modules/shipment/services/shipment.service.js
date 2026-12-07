@@ -687,7 +687,7 @@ async function applyStatusEffects(updated, authContext, poll) {
   }
 }
 
-async function fetchVendorTracking(identity, { onRequest, ...options }, apply) {
+async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, ...options }, apply) {
   let applicationError;
   const { provider, vendorId, vendorExternalOrderId, orderExternalOrderId } = identity;
   try {
@@ -713,14 +713,21 @@ async function fetchVendorTracking(identity, { onRequest, ...options }, apply) {
     const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor tracking credentials are not configured', { provider, vendorId });
     const guardKey = config.shipment?.trackingQueueEnabled ? clientGuardKey(credential) : undefined;
+    const key = trackingOrderKey(identity);
     const fetch = async (renewGuard) => {
       onRequest();
-      const tracking = await adapter.fetchTrackingByExternalOrderId(vendorExternalOrderId, {
-        ...options,
-        credential,
-        orderExternalOrderId,
-        ...(config.shipment?.trackingQueueEnabled ? { signal: AbortSignal.timeout(45000) } : {}),
-      });
+      let lookup = lookups.get(key);
+      if (!lookup) {
+        lookup = adapter.fetchTrackingByExternalOrderId(vendorExternalOrderId, {
+          ...options,
+          credential,
+          orderExternalOrderId,
+          ...(config.shipment?.trackingQueueEnabled ? { signal: AbortSignal.timeout(45000) } : {}),
+        });
+        lookups.set(key, lookup);
+      }
+      const response = await lookup;
+      const tracking = response.forItem ? response.forItem(snapshot) : response;
       if (renewGuard && !await renewGuard()) throw conflict('Vendor tracking guard expired');
       try {
         return await apply(tracking, guardKey);
@@ -729,10 +736,10 @@ async function fetchVendorTracking(identity, { onRequest, ...options }, apply) {
         throw error;
       }
     };
-    return await (config.shipment?.trackingQueueEnabled
+    return await (config.shipment?.trackingQueueEnabled && !lookups.has(key)
       ? withClientGuard(provider, guardKey, fetch, { waitMs: options.waitForAdmission ? 2000 : 0 }) : fetch());
   } catch (error) {
-    if (error === applicationError) throw error;
+    if (error.manualAllocation || error === applicationError) throw error;
     const wrapped = conflict('Vendor tracking request failed', {
       provider,
       statusCode: error.vendorHttpStatus || null,
@@ -863,7 +870,11 @@ function guardedVendorTrackingWrite(submission, poll) {
   };
 }
 
-async function recheckVendorTracking(payload = {}, authContext, poll) {
+function trackingOrderKey({ shopId, orderId, provider, vendorId, vendorExternalOrderId }) {
+  return JSON.stringify([shopId, orderId, provider, vendorId, vendorExternalOrderId]);
+}
+
+async function recheckVendorTracking(payload = {}, authContext, poll, batch = { lookups: new Map() }, siblingOf) {
   if (!payload.vendorSubmissionId) {
     if (authContext && !authContext.system && !hasPermission(authContext, shipmentPermissions.WRITE)) {
       throw forbidden();
@@ -874,6 +885,11 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
   const submission = await vendorSubmissionPublic.getById(payload.vendorSubmissionId);
   if (!submission) throw notFound('Vendor submission not found');
   assertCanAccessShop(submission.shopId, shipmentPermissions.WRITE, authContext);
+  if (siblingOf) {
+    if (submission.status !== 'SUBMITTED' || trackingOrderKey(deriveTrackingIdentity(submission)) !== siblingOf) return;
+    const current = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
+    if (!current || current.trackingNumber || shouldSkipShipment(current)) return;
+  }
   const pending = poll?.pending;
   if (!pending && (poll || submission.status !== 'SUBMITTED')) {
     const existing = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
@@ -883,10 +899,11 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
         reason: 'NO_LONGER_ELIGIBLE', shipment: existing ? toShipmentDto(existing) : null };
     }
   }
-  if (submission.provider === 'BURGERPRINTS' && (submission.payloadSnapshot?.bundledSubmissionIds?.length > 1
-    || Number(submission.payloadSnapshot?.fulfillQty) !== 1)) {
+  const snapshot = submission.payloadSnapshot;
+  const quantity = Number(snapshot?.fulfillQty ?? snapshot?.orderItem?.quantity);
+  if (!pending && submission.provider === 'BURGERPRINTS' && (!Number.isSafeInteger(quantity) || quantity < 1)) {
     if (poll) return { applied: false, reason: MANUAL_TRACKING_ALLOCATION_REQUIRED };
-    throw conflict('BurgerPrints orders with multiple or unknown units require manual tracking allocation', {
+    throw conflict('Incomplete BurgerPrints submissions require manual tracking allocation', {
       reason: MANUAL_TRACKING_ALLOCATION_REQUIRED,
     });
   }
@@ -997,14 +1014,30 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
         ? await withClientGuard(provider, pending.guardKey, () => apply(pending))
         : await apply(pending);
     }
-    return await fetchVendorTracking(identity, {
+    const result = await fetchVendorTracking(identity, {
+      lookups: batch.lookups, snapshot,
       onRequest: () => { requestedAt = new Date(); },
       waitForAdmission: !poll,
       vendorOrderCode: submission.vendorOrderCode,
       dateFrom: asDateOrNull(payload.dateFrom),
       dateTo: asDateOrNull(payload.dateTo),
     }, apply);
+    if (!poll && !siblingOf && result.applied && result.tracking?.trackingNumber) {
+      for (const id of new Set(snapshot?.bundledSubmissionIds || [])) {
+        if (String(id) === String(payload.vendorSubmissionId) || batch.selected?.has(String(id))) continue;
+        try {
+          await recheckVendorTracking({ vendorSubmissionId: String(id) }, authContext, null, batch, trackingOrderKey(identity));
+        } catch (error) {
+          logger.warn('shipment_sibling_recheck_failed', { vendorSubmissionId: id, code: error.code });
+        }
+      }
+    }
+    return result;
   } catch (error) {
+    if (error.manualAllocation) {
+      const current = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
+      return { applied: false, reason: MANUAL_TRACKING_ALLOCATION_REQUIRED, shipment: current ? toShipmentDto(current) : null };
+    }
     if (error.details?.reason === 'NO_LONGER_ELIGIBLE') return { applied: false, reason: 'NO_LONGER_ELIGIBLE' };
     throw error;
   } finally {
@@ -1014,9 +1047,9 @@ async function recheckVendorTracking(payload = {}, authContext, poll) {
   }
 }
 
-async function recheckAuthorizedShipment(shipment, authContext) {
+async function recheckAuthorizedShipment(shipment, authContext, batch) {
   try {
-    return await recheckVendorTracking({ vendorSubmissionId: String(shipment.vendorSubmissionId) }, authContext);
+    return await recheckVendorTracking({ vendorSubmissionId: String(shipment.vendorSubmissionId) }, authContext, null, batch);
   } catch (error) {
     if (error.details?.reason !== MANUAL_TRACKING_ALLOCATION_REQUIRED) throw error;
     return {
@@ -1042,6 +1075,7 @@ async function recheckSelectedShipments(shipmentIds, authContext) {
     assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
   }
 
+  const batch = { lookups: new Map(), selected: new Set(shipments.map(row => String(row.vendorSubmissionId))) };
   const items = [];
   for (const shipmentId of shipmentIds) {
     const shipment = shipmentsById.get(shipmentId);
@@ -1050,7 +1084,7 @@ async function recheckSelectedShipments(shipmentIds, authContext) {
       continue;
     }
     try {
-      const { applied, reason } = await recheckAuthorizedShipment(shipment, authContext);
+      const { applied, reason } = await recheckAuthorizedShipment(shipment, authContext, batch);
       items.push({ shipmentId, status: applied ? 'APPLIED' : 'SKIPPED', ...(reason && { reason }) });
     } catch (error) {
       logger.warn('shipment_selected_recheck_failed', {
@@ -1133,6 +1167,7 @@ async function recheckSubmittedVendorTracking(query = {}, authContext) {
     source: authContext?.source || 'SHIPMENT_TRACKING_RECHECK_BATCH',
   });
 
+  const batch = { lookups: new Map(), selected: new Set(submissions.map(row => String(row.id))) };
   const items = [];
   for (const submission of submissions) {
     const base = {
@@ -1172,7 +1207,7 @@ async function recheckSubmittedVendorTracking(query = {}, authContext) {
         ...(authContext || {}),
         system: authContext?.system || false,
         source: authContext?.source || 'SHIPMENT_TRACKING_RECHECK_BATCH',
-      });
+      }, null, batch);
       items.push({
         ...base,
         status: result.applied ? 'APPLIED' : 'SKIPPED',

@@ -113,3 +113,13 @@ test.each(['tracking', 'cancellation'])('rematch and tracking serialize when %s 
     }]);
   }
 });
+
+test('discovery reopens previously blocked BurgerPrints polls', async () => {
+  const id = new mongoose.Types.ObjectId();
+  const now = new Date();
+  await polls.discover([id], now, 'BURGERPRINTS');
+  await polls.claim(id, 'old', now);
+  await polls.finish(id, 'old', 'MANUAL_TRACKING_ALLOCATION_REQUIRED', null, now);
+  await polls.discover([id], now, 'BURGERPRINTS');
+  expect(await polls.claim(id, 'new', now)).toBeTruthy();
+});

@@ -1,3 +1,4 @@
+const { randomUUID } = require('crypto');
 const { createQueue } = require('../../../config/queue');
 const { getRedisClient } = require('../../../config/redis');
 const logger = require('../../../shared/utils/logger');
@@ -10,11 +11,11 @@ function providerQueueName(provider) {
   if (!SUPPORTED_TRACKING_PROVIDERS.includes(provider)) throw new Error('Unsupported tracking provider');
   return QUEUE_NAME + '-' + provider.toLowerCase();
 }
-async function enqueueTrackingCheck({ vendorSubmissionId, provider }) {
+async function enqueueTrackingCheck({ vendorSubmissionId, provider, discoveryId }) {
   const name = provider ? providerQueueName(provider) : QUEUE_NAME;
   if (!queues.has(name)) queues.set(name, createQueue(name));
   const jobId = 'tracking-' + vendorSubmissionId;
-  await queues.get(name).add('check', { vendorSubmissionId: String(vendorSubmissionId) }, {
+  await queues.get(name).add('check', { vendorSubmissionId: String(vendorSubmissionId), discoveryId }, {
     jobId, removeOnComplete: true, removeOnFail: true,
   });
   return { queued: true, jobId };
@@ -22,6 +23,7 @@ async function enqueueTrackingCheck({ vendorSubmissionId, provider }) {
 async function discoverAndEnqueue(limit) {
   const redis = getRedisClient();
   const system = { system: true, source: 'VENDOR_TRACKING_RECHECK_SCHEDULER' };
+  const discoveryId = randomUUID();
   let queued = 0;
   const failedProviders = [];
   for (const provider of SUPPORTED_TRACKING_PROVIDERS) {
@@ -34,7 +36,7 @@ async function discoverAndEnqueue(limit) {
       else if (afterId) await redis.del(key);
       const due = await polls.due(limit, new Date(), provider);
       for (const row of due) {
-        await enqueueTrackingCheck({ vendorSubmissionId: row._id, provider });
+        await enqueueTrackingCheck({ vendorSubmissionId: row._id, provider, discoveryId });
         queued += 1;
       }
     } catch (error) {
@@ -44,7 +46,7 @@ async function discoverAndEnqueue(limit) {
   }
   // Drain durable records created before provider routing was introduced.
   for (const row of await polls.due(limit, new Date(), null)) {
-    await enqueueTrackingCheck({ vendorSubmissionId: row._id });
+    await enqueueTrackingCheck({ vendorSubmissionId: row._id, discoveryId });
     queued += 1;
   }
   return { queued, failedProviders, checked: 0, applied: 0, skipped: 0, failed: 0 };
