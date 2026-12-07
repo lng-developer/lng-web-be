@@ -20,6 +20,7 @@ function toShipmentDto(shipment) {
     trackingUrl: shipment.trackingUrl || null,
     status: shipment.status,
     shippedAt: shipment.shippedAt || null,
+    reportedShippedAt: shipment.reportedShippedAt || null,
     vendorShipDate: shipment.vendorShipDate || null,
     deliveredAt: shipment.deliveredAt || null,
     lastCheckedAt: shipment.lastCheckedAt || null,

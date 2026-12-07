@@ -176,7 +176,9 @@ describe('vendorSubmission.repository', () => {
               $or: expect.arrayContaining([
                 { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
                 { 'trackingShipment.carrier': { $in: [null, ''] } },
-                { 'trackingShipment.shippedAt': { $in: [null, ''] } },
+                { 'trackingShipment.shippedAt': { $in: [null, ''] }, provider: { $ne: 'BURGERPRINTS' } },
+                { provider: 'BURGERPRINTS', 'trackingShipment.reportedShippedAt': null,
+                  'trackingShipment.marketplaceConfirmationStatus': { $ne: 'CONFIRMED' } },
                 { 'trackingShipment.status': 'TRACKING_PENDING' },
               ]),
               'trackingShipment.status': expect.objectContaining({
