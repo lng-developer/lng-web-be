@@ -1078,7 +1078,7 @@ async function recheckShipment(shipmentId, authContext) {
   return recheckAuthorizedShipment(shipment, authContext);
 }
 
-async function recheckSelectedShipments(shipmentIds, authContext) {
+async function recheckSelectedShipments(shipmentIds, authContext, pendingProvider) {
   const shipments = await repository.findByIds(shipmentIds);
   const shipmentsById = new Map(shipments.map(shipment => [String(shipment._id), shipment]));
   for (const shipmentId of shipmentIds) {
@@ -1091,6 +1091,10 @@ async function recheckSelectedShipments(shipmentIds, authContext) {
   const items = [];
   for (const shipmentId of shipmentIds) {
     const shipment = shipmentsById.get(shipmentId);
+    if (pendingProvider && (shipment.provider !== pendingProvider || shipment.status !== shipmentStatuses.TRACKING_PENDING)) {
+      items.push({ shipmentId, status: 'SKIPPED', reason: 'NO_LONGER_PENDING_FOR_PROVIDER' });
+      continue;
+    }
     if (terminalShipmentStatuses.has(shipment.status)) {
       items.push({ shipmentId, status: 'SKIPPED', reason: `SHIPMENT_${shipment.status}` });
       continue;
