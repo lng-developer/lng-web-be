@@ -45,6 +45,14 @@ describe('Amazon tracking normalization', () => {
       .toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', shipDate: '2026-12-04' });
   });
 
+  it('prefers the actual BurgerPrints handoff and falls back to the Pacific label date', () => {
+    const row = { provider: 'BURGERPRINTS', carrier: 'usps', trackingNumber: '9235990374015300614928',
+      vendorShipDate: '2026-11-18T01:00:00Z' };
+    const backlog = { ...options, allowBacklogTrackingFallback: true };
+    expect(normalizeForAmazon(row, backlog).shipDate).toBe('2026-11-17');
+    expect(normalizeForAmazon({ ...row, reportedShippedAt: input.reportedShippedAt }, backlog).shipDate).toBe('2026-11-18');
+  });
+
   it('never exports a legacy BurgerPrints SLA as the ship date, even after it passes', () => {
     const row = { carrier: 'usps', trackingNumber: '9234690384072901271339', shippedAt: input.reportedShippedAt };
     const backlog = { ...options, allowBacklogTrackingFallback: true };

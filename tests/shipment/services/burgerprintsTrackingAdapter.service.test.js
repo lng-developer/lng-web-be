@@ -30,6 +30,23 @@ describe('BurgerPrints tracking adapter', () => {
       expect(result).toMatchObject({ trackingNumber: 'T', reportedShippedAt: expected, shippedAt: expected });
     } finally { jest.useRealTimers(); }
   });
+  test.each([
+    [['20251206T134303Z', '20251206T134303Z'], '2025-12-06T13:43:03.000Z'],
+    [['20251206T134303Z', '20251207T134303Z'], null],
+    [['20991206T134303Z', 'invalid'], null],
+    [[], null],
+  ])('uses only a unique matching create_tracking_date from items %j', async (dates, expected) => {
+    const detail = { id: 'B1', reference_id: 'A', items: dates.map(create_tracking_date => ({
+      trackings: [{ tracking_code: 'T', create_tracking_date }],
+    })), trackings: [{ tracking_code: 'other', create_tracking_date: '20251201T000000Z' }] };
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ tracking_code: 'T' }] }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: detail }) });
+    const result = await adapter.fetchTrackingByExternalOrderId('B1', {
+      credential: { accessToken: 'key' }, orderExternalOrderId: 'A',
+    });
+    expect(result).toMatchObject({ vendorShipDate: expected, reportedShippedAt: null });
+  });
   test('retains a unique tracking when detail is temporarily unavailable', async () => {
     global.fetch = jest.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ tracking_code: 'T' }] }) })
