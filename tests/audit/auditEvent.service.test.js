@@ -6,6 +6,7 @@ jest.mock('../../src/modules/audit/repositories/auditEvent.repository', () => ({
 
 const repository = require('../../src/modules/audit/repositories/auditEvent.repository');
 const auditPublic = require('../../src/modules/audit/public');
+const config = require('../../src/config');
 const { toAuditEventDto } = require('../../src/modules/audit/dtos/auditEvent.dto');
 
 const accountId = new mongoose.Types.ObjectId();
@@ -67,6 +68,17 @@ describe('audit event service', () => {
 
     await expect(auditPublic.record(payload)).rejects.toThrow();
     expect(repository.upsertByDeduplicationKey).not.toHaveBeenCalled();
+  });
+
+  test('skips persistence when audit events are disabled', async () => {
+    const previous = config.auditEventsEnabled;
+    config.auditEventsEnabled = false;
+    try {
+      await expect(auditPublic.record(event())).resolves.toBeNull();
+      expect(repository.upsertByDeduplicationKey).not.toHaveBeenCalled();
+    } finally {
+      config.auditEventsEnabled = previous;
+    }
   });
 
   test('removes secret and dangerous keys recursively before persistence', async () => {
