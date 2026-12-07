@@ -8,6 +8,36 @@ describe('BurgerPrints tracking adapter', () => {
     expect(result).toMatchObject({ externalOrderId: 'B/1', trackingNumber: '940013620855', carrier: 'usps', trackingUrl: 'https://example.com/track' });
     expect(fetch).toHaveBeenCalledWith('https://api.burgerprints.com/v2/order/B%2F1/tracking', expect.objectContaining({ headers: expect.objectContaining({ 'api-key': 'key' }) }));
   });
+  test.each([
+    ['20261206T134303Z', '2026-12-06T13:43:03.000Z'],
+    ['2026-12-06T13:43:03Z', '2026-12-06T13:43:03.000Z'],
+    ['20260230T134303Z', null],
+    ['20991206T134303Z', null],
+    [undefined, null],
+  ])('reads only actual shipment dates for the matching tracking %s', async (shipped_at, expected) => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-07T10:00:00Z'));
+    try {
+      const detail = { id: 'B1', reference_id: 'A', trackings: [
+        { tracking_code: 'other', shipped_at: '20261201T000000Z' },
+        { tracking_code: 'T', state: 'shipped', create_tracking_date: '20261205T134303Z', shipped_at },
+      ] };
+      global.fetch = jest.fn()
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ tracking_code: 'T' }] }) })
+        .mockResolvedValueOnce({ ok: true, json: async () => ({ data: detail }) });
+      const result = await adapter.fetchTrackingByExternalOrderId('B1', {
+        credential: { accessToken: 'key' }, orderExternalOrderId: 'A',
+      });
+      expect(result).toMatchObject({ trackingNumber: 'T', reportedShippedAt: expected, shippedAt: expected });
+    } finally { jest.useRealTimers(); }
+  });
+  test('retains a unique tracking when detail is temporarily unavailable', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ tracking_code: 'T' }] }) })
+      .mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}), headers: { get: () => null } });
+    await expect(adapter.fetchTrackingByExternalOrderId('B1', {
+      credential: { accessToken: 'key' }, orderExternalOrderId: 'A',
+    })).resolves.toMatchObject({ trackingNumber: 'T', reportedShippedAt: null });
+  });
   test('refuses ambiguous multiple tracking numbers', async () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ code: 200, data: [{ tracking_code: '12345678' }, { tracking_code: '98765432' }] }) });
     await expect(adapter.fetchTrackingByExternalOrderId('B1', { credential: { accessToken: 'key' } })).rejects.toThrow('multiple');

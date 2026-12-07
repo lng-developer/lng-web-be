@@ -37,11 +37,19 @@ describe('Amazon tracking normalization', () => {
   it.each(['BURGERPRINTS', 'MERCHIZE'])('maps vendor-reported USPS for %s', provider => {
     expect(normalizeForAmazon({
       provider,
+      reportedShippedAt: '2026-12-04T10:45:18.965Z',
       carrier: 'usps',
       trackingNumber: '9200190384072911791856',
       shippedAt: '2026-12-04T10:45:18.965Z',
     }, { now: new Date('2026-12-05T12:00:00Z'), allowBacklogTrackingFallback: true }))
       .toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', shipDate: '2026-12-04' });
+  });
+
+  it('never exports a legacy BurgerPrints SLA as the ship date, even after it passes', () => {
+    const row = { carrier: 'usps', trackingNumber: '9234690384072901271339', shippedAt: input.reportedShippedAt };
+    const backlog = { ...options, allowBacklogTrackingFallback: true };
+    expect(normalizeForAmazon({ ...row, provider: 'BURGERPRINTS' }, backlog).shipDate).toBe('');
+    expect(normalizeForAmazon({ ...row, provider: 'MERCHIZE' }, backlog).shipDate).toBe('2026-11-18');
   });
 
   it('does not infer a ship date or override an explicit service in backlog mode', () => {
