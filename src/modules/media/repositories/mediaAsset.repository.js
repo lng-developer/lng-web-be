@@ -22,8 +22,8 @@ async function findListingImage({ shopId, sourceUrlHash }) {
   return MediaAsset.findOne({ shopId, sourceUrlHash, ownerType: 'ETSY_LISTING_IMAGE', uploadStatus: 'READY', discardedAt: null }).lean();
 }
 
-async function updateById(assetId, patch) {
-  return MediaAsset.findByIdAndUpdate(assetId, { $set: patch }, {
+async function attachToChat(assetId, ownerId) {
+  return MediaAsset.findOneAndUpdate({ _id: assetId, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }, { $set: { ownerType: 'CHAT', ownerId } }, {
     returnDocument: 'after', runValidators: true,
   }).lean();
 }
@@ -57,13 +57,13 @@ async function findByProviderAssetIds(provider, providerAssetIds = []) {
 async function findIdsByOriginalFilename(search, limit = 5000) {
   const regex = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(search));
   if (!regex) return [];
-  const rows = await MediaAsset.find({ originalFilename: regex }).select('_id').limit(limit).lean();
+  const rows = await MediaAsset.find({ originalFilename: regex, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }).select('_id').limit(limit).lean();
   return rows.map((row) => String(row._id));
 }
 
 async function list(input = {}) {
   const { page, limit } = normalizePagination(input);
-  const query = {};
+  const query = { $and: [{ ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }] };
   const filename = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(input.q));
   if (filename) query.originalFilename = filename;
 
@@ -131,7 +131,7 @@ module.exports = {
   findById,
   findImportAsset,
   findExpiredUploads,
-  updateById,
+  attachToChat,
   transitionUploadStatus,
   findByIds,
   findByProviderAssetIds,

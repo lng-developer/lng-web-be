@@ -16,14 +16,7 @@ async function processSnapshotJob(job) {
     }
   }
   try {
-    const result = await financeSnapshotService.recalculateOrderItem(
-      orderItemId,
-      { system: true, worker: true },
-    );
-    if (importBatchId) {
-      await financeImportRepository.markImportBatchRecalculationCompleted(importBatchId, orderItemId);
-    }
-    return result;
+    return await financeSnapshotService.processLegacyRecalculationJob(orderItemId, importBatchId);
   } catch (error) {
     if (importBatchId && job.attemptsMade >= (job.opts.attempts || 1) - 1) {
       await financeImportRepository.markImportBatchRecalculationFailed(importBatchId, orderItemId, error);

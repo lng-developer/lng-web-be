@@ -510,6 +510,12 @@ describe('mediaAsset.service', () => {
     await expect(service.getPublicAssetUrl('660000000000000000000904')).resolves.toBeNull();
   });
 
+  test('order report archives cannot be read through the generic media API', async () => {
+    repository.findById.mockResolvedValue({ _id: 'archive', ownerType: 'EXTERNAL_ORDER_IMPORT', shopId: 'shop' });
+    authPublic.canAccessScope.mockReturnValue(true);
+    await expect(service.getAuthorizedAsset('archive', { accountId: 'media-reader' })).rejects.toMatchObject({ statusCode: 403 });
+  });
+
   test('getAuthorizedAsset rejects cross-shop reads', async () => {
     repository.findById.mockResolvedValueOnce({
       _id: '660000000000000000000901',

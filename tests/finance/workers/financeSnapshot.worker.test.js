@@ -7,21 +7,19 @@ jest.mock('../../../src/modules/finance/services/financeSnapshotQueue.service', 
 }));
 
 jest.mock('../../../src/modules/finance/services/financeSnapshot.service', () => ({
-  recalculateOrderItem: jest.fn().mockResolvedValue({ snapshotStatus: 'ESTIMATED' }),
+  processLegacyRecalculationJob: jest.fn().mockResolvedValue({ snapshotStatus: 'ESTIMATED' }),
 }));
 
 jest.mock('../../../src/modules/finance/repositories/financeImport.repository', () => ({
-  markImportBatchRecalculationCompleted: jest.fn().mockResolvedValue({}),
   markImportBatchRecalculationFailed: jest.fn().mockResolvedValue({}),
 }));
 
 const { createWorker } = require('../../../src/config/queue');
 const financeSnapshotService = require('../../../src/modules/finance/services/financeSnapshot.service');
-const financeImportRepository = require('../../../src/modules/finance/repositories/financeImport.repository');
 const { startFinanceSnapshotWorker } = require('../../../src/modules/finance/workers/financeSnapshot.worker');
 
 describe('financeSnapshot.worker', () => {
-  test('marks the import batch recalculation complete after snapshot calculation', async () => {
+  test('passes the legacy batch to the snapshot transaction', async () => {
     startFinanceSnapshotWorker();
     const processor = createWorker.mock.calls[0][1];
 
@@ -31,10 +29,6 @@ describe('financeSnapshot.worker', () => {
       opts: { attempts: 3 },
     });
 
-    expect(financeSnapshotService.recalculateOrderItem).toHaveBeenCalledWith(
-      'item-1', { system: true, worker: true },
-    );
-    expect(financeImportRepository.markImportBatchRecalculationCompleted)
-      .toHaveBeenCalledWith('batch-1', 'item-1');
+    expect(financeSnapshotService.processLegacyRecalculationJob).toHaveBeenCalledWith('item-1', 'batch-1');
   });
 });
