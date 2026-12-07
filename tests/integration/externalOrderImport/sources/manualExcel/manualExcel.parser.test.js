@@ -44,6 +44,32 @@ describe('manualExcel.parser', () => {
     });
   });
 
+  test('preserves a literal quote in TSV delivery instructions and the following orders', () => {
+    const result = parseUploadedOrderReport(Buffer.from([
+      'order-id\torder-item-id\tdelivery-Instructions\tcustomized-url\tcustomized-page',
+      'order-1\titem-1\tLeave by the 12" sign\tzip-1\tpage-1',
+      'order-2\titem-2\t\tzip-2\tpage-2',
+      'order-3\titem-3\t\tzip-3\tpage-3',
+    ].join('\r\n')), { originalFilename: 'orders.txt' });
+
+    expect(result.rowCount).toBe(3);
+    expect(result.rows).toEqual([
+      { 'order-id': 'order-1', 'order-item-id': 'item-1', 'delivery-Instructions': 'Leave by the 12" sign', 'customized-url': 'zip-1', 'customized-page': 'page-1' },
+      { 'order-id': 'order-2', 'order-item-id': 'item-2', 'delivery-Instructions': '', 'customized-url': 'zip-2', 'customized-page': 'page-2' },
+      { 'order-id': 'order-3', 'order-item-id': 'item-3', 'delivery-Instructions': '', 'customized-url': 'zip-3', 'customized-page': 'page-3' },
+    ]);
+  });
+
+  test('parses quoted TSV cells with embedded tabs, newlines, and escaped quotes', () => {
+    const result = parseUploadedOrderReport(
+      Buffer.from('\uFEFF"order-id"\t"delivery-Instructions"\norder-1\t"Call ""A""\tthen\nring bell"'),
+      { originalFilename: 'orders.tsv' },
+    );
+
+    expect(result.headers).toEqual(['order-id', 'delivery-Instructions']);
+    expect(result.rows).toEqual([{ 'order-id': 'order-1', 'delivery-Instructions': 'Call "A"\tthen\nring bell' }]);
+  });
+
   test('rejects unsupported file type', () => {
     expect(() => parseUploadedOrderReport(Buffer.from('x'), {
       originalFilename: 'orders.xlsx',

@@ -43,7 +43,8 @@ function parseDelimitedLine(line, delimiter) {
       continue;
     }
 
-    if (char === '"') {
+    const atFieldStart = index === 0 || line[index - 1] === delimiter;
+    if (char === '"' && (quoted || atFieldStart)) {
       quoted = !quoted;
       continue;
     }
@@ -61,7 +62,7 @@ function parseDelimitedLine(line, delimiter) {
   return cells;
 }
 
-function splitDelimitedRecords(content) {
+function splitDelimitedRecords(content, delimiter = '\t') {
   const normalized = String(content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const records = [];
   let current = '';
@@ -77,7 +78,8 @@ function splitDelimitedRecords(content) {
       continue;
     }
 
-    if (char === '"') {
+    const previous = normalized[index - 1];
+    if (char === '"' && (quoted || index === 0 || previous === delimiter || previous === '\n')) {
       quoted = !quoted;
       current += char;
       continue;
@@ -104,14 +106,13 @@ function splitDelimitedRecords(content) {
 function parseUploadedOrderReport(buffer, { originalFilename, mimeType } = {}) {
   const delimiter = detectDelimiter({ originalFilename, mimeType });
   const content = Buffer.isBuffer(buffer) ? buffer.toString('utf8') : String(buffer || '');
-  const lines = splitDelimitedRecords(content);
+  const lines = splitDelimitedRecords(content.replace(/^\uFEFF/, ''), delimiter);
 
   if (lines.length < 2) {
     throw importError('Invalid file format', externalOrderImportIssueTypes.INVALID_FILE_FORMAT);
   }
 
   const headers = parseDelimitedLine(lines[0], delimiter);
-  headers[0] = headers[0].replace(/^\uFEFF/, '');
 
   if (headers.length === 0 || headers.some((header) => !header)) {
     throw importError('Invalid file format', externalOrderImportIssueTypes.INVALID_FILE_FORMAT);
