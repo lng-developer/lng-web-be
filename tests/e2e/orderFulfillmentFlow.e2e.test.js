@@ -171,6 +171,7 @@ jest.mock('../../src/modules/shipment/repositories/shipment.repository', () => (
 
 jest.mock('../../src/modules/finance/repositories/financeSnapshot.repository', () => ({
   findByOrderItem: jest.fn(),
+  matchesCalculatedValues: jest.requireActual('../../src/modules/finance/repositories/financeSnapshot.repository').matchesCalculatedValues,
   upsertByOrderItem: jest.fn(),
 }));
 

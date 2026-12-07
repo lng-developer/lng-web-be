@@ -8,6 +8,7 @@ const schema = new mongoose.Schema({
   lastError: String,
   requestedVersion: { type: Number, default: 0 },
   completedVersion: { type: Number, default: 0 },
+  lastCheckedAt: Date,
   pending: { type: Boolean, default: false },
   batchIds: [String],
   nextSignalAt: Date,

@@ -716,6 +716,32 @@ describe('externalOrderImport.service issue workflow', () => {
     expect(result.isTerminal).toBe(false);
   });
 
+  test.each([
+    { total: 0, normalized: 0, imported: 0, importSkipped: 0, postImportCompleted: 0, postImportSkipped: 0 },
+    { total: 2, normalized: 2, imported: 1, importSkipped: 1, postImportCompleted: 1, postImportSkipped: 1 },
+  ])('preserves completed progress after skipped rows are archived ($total retained)', async (rawCounts) => {
+    const importedCount = rawCounts.imported;
+    jobRepository.findById.mockResolvedValue({
+      _id: '660000000000000000000601',
+      shopId,
+      status: 'COMPLETED',
+      totalRecords: 650,
+      parsedCount: 650,
+      importedCount,
+      skippedCount: 650 - importedCount,
+      failedCount: 0,
+    });
+    rawRecordRepository.countStatusesByJob.mockResolvedValue(rawCounts);
+    issueRepository.countByJobStatus.mockResolvedValue({});
+
+    const progress = await service.getImportJobProgress('660000000000000000000601', { permissions: ['ORDERS:READ'] });
+
+    expect(progress.phases.parse).toMatchObject({ total: 650, completed: 650, percentage: 100 });
+    expect(progress.phases.import).toMatchObject({ total: 650, completed: 650, imported: importedCount, skipped: 650 - importedCount, percentage: 100 });
+    expect(progress.phases.postImport).toMatchObject({ total: importedCount, completed: importedCount, skipped: 650 - importedCount });
+    expect(progress).toMatchObject({ percentage: 100, isTerminal: true });
+  });
+
   test('manually retries selected post-import raw records with forced queue ids', async () => {
     rawRecordRepository.findByIds.mockResolvedValue([{
       _id: '660000000000000000000501',

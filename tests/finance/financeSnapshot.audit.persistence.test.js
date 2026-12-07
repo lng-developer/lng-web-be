@@ -107,7 +107,10 @@ describe('finance snapshot audit transaction', () => {
       price: { itemPriceAmount: 5000, currency: 'USD' },
     };
     orderPublic.findItemById.mockResolvedValue(item);
-    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue(null);
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({
+      id: String(new mongoose.Types.ObjectId()),
+      costEstimate: { currency: 'USD', totalAmount: 2000, lines: [{ code: 'BASE_COST', amount: 2000 }] },
+    });
     shipmentPublic.getShipmentByOrderItem.mockResolvedValue(null);
     financeImportRepository.sumFeesByOrderItem.mockResolvedValue(null);
     financeImportRepository.sumRefundsByOrderItem.mockResolvedValue(null);
@@ -120,16 +123,27 @@ describe('finance snapshot audit transaction', () => {
 
     await runBatch();
     expect(auditSpy).toHaveBeenCalledTimes(1);
+    const firstSnapshot = await FinanceSnapshot.findOne({ orderItemId }).lean();
+    const write = jest.spyOn(FinanceSnapshot, 'findOneAndUpdate');
     await runBatch();
     expect(auditSpy).toHaveBeenCalledTimes(1);
+    expect(write).not.toHaveBeenCalled();
+    await expect(FinanceSnapshot.findOne({ orderItemId }).lean()).resolves.toEqual(firstSnapshot);
     expect(financeImportRepository.markImportBatchRecalculationCompleted).toHaveBeenCalledWith(batchId, orderItemId, expect.objectContaining({ session: expect.anything() }));
 
     await service.processLegacyRecalculationJob(orderItemId, batchId);
     expect(auditSpy).toHaveBeenCalledTimes(1);
 
+    await requests.request({ orderItemId, reason: 'FULFILLMENT_PLAN_UPDATED' });
+    await service.processRecalculationRequest(orderItemId);
+    await service.recalculateOrderItem(orderItemId, { system: true, source: 'MAPPING' });
+    expect(write).not.toHaveBeenCalled();
+    expect(auditSpy).toHaveBeenCalledTimes(1);
+
     financeImportRepository.sumRefundsByOrderItem.mockResolvedValue(100);
     await runBatch();
     expect(auditSpy).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenCalledTimes(1);
     await service.recalculateOrderItem(orderItemId, { system: true });
     expect(auditSpy).toHaveBeenCalledTimes(3);
     financeImportRepository.markImportBatchRecalculationCompleted.mockResolvedValueOnce(null);
