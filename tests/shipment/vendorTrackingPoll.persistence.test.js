@@ -2,6 +2,10 @@ const mongoose = require('mongoose');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
 const shipments = require('../../src/modules/shipment/repositories/shipment.repository');
 const polls = require('../../src/modules/shipment/repositories/vendorTrackingPoll.repository');
+const shipmentService = require('../../src/modules/shipment/services/shipment.service');
+const VendorSubmission = require('../../src/modules/vendorSubmission/models/vendorSubmission.model');
+const vendorSubmission = require('../../src/modules/vendorSubmission/public');
+const { withOrderOperation } = require('../../src/modules/order/services/orderOperationAudit.service');
 
 jest.setTimeout(120000);
 let db;
@@ -67,4 +71,36 @@ test('provider dispatch and monitoring distinguish leases, due and retry state',
   const stats = await polls.summarizeByProvider(now);
   expect(stats.find(r => r._id === 'LNG_GROUP')).toMatchObject({ processing: 1, waiting: 0 });
   expect(stats.find(r => r._id === 'MANGOTEE')).toMatchObject({ scheduled: 1, errors: 1, waiting: 0 });
+});
+
+
+test.each(['tracking', 'cancellation'])('rematch and tracking serialize when %s commits first', async first => {
+  const id = new mongoose.Types.ObjectId();
+  const orderId = new mongoose.Types.ObjectId();
+  const orderItemId = new mongoose.Types.ObjectId();
+  const shopId = new mongoose.Types.ObjectId();
+  const auth = { system: true };
+  const identity = { provider: 'MANGOTEE', vendorExternalOrderId: 'receipt' };
+  await VendorSubmission.collection.insertOne({ _id: id, orderId, orderItemId, shopId, status: 'SUBMITTED', ...identity });
+  const document = { vendorSubmissionId: id, orderId, orderItemId, shopId };
+  const guard = shipmentService.guardedVendorTrackingWrite({ id: String(id), ...identity });
+  const writeTracking = () => guard.write(session => shipments.create({
+    ...document, status: 'SHIPPED', carrier: 'USPS', trackingNumber: 'already-shipped',
+  }, session));
+  const cancel = () => withOrderOperation(async session => {
+    await vendorSubmission.cancelAfterExternalCancellation(String(id), { cancelReason: 'Vendor declined' }, auth, session);
+    await shipmentService.cancelUntrackedForVendorRematch(String(id), 'Vendor declined', auth, session);
+  });
+
+  if (first === 'tracking') {
+    await writeTracking();
+    await expect(cancel()).rejects.toMatchObject({ statusCode: 409 });
+    expect((await VendorSubmission.findById(id).lean()).status).toBe('SUBMITTED');
+    expect((await shipments.findActiveByVendorSubmission(id)).trackingNumber).toBe('already-shipped');
+  } else {
+    await cancel();
+    await expect(writeTracking()).rejects.toMatchObject({ details: { reason: 'NO_LONGER_ELIGIBLE' } });
+    expect((await VendorSubmission.findById(id).lean()).status).toBe('CANCELLED');
+    expect(await shipments.findActiveByVendorSubmission(id)).toBeNull();
+  }
 });

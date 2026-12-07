@@ -48,6 +48,8 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository', () => ({
   listCostBundle: jest.fn(),
   listPendingVendorCosts: jest.fn(),
+  recordVendorCostCheck: jest.fn(),
+  saveSubmittedVendorCost: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   create: jest.fn(),
   findActiveByProductionTask: jest.fn(),
@@ -877,6 +879,7 @@ describe('vendorSubmission.service', () => {
       return current;
     });
     repository.listCostBundle.mockImplementation(async () => [current]);
+    repository.recordVendorCostCheck.mockImplementation(async () => current);
     financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
     const adapter = { ...submitRegistry.getAdapter(), provider: 'BURGERPRINTS',
@@ -903,7 +906,70 @@ describe('vendorSubmission.service', () => {
     expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'BURGERPRINTS_ORDER_DETAIL', vendorBaseCostAmount: 1410, shippingAmount: 880, totalAmount: 2290,
-    }));
+    }), { persistSource: expect.any(Function) });
+  });
+
+  test('shares the full retry cadence across bundle members after a partial cost sync', async () => {
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    const siblingId = '660000000000000000120099';
+    const siblingItemId = '660000000000000000120098';
+    const payloadSnapshot = { ...submission.payloadSnapshot, fulfillQty: 1,
+      vendorClientOrderId: 'BP-reference', vendorCostCenter: { sku: 'SKU-1', currency: 'USD' },
+      bundledSubmissionIds: [submissionId, siblingId],
+    };
+    const owner = { ...submission, provider: 'BURGERPRINTS', status: 'SUBMITTED',
+      vendorExternalOrderId: 'BP-1', payloadSnapshot };
+    const sibling = { ...owner, _id: siblingId, orderItemId: siblingItemId };
+    repository.listCostBundle.mockResolvedValue([sibling, owner]);
+    repository.recordVendorCostCheck.mockImplementation(async (id, { previousCheckedAt, checkedAt, nextCheckAt }) => {
+      const row = id === submissionId ? owner : sibling;
+      if ((row.vendorCostCheckedAt ?? null) !== previousCheckedAt || row.vendorCostNextCheckAt > checkedAt) return null;
+      Object.assign(row, { vendorCostCheckedAt: checkedAt, vendorCostNextCheckAt: nextCheckAt,
+        vendorCostAttempts: (row.vendorCostAttempts || 0) + 1,
+      });
+      return row;
+    });
+    const item = { sku: 'SKU-1', quantity: 1, currency: 'USD',
+      sub_amount: '12.00', shipping_fee: '3.00', tax_amount: '0.00', amount: '15.00' };
+    const fetchOrderDetail = jest.fn().mockRejectedValue(new Error('Detail not visible'));
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
+    jest.useFakeTimers({ now: new Date('2026-12-07T08:00:00Z') });
+    try {
+      await trySyncSubmittedCosts(owner);
+      await trySyncSubmittedCosts(sibling);
+      expect(fetchOrderDetail).toHaveBeenCalledTimes(1);
+      expect(owner.vendorCostNextCheckAt.toISOString()).toBe('2026-12-07T08:15:00.000Z');
+
+      // The retry remains anchored to the first submission when its own cost has been saved.
+      owner.vendorCost = { totalAmount: 1500, vendorBaseCostAmount: 1200, shippingAmount: 300,
+        taxAmount: 0, currency: 'USD' };
+      for (const [attempt, next] of [
+        ['2026-12-07T08:15:00Z', '2026-12-07T09:15:00.000Z'],
+        ['2026-12-07T09:15:00Z', '2026-12-07T15:15:00.000Z'],
+        ['2026-12-07T15:15:00Z', '2026-12-08T15:15:00.000Z'],
+        ['2026-12-08T15:15:00Z', '2026-12-09T15:15:00.000Z'],
+      ]) {
+        const before = fetchOrderDetail.mock.calls.length;
+        jest.setSystemTime(new Date(Date.parse(attempt) - 1));
+        await trySyncSubmittedCosts(sibling);
+        expect(fetchOrderDetail).toHaveBeenCalledTimes(before);
+        jest.setSystemTime(new Date(attempt));
+        await trySyncSubmittedCosts(sibling);
+        expect(fetchOrderDetail).toHaveBeenCalledTimes(before + 1);
+        expect(owner.vendorCostNextCheckAt.toISOString()).toBe(next);
+      }
+
+      fetchOrderDetail.mockResolvedValue({ id: 'BP-1', reference_id: 'BP-reference',
+        currency: 'USD', items: [item, item] });
+      jest.setSystemTime(new Date('2026-12-09T15:15:00Z'));
+      await trySyncSubmittedCosts(sibling);
+      expect(financePublic.updateActualVendorCost).toHaveBeenCalledTimes(1);
+      expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(
+        siblingItemId, expect.objectContaining({ totalAmount: 1500 }), { persistSource: expect.any(Function) },
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test('syncs only Merchize fulfillment cost, ignoring the customer invoice', async () => {
@@ -911,7 +977,7 @@ describe('vendorSubmission.service', () => {
       vendorOrderCode: 'RB-1', payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1,
         vendorClientOrderId: 'marketplace-R2', vendorCostCenter: { currency: 'USD' } },
     };
-    repository.transitionStatus.mockResolvedValue(row);
+    repository.recordVendorCostCheck.mockResolvedValue(row);
     repository.listCostBundle.mockResolvedValue([row]);
     financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
     submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: jest.fn().mockResolvedValue({
@@ -924,14 +990,14 @@ describe('vendorSubmission.service', () => {
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'MERCHIZE_ORDER_DETAIL', vendorBaseCostAmount: 250, shippingAmount: 549, taxAmount: 20,
       additionalFeesAmount: 40, totalAmount: 859, currency: 'USD',
-    }));
+    }), { persistSource: expect.any(Function) });
   });
 
   test('reads MangoTee order detail when create response has no cost', async () => {
     const row = { ...submission, provider: 'MANGOTEE', status: 'SUBMITTED', vendorExternalOrderId: 'MT-1',
       payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1, vendorCostCenter: { currency: 'USD' } },
     };
-    repository.transitionStatus.mockResolvedValue(row);
+    repository.recordVendorCostCheck.mockResolvedValue(row);
     repository.listCostBundle.mockResolvedValue([row]);
     financePublic.updateActualVendorCost.mockResolvedValue({ id: 'finance-snapshot' });
     const fetchOrderDetail = jest.fn().mockResolvedValue({ order_id: 'MT-1', subtotal: 18.15, shipping_fee: 9,
@@ -940,9 +1006,13 @@ describe('vendorSubmission.service', () => {
 
     await service.syncVendorCosts(row);
     expect(fetchOrderDetail).toHaveBeenCalledWith('MT-1', expect.any(Object));
+    const [checkedId, check] = repository.recordVendorCostCheck.mock.calls.at(-1);
+    expect(checkedId).toBe(submissionId);
+    expect(check.previousCheckedAt).toBeNull();
+    expect(check.nextCheckAt.getTime() - check.checkedAt.getTime()).toBe(15 * 60000);
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'MANGOTEE_ORDER_DETAIL', vendorBaseCostAmount: 1815, shippingAmount: 900, totalAmount: 2715,
-    }));
+    }), { persistSource: expect.any(Function) });
   });
 
   test.each(['LNG_GROUP', 'PRINTWAY', 'LENFUL', 'MERCHFOX', 'CUSTOM'])(

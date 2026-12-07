@@ -39,6 +39,22 @@ async function loadChildren(source, rows) {
   }
 }
 
+async function markCurrentShipments(rows) {
+  const visibleShipments = rows.flatMap((row) => row.children.shipments);
+  const submissionIds = [...new Set(visibleShipments
+    .filter((shipment) => shipment.status !== shipments.statuses.CANCELLED && shipment.vendorSubmissionId)
+    .map((shipment) => shipment.vendorSubmissionId))];
+  // Use only linked cancellation state, independent of permission to see submission details.
+  const cancelled = await submissions.listCancelledByIds(submissionIds);
+  const byId = new Map(cancelled.map((record) => [String(record._id), record]));
+  for (const shipment of visibleShipments) {
+    const source = byId.get(shipment.vendorSubmissionId);
+    const sourceCancelled = source && String(source.shopId) === shipment.shopId
+      && String(source.orderItemId) === shipment.orderItemId;
+    shipment.isCurrent = shipment.status !== shipments.statuses.CANCELLED && !sourceCancelled;
+  }
+}
+
 async function listOrders(query, authContext = {}) {
   const context = { ...authContext, scopes: (authContext.scopes || []).filter(auth.isScopeActive) };
   const sellerCode = await order.personalSellerCode(context);
@@ -60,6 +76,7 @@ async function listOrders(query, authContext = {}) {
     shopIds.length ? shop.findByIds(shopIds) : [],
     ...sources.map((source) => loadChildren(source, rows)),
   ]);
+  await markCurrentShipments(rows);
   const shopNames = new Map(shops.map((record) => [String(record._id), record.name]));
   return {
     items: rows.map((row) => toFulfillmentOrderDto(row, shopNames, row.children)),

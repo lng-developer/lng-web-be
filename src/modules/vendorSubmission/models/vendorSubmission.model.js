@@ -70,6 +70,8 @@ const vendorSubmissionSchema = new Schema({
     default: null,
   },
   vendorCostCheckedAt: { type: Date, default: null },
+  vendorCostNextCheckAt: { type: Date, default: null },
+  vendorCostAttempts: { type: Number, default: 0 },
   vendorCost: {
     allocation: { type: Schema.Types.Mixed, default: null },
     vendorBaseCostAmount: { type: Number, default: null },

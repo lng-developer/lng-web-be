@@ -8,7 +8,8 @@ const adapter = require('./submitAdapters/registry');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 
 const detailProviders = new Set(['BURGERPRINTS', 'MANGOTEE', 'MERCHIZE']);
-const retryDelayMs = 5 * 60 * 1000;
+const legacyRetryDelayMs = 5 * 60 * 1000;
+const retryDelaysMinutes = [15, 60, 360, 1440];
 
 function submissionId(row) {
   return String(row._id || row.id);
@@ -118,11 +119,10 @@ function vendorIdFor(snapshot) {
   return String(vendor?.id || vendor?._id || '');
 }
 
-async function syncSubmittedCosts(submission) {
+async function syncSubmittedCosts(submission, members) {
   const { provider, vendorExternalOrderId: externalId, payloadSnapshot: snapshot } = submission;
   const reference = snapshot?.vendorClientOrderId;
   const vendorId = vendorIdFor(snapshot);
-  const members = await repository.listCostBundle(submission) || [];
   const memberIds = new Set(members.map(submissionId));
   const owner = members.find((row) => {
     const expectedIds = new Set([submissionId(row), ...(row.payloadSnapshot?.bundledSubmissionIds || []).map(String)]);
@@ -147,23 +147,47 @@ async function syncSubmittedCosts(submission) {
   }
   for (const { row, cost } of costs) {
     if (row.vendorCost?.totalAmount != null) continue;
-    const updated = await financePublic.updateActualVendorCost(String(row.orderItemId), cost);
-    if (!updated) throw new Error('Vendor order item is unavailable in Finance');
-    await repository.transitionStatus(submissionId(row), [vendorSubmissionStatuses.SUBMITTED], { vendorCost: cost });
+    await persistSubmittedVendorCost({
+      submissionId: submissionId(row),
+      orderItemId: String(row.orderItemId),
+      provider,
+      vendorExternalOrderId: externalId,
+      vendorCost: cost,
+    });
   }
 }
 
+function persistSubmittedVendorCost(source) {
+  return financePublic.updateActualVendorCost(source.orderItemId, source.vendorCost, {
+    persistSource: (session) => repository.saveSubmittedVendorCost(source, session),
+  });
+}
+
+function canCheckCost(row) {
+  return detailProviders.has(row.provider) && row.status === vendorSubmissionStatuses.SUBMITTED
+    && row.vendorExternalOrderId && !/^ASAMPLE/i.test(row.vendorExternalOrderId)
+    && (row.provider === 'MANGOTEE' || row.payloadSnapshot?.vendorClientOrderId);
+}
+
 async function trySyncSubmittedCosts(submission) {
-  if (!detailProviders.has(submission.provider) || submission.status !== vendorSubmissionStatuses.SUBMITTED
-    || !submission.vendorExternalOrderId || /^ASAMPLE/i.test(submission.vendorExternalOrderId)
-    || (submission.provider !== 'MANGOTEE' && !submission.payloadSnapshot?.vendorClientOrderId)
-    || submission.vendorCost?.totalAmount != null) return false;
+  if (!canCheckCost(submission)) return false;
   try {
-    const pending = await repository.transitionStatus(submissionId(submission), [vendorSubmissionStatuses.SUBMITTED], {
-      vendorCostCheckedAt: new Date(),
+    const members = await repository.listCostBundle(submission) || [];
+    if (!members.some(row => submissionId(row) === submissionId(submission))
+      || !members.some(row => canCheckCost(row) && row.vendorCost?.totalAmount == null)) return false;
+    // Keep the same retry anchor when one member's cost is saved before another's.
+    const anchor = members.filter(canCheckCost).reduce((first, row) =>
+      submissionId(row) < submissionId(first) ? row : first);
+    const checkedAt = new Date();
+    if (anchor.vendorCostNextCheckAt > checkedAt) return false;
+    const retryIndex = Math.min(anchor.vendorCostAttempts || 0, retryDelaysMinutes.length - 1);
+    const nextCheckAt = new Date(checkedAt.getTime() + retryDelaysMinutes[retryIndex] * 60000);
+    const pending = await repository.recordVendorCostCheck(submissionId(anchor), {
+      provider: anchor.provider, vendorExternalOrderId: anchor.vendorExternalOrderId,
+      previousCheckedAt: anchor.vendorCostCheckedAt ?? null, checkedAt, nextCheckAt,
     });
-    if (!pending || pending.vendorCost?.totalAmount != null) return false;
-    await syncSubmittedCosts(pending);
+    if (!pending) return false;
+    await syncSubmittedCosts(pending, members);
     return true;
   } catch (error) {
     logger.warn('vendor_order_cost_sync_failed', { provider: submission.provider, submissionId: submissionId(submission),
@@ -173,8 +197,9 @@ async function trySyncSubmittedCosts(submission) {
 }
 
 async function retryPendingCosts() {
-  const rows = await repository.listPendingVendorCosts(5, new Date(Date.now() - retryDelayMs));
+  const now = new Date();
+  const rows = await repository.listPendingVendorCosts(5, now, new Date(now.getTime() - legacyRetryDelayMs));
   for (const row of rows) await trySyncSubmittedCosts(row);
 }
 
-module.exports = { trySyncSubmittedCosts, retryPendingCosts };
+module.exports = { persistSubmittedVendorCost, trySyncSubmittedCosts, retryPendingCosts };

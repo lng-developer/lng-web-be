@@ -20,11 +20,14 @@ jest.mock('../../../src/modules/order/public', () => ({
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   getById: jest.fn(),
   getByOrderItemId: jest.fn(),
+  listSubmittedHistoryForTracking: jest.fn(),
+  guardSubmittedTrackingWrite: jest.fn(),
   getByProviderExternalOrderId: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/shipment/repositories/shipment.repository', () => ({
   create: jest.fn(),
+  withTrackingWrite: jest.fn(),
   findActiveByVendorSubmission: jest.fn(),
   findById: jest.fn(),
   listByOrderItemIds: jest.fn(),
@@ -125,6 +128,9 @@ describe('shipmentWebhook.service', () => {
     };
     vendorSubmissionPublic.getById.mockResolvedValue(submission);
     vendorSubmissionPublic.getByOrderItemId.mockResolvedValue(submission);
+    vendorSubmissionPublic.listSubmittedHistoryForTracking.mockResolvedValue([submission]);
+    vendorSubmissionPublic.guardSubmittedTrackingWrite.mockResolvedValue(true);
+    shipmentRepository.withTrackingWrite.mockImplementation(mutate => mutate());
     vendorSubmissionPublic.getByProviderExternalOrderId.mockResolvedValue(submission);
     orderPublic.findItemById.mockResolvedValue(item);
     orderPublic.listItemsByOrder.mockResolvedValue([item]);
@@ -513,8 +519,49 @@ describe('shipmentWebhook.service', () => {
     })]);
   });
 
+  test('logs an ambiguous item-only notification without updating the replacement shipment', async () => {
+    vendorSubmissionPublic.listSubmittedHistoryForTracking.mockResolvedValue([
+      submission,
+      { ...submission, id: '660000000000000000130010', status: 'CANCELLED', vendorExternalOrderId: 'PW-OLD' },
+    ]);
+
+    const result = await service.receiveVendorWebhook('printway', req({
+      body: { orderItemId, trackingNumber: '9400111899223850000001' },
+    }));
+
+    expect(result).toMatchObject({ statusCode: 202, data: { reason: 'AMBIGUOUS_SUBMISSION' } });
+    expect(shipmentRepository.create).not.toHaveBeenCalled();
+    expect(webhookLogRepository.create).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'SKIPPED' }));
+  });
+
+  test('uses the vendor order identity before the shared order item when both are supplied', async () => {
+    vendorSubmissionPublic.getByProviderExternalOrderId.mockResolvedValue(null);
+
+    const result = await service.receiveVendorWebhook('printway', req({
+      body: { orderItemId, order_id: 'PW-OLD', trackingNumber: '9400111899223850000001' },
+    }));
+
+    expect(vendorSubmissionPublic.getByProviderExternalOrderId).toHaveBeenCalledWith({
+      provider: 'PRINTWAY', vendorExternalOrderId: 'PW-OLD', orderItemId,
+    });
+    expect(result).toMatchObject({ statusCode: 202, data: { reason: 'SUBMISSION_NOT_FOUND' } });
+    expect(shipmentRepository.create).not.toHaveBeenCalled();
+  });
+
+  test('does not write tracking if a rematch cancelled the submission before shipment creation', async () => {
+    vendorSubmissionPublic.guardSubmittedTrackingWrite.mockResolvedValue(false);
+
+    const result = await service.receiveVendorWebhook('printway', req({
+      body: { vendorSubmissionId, trackingNumber: '9400111899223850000001' },
+    }));
+
+    expect(result).toMatchObject({ statusCode: 202, data: { reason: 'NO_LONGER_ELIGIBLE' } });
+    expect(shipmentRepository.create).not.toHaveBeenCalled();
+    expect(orderPublic.transitionItemStatus).not.toHaveBeenCalled();
+  });
+
   test('returns accepted and logs skipped when submission is missing', async () => {
-    vendorSubmissionPublic.getByOrderItemId.mockResolvedValueOnce(null);
+    vendorSubmissionPublic.listSubmittedHistoryForTracking.mockResolvedValueOnce([]);
 
     const result = await service.receiveVendorWebhook('printway', req({
       body: {

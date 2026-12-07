@@ -48,6 +48,7 @@ const publicPort = {
   updateMarketplaceConfirmation(...args) {
     return service().updateMarketplaceConfirmation(...args);
   },
+  cancelUntrackedForVendorRematch(...args) { return service().cancelUntrackedForVendorRematch(...args); },
   updateStatus(...args) { return service().updateStatus(...args); },
   normalizeTrackingForAmazon(input, options) {
     const amazonCarrierNormalization = require('./services/amazonCarrierNormalization.service');

@@ -1,4 +1,11 @@
 function toFulfillmentOrderDto(row, shopNames, children) {
+  let lastTrackingCheckedAt = null;
+  for (const shipment of children.shipments) {
+    if (!shipment.isCurrent || !shipment.lastCheckedAt) continue;
+    if (!lastTrackingCheckedAt || new Date(shipment.lastCheckedAt) > new Date(lastTrackingCheckedAt)) {
+      lastTrackingCheckedAt = shipment.lastCheckedAt;
+    }
+  }
   return {
     orderId: String(row._id.orderId),
     externalOrderId: row.externalOrderId || null,
@@ -8,6 +15,7 @@ function toFulfillmentOrderDto(row, shopNames, children) {
     updatedAt: row.updatedAt ?? null,
     lastSubmittedAt: row.lastSubmittedAt ?? null,
     lastShippedAt: row.lastShippedAt ?? null,
+    lastTrackingCheckedAt,
     submissions: children.submissions,
     shipments: children.shipments,
   };

@@ -22,6 +22,7 @@ function toShipmentDto(shipment) {
     shippedAt: shipment.shippedAt || null,
     vendorShipDate: shipment.vendorShipDate || null,
     deliveredAt: shipment.deliveredAt || null,
+    lastCheckedAt: shipment.lastCheckedAt || null,
     note: shipment.note || null,
     createdAt: shipment.createdAt,
     marketplaceConfirmationStatus: shipment.marketplaceConfirmationStatus || 'PENDING',
