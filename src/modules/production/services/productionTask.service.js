@@ -3156,6 +3156,13 @@ function userLabel(user = null) {
   return user?.fullName || user?.employeeCode || null;
 }
 
+function taskExportGroup(groups, key) {
+  if (!groups.has(key)) {
+    groups.set(key, { tasks: 0, orders: new Set(), orderItems: new Set(), files: new Set(), links: 0 });
+  }
+  return groups.get(key);
+}
+
 async function exportTasksCsv(query = {}, authContext) {
   const filters = await resolveListFilters({ ...query, page: 1, limit: MAX_REPORT_ROWS });
   const { items } = await listTasksWithFilters(filters, authContext, { maxLimit: MAX_REPORT_ROWS, forCsv: true });
@@ -3188,6 +3195,8 @@ async function exportTasksCsv(query = {}, authContext) {
   const tasks = items.map((task) => ({
     ...task,
     psdAssetId: task.scaleContext?.use.psdTemplate.assetId || null,
+    channel: task.salesChannelCode || task.orderItem?.salesChannelCode || null,
+    listingCode: task.orderItem?.asin || task.orderItem?.etsyListingId || task.listing?.asin || task.listing?.etsyListingId || null,
     outputFiles: task.scaledOutputs.filter((check) => check.sourceType !== productionSourceTypes.PSD_TEMPLATE
       && (!matchingAssetIds || matchingAssetIds.has(check.outputAssetId))
       && (!filters.fileQcStatus || check.qcStatus === filters.fileQcStatus)),
@@ -3196,8 +3205,8 @@ async function exportTasksCsv(query = {}, authContext) {
     task.id,
     task.shopName || task.shop?.name,
     task.orderItem?.externalOrderId,
-    task.salesChannelCode || task.orderItem?.salesChannelCode,
-    task.orderItem?.asin || task.orderItem?.etsyListingId || task.listing?.asin || task.listing?.etsyListingId,
+    task.channel,
+    task.listingCode,
     task.orderItem?.sku,
     task.productionStatus || task.status,
     task.scaleStatus,
@@ -3222,30 +3231,30 @@ async function exportTasksCsv(query = {}, authContext) {
   const orderItems = new Set();
   const files = new Set();
   const byPsd = new Map();
+  const byAsin = new Map();
   let fileLinks = 0;
   let qcPassed = 0;
   let qcRejected = 0;
   for (const task of tasks) {
-    if (!byPsd.has(task.psdAssetId)) {
-      byPsd.set(task.psdAssetId, { orders: new Set(), orderItems: new Set(), files: new Set(), links: 0 });
+    const groups = [
+      taskExportGroup(byPsd, task.psdAssetId),
+      taskExportGroup(byAsin, JSON.stringify([task.channel, task.listingCode])),
+    ];
+    for (const group of groups) {
+      group.tasks += 1;
+      if (task.orderId) group.orders.add(task.orderId);
+      if (task.orderItemId) group.orderItems.add(task.orderItemId);
+      for (const file of task.outputFiles) group.files.add(file.outputAssetId);
+      group.links += task.outputFiles.length;
     }
-    const psd = byPsd.get(task.psdAssetId);
-    if (task.orderId) {
-      orders.add(task.orderId);
-      psd.orders.add(task.orderId);
-    }
-    if (task.orderItemId) {
-      orderItems.add(task.orderItemId);
-      psd.orderItems.add(task.orderItemId);
-    }
+    if (task.orderId) orders.add(task.orderId);
+    if (task.orderItemId) orderItems.add(task.orderItemId);
     for (const file of task.outputFiles) {
       files.add(file.outputAssetId);
-      psd.files.add(file.outputAssetId);
       if (file.qcStatus === productionQcStatuses.PASSED) qcPassed += 1;
       if (file.qcStatus === productionQcStatuses.REJECTED) qcRejected += 1;
     }
     fileLinks += task.outputFiles.length;
-    psd.links += task.outputFiles.length;
   }
   const psdIds = [...byPsd.keys()].filter(Boolean);
   const psdAssets = psdIds.length ? await mediaPublic.getAssetsByIds(psdIds) : [];
@@ -3269,6 +3278,13 @@ async function exportTasksCsv(query = {}, authContext) {
     ...[...byPsd].map(([assetId, group]) => [
       assetId || 'No PSD', psdFilenames.get(assetId), group.orders.size, group.orderItems.size, group.files.size, group.links,
     ]),
+    [],
+    ['Channel', 'ASIN / Listing ID', 'Tasks', 'Orders', 'Order items', 'Uploaded files', 'Output file links'],
+    ...[...byAsin].sort(([a], [b]) => a.localeCompare(b)).map(([key, group]) => {
+      const [channel, listingCode] = JSON.parse(key);
+      return [channel, listingCode || 'No ASIN / Listing ID', group.tasks, group.orders.size,
+        group.orderItems.size, group.files.size, group.links];
+    }),
   ]);
 }
 
