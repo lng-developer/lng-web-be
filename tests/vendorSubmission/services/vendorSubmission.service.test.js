@@ -575,13 +575,14 @@ describe('vendorSubmission.service', () => {
       failureReason: 'Vendor rejected payload',
       statusHistory: [{ status: 'FAILED', reason: 'Vendor rejected payload' }],
     });
+    repository.transitionStatus.mockResolvedValueOnce({ ...submission, status: 'READY', failureReason: 'Vendor rejected payload' });
 
     const result = await service.retry(submissionId, { reason: 'Retry after payload fix' }, {
       permissions: ['VENDOR_SUBMISSIONS:WRITE'],
       accountId: actorId,
     });
 
-    expect(repository.updateById).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['FAILED'], expect.objectContaining({
       status: 'READY',
       failureReason: 'Vendor rejected payload',
       statusHistory: expect.arrayContaining([
@@ -609,7 +610,7 @@ describe('vendorSubmission.service', () => {
       accountId: actorId,
     });
 
-    expect(repository.updateById).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['FAILED'], expect.objectContaining({
       statusHistory: [expect.objectContaining({ reason })],
     }));
     const auditPayload = JSON.stringify(auditPublic.record.mock.calls[0][0]);
@@ -1116,6 +1117,21 @@ describe('vendorSubmission.service', () => {
     repository.transitionStatus.mockResolvedValueOnce(null);
     await expect(service.cancel(submissionId, {}, { system: true })).rejects.toMatchObject({ statusCode: 409 });
     expect(auditPublic.record).not.toHaveBeenCalled();
+  });
+
+  test('retry cannot reopen a submission cancelled by a concurrent rematch', async () => {
+    repository.findById.mockResolvedValueOnce({ ...submission, status: 'FAILED' });
+    repository.transitionStatus.mockResolvedValueOnce(null);
+    await expect(service.retry(submissionId, {}, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['FAILED'], expect.objectContaining({ status: 'READY' }));
+    expect(auditPublic.record).not.toHaveBeenCalled();
+  });
+
+  test('failed rematch does not cancel a submission that has already moved to ready', async () => {
+    repository.findById.mockResolvedValueOnce({ ...submission, status: 'READY' });
+    await expect(service.cancel(submissionId, { expectedStatus: 'FAILED' }, { system: true }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
   });
 
   test('does not dispatch a submission when the vendor has no integration', async () => {

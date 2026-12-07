@@ -66,7 +66,18 @@ beforeAll(async () => {
     collection('hremployeeprofiles').insertOne({ accountId: seller, employeeCode: 'S1', isDeleted: false }),
     collection('vendorsubmissions').insertMany([
       submission({ submittedAt: new Date('2025-05-31T12:30:00Z') }),
-      submission({ orderId: String(mixedOrder), orderItemId: extraItem, status: 'FAILED', provider: 'BURGERPRINTS' }),
+      submission({
+        orderId: String(mixedOrder), orderItemId: extraItem, status: 'FAILED', provider: 'BURGERPRINTS',
+        failureReason: 'BurgerPrints rejected order',
+        submittedResponse: {
+          message: 'Order creation failed.',
+          errors: [
+            { catalog_sku: 'USAEG18500-Black-L', error: 'Out of stock', apiKey: 'hidden' },
+            { error: 'Could not download https://vendor.example/design?token=private' },
+            { error: { debug: 'hidden' } },
+          ],
+        },
+      }),
       submission({ orderId: readyOrder, orderItemId: id(), status: 'READY', payloadSnapshot: null, updatedAt: new Date('2025-06-01') }),
       submission({ _id: deliveredSubmission, orderId: deliveredOrder, orderItemId: deliveredItem, shopId: shopB,
         payloadSnapshot: null, submittedAt: new Date('2025-04-26T15:30:00Z'), updatedAt: new Date('2025-05-01') }),
@@ -111,6 +122,17 @@ test('paginates whole orders and preserves every visible vendor and package', as
   expect(firstOrder.submissions[0]).not.toHaveProperty('payloadSnapshot');
   expect(second.body.data.items[0]).toMatchObject({ orderId: String(readyOrder), externalOrderId: "Etsy-#'123" });
   expect(emptyPage.body.data).toMatchObject({ items: [], pagination: { total: 3, page: 4, limit: 1 } });
+});
+
+test('returns actionable BurgerPrints errors without exposing the vendor response', async () => {
+  const { body } = await list({ progress: 'SUBMISSION_FAILED' }).expect(200);
+  const failed = body.data.items[0].submissions.find((row) => row.status === 'FAILED');
+  expect(failed.failureReason).toBe('BurgerPrints rejected order');
+  expect(failed.failureDetails).toEqual([
+    { sku: 'USAEG18500-Black-L', message: 'Out of stock' },
+    { sku: null, message: 'Could not download [URL]' },
+  ]);
+  expect(failed).not.toHaveProperty('submittedResponse');
 });
 
 test.each([

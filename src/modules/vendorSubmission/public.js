@@ -1,6 +1,6 @@
 const service = require('./services/vendorSubmission.service');
 const repository = require('./repositories/vendorSubmission.repository');
-const { toVendorSubmissionDto } = require('./dtos/vendorSubmission.dto');
+const { toFulfillmentSubmissionDto } = require('./dtos/vendorSubmission.dto');
 const { vendorSubmissionPermissions, vendorSubmissionStatuses } = require('./constants/vendorSubmission.constants');
 
 const publicPort = {
@@ -16,7 +16,7 @@ const publicPort = {
     statuses: vendorSubmissionStatuses,
     listByIds: repository.findFulfillmentRecords,
     listCancelledByIds: repository.findCancelledFulfillmentRecords,
-    toDto: toVendorSubmissionDto,
+    toDto: toFulfillmentSubmissionDto,
   },
   previewCostForOrderItem: service.previewCostForOrderItem,
   recordVendorOrderCode: service.recordVendorOrderCode,

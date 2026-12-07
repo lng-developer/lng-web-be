@@ -53,6 +53,7 @@ jest.mock('../../../src/modules/vendor/public', () => ({
   searchVendorCostCenters: jest.fn(),
   selectCostRate: jest.fn(),
   isBurgerprintsVendor: ({ code } = {}) => code === 'BURGERPRINTS',
+  filterAvailableVendorCostCenters: jest.fn(),
   getBurgerprintsStandardShipping: (order, row) => order.shippingAddress.countryCode === 'US' && row.domesticShipping?.economyAmount > 0 ? row.domesticShipping : null,
 }));
 
@@ -367,6 +368,7 @@ describe('fulfillmentPlan.service', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    vendorPublic.filterAvailableVendorCostCenters.mockImplementation(async (_vendor, rows) => rows);
     orderPublic.findItemById.mockResolvedValue(item);
     orderPublic.listItems.mockResolvedValue({
       items: [item],
@@ -3057,6 +3059,26 @@ describe('fulfillmentPlan.service', () => {
       id: unpriced._id,
       costEstimate: expect.objectContaining({ signals: expect.objectContaining({ shippingRateKnown: false }) }),
     })]));
+  });
+
+  test('skips the cheapest BurgerPrints SKU when the vendor reports it out of stock', async () => {
+    const burgerprints = { ...vendorProduct.vendorId, code: 'BURGERPRINTS' };
+    vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValueOnce([{ ...vendorProduct, vendorId: burgerprints }]);
+    orderPublic.findById.mockResolvedValueOnce({
+      ...await orderPublic.findById(),
+      shippingAddress: { countryCode: 'US' },
+    });
+    const shipping = { economyAmount: 500, additionalAmount: 200 };
+    const soldOut = { ...costCenter, _id: '660000000000000000005341', sku: 'AS-BLACK-L', baseCostAmount: 100, domesticShipping: shipping };
+    const alternative = { ...costCenter, _id: '660000000000000000005342', sku: 'ZI-BLACK-L', baseCostAmount: 300, domesticShipping: shipping };
+    vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValueOnce([soldOut, alternative]);
+    vendorPublic.filterAvailableVendorCostCenters.mockResolvedValueOnce([alternative]);
+
+    const result = await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
+
+    expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(burgerprints, [soldOut, alternative]);
+    expect(result.costCenterCandidates.map(({ id }) => id)).toEqual([alternative._id]);
+    expect(result.autoMatch).toMatchObject({ vendorCostCenterId: alternative._id });
   });
 
   test('preview auto matches when vendor product has uniform color (e.g. Mica) and buyer custom does not provide color', async () => {

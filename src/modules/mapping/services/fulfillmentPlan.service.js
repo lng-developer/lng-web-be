@@ -1373,12 +1373,16 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     result.get(key).push(row);
     return result;
   }, new Map());
-  const costCentersByProduct = preview.vendorProductCandidates.map((product) => {
+  const costCentersByProduct = await Promise.all(preview.vendorProductCandidates.map(async (product) => {
     const productId = product._id || product.id;
     const route = routingRank(product, routingRules);
     const rows = (costCentersByProductId.get(toId(productId)) || [])
       .filter((row) => supportsPrintMethod(row, preview.printMethod));
-    return (rows || []).map((row) => ({
+    const vendor = product.vendorId || product.vendor;
+    const availableRows = vendorPublic.isBurgerprintsVendor(vendor)
+      ? await vendorPublic.filterAvailableVendorCostCenters(vendor, rows)
+      : rows;
+    return availableRows.map((row) => ({
       ...row,
       vendorProductId: row.vendorProductId || productId,
       routingSpecificity: route.specificity,
@@ -1408,7 +1412,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
         normalizedInputs: preview.normalizedInputs,
       }),
     }));
-  });
+  }));
   const scoredCandidates = costCentersByProduct.flat();
   preview.checks.costCenters = { ok: scoredCandidates.length > 0, count: scoredCandidates.length };
   if (loadLightweightCandidates) {
@@ -1791,6 +1795,10 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   }
   if (!idEquals(costCenter.vendorProductId, payload.vendorProductId) || !idEquals(costCenter.vendorId, vendorProduct.vendorId)) {
     throw conflict('Selected vendor cost center is invalid', { blockingReasons: [fulfillmentBlockingReasons.SELECTED_VENDOR_COST_CENTER_INVALID] });
+  }
+  if (vendorPublic.isBurgerprintsVendor(vendor)
+      && !(await vendorPublic.filterAvailableVendorCostCenters(vendor, [costCenter])).length) {
+    throw conflict('BurgerPrints SKU is out of stock', { sku: costCenter.sku });
   }
 
   const manualOverride = canPersistManualOverride(preview, selectionMode);
