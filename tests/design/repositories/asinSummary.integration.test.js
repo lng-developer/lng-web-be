@@ -17,15 +17,26 @@ test('counts non-cancelled orders and order items separately across listings', a
   const shopId = id(); const listingId = id(); const secondListingId = id(); const orderId = id();
   const task = (order, listing, extra = {}) => ({ orderId: order, orderItemId: id(), shopId, status: 'NEED_SCALE',
     scaleStatus: 'NEED_SCALE', listingSnapshot: { id: String(listing) }, ...extra });
+  const beforeNovember = new Date('2026-10-31T16:59:59.999Z');
+  const dateFrom = '2026-10-31T17:00:00.000Z';
+  const dateTo = '2026-11-30T16:59:59.999Z';
+  const afterNovember = new Date('2026-11-30T17:00:00.000Z');
   await ProductionTask.collection.insertMany([
-    task(orderId, listingId), task(String(orderId), secondListingId), task(id(), listingId),
+    task(orderId, listingId, { createdAt: new Date(dateFrom) }),
+    task(String(orderId), secondListingId, { createdAt: new Date(dateTo) }),
+    task(id(), listingId, { createdAt: beforeNovember }), task(id(), listingId, { createdAt: afterNovember }),
     task(id(), listingId, { orderSnapshot: { status: 'CANCELLED' } }),
     task(id(), secondListingId, { status: 'CANCELLED' }),
   ]);
   const listings = [listingId, secondListingId].map((listing) => ({ listingId: listing, shopId }));
 
   expect(await production.summarizeScaleFilesByListings([{ asin: 'URGENT', listings }], { includeOrderCount: true }))
-    .toEqual([{ asin: 'URGENT', productionTaskCount: 3, totalFileCount: 3, scaledFileCount: 0, orderCount: 2, orderItemCount: 3 }]);
+    .toEqual([{ asin: 'URGENT', productionTaskCount: 4, totalFileCount: 4, scaledFileCount: 0, orderCount: 3, orderItemCount: 4 }]);
+  const period = await production.summarizeScaleFilesByListings([{ asin: 'URGENT', listings }],
+    { includeOrderCount: true, dateFrom, dateTo });
+  expect(period).toEqual([
+    { asin: 'URGENT', productionTaskCount: 2, totalFileCount: 2, scaledFileCount: 0, orderCount: 1, orderItemCount: 2 },
+  ]);
 });
 
 test('lists and counts only matching tasks with an ASIN when required', async () => {

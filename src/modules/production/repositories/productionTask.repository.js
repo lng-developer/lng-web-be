@@ -117,7 +117,7 @@ function sellerCodeRegex(value) {
   return sellerCode ? new RegExp(`^${escapeRegex(sellerCode)}(?:-|$)`, 'i') : null;
 }
 
-async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeOrderCount = false } = {}) {
+async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeOrderCount = false, dateFrom, dateTo } = {}) {
   if (!groups.length || sellerCode === '') return [];
   const branches = groups.flatMap((group) => group.listings.map(({ listingId, shopId }) => ({
     asin: group.asin,
@@ -136,11 +136,15 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
   })));
   if (!branches.length) return [];
   const hasAsset = (field) => ({ $ne: [{ $ifNull: [field, null] }, null] });
+  const filter = {
+    status: { $ne: productionTaskStatuses.CANCELLED },
+    'orderSnapshot.status': { $ne: 'CANCELLED' },
+    ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
+    $or: branches.map((branch) => branch.match),
+  };
+  addDateRange(filter, 'createdAt', dateFrom && new Date(dateFrom), dateTo && new Date(dateTo));
   return ProductionTask.aggregate([
-    { $match: { status: { $ne: productionTaskStatuses.CANCELLED },
-      'orderSnapshot.status': { $ne: 'CANCELLED' },
-      ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
-      $or: branches.map((branch) => branch.match) } },
+    { $match: filter },
     { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1, orderItemId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
       case: branch.condition, then: branch.asin,
     })), default: null } }, checks: { $filter: {
