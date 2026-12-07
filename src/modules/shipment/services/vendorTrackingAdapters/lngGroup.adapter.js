@@ -1,5 +1,5 @@
 const {
-  cleanString,
+  selectTracking, cleanString,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 
@@ -7,14 +7,13 @@ function normalizeLngGroupTracking(externalOrderId, payload = {}) {
   const order = payload.data || payload;
   const shipment = order.shipment || {};
   const packages = Array.isArray(order.packages) ? order.packages.filter(Boolean) : [];
-  const packageInfo = packages.find((entry) => cleanString(entry.trackingNumber))
-    || packages[0]
-    || {};
+  const packageInfo = selectTracking(packages);
+  const selected = selectTracking([shipment, order, packageInfo]);
   const shippedAt = cleanString(
     shipment.actualShipAt || packageInfo.shippedAt || packageInfo.shipDate || packageInfo.shipdate
     || order.shippedAt || order.shipDate || order.shipdate,
   );
-  const trackingNumber = cleanString(shipment.trackingNumber || order.trackingNumber || packageInfo.trackingNumber);
+  const trackingNumber = cleanString(selected.trackingNumber);
   const trackingSource = [shipment, order, packageInfo].find(entry => trackingNumber
     && cleanString(entry.trackingNumber) === trackingNumber);
   const matchingPackages = packages.filter(entry => !/^(cancelled|canceled|voided|failed_create)$/i.test(cleanString(entry.status))
