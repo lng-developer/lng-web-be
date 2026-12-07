@@ -135,3 +135,18 @@ test('finds submitted vendor order siblings without bundle metadata and excludes
   const ids = await vendorSubmission.listTrackingSiblingIds(scope);
   expect(ids.sort()).toEqual(rows.slice(0, 2).map(row => String(row._id)).sort());
 });
+
+test('first tracking date follows the exact shipment, shop, order and current tracking number', async () => {
+  const id = new mongoose.Types.ObjectId();
+  const orderId = new mongoose.Types.ObjectId();
+  const shopId = new mongoose.Types.ObjectId();
+  const trackingNumber = '9234690384072901271339';
+  const events = [{ shopId: new mongoose.Types.ObjectId() }, { metadata: { trackingNumber: 'OLD' } },
+    { orderId: new mongoose.Types.ObjectId() }, {}, {}].map((overrides, i) => ({
+    shopId, orderId, eventType: 'TRACKING_AVAILABLE', source: 'SHIPMENT', metadata: { trackingNumber },
+    idempotencyKey: `SHIPMENT_TRACKING_AVAILABLE:${id}:${i}`, createdAt: new Date(2025, 1, i + 1), ...overrides,
+  }));
+  await mongoose.connection.collection('ordertimelines').insertMany(events.reverse());
+  const dates = await require('../../src/modules/order/public').firstTrackingDates([{ _id: id, orderId, shopId, trackingNumber }]);
+  expect(dates.get(String(id))).toEqual(new Date(2025, 1, 4));
+});

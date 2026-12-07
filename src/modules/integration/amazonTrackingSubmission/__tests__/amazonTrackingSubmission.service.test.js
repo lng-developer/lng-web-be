@@ -276,6 +276,25 @@ describe('AmazonTrackingSubmission Service', () => {
       vendorShipDate: '2026-12-04T09:41:40Z',
     };
 
+    it('uses the first matching tracking date for preview and scheduled upload', async () => {
+      const row = { ...shipment, provider: 'BURGERPRINTS', carrier: 'usps', trackingNumber: '9234690384072901271339',
+        vendorShipDate: null, orderId: '507f1f77bcf86cd799439099' };
+      const order = require('../../../order/public');
+      const spy = jest.spyOn(order, 'firstTrackingDates').mockResolvedValue(new Map([[shipmentId1, new Date('2025-12-07T02:00:00Z')]]));
+      try {
+        shipmentPublic.findShippedByShop.mockResolvedValue([row]);
+        shipmentPublic.findByIds.mockResolvedValue([row]);
+        extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+        const input = { shopId, agentId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true };
+        const preview = await service.previewSubmission(input, authUser);
+        expect(preview.items[0]).toMatchObject({ isReady: true, shipDate: '2025-12-06', shipDateEstimated: true, issues: [] });
+        expect(preview.tsv).toContain('2025-12-06');
+        expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1]);
+        spy.mockResolvedValue(new Map());
+        expect((await service.previewSubmission(input, authUser)).items[0]).toMatchObject({ isReady: false, shipDate: '' });
+      } finally { spy.mockRestore(); }
+    });
+
     it('selects the same eligible LNG Group row that preview maps to UniUni', async () => {
       const legacyShipment = { ...shipment, marketplaceConfirmationStatus: undefined };
       shipmentPublic.findShippedByShop.mockResolvedValue([legacyShipment]);

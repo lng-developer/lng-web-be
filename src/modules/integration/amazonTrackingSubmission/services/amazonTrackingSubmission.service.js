@@ -105,13 +105,20 @@ async function prepareFeedRows(shipments, {
   const orderItems = orderItemIds.length ? await orderPublic.findItemsForMarketplaceConfirmation(orderItemIds) : [];
   const orderItemById = new Map(orderItems.map((i) => [String(i._id || i.id), i]));
 
+  const missingDates = allowBacklogTrackingFallback ? shipments.filter(row =>
+    row.provider === 'BURGERPRINTS' && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
+    && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
+    && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
+  const estimates = missingDates.length ? await orderPublic.firstTrackingDates(missingDates) : new Map();
+
   const validRows = [];
   const validShipmentIds = [];
   const skippedRows = [];
 
   for (const shipment of shipments) {
+    const firstSeen = estimates.get(String(shipment._id));
     const { carrier, carrierCode, carrierName, shipDate, shipMethod, trackingNumber, trackingFallbackApplied, trackingCarrierMismatch } =
-      await shipmentPublic.normalizeTrackingForAmazon(shipment, { allowBacklogTrackingFallback });
+      await shipmentPublic.normalizeTrackingForAmazon(firstSeen ? { ...shipment, firstSeen } : shipment, { allowBacklogTrackingFallback });
     const isWrongShop = Boolean(shopId && String(shipment.shopId) !== String(shopId));
     const isNotShipped = shipment.status !== 'SHIPPED';
     const confirmationStatus = shipment.marketplaceConfirmationStatus || 'PENDING';
@@ -155,6 +162,7 @@ async function prepareFeedRows(shipments, {
       externalItemId: item?.externalItemId || null,
       quantity: marketplaceQuantity || null,
       shipDate,
+      shipDateEstimated: Boolean(firstSeen && shipDate),
       carrier,
       carrierCode,
       carrierName,
@@ -216,6 +224,7 @@ async function prepareFeedRows(shipments, {
     if (!requiresItemRows && trackingDetails.size === 1 && !skippedRows.some(row => row.externalOrderId === first.externalOrderId)) {
       feedRows.push({
         ...orderRows[0],
+        shipDateEstimated: orderRows.some(row => row.shipDateEstimated),
         trackingFallbackApplied: orderRows.some(row => row.trackingFallbackApplied),
         itemCount: orderRows.length,
         shipmentIds: orderRows.map((r) => r.shipmentId),

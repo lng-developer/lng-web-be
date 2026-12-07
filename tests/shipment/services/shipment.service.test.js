@@ -297,6 +297,17 @@ describe('shipment.service', () => {
     expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
   });
 
+  test('vendor batch skips stale status and mismatched provider before polling', async () => {
+    const otherId = '660000000000000000130010';
+    repository.findByIds.mockResolvedValue([
+      { ...shipment, provider: 'MERCHIZE', status: 'SHIPPED' },
+      { ...shipment, _id: otherId, provider: 'PRINTWAY', status: 'TRACKING_PENDING' },
+    ]);
+    const result = await service.recheckSelectedShipments([shipmentId, otherId], { system: true }, 'MERCHIZE');
+    expect(result.items.map(item => item.status)).toEqual(['SKIPPED', 'SKIPPED']);
+    expect(getTrackingAdapter).not.toHaveBeenCalled();
+  });
+
   test('selected recheck preflights every shop before rechecking any shipment', async () => {
     const otherId = '660000000000000000130010';
     repository.findByIds.mockResolvedValue([shipment, {
@@ -790,6 +801,19 @@ describe('shipment.service', () => {
     await expect(service.recheckShipment(shipmentId, { system: true }))
       .resolves.toMatchObject({ applied: false, reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' });
     expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+  });
+
+  test('backfills a matching BurgerPrints label without recording an actual handoff', async () => {
+    const existing = { ...shipment, status: 'SHIPPED', provider: 'BURGERPRINTS', carrier: 'usps',
+      trackingNumber: '9235990374015300614928', trackingUrl: null, shippedAt: new Date('2025-12-08') };
+    repository.findActiveByVendorSubmission.mockResolvedValue(existing);
+    repository.findById.mockResolvedValue(existing);
+    const vendorShipDate = '2025-12-06T13:43:03.000Z';
+    await service.applyTrackingUpdate(vendorSubmissionId, { provider: 'BURGERPRINTS',
+      trackingNumber: existing.trackingNumber, carrier: existing.carrier, vendorShipDate }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId, expect.objectContaining({
+      shippedAt: new Date(vendorShipDate), vendorShipDate, reportedShippedAt: null,
+    }));
   });
 
   test('BurgerPrints polls again for the actual ship date and replaces a legacy SLA', async () => {

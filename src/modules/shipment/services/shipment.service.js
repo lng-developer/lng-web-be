@@ -542,7 +542,7 @@ async function resolveSafeShipDate(shipment, vendorShippedAt) {
   const vendorShippedAt = payload.shippedAt ? new Date(payload.shippedAt) : null;
   let shippedAt = null;
   if (!keepPending) {
-    if (shipment.provider === 'BURGERPRINTS') shippedAt = reportedShippedAt;
+    if (shipment.provider === 'BURGERPRINTS') shippedAt = reportedShippedAt || asDateOrNull(vendorShipDate);
     else shippedAt = payload.useVendorLabelDate ? vendorShippedAt : await resolveSafeShipDate(shipment, vendorShippedAt);
   }
   const nextTrackingStatus = keepPending ? shipmentStatuses.TRACKING_PENDING : shipmentStatuses.SHIPPED;
@@ -766,15 +766,16 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     && existing.trackingNumber !== trackingNumber && existing.status === shipmentStatuses.SHIPPED) {
     return { applied: false, reason: MANUAL_TRACKING_ALLOCATION_REQUIRED, shipment: toShipmentDto(existing) };
   }
+  const vendorShipDate = ['LNG_GROUP', 'BURGERPRINTS'].includes(update.provider) && Number.isFinite(Date.parse(update.vendorShipDate))
+    ? update.vendorShipDate
+    : null;
   const trackingUnchanged = Boolean(existing && trackingNumber
+    && !(update.provider === 'BURGERPRINTS' && vendorShipDate && existing.vendorShipDate !== vendorShipDate)
     && existing.carrier === carrier
     && existing.trackingNumber === trackingNumber
     && (existing.trackingUrl || null) === trackingUrl
     && (!update.reportedShippedAt
       || asDateOrNull(existing.reportedShippedAt)?.getTime() === asDateOrNull(update.reportedShippedAt)?.getTime()));
-  const vendorShipDate = update.provider === 'LNG_GROUP' && Number.isFinite(Date.parse(update.vendorShipDate))
-    ? update.vendorShipDate
-    : null;
   const labelDate = vendorShipDate || (existing?.trackingNumber === trackingNumber ? existing.vendorShipDate : null);
   const normalized = normalizeForAmazon({ provider: 'LNG_GROUP', trackingNumber, vendorShipDate: labelDate });
   const lngReady = update.provider === 'LNG_GROUP' && Boolean(normalized.trackingNumber && normalized.shipDate);
@@ -1078,7 +1079,7 @@ async function recheckShipment(shipmentId, authContext) {
   return recheckAuthorizedShipment(shipment, authContext);
 }
 
-async function recheckSelectedShipments(shipmentIds, authContext) {
+async function recheckSelectedShipments(shipmentIds, authContext, pendingProvider) {
   const shipments = await repository.findByIds(shipmentIds);
   const shipmentsById = new Map(shipments.map(shipment => [String(shipment._id), shipment]));
   for (const shipmentId of shipmentIds) {
@@ -1091,6 +1092,10 @@ async function recheckSelectedShipments(shipmentIds, authContext) {
   const items = [];
   for (const shipmentId of shipmentIds) {
     const shipment = shipmentsById.get(shipmentId);
+    if (pendingProvider && (shipment.provider !== pendingProvider || shipment.status !== shipmentStatuses.TRACKING_PENDING)) {
+      items.push({ shipmentId, status: 'SKIPPED', reason: 'NO_LONGER_PENDING_FOR_PROVIDER' });
+      continue;
+    }
     if (terminalShipmentStatuses.has(shipment.status)) {
       items.push({ shipmentId, status: 'SKIPPED', reason: `SHIPMENT_${shipment.status}` });
       continue;
