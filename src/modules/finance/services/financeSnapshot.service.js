@@ -861,16 +861,12 @@ async function buildSnapshotPayload(orderItemId, authContext, session) {
   return { item, payload, existingSnapshot };
 }
 
-function snapshotAuditValues({ calculatedAt, calculationHistory, updatedAt, ...values }) {
-  return values;
-}
-
-async function calculateAndUpsertOrderItem(orderItemId, authContext, session) {
+async function calculateAndUpsertOrderItem(orderItemId, authContext, session, skipUnchanged = false) {
   const { item, payload, existingSnapshot } = await buildSnapshotPayload(orderItemId, authContext, session);
-  const snapshot = await repository.upsertByOrderItem(orderItemId, payload, { session });
+  const unchanged = skipUnchanged && repository.matchesCalculatedValues(existingSnapshot, payload);
+  const snapshot = unchanged ? existingSnapshot : await repository.upsertByOrderItem(orderItemId, payload, { session });
   const result = toFinanceSnapshotDto({ ...snapshot, orderPnl: calculateOrderPnl(snapshot) });
-  const changed = !existingSnapshot || !isDeepStrictEqual(snapshotAuditValues(existingSnapshot), snapshotAuditValues(snapshot));
-  return { item, result, changed };
+  return { item, result, unchanged };
 }
 
 function recalculateOrderItem(orderItemId, authContext, httpContext) {
@@ -890,16 +886,19 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
   const work = async (session) => {
     const claim = durableJob && await requests.findPending(orderItemId, session);
     if (durableJob && !claim) return null;
-    const { item, result, changed } = await calculateAndUpsertOrderItem(orderItemId, authContext, session);
+    const automatic = authContext?.system === true && !authContext.accountId && !httpContext
+      && (authContext.worker === true || authContext.source === 'MAPPING');
+    const checkedAt = new Date();
+    const { item, result, unchanged } = await calculateAndUpsertOrderItem(orderItemId, authContext, session, automatic);
     const batchIds = claim?.batchIds || (importBatchId ? [importBatchId] : []);
     let verifiedBatches = 0;
-    if (!claim || await requests.complete(claim, session)) {
+    if (!claim || await requests.complete(claim, checkedAt, session)) {
       for (const batchId of batchIds) {
         const batch = await financeImportRepository.markImportBatchRecalculationCompleted(batchId, orderItemId, { session });
         if (batch) verifiedBatches += 1;
       }
     }
-    if (changed || !batchIds.length || verifiedBatches !== batchIds.length) {
+    if (!unchanged || verifiedBatches !== batchIds.length) {
       await recordRecalculationAudit(
         {
           action: 'FINANCE_ORDER_ITEM_RECALCULATED',

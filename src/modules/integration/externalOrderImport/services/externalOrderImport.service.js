@@ -131,16 +131,32 @@ function isTerminalJobStatus(status) {
   ].includes(status);
 }
 
+function countArchivedSkippedRows(job, rawCounts) {
+  const missingSkipped = job.skippedCount - (rawCounts.importSkipped || 0);
+  // Completed job counters let us recover skipped rows while imported details still drive post-import progress.
+  return job.status === externalOrderImportJobStatuses.COMPLETED
+    && missingSkipped > 0
+    && job.failedCount === 0
+    && job.parsedCount === job.totalRecords
+    && job.importedCount === (rawCounts.imported || 0)
+    && job.importedCount + job.skippedCount === job.totalRecords
+    && (rawCounts.total || 0) + missingSkipped === job.totalRecords
+    ? missingSkipped
+    : 0;
+}
+
 async function getImportJobProgress(jobId, authContext) {
   const job = await loadAuthorizedImportJob(jobId, ORDER_READ_PERMISSION, authContext);
   const [rawCounts, issueCounts] = await Promise.all([
     rawRecordRepository.countStatusesByJob(jobId),
     issueRepository.countByJobStatus(jobId),
   ]);
-  const total = rawCounts.total || job.totalRecords || 0;
+  const archivedSkipped = countArchivedSkippedRows(job, rawCounts);
+  const total = ((rawCounts.total || 0) + archivedSkipped) || job.totalRecords || 0;
   const postImportTotal = rawCounts.imported || 0;
-  const parsedDone = (rawCounts.normalized || 0) + (rawCounts.normalizeFailed || 0) + (rawCounts.normalizeSkipped || 0);
-  const importDone = (rawCounts.imported || 0) + (rawCounts.importFailed || 0) + (rawCounts.importSkipped || 0);
+  const parsedDone = (rawCounts.normalized || 0) + (rawCounts.normalizeFailed || 0) + (rawCounts.normalizeSkipped || 0) + archivedSkipped;
+  const importSkipped = (rawCounts.importSkipped || 0) + archivedSkipped;
+  const importDone = postImportTotal + (rawCounts.importFailed || 0) + importSkipped;
   const mappingDone = (rawCounts.postImportCompleted || 0) + (rawCounts.postImportFailed || 0);
 
   return {
@@ -160,7 +176,7 @@ async function getImportJobProgress(jobId, authContext) {
         completed: importDone,
         imported: rawCounts.imported || 0,
         failed: rawCounts.importFailed || 0,
-        skipped: rawCounts.importSkipped || 0,
+        skipped: importSkipped,
         percentage: percent(importDone, total),
       },
       postImport: {
@@ -170,7 +186,7 @@ async function getImportJobProgress(jobId, authContext) {
         processing: rawCounts.postImportProcessing || 0,
         completed: rawCounts.postImportCompleted || 0,
         failed: rawCounts.postImportFailed || 0,
-        skipped: rawCounts.postImportSkipped || 0,
+        skipped: (rawCounts.postImportSkipped || 0) + archivedSkipped,
         percentage: percent(mappingDone, postImportTotal),
       },
     },

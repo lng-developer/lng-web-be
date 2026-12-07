@@ -2,6 +2,7 @@ const FinanceSnapshot = require('../models/financeSnapshot.model');
 const AdsSpendDaily = require('../models/adsSpendDaily.model');
 const AdsZeroConfirmation = require('../models/adsZeroConfirmation.model');
 const mongoose = require('mongoose');
+const { isDeepStrictEqual } = require('node:util');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 
 const REPORT_TIMEZONE = 'Asia/Ho_Chi_Minh';
@@ -1064,6 +1065,15 @@ async function summarizeByTeam(query = {}) {
   ]);
 }
 
+function matchesCalculatedValues(snapshot, { calculatedAt, calculationHistory, ...values }) {
+  if (!snapshot) return false;
+  // Compare the schema-cast values that would be written, including ObjectIds and cost lines.
+  const candidate = new FinanceSnapshot(values);
+  if (candidate.errors) return false;
+  const normalized = candidate.toObject({ minimize: false });
+  return Object.keys(values).every((key) => isDeepStrictEqual(snapshot[key], normalized[key]));
+}
+
 async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
   return FinanceSnapshot.findOneAndUpdate(
     { orderItemId },
@@ -1110,6 +1120,7 @@ module.exports = {
   listOrderProfitability,
   summarizeDaily,
   summarizeDailyProfit,
+  matchesCalculatedValues,
   upsertByOrderItem,
   updateActualVendorCost,
 };

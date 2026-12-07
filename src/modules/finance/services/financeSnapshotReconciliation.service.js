@@ -12,22 +12,26 @@ const refreshAgeMs = 7 * 24 * 60 * 60 * 1000;
 async function refreshAgedSnapshots(pageSize = 100) {
   const cursor = await requests.checkpoint(refreshCheckpoint);
   const itemIds = await orderPublic.pageItemIds(cursor, pageSize);
-  const [snapshots, items, financialInputs, plans] = await Promise.all([
+  const [snapshots, completedChecks, items, financialInputs, plans] = await Promise.all([
     repository.listCalculationTimes(itemIds),
+    requests.listCompletedChecks(itemIds),
     orderPublic.findItemsByIds(itemIds),
     financeImports.latestFinancialInputTimes(itemIds),
     mappingPublic.listFulfillmentPlansForOrderItems(itemIds, { system: true }),
   ]);
-  const calculated = new Map(snapshots.map((row) => [String(row.orderItemId), row.calculatedAt]));
+  const lastCheck = new Map(snapshots.map((row) => [String(row.orderItemId), row.calculatedAt]));
+  for (const { _id, lastCheckedAt } of completedChecks) {
+    if (lastCheckedAt > lastCheck.get(_id)) lastCheck.set(_id, lastCheckedAt);
+  }
   const changed = new Set([...financialInputs, ...plans]
-    .filter((row) => row.updatedAt > calculated.get(String(row.orderItemId)))
+    .filter((row) => row.updatedAt > lastCheck.get(String(row.orderItemId)))
     .map((row) => String(row.orderItemId)));
   const oldest = Date.now() - refreshAgeMs;
   for (const item of items) {
     const orderItemId = String(item._id);
-    const calculatedAt = calculated.get(orderItemId);
+    const checkedAt = lastCheck.get(orderItemId);
     // Shipment tracking, seller dimensions, and source deletions lack a shared revision.
-    if (!calculatedAt || item.updatedAt > calculatedAt || changed.has(orderItemId) || calculatedAt <= oldest) {
+    if (!checkedAt || item.updatedAt > checkedAt || changed.has(orderItemId) || checkedAt <= oldest) {
       await requests.request({ orderItemId, reason: 'ROLLING_RECONCILIATION' }, { refresh: true });
     }
   }
