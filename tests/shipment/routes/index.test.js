@@ -258,12 +258,12 @@ describe('shipment routes', () => {
       method: 'POST',
       path: '/recheck-selected',
       headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:WRITE'] }) },
-      body,
+      body: { ...body, pendingProvider: 'merchize' },
     });
     expect(allowed.statusCode).toBe(200);
     expect(allowed.body).toEqual({ success: true, data: { items } });
     expect(service.recheckSelectedShipments).toHaveBeenCalledWith(
-      [shipmentId, otherId], expect.objectContaining({ permissions: ['SHIPMENTS:WRITE'], source: 'HTTP' }),
+      [shipmentId, otherId], expect.objectContaining({ permissions: ['SHIPMENTS:WRITE'], source: 'HTTP' }), 'MERCHIZE',
     );
   });
 

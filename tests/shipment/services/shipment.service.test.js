@@ -297,6 +297,17 @@ describe('shipment.service', () => {
     expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
   });
 
+  test('vendor batch skips stale status and mismatched provider before polling', async () => {
+    const otherId = '660000000000000000130010';
+    repository.findByIds.mockResolvedValue([
+      { ...shipment, provider: 'MERCHIZE', status: 'SHIPPED' },
+      { ...shipment, _id: otherId, provider: 'PRINTWAY', status: 'TRACKING_PENDING' },
+    ]);
+    const result = await service.recheckSelectedShipments([shipmentId, otherId], { system: true }, 'MERCHIZE');
+    expect(result.items.map(item => item.status)).toEqual(['SKIPPED', 'SKIPPED']);
+    expect(getTrackingAdapter).not.toHaveBeenCalled();
+  });
+
   test('selected recheck preflights every shop before rechecking any shipment', async () => {
     const otherId = '660000000000000000130010';
     repository.findByIds.mockResolvedValue([shipment, {

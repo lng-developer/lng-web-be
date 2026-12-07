@@ -100,10 +100,10 @@ async function recheckShipment(req, res) {
 }
 
 async function recheckSelectedShipments(req, res) {
-  const { shipmentIds } = assertValid(recheckSelectedShipmentsSchema, req.body);
+  const { shipmentIds, pendingProvider } = assertValid(recheckSelectedShipmentsSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.recheckSelectedShipments(shipmentIds, auditAuth(req)),
+    data: await service.recheckSelectedShipments(shipmentIds, auditAuth(req), pendingProvider),
   });
 }
 
