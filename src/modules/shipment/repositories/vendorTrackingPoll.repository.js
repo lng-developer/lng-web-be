@@ -1,3 +1,4 @@
+const { MANUAL_TRACKING_ALLOCATION_REQUIRED } = require('../constants/shipment.constants');
 const Poll = require('../models/vendorTrackingPoll.model');
 
 const LEASE_MS = 120000;
@@ -11,8 +12,9 @@ async function discover(ids, now = new Date(), provider) {
   } catch (error) {
     if (error.code !== 11000 || !error.writeErrors?.every(e => e.code === 11000)) throw error;
   }
-  // A reopened shipment may become eligible again after a previous terminal poll.
-  await Poll.updateMany({ _id: { $in: ids }, nextCheckAt: null, lastOutcome: 'COMPLETE' },
+  // Older workers stopped bundled BurgerPrints submissions before reading vendor tracking.
+  const reopen = provider === 'BURGERPRINTS' ? ['COMPLETE', MANUAL_TRACKING_ALLOCATION_REQUIRED] : ['COMPLETE'];
+  await Poll.updateMany({ _id: { $in: ids }, nextCheckAt: null, lastOutcome: { $in: reopen } },
     { $set: { nextCheckAt: now, lastOutcome: 'REOPENED' } });
 }
 

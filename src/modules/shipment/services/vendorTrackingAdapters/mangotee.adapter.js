@@ -1,17 +1,20 @@
-const { cleanString, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
+const { selectTracking, cleanString, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
 
 function normalizeMangoteeTracking(externalOrderId, payload = {}) {
   const data = payload.data || payload;
   const events = Array.isArray(data.events) ? data.events : [];
-  const trackingNumber = data.tracking_number || data.trackingNumber;
+  const selected = selectTracking([data, ...events]);
+  const trackingNumber = selected.tracking_number || selected.trackingNumber;
   const trackingEvent = events.find((event) => (
     cleanString(event.tracking_number || event.trackingNumber) === cleanString(trackingNumber)
-  )) || events[0] || {};
+  )) || {};
   const vendorStatus = cleanString(data.tracking_status || data.trackingStatus || data.status).toUpperCase();
   const shippedAt = data.shipped_at
     || data.shippedAt
     || data.fulfilled_at
     || data.fulfilledAt
+    || trackingEvent.created_at
+    || trackingEvent.createdAt
     || (['SHIPPED', 'FULFILLED', 'COMPLETED', 'DELIVERED'].includes(vendorStatus) || trackingNumber
       ? data.updated_at || data.updatedAt
       : null);

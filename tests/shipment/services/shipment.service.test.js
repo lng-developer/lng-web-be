@@ -1,5 +1,6 @@
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   getById: jest.fn(),
+  listTrackingSiblingIds: jest.fn(),
   guardSubmittedTrackingWrite: jest.fn(),
   recordVendorOrderCode: jest.fn(),
   listSubmittedForTracking: jest.fn(),
@@ -196,6 +197,7 @@ describe('shipment.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    vendorSubmissionPublic.listTrackingSiblingIds.mockResolvedValue([]);
     authPublic.canAccessScope.mockReturnValue(true);
     vendorSubmissionPublic.getById.mockResolvedValue(submittedSubmission);
     vendorSubmissionPublic.guardSubmittedTrackingWrite.mockResolvedValue(true);
@@ -237,7 +239,52 @@ describe('shipment.service', () => {
     });
   });
 
-  test('does not assign an ambiguous BurgerPrints bundled tracking number', async () => {
+  test('reuses a BurgerPrints order lookup across its shipments and isolates other vendor orders', async () => {
+    const ids = [shipmentId, '660000000000000000130010', '660000000000000000130012'];
+    const refs = [vendorSubmissionId, '660000000000000000130011', '660000000000000000130013'];
+    const rows = ids.map((_id, i) => ({ ...shipment, _id, vendorSubmissionId: refs[i] }));
+    repository.findByIds.mockResolvedValue(rows);
+    repository.findActiveByVendorSubmission.mockImplementation(async id => rows[refs.indexOf(id)]);
+    vendorSubmissionPublic.getById.mockImplementation(async id => ({
+      ...submittedSubmission, id, provider: 'BURGERPRINTS', vendorExternalOrderId: id === refs[2] ? 'B2' : 'B1',
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 1,
+        bundledSubmissionIds: id === refs[2] ? [id] : refs.slice(0, 2) },
+    }));
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    const fetch = getTrackingAdapter().fetchTrackingByExternalOrderId;
+    fetch.mockImplementation(async id => ({ trackingNumber: id === 'B1' ? '940000000001' : '940000000002', carrier: 'USPS' }));
+    const result = await service.recheckSelectedShipments(ids, { system: true });
+    expect(result.items.map(row => row.status)).toEqual(['APPLIED', 'APPLIED', 'APPLIED']);
+    expect(fetch.mock.calls.map(([id]) => id)).toEqual(['B1', 'B2']);
+    expect(repository.updateTrackingIfNotDelivered.mock.calls.map(([, patch]) => patch.trackingNumber))
+      .toEqual(['940000000001', '940000000001', '940000000002']);
+  });
+
+  test.each(['single', 'cron'])('%s recheck updates bundled siblings only within one vendor account', async mode => {
+    const sibling = '660000000000000000130011';
+    const foreign = '660000000000000000130013';
+    const ids = [vendorSubmissionId, sibling, foreign];
+    const rows = ids.map((id, index) => ({
+      ...submittedSubmission, id, provider: 'BURGERPRINTS',
+      orderItemId: id,
+      payloadSnapshot: { fulfillQty: 1,
+        vendorProduct: { vendor: { id: index === 2 ? 'other-vendor' : vendorId } } },
+    }));
+    vendorSubmissionPublic.getById.mockImplementation(async id => rows.find(row => row.id === id));
+    vendorSubmissionPublic.listTrackingSiblingIds.mockResolvedValue(ids);
+    vendorSubmissionPublic.listSubmittedForTracking.mockResolvedValue(rows);
+    repository.findActiveByVendorSubmission.mockImplementation(async id => ({ ...shipment, _id: id, vendorSubmissionId: id }));
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    const fetch = getTrackingAdapter().fetchTrackingByExternalOrderId;
+    fetch.mockResolvedValue({ carrier: 'USPS', trackingNumber: '940000000001' });
+    if (mode === 'single') await service.recheckShipment(shipmentId, { system: true });
+    else await service.recheckSubmittedVendorTracking({ provider: 'BURGERPRINTS' }, { system: true });
+    expect(fetch).toHaveBeenCalledTimes(mode === 'single' ? 1 : 2);
+    expect(repository.updateTrackingIfNotDelivered.mock.calls.map(([id]) => id))
+      .toEqual(mode === 'single' ? ids.slice(0, 2) : ids);
+  });
+
+  test('requires review for a BurgerPrints submission with unknown quantity', async () => {
     vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
       payloadSnapshot: { ...submittedSubmission.payloadSnapshot, bundledSubmissionIds: [vendorSubmissionId, 'other'] } });
     await expect(service.recheckShipment(shipmentId, { system: true })).resolves.toMatchObject({
@@ -279,8 +326,8 @@ describe('shipment.service', () => {
     repository.findById.mockResolvedValue(appliedShipment);
     repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => ({ ...appliedShipment, ...patch }));
     vendorSubmissionPublic.getById.mockImplementation(async id => id === manualSubmissionId
-      ? { ...submittedSubmission, provider: 'BURGERPRINTS', payloadSnapshot: { fulfillQty: 2 } }
-      : { ...submittedSubmission, id });
+      ? { ...submittedSubmission, provider: 'BURGERPRINTS', payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: null } }
+      : { ...submittedSubmission, id, vendorExternalOrderId: id });
     const adapter = getTrackingAdapter();
     getTrackingAdapter.mockClear();
     adapter.fetchTrackingByExternalOrderId.mockRejectedValueOnce(new Error('vendor credential detail'));
@@ -306,25 +353,18 @@ describe('shipment.service', () => {
     expect(vendorSubmissionPublic.getById).not.toHaveBeenCalled();
   });
 
-  test('does not assign BurgerPrints tracking to an item with multiple units', async () => {
+  test('reports ambiguous tracking to the worker after looking up BurgerPrints', async () => {
     vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
       payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 2 } });
-    await expect(service.recheckVendorTracking({ vendorSubmissionId }, { system: true }))
-      .rejects.toThrow('manual tracking allocation');
-    expect(getTrackingAdapter).not.toHaveBeenCalled();
-  });
-
-  test('reports manual allocation to the BurgerPrints tracking worker', async () => {
-    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
-      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 2 } });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    getTrackingAdapter().fetchTrackingByExternalOrderId.mockRejectedValue(Object.assign(new Error(), { manualAllocation: true }));
     await expect(service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, {}))
       .resolves.toMatchObject({ applied: false, reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' });
-    expect(getTrackingAdapter).not.toHaveBeenCalled();
   });
 
-  test('rechecks BurgerPrints tracking for a single unit', async () => {
+  test.each([1, 2])('rechecks BurgerPrints tracking for %i units', async fulfillQty => {
     vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider: 'BURGERPRINTS',
-      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty: 1 } });
+      payloadSnapshot: { ...submittedSubmission.payloadSnapshot, fulfillQty } });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
     await service.recheckVendorTracking({ vendorSubmissionId }, { system: true });
     expect(getTrackingAdapter).toHaveBeenCalledWith('BURGERPRINTS');
