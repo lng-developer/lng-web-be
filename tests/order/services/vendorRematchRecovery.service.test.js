@@ -130,6 +130,32 @@ describe('vendorRematchRecovery.service', () => {
     expect(workbench.rebuildOrderWorkbenchProjection).toHaveBeenCalledWith(orderId, authContext, { source: 'VENDOR_REMATCH_RECOVERY' });
   });
 
+  test('resets a rejected FAILED handoff without discarding scaled files', async () => {
+    const submissionId = '660000000000000000000501';
+    vendorSubmission.getByOrderItemId.mockResolvedValue({ id: submissionId, status: 'FAILED' });
+    const result = await service.recoverForVendorRematch(orderItemId, { reason: 'SKU out of stock' }, authContext);
+
+    expect(result.status).toBe('MAPPING_PENDING');
+    expect(vendorSubmission.cancel).toHaveBeenCalledWith(
+      submissionId, { cancelReason: 'SKU out of stock', expectedStatus: 'FAILED' }, authContext,
+    );
+    expect(production.cancelTaskAfterExternalVendorCancellation).toHaveBeenCalledWith(
+      orderItemId, { reason: 'SKU out of stock', requireRework: false }, authContext,
+    );
+  });
+
+  test.each([
+    { vendorExternalOrderId: 'EXTERNAL-501' },
+    { submittedAt: '2026-12-07T07:00:00.000Z' },
+    { statusHistory: [{ status: 'SUBMITTED' }] },
+    { statusHistory: [{ status: 'NEEDS_REVIEW' }] },
+  ])('blocks a FAILED rematch when there is evidence the vendor may have received the order', async (evidence) => {
+    vendorSubmission.getByOrderItemId.mockResolvedValue({ id: '660000000000000000000501', status: 'FAILED', ...evidence });
+    await expect(service.recoverForVendorRematch(orderItemId, {}, authContext))
+      .rejects.toThrow('Failed vendor submission must be reconciled before rematch');
+    expect(vendorSubmission.cancel).not.toHaveBeenCalled();
+  });
+
   test('passes requireRework flag to production task cancellation', async () => {
     vendorSubmission.getByOrderItemId.mockResolvedValue({ id: '660000000000000000000501', status: 'READY' });
 

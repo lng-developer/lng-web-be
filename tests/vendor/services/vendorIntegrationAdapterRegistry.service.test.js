@@ -10,6 +10,20 @@ const { fetchLenfulOrder, getAdapter } = require('../../../src/modules/vendor/se
 const { toLenfulOrderDto, toVendorCostCenterDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
 
 describe('vendorIntegrationAdapterRegistry.service', () => {
+  test('loads all pages of the BurgerPrints out-of-stock list and normalizes SKUs', async () => {
+    const response = (page, sku) => ({
+      ok: true,
+      json: async () => ({ code: 200, data: { page, total: 2, result: [{ sku }] } }),
+    });
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(response(1, ['USAEG18500-Black-L']))
+      .mockResolvedValueOnce(response(2, ['USAEG18500-Navy-2XL', ' usAEG18500-black-l ']));
+    await expect(getAdapter('BURGERPRINTS').fetchOutOfStockSkus({ credential: { accessToken: 'test-key' } }))
+      .resolves.toEqual(new Set(['USAEG18500-BLACK-L', 'USAEG18500-NAVY-2XL']));
+    expect(String(global.fetch.mock.calls[0][0])).toBe('https://api.burgerprints.com/v2/product/outofstock?page_size=500&page=1');
+    expect(String(global.fetch.mock.calls[1][0])).toContain('page=2');
+  });
+
   test('uses a single advertised technique as the BurgerPrints print method fallback', async () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: 200, data: { manualOptionList: [
       { id: 'clear', highlights: ['DTF', 'Worldwide Shipping'] },

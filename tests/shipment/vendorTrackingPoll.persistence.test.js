@@ -98,9 +98,18 @@ test.each(['tracking', 'cancellation'])('rematch and tracking serialize when %s 
     expect((await VendorSubmission.findById(id).lean()).status).toBe('SUBMITTED');
     expect((await shipments.findActiveByVendorSubmission(id)).trackingNumber).toBe('already-shipped');
   } else {
+    await mongoose.connection.collection('orderitems').insertOne({ _id: orderItemId, orderId, shopId });
+    const pending = await shipments.create({ ...document, status: 'TRACKING_PENDING' });
     await cancel();
     await expect(writeTracking()).rejects.toMatchObject({ details: { reason: 'NO_LONGER_ELIGIBLE' } });
     expect((await VendorSubmission.findById(id).lean()).status).toBe('CANCELLED');
-    expect(await shipments.findActiveByVendorSubmission(id)).toBeNull();
+    expect(await shipments.findById(pending._id)).toMatchObject({ status: 'CANCELLED', trackingNumber: null });
+    await cancel();
+    expect(await mongoose.connection.collection('ordertimelines').find({ orderItemId }).toArray()).toMatchObject([{
+      eventType: 'SHIPMENT_CANCELLED',
+      source: 'SHIPMENT',
+      idempotencyKey: `SHIPMENT_STATUS:${pending._id}:CANCELLED`,
+      metadata: { reason: 'Vendor declined' },
+    }]);
   }
 });

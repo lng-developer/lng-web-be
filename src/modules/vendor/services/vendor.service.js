@@ -2001,6 +2001,43 @@ function isBurgerprintsVendor(vendor = {}) {
   return vendor?.providerKey === 'BURGERPRINTS' || vendor?.code === 'BURGERPRINTS';
 }
 
+const burgerprintsStock = new Map();
+const burgerprintsStockTtlMs = 5 * 60_000;
+const burgerprintsStockRetryMs = 30_000;
+
+function getBurgerprintsOutOfStockSkus(vendorId) {
+  const cached = burgerprintsStock.get(vendorId);
+  if (cached?.refresh) return cached.refresh;
+  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.skus);
+
+  const entry = { skus: cached?.skus || null };
+  entry.refresh = (async () => {
+    try {
+      const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
+      if (credential) {
+        entry.skus = await integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchOutOfStockSkus({ credential });
+      }
+      entry.expiresAt = Date.now() + (credential ? burgerprintsStockTtlMs : burgerprintsStockRetryMs);
+    } catch (error) {
+      entry.expiresAt = Date.now() + burgerprintsStockRetryMs;
+      logger.warn('burgerprints_stock_unavailable', { vendorId, errorCode: error?.code, hasCachedStock: Boolean(entry.skus) });
+    } finally {
+      entry.refresh = null;
+    }
+    return entry.skus;
+  })();
+  burgerprintsStock.set(vendorId, entry);
+  return entry.refresh;
+}
+
+async function filterAvailableVendorCostCenters(vendor, rows) {
+  if (!isBurgerprintsVendor(vendor) || !rows.length) return rows;
+  const vendorId = String(vendor._id || vendor.id || '');
+  if (!vendorId) return rows;
+  const unavailable = await getBurgerprintsOutOfStockSkus(vendorId);
+  return unavailable ? rows.filter((row) => !unavailable.has(normalizeCode(row.sku))) : rows;
+}
+
 function getBurgerprintsStandardShipping(order = {}, costCenter = {}) {
   const service = `${order.shippingService?.level || ''} ${order.shippingService?.name || ''}`.toUpperCase();
   if (String(order.shippingAddress?.countryCode || '').toUpperCase() !== 'US'
@@ -2018,7 +2055,8 @@ async function getVendorProductOptions(productId, { size, color, countryCode, sh
     assertActiveVendorProduct(productId),
     costCenterRepository.listOptionsByProduct(productId),
   ]);
-  const rows = costCenters.map((row) => ({
+  const availableCostCenters = await filterAvailableVendorCostCenters(product.vendorId, costCenters);
+  const rows = availableCostCenters.map((row) => ({
     ...row,
     standardSize: row.standardSize || row.vendorSize || null,
     standardColor: row.standardColor || row.vendorColor || null,
@@ -2607,6 +2645,7 @@ module.exports = {
   listActiveVendorProductsByVendor,
   getVendorProductOptions,
   isBurgerprintsVendor,
+  filterAvailableVendorCostCenters,
   getBurgerprintsStandardShipping,
   getVendorProduct,
   createVendorProduct,

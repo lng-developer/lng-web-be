@@ -24,12 +24,17 @@ async function recoverForVendorRematch(orderItemId, payload = {}, authContext = 
   await orderAccess.assertCanWriteOrder(order, authContext);
   const submission = await vendorSubmission.getByOrderItemId(orderItemId, { preferActive: true });
   const isSubmitted = submission?.status === 'SUBMITTED';
+  const isFailed = submission?.status === 'FAILED';
 
   if (isSubmitted && !payload.externalCancellationConfirmed) {
     throw new AppError('External vendor cancellation must be confirmed', httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR);
   }
-  if (submission && !['READY', 'PENDING', 'SUBMITTED', 'CANCELLED'].includes(submission.status)) {
-    throw conflict('Only ready, submitted or cancelled vendor orders can be reset for rematch', { status: submission?.status || null });
+  if (isFailed && (submission.vendorExternalOrderId || submission.submittedAt
+      || submission.statusHistory?.some(({ status: prior }) => ['SUBMITTED', 'NEEDS_REVIEW'].includes(prior)))) {
+    throw conflict('Failed vendor submission must be reconciled before rematch', { status: submission.status });
+  }
+  if (submission && !['READY', 'PENDING', 'FAILED', 'SUBMITTED', 'CANCELLED'].includes(submission.status)) {
+    throw conflict('Vendor submission status does not allow rematch', { status: submission.status });
   }
   const reason = payload.reason || 'Reset for vendor rematch';
   const requireRework = Boolean(payload.requireRework);
@@ -45,7 +50,12 @@ async function recoverForVendorRematch(orderItemId, payload = {}, authContext = 
     if (currentShipment && (currentShipment.trackingNumber || currentShipment.marketplaceConfirmationStatus !== 'PENDING')) {
       throw conflict('Cannot reset an order with tracking or marketplace confirmation');
     }
-    if (submission) await vendorSubmission.cancel(submission.id, { cancelReason: reason }, authContext);
+    if (submission) {
+      await vendorSubmission.cancel(submission.id, {
+        cancelReason: reason,
+        ...(isFailed && { expectedStatus: 'FAILED' }),
+      }, authContext);
+    }
   }
   await production.cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, requireRework }, authContext);
   await mapping.resetFulfillmentPlanForVendorRematch(orderItemId, authContext);

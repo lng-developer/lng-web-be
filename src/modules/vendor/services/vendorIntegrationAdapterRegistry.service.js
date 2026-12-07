@@ -283,6 +283,41 @@ function getAdapter(adapterKey) {
       if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.variations)) throw new Error('BURGERPRINTS product request failed');
       return body.data;
     },
+    async fetchOutOfStockSkus({ credential } = {}) {
+      if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
+      const baseUrl = String(credential.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      const url = new URL(`${baseUrl}/product/outofstock`);
+      url.searchParams.set('page_size', '500');
+      const signal = AbortSignal.timeout(5000);
+      const skus = new Set();
+      let received = 0;
+      let total;
+      for (let page = 1; total === undefined || received < total; page += 1) {
+        url.searchParams.set('page', String(page));
+        const response = await fetch(new URL(url), {
+          headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+          signal,
+          redirect: 'error',
+        });
+        const body = await response.json();
+        const { result, total: rowTotal, page: currentPage } = body?.data || {};
+        if (!response.ok || Number(body?.code) !== 200 || Number(currentPage) !== page
+          || !Array.isArray(result) || !Number.isSafeInteger(rowTotal) || rowTotal < 0
+          || (total !== undefined && rowTotal !== total)
+          || received + result.length > rowTotal || (!result.length && received < rowTotal)) {
+          throw new Error('BURGERPRINTS stock list is incomplete');
+        }
+        total = rowTotal;
+        received += result.length;
+        for (const row of result) {
+          if (!Array.isArray(row?.sku) || !row.sku.every((sku) => typeof sku === 'string' && sku.trim())) {
+            throw new Error('BURGERPRINTS stock list has invalid SKUs');
+          }
+          for (const sku of row.sku) skus.add(sku.trim().toUpperCase());
+        }
+      }
+      return skus;
+    },
     async fetchFacilityShipping(productId, partnerId) {
       const query = new URLSearchParams({ option: 'manual', short_code: productId, tab: 'shipping', partnerId });
       const response = await fetch(`https://burgerprints.com/catalog/api/catalog/catalogsV2/detail/tabs?${query}`, {

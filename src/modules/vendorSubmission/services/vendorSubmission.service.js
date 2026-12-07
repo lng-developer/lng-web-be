@@ -1002,6 +1002,9 @@ async function cancel(submissionId, payload = {}, authContext) {
   if (submission.status === vendorSubmissionStatuses.CANCELLED) {
     return toVendorSubmissionDto(submission, { detail: true });
   }
+  if (payload.expectedStatus && payload.expectedStatus !== submission.status) {
+    throw conflict('Vendor submission changed during cancellation', { status: submission.status });
+  }
   if (!(authContext?.system && authContext.localOrderCancellation === true)
     && ![vendorSubmissionStatuses.DRAFT, vendorSubmissionStatuses.READY, vendorSubmissionStatuses.FAILED].includes(submission.status)) {
     throw conflict('Vendor submission must be reconciled before cancellation', { status: submission.status });
@@ -1061,7 +1064,7 @@ async function retry(submissionId, payload = {}, authContext) {
   }
   const reason = payload.reason ? String(payload.reason).trim() : null;
   const fulfillmentOrder = await refreshLngFulfillmentOrder(submission, authContext);
-  const updated = await repository.updateById(submissionId, {
+  const updated = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.FAILED], {
     status: vendorSubmissionStatuses.READY,
     failedAt: submission.failedAt || null,
     failureReason: submission.failureReason || null,
@@ -1073,6 +1076,7 @@ async function retry(submissionId, payload = {}, authContext) {
     } : {}),
     statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.READY, authContext, reason),
   });
+  if (!updated) throw conflict('Vendor submission changed during retry');
   await recordSubmissionOperation({
     action: 'VENDOR_SUBMISSION_RETRIED', submission: updated, authContext,
     changes: {
