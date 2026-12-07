@@ -11,7 +11,7 @@ function backlogShipMethod(carrier, trackingNumber) {
 }
 
 function normalizeForAmazon(
-  { carrier, trackingNumber, reportedShippedAt, vendorShipDate, shippedAt, provider } = {},
+  { carrier, trackingNumber, reportedShippedAt, vendorShipDate, shippedAt, firstSeen, provider } = {},
   { now = new Date(), allowBacklogTrackingFallback = false } = {},
 ) {
   const reportedService = String(carrier || '').trim().toLowerCase();
@@ -28,7 +28,7 @@ function normalizeForAmazon(
   const trackingCarrierMismatch = Boolean(explicitMethod && matchedCarrier
     && ['USPS', 'UniUni'].includes(carrierCode) && carrierCode !== matchedCarrier);
   const sourceDate = (provider === 'LNG_GROUP' && vendorShipDate) || reportedShippedAt
-    || (provider === 'BURGERPRINTS' && vendorShipDate)
+    || (provider === 'BURGERPRINTS' && (vendorShipDate || (allowBacklogTrackingFallback && firstSeen)))
     || (fallback && provider === 'MERCHIZE' ? shippedAt : null);
   const date = sourceDate ? new Date(sourceDate) : null;
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate);
