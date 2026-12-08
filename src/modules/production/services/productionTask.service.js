@@ -1006,6 +1006,9 @@ async function transitionOrderItemStatus(orderItemId, targetStatus, session) {
   if (session) context.session = session;
   const item = await orderPublic.findItemById(orderItemId, session ? { session } : undefined);
   if (item?.status === 'IN_PRODUCTION' && targetStatus === 'NEED_PRODUCTION') return item;
+  if (item?.status === 'QC_REJECTED' && targetStatus === 'READY_TO_SEND_VENDOR') {
+    await orderPublic.transitionItemStatus(orderItemId, 'IN_PRODUCTION', context);
+  }
   return orderPublic.transitionItemStatus(orderItemId, targetStatus, context);
 }
 

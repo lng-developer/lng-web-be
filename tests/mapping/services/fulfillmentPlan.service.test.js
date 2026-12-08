@@ -2382,13 +2382,45 @@ describe('fulfillmentPlan.service', () => {
       status: 'ACTIVE',
     }]);
     catalogPublic.findListingBySku.mockImplementationOnce(async ({ sku }) => (
-      sku === 'J2512-TS1S-25022026-666' ? { ...listing, sku } : null
+      sku === 'J2508-TS1S-25022026-666' ? { ...listing, sku } : null
     ));
 
     const result = await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
 
     expect(catalogPublic.findListingBySku).toHaveBeenCalledWith(expect.objectContaining({
+      sku: 'J2508-TS1S-25022026-666',
+    }));
+    expect(result.skuNormalization).toMatchObject({
+      canonicalSku: 'J2512-TS1S-25022026-666',
+      replacedSegments: [{ index: 0, from: 'J2508', to: 'J2512', role: 'EMPLOYEE' }],
+    });
+  });
+
+  test('rechecks seller-normalized orders using their original catalog SKU', async () => {
+    orderPublic.findItemById.mockResolvedValueOnce({
+      ...item,
       sku: 'J2512-TS1S-25022026-666',
+      externalData: { originalSku: 'J2508-TS1S-25022026-666' },
+    });
+    mappingRuleService.listActiveSkuNormalizeRulesForContext.mockResolvedValueOnce([{
+      _id: '660000000000000000010025',
+      patternType: 'SEGMENT',
+      segmentIndex: 0,
+      segmentRole: 'EMPLOYEE',
+      appliesWhenValues: ['J2508'],
+      outputAction: 'REPLACE_SEGMENT',
+      replacementValue: 'J2512',
+      priority: 1,
+      status: 'ACTIVE',
+    }]);
+    catalogPublic.findListingBySku.mockImplementationOnce(async ({ sku }) => (
+      sku === 'J2508-TS1S-25022026-666' ? { ...listing, sku } : null
+    ));
+
+    const result = await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
+
+    expect(catalogPublic.findListingBySku).toHaveBeenCalledWith(expect.objectContaining({
+      sku: 'J2508-TS1S-25022026-666',
     }));
     expect(result.skuNormalization).toMatchObject({
       canonicalSku: 'J2512-TS1S-25022026-666',
