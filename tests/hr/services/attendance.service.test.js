@@ -204,7 +204,8 @@ describe('attendance service', () => {
     expect(repository.createDaily).not.toHaveBeenCalled();
   });
 
-  test('creates one self-service daily row with a frozen schedule snapshot', async () => {
+  test.each(['ACTIVE', 'PROBATION'])('creates one self-service daily row with a frozen schedule snapshot for a %s profile', async (status) => {
+    profileRepository.findByAccountId.mockResolvedValue({ ...profile, status });
     resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => (
       workDateKey === '2026-07-18' ? context() : { status: 'SCHEDULE_UNRESOLVED', workDateKey }
     ));
@@ -417,7 +418,8 @@ describe('attendance service', () => {
     expect(repository.updateLeaveProjection).not.toHaveBeenCalled();
   });
 
-  test('closes only the immediately preceding overnight attendance row', async () => {
+  test.each(['ACTIVE', 'PROBATION'])('closes only the immediately preceding overnight attendance row for a %s profile', async (status) => {
+    profileRepository.findByAccountId.mockResolvedValue({ ...profile, status });
     repository.findOpenByProfile.mockResolvedValue({
       _id: '660000000000000000000011',
       profileId,
