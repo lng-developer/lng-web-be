@@ -176,6 +176,14 @@ async function submitTask(req, res) {
   });
 }
 
+async function replacePsdTaskAsset(req, res) {
+  const payload = assertValid(approveTaskSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.replacePsdTaskAsset(req.params.taskId, payload, req.auth),
+  });
+}
+
 async function approveTask(req, res) {
   const payload = assertValid(approveTaskSchema, req.body);
   res.status(httpStatus.OK).json({
@@ -285,6 +293,7 @@ async function voidSubmissionScore(req, res) {
 }
 
 module.exports = {
+  replacePsdTaskAsset,
   listAsinSummary,
   uploadAsset,
   approveTask,
