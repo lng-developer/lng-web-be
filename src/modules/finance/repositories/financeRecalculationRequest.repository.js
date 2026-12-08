@@ -20,10 +20,10 @@ function findPending(id, session) {
   return Request.findOne({ _id: id, pending: true }, null, { session }).lean();
 }
 
-async function complete(claim, session) {
+async function complete(claim, checkedAt, session) {
   const filter = { _id: claim._id, completedVersion: { $lt: claim.requestedVersion } };
   const result = await Request.updateOne(filter, {
-    $set: { completedVersion: claim.requestedVersion },
+    $set: { completedVersion: claim.requestedVersion, lastCheckedAt: checkedAt },
     $pull: { batchIds: { $in: claim.batchIds } },
   }, { session });
   if (!result.modifiedCount) return false;
@@ -31,6 +31,11 @@ async function complete(claim, session) {
     $set: { pending: false },
   }, { session });
   return true;
+}
+
+function listCompletedChecks(orderItemIds) {
+  return Request.find({ _id: { $in: orderItemIds.map(String) }, lastCheckedAt: { $exists: true } })
+    .select('lastCheckedAt').lean();
 }
 
 function due(limit) {
@@ -72,4 +77,4 @@ function blockFailedVersion(claim, error, session) {
   }, { session });
 }
 
-module.exports = { blockFailedVersion, request, findPending, complete, due, postponeSignal, prepareGuard, lockOrder, checkpoint, advanceCheckpoint };
+module.exports = { blockFailedVersion, request, findPending, complete, listCompletedChecks, due, postponeSignal, prepareGuard, lockOrder, checkpoint, advanceCheckpoint };

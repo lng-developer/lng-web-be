@@ -107,11 +107,24 @@ async function upsertOrderWorkbenchBase(order, items = [], options = {}) {
   return repository.createBase(projection, options);
 }
 
+// Keep the workbench status, assignees, PSD and outputs. Full snapshots belong to Production.
+const REDUNDANT_PRODUCTION_FIELDS = new Set([
+  'customization', 'orderItem', 'vendorCostCenter', 'vendorProduct',
+  'mainListingImageUrl', 'productImageUrl', 'amazonCustomizationPreviewUrl',
+]);
+
+function compactItemFields(fields) {
+  if (!fields.production) return fields;
+  const production = Object.fromEntries(Object.entries(fields.production)
+    .filter(([key]) => !REDUNDANT_PRODUCTION_FIELDS.has(key)));
+  return { ...fields, production };
+}
+
 async function upsertOrderWorkbenchRow(row = {}, options = {}) {
   const projection = buildBaseProjection(row.order, (row.items || []).map(({ item }) => item));
   projection.shop = row.shop || null;
   projection.case = row.case || null;
-  projection.items = projection.items.map((entry, index) => ({
+  projection.items = projection.items.map((entry, index) => compactItemFields({
     ...entry,
     ...Object.fromEntries(Object.entries(row.items?.[index] || {})
       .filter(([key]) => key !== 'item' && key !== 'orderItemId')),
@@ -146,7 +159,7 @@ async function updateOrderWorkbenchOrder(orderId, patch = {}, options = {}) {
 
 async function updateOrderWorkbenchItem(orderId, orderItemId, patch = {}, options = {}) {
   assertPatchFields(patch, ITEM_PATCH_FIELDS, 'item');
-  return repository.setItemFields(orderId, orderItemId, patch, options);
+  return repository.setItemFields(orderId, orderItemId, compactItemFields(patch), options);
 }
 
 async function syncOrderWorkbenchListingImage(listingId, productImageUrl) {

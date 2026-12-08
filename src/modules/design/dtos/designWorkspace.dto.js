@@ -67,11 +67,13 @@ function toPsdFileListItemDto(row, assetsById) {
       id: taskId,
       taskType: row.taskType,
       status: row.status,
+      title: row.title || null,
     },
     listing: {
       id: String(row.listingId),
       code: row.listingSnapshot?.sku || row.listingSnapshot?.asin || null,
       title: row.listingSnapshot?.title || null,
+      salesChannelCode: row.listingSnapshot?.salesChannelCode || null,
     },
     designer: {
       id: row.assignedDesignerId ? String(row.assignedDesignerId) : null,
@@ -80,7 +82,11 @@ function toPsdFileListItemDto(row, assetsById) {
     submission: {
       id: submissionId,
       version: row.fileLinks.version || null,
-      submittedAt: row.fileLinks.linkedAt || null,
+      submittedAt: row.fileLinks.submittedAt || null,
+      submitter: row.fileLinks.submittedBy ? {
+        id: String(row.fileLinks.submittedBy),
+        name: row.submitterName || null,
+      } : null,
     },
   };
 }

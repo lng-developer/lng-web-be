@@ -103,6 +103,13 @@ router.post(
   asyncHandler(controller.recheckShipment),
 );
 
+router.post(
+  '/recheck-selected',
+  authPublic.authenticate,
+  requireWrite,
+  asyncHandler(controller.recheckSelectedShipments),
+);
+
 router.get(
   '/order-items/:orderItemId',
   authPublic.authenticate,

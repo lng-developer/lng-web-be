@@ -1,6 +1,7 @@
 const orderImportService = require('./services/orderImport.service');
 const orderRepository = require('./repositories/order.repository');
 const orderItemRepository = require('./repositories/orderItem.repository');
+const orderTimelineRepository = require('./repositories/orderTimeline.repository');
 const orderTimelineService = require('./services/orderTimeline.service');
 const orderAddressValidationService = require('./services/orderAddressValidation.service');
 const orderReadinessService = require('./services/orderReadiness.service');
@@ -10,11 +11,21 @@ const orderWorkflowService = require('./services/orderWorkflow.service');
 const orderCaseService = require('./services/orderCase.service');
 const orderWorkbenchProjectionService = require('./services/orderWorkbenchProjection.service');
 const orderRecheckJobService = require('./services/orderRecheckJob.service');
+const orderSellerBackfillService = require('./services/orderSellerBackfill.service');
 const orderTrackingDeadlineScannerService = require('./services/orderTrackingDeadlineScanner.service');
 const { addressValidationStatuses } = require('./constants/orderStatuses');
+const { personalSellerCode, personalSellerItemIds } = require('./services/orderAccess.service');
 
 const publicPort = {
-  personalSellerItemIds: require('./services/orderAccess.service').personalSellerItemIds,
+  personalSellerItemIds,
+  personalSellerCode,
+  get fulfillmentOrderIdentity() {
+    return {
+      orderCollection: require('./models/order.model').collection.name,
+      orderItemCollection: orderItemRepository.orderItemCollection,
+      sellerSkuFilter: orderItemRepository.sellerSkuFilter,
+    };
+  },
   assertMarketplaceAllowsFulfillment: require('./services/orderFulfillmentGuard.service').assertMarketplaceAllowsFulfillment,
   processListingImage: require('./services/etsyListingImage.service').processListingImage,
   importExternalOrder: orderImportService.importExternalOrder,
@@ -27,6 +38,8 @@ const publicPort = {
   findItemById: orderItemRepository.findById,
   pageItemIds: orderItemRepository.pageIds,
   pageFinanceItems: orderItemRepository.pageFinanceItems,
+  pageSellerBackfillItems: orderSellerBackfillService.pageSellerBackfillItems,
+  applySellerBackfillSku: orderSellerBackfillService.applySellerBackfillSku,
   findItemIds: orderItemRepository.findIds,
   findItemListingRefs: orderItemRepository.findItemListingRefs,
   findItemsByIds: orderItemRepository.findByIds,
@@ -39,6 +52,7 @@ const publicPort = {
   hasActiveItemsByListingId: orderItemRepository.hasActiveByListingId,
   listItems: orderItemRepository.list,
   listItemsByOrder: orderItemRepository.listAllByOrder,
+  listItemsByOrderIds: orderItemRepository.listByOrderIds,
   summarizeBuyerInsights: orderRepository.summarizeBuyerInsights,
   summarizeNewBuyersByChannel: orderRepository.summarizeNewBuyersByChannel,
   summarizeOrderItems: orderItemRepository.summarize,
@@ -53,6 +67,7 @@ const publicPort = {
   updateItemAsin: orderItemStatusTransitionService.updateItemAsin,
   updateItemListingId: orderItemStatusTransitionService.updateItemListingId,
   relinkItemsForCatalogMerge: orderItemRepository.relinkItemsForCatalogMerge,
+  firstTrackingDates: orderTimelineRepository.firstTrackingDates,
   appendTimeline: orderTimelineService.appendTimeline,
   appendTimelineOnce: orderTimelineService.appendTimelineOnce,
   validateAddress: orderAddressValidationService.validateAddress,

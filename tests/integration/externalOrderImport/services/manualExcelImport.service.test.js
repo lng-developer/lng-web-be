@@ -1,3 +1,4 @@
+jest.mock('../../../../src/modules/media/public', () => ({ storeAsset: jest.fn(), readAssetBuffer: jest.fn() }));
 jest.mock('../../../../src/modules/integration/externalOrderImport/services/etsyListingImageQueue.service', () => ({ enqueueListingImages: jest.fn() }));
 jest.mock('../../../../src/modules/integration/listingImageSync/public', () => ({
   enqueueImportedOrderImages: jest.fn().mockResolvedValue(null),
@@ -158,6 +159,27 @@ describe('manualExcelImport.service', () => {
       },
     });
     customizationPublic.markNeedsReview.mockResolvedValue({});
+  });
+
+  test('queues files in private storage and parses them through the worker', async () => {
+    const media = require('../../../../src/modules/media/public');
+    const previous = process.env.EXTERNAL_ORDER_IMPORT_SOURCE_STORAGE;
+    process.env.EXTERNAL_ORDER_IMPORT_SOURCE_STORAGE = 'wasabi';
+    const buffer = Buffer.from('order-id,order-item-id,sku,quantity-purchased\n111-2222222-3333333,123,SKU,1');
+    media.storeAsset.mockResolvedValue({ _id: 'private-asset' });
+    media.readAssetBuffer.mockResolvedValue({ buffer });
+    try {
+      await service.prepareQueuedManualExcelOrderReport({ buffer, originalFilename: 'orders.csv', shopId, marketplaceCode: 'AMAZON_US' });
+      const payload = sourceFileRepository.create.mock.calls[0][0];
+      expect(payload.assetId).toBe('private-asset');
+      expect(payload.contentBase64).toBeUndefined();
+      sourceFileRepository.findByIdWithContent.mockResolvedValueOnce({ ...payload, _id: sourceFile._id });
+      await expect(service.prepareRawRecordsForJob({ ...job, sourceFileId: sourceFile._id })).resolves.toMatchObject({ totalRecords: 1 });
+      expect(media.readAssetBuffer).toHaveBeenCalledWith('private-asset');
+    } finally {
+      if (previous === undefined) delete process.env.EXTERNAL_ORDER_IMPORT_SOURCE_STORAGE;
+      else process.env.EXTERNAL_ORDER_IMPORT_SOURCE_STORAGE = previous;
+    }
   });
 
   test('returns the original queued Etsy job for a repeated idempotency key', async () => {

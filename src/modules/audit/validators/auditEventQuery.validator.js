@@ -26,6 +26,7 @@ const listAuditEventsQuerySchema = Joi.object({
   scopeId: identifier,
   outcome: Joi.string().trim().uppercase().valid('SUCCEEDED', 'FAILED'),
   source: Joi.string().trim().uppercase().valid('HTTP', 'WORKER', 'SYSTEM', 'IMPORT'),
+  importantOnly: Joi.boolean(),
   requestId: identifier,
   dateFrom: Joi.date().iso(),
   dateTo: Joi.date().iso(),

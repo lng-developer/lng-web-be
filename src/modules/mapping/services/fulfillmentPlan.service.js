@@ -43,6 +43,7 @@ const {
 } = require('../dtos/fulfillmentPlan.dto');
 const mappingRuleService = require('./mappingRule.service');
 const { applySkuNormalizeRules } = require('./skuNormalization.helpers');
+const { isOrderRuleEffective } = require('./sellerMapping.helpers');
 
 const MAPPING_READ = mappingPermissions.READ;
 const MAPPING_WRITE = mappingPermissions.WRITE;
@@ -96,7 +97,8 @@ async function syncWorkbenchFulfillmentPlan(plan, options = {}) {
   if (fulfillmentPlan.listing?.id) {
     patch.listing = {
       ...fulfillmentPlan.listing,
-      productImageUrl: catalogListing?.productImageUrl || fulfillmentPlan.listing.productImageUrl || null,
+      productImageUrl: catalogListing?.previewImageUrl || catalogListing?.productImageUrl
+        || fulfillmentPlan.listing.productImageUrl || null,
     };
   }
   await orderPublic.updateOrderWorkbenchItem(
@@ -237,7 +239,7 @@ function normalizePrintMethod(value) {
 function supportsPrintMethod(candidate = {}, printMethod) {
   const normalized = normalizePrintMethod(printMethod);
   if (!normalized) return true;
-  const candidateMethod = normalizePrintMethod(candidate.printMethod);
+  const candidateMethod = normalizePrintMethod(candidate.printMethod || candidate.metadata?.burgerprints?.printMethod);
   if (candidateMethod === normalized) return true;
   if (normalized === "OTHER" && !candidateMethod) return true;
   return false;
@@ -308,7 +310,7 @@ function shippingProfileFor(order = {}, costCenter = {}) {
     : { name: 'international', rates: profiles.international || {} };
 }
 
-function buildCostEstimate({ costCenter = {}, item = {}, order = {}, skuMapping = {}, customerInputs = {}, normalizedInputs = [] } = {}) {
+function buildCostEstimate({ vendor, costCenter = {}, item = {}, order = {}, skuMapping = {}, customerInputs = {}, normalizedInputs = [] } = {}) {
   const priority = hasPrioritySignal(item, customerInputs, normalizedInputs);
   const twoSided = isTwoSidedConfig(skuMapping.configCode);
   const twoPosition = isTwoPositionConfig(skuMapping.configCode);
@@ -316,7 +318,11 @@ function buildCostEstimate({ costCenter = {}, item = {}, order = {}, skuMapping 
     || hasEmbroiderySignal(customerInputs, normalizedInputs);
   const additionalCosts = costCenter.additionalCosts || {};
   const quantity = Math.max(1, Number(item.quantity) || 1);
-  const shipping = shippingProfileFor(order, costCenter);
+  const burgerprints = vendorPublic.isBurgerprintsVendor(vendor);
+  const burgerprintsRates = burgerprints ? vendorPublic.getBurgerprintsStandardShipping(order, costCenter) : null;
+  const shipping = burgerprints
+    ? { name: burgerprintsRates ? 'domestic' : null, rates: burgerprintsRates || {} }
+    : shippingProfileFor(order, costCenter);
   const lines = [
     { code: 'BASE_COST', label: 'Base cost', amount: moneyAmount(costCenter.baseCostAmount) * quantity },
     {
@@ -346,6 +352,7 @@ function buildCostEstimate({ costCenter = {}, item = {}, order = {}, skuMapping 
       priority,
       lngFulfillmentFeeAmount: config.finance.lngFulfillmentFeeAmount,
       shippingProfile: shipping.name,
+      ...(burgerprints ? { shippingRateKnown: Boolean(burgerprintsRates) } : {}),
       shippingAdditionalUnitAmount: moneyAmount(shipping.rates.additionalAmount),
       quantity,
     },
@@ -445,6 +452,7 @@ async function syncOrderItemQuantity(orderItemId, quantity, { session } = {}) {
       if (!costCenter) throw conflict('Selected vendor cost center is unavailable for quantity update');
       const signals = snapshot.costEstimate?.signals || {};
       snapshot.costEstimate = buildCostEstimate({
+        vendor: snapshot.vendor,
         costCenter: { ...costCenter, ...vendorPublic.selectCostRate(costCenter, order?.orderedAt) },
         item: { ...snapshot.orderItem, fulfillmentOptions: { priorityProduction: signals.priority === true } },
         order: order || {},
@@ -743,27 +751,66 @@ function costEstimateAmount(candidate) {
   return candidate?.costEstimate?.totalAmount ?? Number.MAX_SAFE_INTEGER;
 }
 
+function burgerprintsFacilityGroup(candidate) {
+  if (candidate.costEstimate?.signals?.shippingRateKnown === undefined) return null;
+  return [
+    toId(candidate.vendorId),
+    candidate.matchTier || 0,
+    candidate.routingSpecificity || 0,
+    candidate.routingPriority || 999999,
+  ].join(':');
+}
+
+function rankBurgerprintsFacilities(ranked) {
+  const positionsByGroup = new Map();
+  ranked.forEach((candidate, index) => {
+    const group = burgerprintsFacilityGroup(candidate);
+    if (group === null) return;
+    if (!positionsByGroup.has(group)) positionsByGroup.set(group, []);
+    positionsByGroup.get(group).push(index);
+  });
+  for (const positions of positionsByGroup.values()) {
+    if (positions.length < 2) continue;
+    const facilities = positions.map((index) => ranked[index]).sort((left, right) => (
+      Number(right.costEstimate.signals.shippingRateKnown) - Number(left.costEstimate.signals.shippingRateKnown)
+      || costEstimateAmount(left) - costEstimateAmount(right)
+      || sortCostCenters(left, right)
+    ));
+    positions.forEach((position, index) => { ranked[position] = facilities[index]; });
+  }
+  return ranked;
+}
+
 function buildAutoMatch(preview) {
   if (!canPersistVendorSelection(preview)) return null;
   const highConfidenceCandidates = preview.costCenterCandidates
-    .filter((candidate) => candidate.confidence === confidenceLevels.HIGH);
+    .filter((candidate) => candidate.confidence === confidenceLevels.HIGH
+      && candidate.costEstimate?.signals?.shippingRateKnown !== false);
   const routedCandidates = highConfidenceCandidates
     .filter((candidate) => (candidate.routingSpecificity || 0) > 0);
   const candidates = routedCandidates.length > 0 ? routedCandidates : highConfidenceCandidates;
-  const [top] = candidates.slice().sort(routedCandidates.length > 0
+  const ranked = candidates.slice().sort(routedCandidates.length > 0
     ? sortCostCenters
     : (left, right) => costEstimateAmount(left) - costEstimateAmount(right) || sortCostCenters(left, right));
+  const routingWinner = ranked[0];
+  const [top] = routedCandidates.length > 0 ? rankBurgerprintsFacilities(ranked) : ranked;
   if (!top) return null;
-  const tied = candidates.filter((candidate) => (routedCandidates.length > 0
-    ? (candidate.routingSpecificity || 0) === (top.routingSpecificity || 0)
-      && (candidate.routingPriority || 999999) === (top.routingPriority || 999999)
-      && (candidate.matchTier || 0) === (top.matchTier || 0)
-      && (candidate.matchScore || 0) === (top.matchScore || 0)
-      && (candidate.baseCostAmount ?? 999999999) === (top.baseCostAmount ?? 999999999)
-    : costEstimateAmount(candidate) === costEstimateAmount(top)
-      && (candidate.matchTier || 0) === (top.matchTier || 0)
-      && (candidate.matchScore || 0) === (top.matchScore || 0)
-  ));
+  const facilityGroup = burgerprintsFacilityGroup(top);
+  const tied = candidates.filter((candidate) => {
+    const samePrice = costEstimateAmount(candidate) === costEstimateAmount(top);
+    const sameScore = (candidate.matchScore || 0) === (top.matchScore || 0);
+    if (routedCandidates.length === 0) {
+      return samePrice && sameScore && (candidate.matchTier || 0) === (top.matchTier || 0);
+    }
+    if (facilityGroup !== null && burgerprintsFacilityGroup(candidate) === facilityGroup) {
+      return samePrice && sameScore;
+    }
+    return (candidate.routingSpecificity || 0) === (routingWinner.routingSpecificity || 0)
+      && (candidate.routingPriority || 999999) === (routingWinner.routingPriority || 999999)
+      && (candidate.matchTier || 0) === (routingWinner.matchTier || 0)
+      && (candidate.matchScore || 0) === (routingWinner.matchScore || 0)
+      && (candidate.baseCostAmount ?? 999999999) === (routingWinner.baseCostAmount ?? 999999999);
+  });
   if (tied.length !== 1) return null;
   return {
     vendorProductId: toId(top.vendorProductId),
@@ -1069,15 +1116,19 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     order: undefined,
   };
 
-  const [skuNormalizeRules, customizationView] = await Promise.all([
+  const [skuNormalizeRules, customizationView, order] = await Promise.all([
     mappingRuleService.listActiveSkuNormalizeRulesForContext({
       shopId: toId(item.shopId),
       salesChannelCode: item.salesChannelCode,
       marketplaceCode: item.marketplaceCode,
     }),
     getCustomizationView(item, authContext),
+    orderPromise,
   ]);
-  preview.skuNormalization = applySkuNormalizeRules(item.sku, skuNormalizeRules);
+  preview.skuNormalization = applySkuNormalizeRules(
+    item.sku,
+    skuNormalizeRules.filter((rule) => isOrderRuleEffective(rule, order?.orderedAt)),
+  );
   const effectiveItem = { ...item, sku: preview.skuNormalization.canonicalSku };
 
   const parsedSku = parseInternalSku(preview.skuNormalization.canonicalSku);
@@ -1164,7 +1215,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     );
     if (!resolvedListing || !resolvedListing.variant) {
       if (!hasSelectedProductType) {
-        preview.order = await orderPromise;
+        preview.order = order;
         pushBlock(preview, fulfillmentBlockingReasons.LISTING_VARIANT_NOT_FOUND);
         return preview;
       }
@@ -1192,7 +1243,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     preview.printMethod = normalizePrintMethod(listing.productTypeGroupId.printMethod);
   }
   preview.productTypeGroupId = selectedProductTypeGroupId;
-  preview.order = await orderPromise;
+  preview.order = order;
 
   if (!selectedProductTypeGroupId) {
     if (!listing && options.createDraftListing) {
@@ -1322,12 +1373,16 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     result.get(key).push(row);
     return result;
   }, new Map());
-  const costCentersByProduct = preview.vendorProductCandidates.map((product) => {
+  const costCentersByProduct = await Promise.all(preview.vendorProductCandidates.map(async (product) => {
     const productId = product._id || product.id;
     const route = routingRank(product, routingRules);
     const rows = (costCentersByProductId.get(toId(productId)) || [])
       .filter((row) => supportsPrintMethod(row, preview.printMethod));
-    return (rows || []).map((row) => ({
+    const vendor = product.vendorId || product.vendor;
+    const availableRows = vendorPublic.isBurgerprintsVendor(vendor)
+      ? await vendorPublic.filterAvailableVendorCostCenters(vendor, rows)
+      : rows;
+    return availableRows.map((row) => ({
       ...row,
       vendorProductId: row.vendorProductId || productId,
       routingSpecificity: route.specificity,
@@ -1357,7 +1412,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
         normalizedInputs: preview.normalizedInputs,
       }),
     }));
-  });
+  }));
   const scoredCandidates = costCentersByProduct.flat();
   preview.checks.costCenters = { ok: scoredCandidates.length > 0, count: scoredCandidates.length };
   if (loadLightweightCandidates) {
@@ -1395,7 +1450,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
   } else {
     preview.costCenterCandidates = scoredCandidates;
   }
-  preview.costCenterCandidates.sort(sortCostCenters);
+  rankBurgerprintsFacilities(preview.costCenterCandidates.sort(sortCostCenters));
   if (scoredCandidates.length === 0) pushBlock(preview, fulfillmentBlockingReasons.NO_VENDOR_COST_CENTER_CANDIDATE);
 
   preview.ready = preview.blockingReasons.length === 0;
@@ -1740,6 +1795,10 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   }
   if (!idEquals(costCenter.vendorProductId, payload.vendorProductId) || !idEquals(costCenter.vendorId, vendorProduct.vendorId)) {
     throw conflict('Selected vendor cost center is invalid', { blockingReasons: [fulfillmentBlockingReasons.SELECTED_VENDOR_COST_CENTER_INVALID] });
+  }
+  if (vendorPublic.isBurgerprintsVendor(vendor)
+      && !(await vendorPublic.filterAvailableVendorCostCenters(vendor, [costCenter])).length) {
+    throw conflict('BurgerPrints SKU is out of stock', { sku: costCenter.sku });
   }
 
   const manualOverride = canPersistManualOverride(preview, selectionMode);

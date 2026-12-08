@@ -1,3 +1,5 @@
+const mongoose = require('mongoose');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 const VendorSubmission = require('../../../src/modules/vendorSubmission/models/vendorSubmission.model');
 const repository = require('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository');
 
@@ -11,6 +13,16 @@ describe('vendorSubmission.repository', () => {
       expect.objectContaining({shopId:'shop',provider:'MERCHIZE',vendorExternalOrderId:'receipt',$or:[{vendorOrderCode:null},{vendorOrderCode:'RY-1'}]}),
       expect.objectContaining({$set:expect.objectContaining({vendorOrderCode:'RY-1'})}),
       expect.objectContaining({session,runValidators:true}));
+  });
+
+  test('rematch prefers an active submission even if cancelled history was edited later', async () => {
+    const active = { _id: 'active', status: 'SUBMITTED' };
+    const lean = jest.fn().mockResolvedValueOnce(active);
+    const findOne = jest.spyOn(VendorSubmission, 'findOne').mockReturnValue({ sort: () => ({ lean }) });
+
+    await expect(repository.findByOrderItemId('item', { preferActive: true })).resolves.toEqual(active);
+    expect(findOne).toHaveBeenCalledTimes(1);
+    expect(findOne).toHaveBeenCalledWith({ orderItemId: 'item', status: { $ne: 'CANCELLED' } });
   });
 
   test('personal SKU scope intersects a forged item ID and denies an empty owner set', () => {
@@ -164,7 +176,9 @@ describe('vendorSubmission.repository', () => {
               $or: expect.arrayContaining([
                 { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
                 { 'trackingShipment.carrier': { $in: [null, ''] } },
-                { 'trackingShipment.shippedAt': { $in: [null, ''] } },
+                { 'trackingShipment.shippedAt': { $in: [null, ''] }, provider: { $ne: 'BURGERPRINTS' } },
+                { provider: 'BURGERPRINTS', 'trackingShipment.reportedShippedAt': null,
+                  'trackingShipment.marketplaceConfirmationStatus': { $ne: 'CONFIRMED' } },
                 { 'trackingShipment.status': 'TRACKING_PENDING' },
               ]),
               'trackingShipment.status': expect.objectContaining({
@@ -214,4 +228,69 @@ describe('vendorSubmission.repository', () => {
       }),
     );
   });
+});
+
+test('limits due cost bundles and honors their anchor even after its own cost is present', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri('vendor_cost_bundle_test'));
+    const now = new Date('2026-12-07T08:00:00Z');
+    const legacyBefore = new Date('2026-12-07T07:55:00Z');
+    const oid = n => new mongoose.Types.ObjectId(n.toString(16).padStart(24, '0'));
+    const row = (id, vendorExternalOrderId, fields = {}) => ({
+      _id: oid(id), orderId: oid(101), shopId: oid(102), orderItemId: oid(200 + id),
+      productionTaskId: oid(300 + id), status: 'SUBMITTED',
+      provider: 'MANGOTEE', vendorExternalOrderId, submittedAt: legacyBefore, updatedAt: legacyBefore,
+      ...fields,
+    });
+    await VendorSubmission.collection.insertMany([
+      row(1, 'partial', { vendorCost: { totalAmount: 1500 }, vendorCostNextCheckAt: now }),
+      row(2, 'partial'), row(3, 'partial'), row(4, 'other'),
+      row(5, 'future', { vendorCostNextCheckAt: new Date('2026-12-07T09:00:00Z') }), row(6, 'future'),
+      row(7, 'complete', { vendorCost: { totalAmount: 0 } }),
+    ]);
+    const selected = async () => (await repository.listPendingVendorCosts(2, now, legacyBefore))
+      .map(bundle => bundle.vendorExternalOrderId);
+    expect(await selected()).toEqual(['partial', 'other']);
+    const anchor = await repository.recordVendorCostCheck(oid(1), {
+      provider: 'MANGOTEE', vendorExternalOrderId: 'partial', previousCheckedAt: null,
+      checkedAt: now, nextCheckAt: new Date('2026-12-07T08:15:00Z'),
+    });
+    expect(anchor.updatedAt).toEqual(legacyBefore);
+    expect(await selected()).toEqual(['other']);
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+}, 30000);
+
+test('a cost attempt updates only the polling fields of the same submitted vendor order', async () => {
+  const lean = jest.fn().mockResolvedValue(null);
+  const update = jest.spyOn(VendorSubmission, 'findOneAndUpdate').mockReturnValue({ lean });
+  const checkedAt = new Date();
+  const nextCheckAt = new Date(checkedAt.getTime() + 15 * 60000);
+  await repository.recordVendorCostCheck('old', { provider: 'MANGOTEE', vendorExternalOrderId: 'ref-A',
+    previousCheckedAt: null, checkedAt, nextCheckAt });
+  expect(update).toHaveBeenCalledWith(
+    expect.objectContaining({ _id: 'old', status: 'SUBMITTED', provider: 'MANGOTEE', vendorExternalOrderId: 'ref-A',
+      vendorCostCheckedAt: null, $or: [{ vendorCostNextCheckAt: null }, { vendorCostNextCheckAt: { $lte: checkedAt } }] }),
+    { $set: { vendorCostCheckedAt: checkedAt, vendorCostNextCheckAt: nextCheckAt }, $inc: { vendorCostAttempts: 1 } },
+    expect.objectContaining({ timestamps: false }),
+  );
+  expect(update.mock.calls[0][0]).not.toHaveProperty('vendorCost.totalAmount');
+  update.mockRestore();
+});
+
+test('cannot persist a late cost unless the same vendor submission is still submitted', async () => {
+  const update = jest.spyOn(VendorSubmission, 'updateOne').mockResolvedValue({ matchedCount: 0 });
+  const session = {};
+  const source = { submissionId: 'old', orderItemId: 'item', provider: 'MANGOTEE', vendorExternalOrderId: 'ref-A',
+    vendorCost: { totalAmount: 1000, source: 'MANGOTEE_ORDER_DETAIL' } };
+  await expect(repository.saveSubmittedVendorCost(source, session)).resolves.toBe(false);
+  expect(update).toHaveBeenCalledWith(
+    expect.objectContaining({ _id: 'old', orderItemId: 'item', status: 'SUBMITTED', provider: 'MANGOTEE', vendorExternalOrderId: 'ref-A' }),
+    expect.objectContaining({ $set: { vendorCost: source.vendorCost } }),
+    expect.objectContaining({ session }),
+  );
+  update.mockRestore();
 });

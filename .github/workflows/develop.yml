@@ -49,16 +49,9 @@ jobs:
       - run: npm i -g npm@11.6.2
       - run: npm ci
       - run: node --test .github/scripts/draft-test-scope.check.cjs
-      - name: Run changed tests or full fallback
+      - name: Run system tests for this change
         shell: bash
-        run: |
-          scope=$(node .github/scripts/draft-test-scope.cjs "$BASE_SHA")
-          echo "Draft test scope: $scope"
-          if [ "$scope" = targeted ]; then
-            npx jest --maxWorkers=2 --silent --changedSince="$BASE_SHA" --passWithNoTests
-          else
-            npx jest --maxWorkers=2 --silent --testPathIgnorePatterns=tests/hr/scripts/hrCutoverTools.test.js
-          fi
+        run: bash .github/scripts/run-core-tests.sh
 
   core-test:
     name: Core test ${{ matrix.shard }}/2
@@ -66,34 +59,24 @@ jobs:
     runs-on: ubuntu-latest
     env:
       NODE_OPTIONS: --experimental-vm-modules
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm i -g npm@11.6.2
       - run: npm ci
-      - name: Run core Jest shard
+      - name: Run system test shard
         shell: bash
-        run: |
-          mapfile -t all_tests < <(npx jest --listTests)
-          core_tests=()
-          for test_path in "${all_tests[@]}"; do
-            [[ "$test_path" == *"hrCutoverTools.test.js" ]] && continue
-            core_tests+=("$test_path")
-          done
-
-          selected_tests=()
-          for index in "${!core_tests[@]}"; do
-            (( index % 2 == ${{ matrix.shard }} )) && selected_tests+=("${core_tests[$index]}")
-          done
-          test "${#selected_tests[@]}" -gt 0
-          npx jest --maxWorkers=2 --silent "${selected_tests[@]}"
+        run: bash .github/scripts/run-core-tests.sh --shard="$((${{ matrix.shard }} + 1))/2"
 
   windows-powershell-test:
     name: Windows PowerShell test
@@ -272,6 +255,7 @@ jobs:
           npm ci --omit=dev
           npm run smoke:startup
           npm run indexes:finance-import
+          npm run indexes:background-flow
           node src/modules/integration/listingImageSync/scripts/ensureListingImageSyncIndexes.js
           sudo -n /usr/bin/pm2 startOrReload ecosystem.config.js --only lng-web-be --update-env
           sudo -n /usr/bin/pm2 save

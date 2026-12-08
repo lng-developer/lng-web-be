@@ -243,6 +243,8 @@ const psdFilesQuerySchema = Joi.object({
   search: Joi.string().trim().max(200),
   role: Joi.string().trim().uppercase().valid('REFERENCE', 'SUBMISSION', 'APPROVED'),
   designerId: objectId,
+  submitterId: objectId,
+  salesChannelCode: Joi.string().trim().uppercase().valid('AMAZON', 'ETSY'),
   taskStatus: Joi.string()
     .trim()
     .uppercase()
@@ -253,6 +255,10 @@ const psdFilesQuerySchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100),
   sortBy: Joi.string().trim().valid('createdAt', 'submittedAt'),
   sortOrder: Joi.string().trim().lowercase().valid('asc', 'desc'),
+});
+
+const designFilesQuerySchema = psdFilesQuerySchema.keys({
+  taskType: Joi.string().trim().uppercase().valid(...Object.values(designTaskTypes)),
 });
 
 const overrideSubmissionScoreParamsSchema = Joi.object({
@@ -290,6 +296,7 @@ module.exports = {
   overrideSubmissionScoreParamsSchema,
   overrideSubmissionScoreSchema,
   psdFilesQuerySchema,
+  designFilesQuerySchema,
   psdTemplateCandidatesQuerySchema,
   rejectTaskSchema,
   reopenTaskSchema,

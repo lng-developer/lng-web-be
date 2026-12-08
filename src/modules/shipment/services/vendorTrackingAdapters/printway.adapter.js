@@ -1,17 +1,23 @@
 const {
-  cleanString,
+  selectTracking, cleanString, trackingDates,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 const requestJson = require('./requestJson');
 
 function normalizePrintwayTracking(externalOrderId, payload = {}) {
   const rows = Array.isArray(payload.data) ? payload.data : [payload.data || payload];
-  const row = rows.find((entry) => (
+  const matches = rows.filter((entry) => (
     cleanString(entry?.order_name) === externalOrderId
     || cleanString(entry?.pw_order_id) === externalOrderId
-  )) || {};
-  const tracking = Array.isArray(row.trackings) ? row.trackings[0] || {} : row.trackings || {};
+  ));
+  const entries = matches.flatMap(row => {
+    const records = Array.isArray(row.trackings) ? row.trackings : [row.trackings];
+    return records.filter(Boolean).map(tracking => ({ row, tracking, status: tracking.status || row.status }));
+  });
+  const { row = matches[0] || {}, tracking = {} } = selectTracking(entries,
+    entry => entry.tracking.trackingNumber || entry.tracking.tracking_number);
   return {
+    ...trackingDates(tracking),
     provider: 'PRINTWAY',
     externalOrderId,
     carrier: cleanString(tracking.carrierName || tracking.carrierCode || tracking.carrier),

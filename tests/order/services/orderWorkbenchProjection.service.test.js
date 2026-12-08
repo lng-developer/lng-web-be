@@ -27,6 +27,24 @@ describe('orderWorkbenchProjection.service', () => {
     jest.clearAllMocks();
     shopPublic.findById.mockResolvedValue({ _id: '660000000000000000000002', name: 'US Store' });
   });
+  test('omits redundant production snapshots on rebuild and patch without mutating source data', async () => {
+    const keep = { scaleStatus: 'READY', qcPreviewFileChecks: [{ slotKey: 'FRONT' }], scaleContext: { use: {} } };
+    const production = Object.freeze({
+      ...keep, customization: {}, orderItem: {}, vendorCostCenter: {}, vendorProduct: {},
+      mainListingImageUrl: 'main', productImageUrl: 'product', amazonCustomizationPreviewUrl: 'preview',
+    });
+    await service.upsertOrderWorkbenchRow({
+      order: { _id: 'o', shopId: 's' },
+      items: [{ item: { _id: 'i' }, production, customization: { fields: [1] } }],
+    });
+    expect(repository.upsertBase.mock.calls[0][0].items[0].production).toEqual(keep);
+    expect(repository.upsertBase.mock.calls[0][0].items[0].customization).toEqual({ fields: [1] });
+    await service.updateOrderWorkbenchItem('o', 'i', { production });
+    expect(repository.setItemFields.mock.calls[0][2]).toEqual({ production: keep });
+    await service.updateOrderWorkbenchItem('o', 'i', { production: null });
+    expect(repository.setItemFields.mock.calls[1][2]).toEqual({ production: null });
+  });
+
   test('preserves Etsy display fields without projecting raw provider data', async () => {
     await service.upsertOrderWorkbenchBase({ _id: 'o', shopId: 's' }, [{ _id: 'i', salesChannelCode: 'ETSY', externalListingId: '123', variantRaw: 'Size: L', externalData: { etsy: { listingImageUrl: 'https://i.etsystatic.com/123/a.jpg', secret: 'hidden' } } }]);
     const item = repository.createBase.mock.calls[0][0].items[0].item;

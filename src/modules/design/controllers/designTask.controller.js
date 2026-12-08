@@ -10,6 +10,7 @@ const {
   bulkAssignTasksSchema,
   cancelTaskSchema,
   createTaskSchema,
+  designFilesQuerySchema,
   exportTasksQuerySchema,
   listTasksQuerySchema,
   noteOnlySchema,
@@ -53,6 +54,14 @@ async function exportTasksCsv(req, res) {
 async function exportPsdTasksCsv(req, res) {
   const query = assertValid(listTasksQuerySchema, req.query);
   const result = await service.exportPsdTasksCsv(query, req.auth);
+  res.setHeader('Content-Type', result.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+  res.status(httpStatus.OK).send(result.content);
+}
+
+async function exportPsdTasksXlsx(req, res) {
+  const query = assertValid(listTasksQuerySchema, req.query);
+  const result = await service.exportPsdTasksXlsx(query, req.auth);
   res.setHeader('Content-Type', result.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
   res.status(httpStatus.OK).send(result.content);
@@ -244,6 +253,19 @@ async function listPsdFiles(req, res) {
     .json({ success: true, data: await service.listPsdFiles(query, req.auth) });
 }
 
+async function listDesignFiles(req, res) {
+  const query = assertValid(designFilesQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ success: true, data: await service.listDesignFiles(query, req.auth) });
+}
+
+async function exportDesignFilesCsv(req, res) {
+  const query = assertValid(designFilesQuerySchema, req.query);
+  const result = await service.exportDesignFilesCsv(query, req.auth);
+  res.setHeader('Content-Type', result.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+  res.status(httpStatus.OK).send(result.content);
+}
+
 async function overrideSubmissionScore(req, res) {
   const params = assertValid(overrideSubmissionScoreParamsSchema, req.params);
   const payload = assertValid(overrideSubmissionScoreSchema, req.body);
@@ -273,12 +295,15 @@ module.exports = {
   createTask,
   deleteTask,
   exportPsdTasksCsv,
+  exportPsdTasksXlsx,
   exportTasksCsv,
   getAssignees,
   getTask,
   getWorkload,
   listSubmissions,
   listPsdFiles,
+  listDesignFiles,
+  exportDesignFilesCsv,
   listSubmissionScores,
   listTasks,
   overrideSubmissionScore,

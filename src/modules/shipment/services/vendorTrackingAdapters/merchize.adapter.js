@@ -1,5 +1,5 @@
 const {
-  cleanString,
+  selectTracking, cleanString, trackingDates,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 const requestJson = require('./requestJson');
@@ -14,21 +14,24 @@ function matchingOrder(externalOrderId, payload, vendorOrderCode) {
     return Boolean(vendorOrderCode && cleanString(row?.code) === vendorOrderCode)
       || cleanString(row?.code) === externalOrderId;
   });
-  if (matches.length > 1) throw new Error('MERCHIZE order response is ambiguous');
+  if (matches.length > 1) throw Object.assign(new Error('MERCHIZE order response is ambiguous'), { manualAllocation: true });
   return matches[0] || {};
 }
 
 function normalizeMerchizeTracking(externalOrderId, payload = {}, vendorOrderCode) {
   const row = matchingOrder(externalOrderId, payload, vendorOrderCode);
+  const selected = selectTracking([row, ...(Array.isArray(row.shipment_statuses) ? row.shipment_statuses : [])]);
   const status = cleanString(row?.order_status || row?.production_status || row?.shipment_status || row?.status);
-  const shippedAt = cleanString(row?.created || row?.updated || row?.shipped_at || row?.shippedAt);
+  const dates = { ...trackingDates(row), ...trackingDates(selected) };
+  const shippedAt = dates.reportedShippedAt || dates.vendorShipDate || cleanString(row?.created || row?.updated || row?.shipped_at || row?.shippedAt);
   return {
+    ...dates,
     provider: 'MERCHIZE',
     externalOrderId,
     vendorOrderCode: cleanString(row?.code) || (row?.name && vendorOrderCode ? vendorOrderCode : null),
-    carrier: cleanString(row?.tracking_company || row?.carrier),
-    trackingNumber: cleanString(row?.tracking_number || row?.trackingNumber),
-    trackingUrl: cleanString(row?.tracking_url || row?.trackingUrl),
+    carrier: cleanString(selected.tracking_company || selected.carrier || row.tracking_company || row.carrier),
+    trackingNumber: cleanString(selected.tracking_number || selected.trackingNumber),
+    trackingUrl: cleanString(selected.tracking_url || selected.trackingUrl || row.tracking_url || row.trackingUrl),
     shippedAt: shippedAt || null,
     vendorStatus: status.toUpperCase(),
     rawStatus: status,
@@ -37,11 +40,11 @@ function normalizeMerchizeTracking(externalOrderId, payload = {}, vendorOrderCod
 
 function normalizeMerchizeOrderDetail(externalOrderId, payload = {}, vendorOrderCode) {
   const row = matchingOrder(externalOrderId, payload, vendorOrderCode);
-  const shipment = Array.isArray(row?.shipment_statuses) && row.shipment_statuses.length > 0
-    ? row.shipment_statuses[0]
-    : {};
+  const statuses = Array.isArray(row.shipment_statuses) ? row.shipment_statuses : [];
+  const shipment = selectTracking([...statuses, row]);
   const status = cleanString(row?.order_status || row?.production_status || row?.status || shipment?.status || shipment?.shipment_status);
-  const shippedAt = cleanString(
+  const dates = { ...trackingDates(row), ...trackingDates(shipment) };
+  const shippedAt = dates.reportedShippedAt || dates.vendorShipDate || cleanString(
     shipment?.created
     || shipment?.updated
     || shipment?.shipped_at
@@ -53,11 +56,12 @@ function normalizeMerchizeOrderDetail(externalOrderId, payload = {}, vendorOrder
   );
 
   return {
+    ...dates,
     provider: 'MERCHIZE',
     externalOrderId,
     vendorOrderCode: cleanString(row?.code) || null,
     carrier: cleanString(shipment?.tracking_company || shipment?.carrier || row?.tracking_company || row?.carrier),
-    trackingNumber: cleanString(shipment?.tracking_number || shipment?.trackingNumber || row?.tracking_number || row?.trackingNumber),
+    trackingNumber: cleanString(shipment?.tracking_number || shipment?.trackingNumber),
     trackingUrl: cleanString(shipment?.tracking_url || shipment?.trackingUrl || row?.tracking_url || row?.trackingUrl),
     shippedAt: shippedAt || null,
     vendorStatus: status.toUpperCase(),
@@ -131,6 +135,7 @@ module.exports = Object.freeze({
       && detailResult.json.data.length > 0
     ) {
       const detail = normalizeMerchizeOrderDetail(reference || vendorOrderCode, detailResult.json, vendorOrderCode);
+      if (trackingOk) selectTracking([tracking, detail]);
       if (trackingOk && tracking.trackingNumber) return { ...tracking, vendorOrderCode: detail.vendorOrderCode || tracking.vendorOrderCode };
       if (trackingOk && detail.vendorOrderCode) {
         const matched = normalizeMerchizeTracking(reference || detail.vendorOrderCode, result.json || {}, detail.vendorOrderCode);

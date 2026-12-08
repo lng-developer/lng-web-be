@@ -13,19 +13,47 @@ beforeAll(async () => {
 }, 60000);
 afterAll(async () => { await mongoose.disconnect(); await server?.stop(); });
 
-test('counts unique non-cancelled orders across listings in a priority group', async () => {
+test('counts non-cancelled orders and order items separately across listings', async () => {
   const shopId = id(); const listingId = id(); const secondListingId = id(); const orderId = id();
-  const task = (order, listing, extra = {}) => ({ orderId: order, shopId, status: 'NEED_SCALE',
+  const task = (order, listing, extra = {}) => ({ orderId: order, orderItemId: id(), shopId, status: 'NEED_SCALE',
     scaleStatus: 'NEED_SCALE', listingSnapshot: { id: String(listing) }, ...extra });
+  const beforeNovember = new Date('2026-10-31T16:59:59.999Z');
+  const dateFrom = '2026-10-31T17:00:00.000Z';
+  const dateTo = '2026-11-30T16:59:59.999Z';
+  const afterNovember = new Date('2026-11-30T17:00:00.000Z');
   await ProductionTask.collection.insertMany([
-    task(orderId, listingId), task(orderId, secondListingId), task(id(), listingId),
+    task(orderId, listingId, { createdAt: new Date(dateFrom) }),
+    task(String(orderId), secondListingId, { createdAt: new Date(dateTo) }),
+    task(id(), listingId, { createdAt: beforeNovember }), task(id(), listingId, { createdAt: afterNovember }),
     task(id(), listingId, { orderSnapshot: { status: 'CANCELLED' } }),
     task(id(), secondListingId, { status: 'CANCELLED' }),
   ]);
   const listings = [listingId, secondListingId].map((listing) => ({ listingId: listing, shopId }));
 
   expect(await production.summarizeScaleFilesByListings([{ asin: 'URGENT', listings }], { includeOrderCount: true }))
-    .toEqual([{ asin: 'URGENT', productionTaskCount: 3, totalFileCount: 3, scaledFileCount: 0, orderCount: 2 }]);
+    .toEqual([{ asin: 'URGENT', productionTaskCount: 4, totalFileCount: 4, scaledFileCount: 0, orderCount: 3, orderItemCount: 4, pendingOrderItemCount: 4 }]);
+  const period = await production.summarizeScaleFilesByListings([{ asin: 'URGENT', listings }],
+    { includeOrderCount: true, dateFrom, dateTo });
+  expect(period).toEqual([
+    { asin: 'URGENT', productionTaskCount: 2, totalFileCount: 2, scaledFileCount: 0, orderCount: 1, orderItemCount: 2, pendingOrderItemCount: 2 },
+  ]);
+});
+
+test('counts two order items for four required slots even if a production task is repeated', async () => {
+  const shopId = id(); const listingId = id(); const orderId = id();
+  const firstItem = id(); const secondItem = id();
+  const output = () => ({ sourceType: 'CUSTOMER_IMAGE', required: true, outputAssetId: id() });
+  const task = (orderItemId, fileChecks) => ({ orderId, orderItemId, shopId, fileChecks,
+    status: 'NEED_SCALE', scaleStatus: 'NEED_SCALE', listingSnapshot: { id: String(listingId) } });
+  await ProductionTask.collection.insertMany([
+    task(firstItem, [output(), output()]), task(secondItem, [output(), { ...output(), qcStatus: 'REJECTED' }]),
+  ]);
+  const groups = [{ asin: 'ITEMS', listings: [{ listingId, shopId }] }];
+  const summarize = () => production.summarizeScaleFilesByListings(groups, { includeOrderCount: true });
+  const counts = { asin: 'ITEMS', orderCount: 1, orderItemCount: 2, pendingOrderItemCount: 1 };
+  expect(await summarize()).toMatchObject([{ ...counts, totalFileCount: 4 }]);
+  await ProductionTask.collection.insertOne(task(String(secondItem), [output(), output()]));
+  expect(await summarize()).toMatchObject([{ ...counts, totalFileCount: 6 }]);
 });
 
 test('lists and counts only matching tasks with an ASIN when required', async () => {

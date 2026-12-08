@@ -1,10 +1,21 @@
-const { shipmentPermissions } = require('./constants/shipment.constants');
+const { shipmentPermissions, shipmentStatuses } = require('./constants/shipment.constants');
+const repository = require('./repositories/shipment.repository');
+const { toShipmentDto } = require('./dtos/shipment.dto');
 const { getTrackingAdapter } = require('./services/vendorTrackingAdapterRegistry.service');
 const genericTrackingAdapter = require('./services/vendorTrackingAdapters/generic.adapter');
 
 const service = () => require('./services/shipment.service');
 
 const publicPort = {
+  trackingSyncPermission: shipmentPermissions.WRITE,
+  fulfillmentReadSource: {
+    permission: shipmentPermissions.READ,
+    collection: repository.fulfillmentCollection,
+    externalOrderIdFields: ['$externalOrderId'],
+    statuses: shipmentStatuses,
+    listByIds: repository.findFulfillmentRecords,
+    toDto: toShipmentDto,
+  },
   ensureFromVendorSubmission(vendorSubmissionId, authContext = {}) {
     return service().createFromVendorSubmission(vendorSubmissionId, {
       ...authContext,
@@ -37,6 +48,7 @@ const publicPort = {
   updateMarketplaceConfirmation(...args) {
     return service().updateMarketplaceConfirmation(...args);
   },
+  cancelUntrackedForVendorRematch(...args) { return service().cancelUntrackedForVendorRematch(...args); },
   updateStatus(...args) { return service().updateStatus(...args); },
   normalizeTrackingForAmazon(input, options) {
     const amazonCarrierNormalization = require('./services/amazonCarrierNormalization.service');

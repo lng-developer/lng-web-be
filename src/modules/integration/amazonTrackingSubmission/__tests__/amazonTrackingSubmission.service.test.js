@@ -32,6 +32,7 @@ describe('AmazonTrackingSubmission Service', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    shipmentPublic.normalizeTrackingForAmazon.mockImplementation(jest.requireActual('../../../shipment/public').normalizeTrackingForAmazon);
     authPublic.canAccessScope.mockReturnValue(true);
       });
 
@@ -50,16 +51,16 @@ describe('AmazonTrackingSubmission Service', () => {
           externalOrderId: '111-2222222-3333331',
           carrier: 'USPS Ground Advantage',
           trackingNumber: '9400100000000000000001',
-          shippedAt: new Date('2026-09-28T10:00:00Z'),
+          reportedShippedAt: new Date('2026-09-28T10:00:00Z'),
         },
         {
           _id: shipmentId2,
           shopId,
           status: 'SHIPPED',
           externalOrderId: '111-2222222-3333332',
-          carrier: 'UPS',
+          carrier: 'UPS Ground',
           trackingNumber: '1Z9999999999999999',
-          shippedAt: new Date('2026-09-28T11:00:00Z'),
+          reportedShippedAt: new Date('2026-09-28T11:00:00Z'),
         },
       ]);
 
@@ -111,7 +112,7 @@ describe('AmazonTrackingSubmission Service', () => {
           agentId,
           rowCount: 2,
           status: 'PENDING',
-          tsv: expect.stringContaining('111-2222222-3333331\t\t\t2026-09-28\tUSPS\t\t9400100000000000000001\tUSPS First Class'),
+          tsv: expect.stringContaining('111-2222222-3333331\t\t\t2026-09-28\tUSPS\t\t9400100000000000000001\tUSPS Ground Advantage'),
         })
       );
       expect(extensionCommandRepository.createCommand).toHaveBeenCalledWith(
@@ -156,7 +157,7 @@ describe('AmazonTrackingSubmission Service', () => {
           externalOrderId: '114-0159247-1546624',
           carrier: 'UPS Mail Innovations',
           trackingNumber: '92612903108421543475001234',
-          shippedAt: new Date('2026-11-11T10:00:00Z'),
+          reportedShippedAt: new Date('2026-11-11T10:00:00Z'),
         },
         {
           _id: shipmentId2,
@@ -165,7 +166,7 @@ describe('AmazonTrackingSubmission Service', () => {
           externalOrderId: '114-0159247-1546624',
           carrier: 'UPS Mail Innovations',
           trackingNumber: '92612903108421543475001234',
-          shippedAt: new Date('2026-11-11T10:00:00Z'),
+          reportedShippedAt: new Date('2026-11-11T10:00:00Z'),
         },
       ]);
       repository.create.mockResolvedValue({
@@ -205,7 +206,7 @@ describe('AmazonTrackingSubmission Service', () => {
         expect.objectContaining({
           rowCount: 1,
           shipmentIds: [shipmentId1, shipmentId2],
-          tsv: expect.stringMatching(/114-0159247-1546624\t\t\t2026-11-11\tUPS\t\t92612903108421543475001234/),
+          tsv: expect.stringMatching(/114-0159247-1546624\t\t\t2026-11-11\tUPS Mail Innovations\t\t92612903108421543475001234/),
         }),
       );
       expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledWith(
@@ -227,21 +228,11 @@ describe('AmazonTrackingSubmission Service', () => {
           status: 'SHIPPED',
           externalOrderId: '111-9999999-8888888',
           provider: 'LNG_GROUP',
-          carrier: 'VIETTEL_POST',
-          trackingNumber: ' 9400 1000 0000 0000 0000 00 ',
-          shippedAt: new Date('2026-11-14T08:00:00Z'),
+          carrier: 'USPS Ground Advantage',
+          trackingNumber: '9400100000000000000000',
+          reportedShippedAt: new Date('2026-11-14T08:00:00Z'),
         },
       ]);
-
-      if (shipmentPublic.normalizeTrackingForAmazon) {
-        shipmentPublic.normalizeTrackingForAmazon.mockResolvedValue({
-          trackingNumber: '9400100000000000000000',
-          carrier: 'USPS',
-          carrierCode: 'USPS',
-          shipMethod: 'USPS First Class',
-          shipDate: '2026-11-14',
-        });
-      }
 
       extensionCommandRepository.createCommand.mockResolvedValue({
         _id: commandId,
@@ -268,38 +259,217 @@ describe('AmazonTrackingSubmission Service', () => {
         expect.objectContaining({
           rowCount: 1,
           shipmentIds: [shipmentId1],
-          tsv: expect.stringMatching(/111-9999999-8888888\t\t\t2026-11-14\tUSPS\t\t9400100000000000000000\tUSPS First Class/),
+          tsv: expect.stringMatching(/111-9999999-8888888\t\t\t2026-11-14\tUSPS\t\t9400100000000000000000\tUSPS Ground Advantage/),
         }),
       );
       expect(shipmentPublic.normalizeTrackingForAmazon).toHaveBeenCalledWith(expect.objectContaining({
         provider: 'LNG_GROUP',
-      }));
+      }), { allowBacklogTrackingFallback: false });
+    });
+  });
+
+  describe('scheduled tracking preflight', () => {
+    const shipment = {
+      _id: shipmentId1, shopId, status: 'SHIPPED', provider: 'LNG_GROUP',
+      externalOrderId: '114-9835087-5870624', marketplaceConfirmationStatus: 'PENDING',
+      trackingNumber: 'UUS6C41260683407764', carrier: 'GKE_LOGISTICS',
+      vendorShipDate: '2026-12-04T09:41:40Z',
+    };
+
+    it.each(['BURGERPRINTS', 'PRINTWAY', 'MERCHIZE', 'MERCHFOX', 'MANGOTEE', 'LNG_GROUP', 'LENFUL'])(
+      'uses the first matching tracking date for %s preview and scheduled upload', async provider => {
+      const row = { ...shipment, provider, carrier: 'USPS Ground Advantage', trackingNumber: '9234690384072901271339',
+        vendorShipDate: null, orderId: '507f1f77bcf86cd799439099' };
+      const order = require('../../../order/public');
+      const spy = jest.spyOn(order, 'firstTrackingDates').mockResolvedValue(new Map([[shipmentId1, new Date('2025-12-07T02:00:00Z')]]));
+      try {
+        shipmentPublic.findShippedByShop.mockResolvedValue([row]);
+        shipmentPublic.findByIds.mockResolvedValue([row]);
+        extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+        const input = { shopId, agentId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true };
+        const preview = await service.previewSubmission(input, authUser);
+        expect(preview.items[0]).toMatchObject({ isReady: true, shipDate: '2025-12-06', shipDateEstimated: true, issues: [] });
+        expect(preview.tsv).toContain('2025-12-06');
+        expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1]);
+        spy.mockResolvedValue(new Map());
+        expect((await service.previewSubmission(input, authUser)).items[0]).toMatchObject({ isReady: false, shipDate: '' });
+      } finally { spy.mockRestore(); }
+    });
+
+    it('selects the same eligible LNG Group row that preview maps to UniUni', async () => {
+      const legacyShipment = { ...shipment, marketplaceConfirmationStatus: undefined };
+      shipmentPublic.findShippedByShop.mockResolvedValue([legacyShipment]);
+      shipmentPublic.findByIds.mockResolvedValue([legacyShipment]);
+      await expect(service.planScheduledBatch(shopId))
+        .resolves.toEqual({ shipmentIds: [shipmentId1], warning: null });
+      const preview = await service.previewSubmission({
+        shopId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true,
+      }, authUser);
+      expect(preview.items[0]).toMatchObject({ isReady: true, carrierCode: 'UniUni', shipMethod: 'UniUni Standard' });
+      expect(repository.create).not.toHaveBeenCalled();
+      extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+      repository.create.mockResolvedValue({ _id: submissionId });
+      extensionCommandRepository.createCommand.mockResolvedValue({ _id: commandId });
+      repository.updateById.mockResolvedValue({ _id: submissionId });
+      await service.createSubmission({
+        shopId, agentId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true,
+      }, authUser);
+      expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({ tsv: preview.tsv }));
+    });
+
+    it.each([
+      [{ trackingNumber: 'UNKNOWN123' }, 'missing_ship_method'],
+      [{ vendorShipDate: '2099-01-01' }, 'missing_shipped_at'],
+      [{ carrier: 'USPS Ground Advantage' }, 'tracking_carrier_mismatch'],
+    ])('blocks the entire shop batch for an invalid shipment even after 100 valid shipments', async (patch, issue) => {
+      const valid = Array.from({ length: 100 }, (_, i) => ({ ...shipment, _id: String(i) }));
+      const invalid = { ...shipment, _id: shipmentId2, externalOrderId: '114-1234567-1234567', ...patch };
+      shipmentPublic.findShippedByShop.mockResolvedValue([...valid, invalid]);
+      const plan = await service.planScheduledBatch(shopId);
+      expect(shipmentPublic.findShippedByShop).toHaveBeenCalledWith(shopId, { limit: 0, pendingMarketplaceOnly: true });
+      expect(plan.shipmentIds).toEqual([]);
+      expect(plan.warning).toMatch(new RegExp(`114-1234567-1234567.*${invalid.trackingNumber}.*${issue}`));
+      expect(repository.create).not.toHaveBeenCalled();
+    });
+
+    it('rechecks the selected tracking before creating the batch', async () => {
+      extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+      shipmentPublic.findShippedByShop.mockResolvedValue([shipment]);
+      shipmentPublic.findByIds.mockResolvedValue([{ ...shipment, carrier: 'USPS First Class' }]);
+      const plan = await service.planScheduledBatch(shopId);
+      await expect(service.createSubmission({
+        shopId, agentId, shipmentIds: plan.shipmentIds, allowBacklogTrackingFallback: true,
+      }, authUser)).rejects.toThrow('tracking_carrier_mismatch');
+      expect(repository.create).not.toHaveBeenCalled();
+      expect(extensionCommandRepository.createCommand).not.toHaveBeenCalled();
     });
   });
 
   describe('previewSubmission', () => {
-    it('returns normalized preview rows with exact Amazon feed fields and generated TSV', async () => {
-      shipmentPublic.normalizeTrackingForAmazon.mockImplementation(async ({ carrier, trackingNumber }) => {
-        if (carrier === 'Other Courier') {
-          return {
-            carrier: 'Other Courier',
-            carrierCode: 'Other',
-            carrierName: 'Other Courier',
-            trackingNumber,
-            shipMethod: 'Standard',
-            shipDate: '2026-11-14',
-          };
-        }
-        return {
-          carrier: 'USPS',
-          carrierCode: 'USPS',
-          carrierName: 'USPS',
-          trackingNumber,
-          shipMethod: 'USPS First Class',
-          shipDate: '2026-11-14',
-        };
-      });
+    it('orders pending shipments by the order deadline before pagination and keeps missing dates last', async () => {
+      const expiry = ['2026-12-04T10:00:00.000Z', '2026-12-10T10:00:00.000Z'];
+      const orderIds = ['507f1f77bcf86cd799439017', '507f1f77bcf86cd799439018', '507f1f77bcf86cd799439019'];
+      const shipments = [shipmentId1, shipmentId2, submissionId].map((_id, index) => ({
+        _id, shopId, orderId: orderIds[index], status: 'SHIPPED', externalOrderId: `111-9262337-588500${index}`,
+        carrier: 'USPS Ground Advantage', trackingNumber: '9214490416421821282411',
+        reportedShippedAt: new Date('2026-12-02T09:26:50Z'), marketplaceConfirmationStatus: 'PENDING',
+      }));
+      const orderPublic = require('../../../order/public');
+      const findOrders = jest.spyOn(orderPublic, 'findOrdersByIds').mockResolvedValue([
+        { _id: orderIds[1], shopId, shipByDate: new Date(expiry[1]) },
+        { _id: orderIds[2], shopId, shipByDate: new Date(expiry[0]) },
+      ]);
+      shipmentPublic.findShippedByShop.mockResolvedValue(shipments);
+      const query = { shopId, page: 1, limit: 2, filter: 'PENDING', sort: 'shipByDate' };
+      try {
+        const page = await service.previewSubmission(query, authUser);
+        expect(page.items.map(({ orderId, shipByDate }) => [orderId, shipByDate])).toEqual([
+          [orderIds[2], expiry[0]], [orderIds[1], expiry[1]],
+        ]);
+        const last = await service.previewSubmission({ ...query, page: 2 }, authUser);
+        expect(last.items[0]).toMatchObject({ orderId: orderIds[0], shipByDate: null });
+        const reverse = await service.previewSubmission({ ...query, sort: '-shipByDate' }, authUser);
+        expect(reverse.items.map(({ orderId }) => orderId)).toEqual([orderIds[1], orderIds[2]]);
+        expect(page.tsv.split('\r\n')[0]).not.toContain('shipByDate');
+      } finally {
+        findOrders.mockRestore();
+      }
+    });
 
+    it('counts one order with multiple shipment rows while keeping row pagination', async () => {
+      const base = {
+        shopId, status: 'SHIPPED', externalOrderId: '111-9262337-5885002',
+        carrier: 'USPS Ground Advantage', reportedShippedAt: new Date('2026-12-04T09:26:50Z'),
+        marketplaceConfirmationStatus: 'PENDING',
+      };
+      shipmentPublic.findShippedByShop.mockResolvedValue([
+        { ...base, _id: shipmentId1, trackingNumber: '9214490416421821282411' },
+        { ...base, _id: shipmentId2, trackingNumber: '9214490416421821282422' },
+      ]);
+      const preview = await service.previewSubmission({ shopId, page: 1, limit: 1, filter: 'PENDING' }, authUser);
+      expect(preview).toMatchObject({ total: 2, counts: { all: 1, pending: 1, confirmed: 0 } });
+      expect(preview.items).toHaveLength(1);
+    });
+    it('searches and paginates all shipped rows before building a page TSV', async () => {
+      shipmentPublic.findShippedByShop.mockResolvedValue([
+        { _id: shipmentId1, shopId, status: 'SHIPPED', externalOrderId: '113-0109098-4397052',
+          carrier: 'USPS Ground Advantage', trackingNumber: '9214490374008505426627',
+          reportedShippedAt: new Date('2026-12-02T09:26:50Z'), marketplaceConfirmationStatus: 'PENDING' },
+        { _id: shipmentId2, shopId, status: 'SHIPPED', externalOrderId: '113-0000000-0000000',
+          carrier: 'USPS Ground Advantage', trackingNumber: '9214490374008505426000',
+          reportedShippedAt: new Date('2026-12-02T09:26:50Z'), marketplaceConfirmationStatus: 'CONFIRMED' },
+      ]);
+      const preview = await service.previewSubmission({ shopId, page: 1, limit: 20,
+        search: '113-0109098-4397052', filter: 'PENDING' }, authUser);
+      expect(shipmentPublic.findShippedByShop).toHaveBeenCalledWith(shopId, { limit: 0 });
+      expect(preview).toMatchObject({ total: 1, counts: { pending: 1, confirmed: 1, all: 2 }, rowCount: 1 });
+      expect(preview.items).toHaveLength(1);
+      expect(preview.tsv).toContain('113-0109098-4397052');
+      expect(preview.tsv).not.toContain('113-0000000-0000000');
+    });
+    it('exports only eligible fallback rows in the backlog review TSV', async () => {
+      const explicitShipmentId = '507f1f77bcf86cd799439017';
+      const shipment = {
+        _id: shipmentId1,
+        shopId,
+        status: 'SHIPPED',
+        marketplaceConfirmationStatus: 'PENDING',
+        externalOrderId: '112-3770903-6885035',
+        provider: 'LNG_GROUP',
+        carrier: 'VIETTEL_POST',
+        trackingNumber: '9214490374008505485044',
+        reportedShippedAt: new Date('2026-12-04T09:41:40Z'),
+      };
+      shipmentPublic.findByIds.mockResolvedValue([
+        shipment,
+        { ...shipment, _id: shipmentId2, externalOrderId: '114-9835087-5870624',
+          carrier: 'GKE_LOGISTICS', trackingNumber: 'UUS6C41260683407764', reportedShippedAt: null },
+        { ...shipment, _id: explicitShipmentId, externalOrderId: '114-0000000-0000001',
+          carrier: 'USPS Ground Advantage' },
+      ]);
+
+      const preview = await service.previewSubmission({
+        shopId, shipmentIds: [shipmentId1, shipmentId2, explicitShipmentId], allowBacklogTrackingFallback: true,
+      }, authUser);
+
+      expect(preview.rowCount).toBe(2);
+      expect(preview.tsv).toContain('112-3770903-6885035\t\t\t2026-12-04\tUSPS\t\t9214490374008505485044\tUSPS Ground Advantage');
+      expect(preview.tsv).toContain('114-0000000-0000001');
+      expect(preview.items.find(item => item.shipmentId === shipmentId2)).toMatchObject({
+        carrierCode: 'UniUni', trackingFallbackApplied: true, issues: ['missing_shipped_at'], isReady: false,
+      });
+      shipmentPublic.findShippedByShop.mockResolvedValue([shipment]);
+      await expect(service.previewSubmission({ shopId, allowBacklogTrackingFallback: true }, authUser))
+        .resolves.toMatchObject({ rowCount: 1 });
+    });
+
+    it('only exports UniUni when the service is explicitly present', async () => {
+      shipmentPublic.normalizeTrackingForAmazon.mockImplementation(
+        jest.requireActual('../../../shipment/public').normalizeTrackingForAmazon,
+      );
+      const shipment = {
+        _id: shipmentId1,
+        shopId,
+        status: 'SHIPPED',
+        externalOrderId: '114-9835087-5870624',
+        provider: 'LNG_GROUP',
+        carrier: 'UniUni Standard',
+        trackingNumber: 'UUS6C41260683407764',
+        reportedShippedAt: new Date('2026-12-04T09:41:40Z'),
+      };
+      shipmentPublic.findByIds.mockResolvedValue([
+        shipment,
+        { ...shipment, _id: shipmentId2, carrier: 'GKE_LOGISTICS' },
+      ]);
+
+      const preview = await service.previewSubmission({ shopId, shipmentIds: [shipmentId1, shipmentId2] }, authUser);
+
+      expect(preview.tsv).toContain('114-9835087-5870624\t\t\t2026-12-04\tUniUni\t\tUUS6C41260683407764\tUniUni Standard\t');
+      expect(preview.items.find(item => item.issues.includes('missing_ship_method'))).toMatchObject({ isReady: false });
+      expect(preview.rowCount).toBe(1);
+    });
+
+    it('returns normalized preview rows with exact Amazon feed fields and generated TSV', async () => {
       shipmentPublic.findByIds.mockResolvedValue([
         {
           _id: shipmentId1,
@@ -308,7 +478,7 @@ describe('AmazonTrackingSubmission Service', () => {
           externalOrderId: '111-2222222-3333331',
           carrier: 'USPS Ground Advantage',
           trackingNumber: '9400100000000000000001',
-          shippedAt: new Date('2026-11-14T08:00:00Z'),
+          reportedShippedAt: new Date('2026-11-14T08:00:00Z'),
           marketplaceConfirmationStatus: 'PENDING',
         },
         {
@@ -316,9 +486,9 @@ describe('AmazonTrackingSubmission Service', () => {
           shopId,
           status: 'SHIPPED',
           externalOrderId: '111-2222222-3333332',
-          carrier: 'Other Courier',
+          carrier: 'FedEx Ground',
           trackingNumber: 'OTHER123456789',
-          shippedAt: new Date('2026-11-14T09:00:00Z'),
+          reportedShippedAt: new Date('2026-11-14T09:00:00Z'),
           marketplaceConfirmationStatus: 'CONFIRMED',
           marketplaceConfirmedAt: new Date('2026-11-14T10:00:00Z'),
         },
@@ -339,7 +509,7 @@ describe('AmazonTrackingSubmission Service', () => {
         carrierCode: 'USPS',
         carrierName: '',
         trackingNumber: '9400100000000000000001',
-        shipMethod: 'USPS First Class',
+        shipMethod: 'USPS Ground Advantage',
         isReady: true,
       }));
 
@@ -347,13 +517,13 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(row2).toEqual(expect.objectContaining({
         externalOrderId: '111-2222222-3333332',
         shipDate: '2026-11-14',
-        carrierCode: 'Other',
-        carrierName: 'Other Courier',
+        carrierCode: 'FedEx',
+        carrierName: '',
         trackingNumber: 'OTHER123456789',
         marketplaceConfirmationStatus: 'CONFIRMED',
       }));
 
-      expect(preview.tsv).toContain('111-2222222-3333331\t\t\t2026-11-14\tUSPS\t\t9400100000000000000001\tUSPS First Class');
+      expect(preview.tsv).toContain('111-2222222-3333331\t\t\t2026-11-14\tUSPS\t\t9400100000000000000001\tUSPS Ground Advantage');
       // Confirmed row should not be in ready TSV feed
       expect(preview.tsv).not.toContain('111-2222222-3333332');
       expect(preview.summary).toEqual({
@@ -375,7 +545,7 @@ describe('AmazonTrackingSubmission Service', () => {
           externalOrderId: '111-0000000-0000001',
           carrier: null,
           trackingNumber: null,
-          shippedAt: null,
+          reportedShippedAt: null,
         },
       ]);
 
@@ -414,6 +584,7 @@ describe('AmazonTrackingSubmission Service', () => {
         filename: 'shipping-confirmation-123.txt',
         tsv: 'order-id\tship-date\tcarrier-code\ttracking-number\tship-method\r\n',
         rowCount: 1,
+        explicitTrackingData: true,
         checksum: 'abc123checksum',
       });
 

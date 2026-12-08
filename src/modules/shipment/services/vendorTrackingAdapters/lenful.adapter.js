@@ -1,13 +1,15 @@
 const {
-  cleanString,
+  selectTracking, cleanString, trackingDates,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 const requestJson = require('./requestJson');
 
 function normalizeLenfulTracking(externalOrderId, payload = {}) {
   const rows = Array.isArray(payload.data) ? payload.data : [];
-  const row = rows.find((entry) => cleanString(entry?.order_number) === externalOrderId) || {};
+  const matches = rows.filter(entry => cleanString(entry?.order_number) === externalOrderId);
+  const row = selectTracking(matches, entry => entry.number || entry.tracking_number || entry.trackingNumber);
   return {
+    ...trackingDates(row),
     provider: 'LENFUL',
     externalOrderId,
     carrier: cleanString(row.company || row.translation?.name),

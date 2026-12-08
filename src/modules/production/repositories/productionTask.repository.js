@@ -117,7 +117,7 @@ function sellerCodeRegex(value) {
   return sellerCode ? new RegExp(`^${escapeRegex(sellerCode)}(?:-|$)`, 'i') : null;
 }
 
-async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeOrderCount = false } = {}) {
+async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeOrderCount = false, dateFrom, dateTo } = {}) {
   if (!groups.length || sellerCode === '') return [];
   const branches = groups.flatMap((group) => group.listings.map(({ listingId, shopId }) => ({
     asin: group.asin,
@@ -136,12 +136,16 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
   })));
   if (!branches.length) return [];
   const hasAsset = (field) => ({ $ne: [{ $ifNull: [field, null] }, null] });
+  const filter = {
+    status: { $ne: productionTaskStatuses.CANCELLED },
+    'orderSnapshot.status': { $ne: 'CANCELLED' },
+    ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
+    $or: branches.map((branch) => branch.match),
+  };
+  addDateRange(filter, 'createdAt', dateFrom && new Date(dateFrom), dateTo && new Date(dateTo));
   return ProductionTask.aggregate([
-    { $match: { status: { $ne: productionTaskStatuses.CANCELLED },
-      'orderSnapshot.status': { $ne: 'CANCELLED' },
-      ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
-      $or: branches.map((branch) => branch.match) } },
-    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
+    { $match: filter },
+    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1, orderItemId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
       case: branch.condition, then: branch.asin,
     })), default: null } }, checks: { $filter: {
       input: { $ifNull: ['$fileChecks', []] }, as: 'check', cond: { $and: [
@@ -150,19 +154,34 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
           hasAsset('$$check.outputAssetId'), { $in: ['$$check.scaleStatus', ['NEED_SCALE', 'SCALED']] }] },
       ] },
     } } } },
-    { $group: { _id: '$asin', productionTaskCount: { $sum: 1 },
-      ...(includeOrderCount ? { orderIds: { $addToSet: '$orderId' } } : {}),
+    { $set: {
       // shortcut: unknown output slots count as one minimum; use exact slots when checks are populated.
-      totalFileCount: { $sum: { $cond: [
+      requiredSlots: { $cond: [
         { $and: [{ $eq: [{ $size: '$checks' }, 0] }, { $eq: ['$scaleStatus', 'NEED_SCALE'] }] },
         1, { $size: '$checks' },
-      ] } },
-      scaledFileCount: { $sum: { $size: { $filter: { input: '$checks', as: 'check',
+      ] },
+      scaledSlots: { $size: { $filter: { input: '$checks', as: 'check',
         cond: { $and: [hasAsset('$$check.outputAssetId'), { $ne: ['$$check.qcStatus', 'REJECTED'] },
           { $not: [{ $in: ['QC_REJECTED', { $ifNull: ['$$check.blockers', []] }] }] }] },
-      } } } } } },
+      } } },
+    } },
+    { $group: { _id: '$asin', productionTaskCount: { $sum: 1 },
+      ...(includeOrderCount ? {
+        orderIds: { $addToSet: { $toString: '$orderId' } },
+        orderItemIds: { $addToSet: { $toString: '$orderItemId' } },
+        pendingOrderItemIds: { $addToSet: { $cond: [
+          { $lt: ['$scaledSlots', '$requiredSlots'] }, { $toString: '$orderItemId' }, null,
+        ] } },
+      } : {}),
+      totalFileCount: { $sum: '$requiredSlots' },
+      scaledFileCount: { $sum: '$scaledSlots' },
+    } },
     { $project: { _id: 0, asin: '$_id', productionTaskCount: 1, totalFileCount: 1, scaledFileCount: 1,
-      ...(includeOrderCount ? { orderCount: { $size: { $setDifference: ['$orderIds', [null]] } } } : {}) } },
+      ...(includeOrderCount ? {
+        orderCount: { $size: { $setDifference: ['$orderIds', [null]] } },
+        orderItemCount: { $size: { $setDifference: ['$orderItemIds', [null]] } },
+        pendingOrderItemCount: { $size: { $setDifference: ['$pendingOrderItemIds', [null]] } },
+      } : {}) } },
   ]);
 }
 
@@ -293,6 +312,21 @@ function buildFilter(query = {}) {
     };
   }
   if (query.salesChannelCode) filter['orderItemSnapshot.salesChannelCode'] = query.salesChannelCode;
+  const hasOutput = { outputAssetId: { $exists: true, $ne: null } };
+  if (query.fileOutput === 'MISSING') {
+    andClauses.push({ fileChecks: { $not: { $elemMatch: hasOutput } } });
+  }
+  if (query.fileOutput === 'PRESENT' || query.fileQcStatus || query.outputAssetIds) {
+    andClauses.push({
+      fileChecks: {
+        $elemMatch: {
+          ...hasOutput,
+          ...(query.outputAssetIds ? { outputAssetId: { $in: query.outputAssetIds.map(toObjectId) } } : {}),
+          ...(query.fileQcStatus ? { qcStatus: query.fileQcStatus } : {}),
+        },
+      },
+    });
+  }
   if (query.psdReadyOnly === true) {
     andClauses.push({
       fileChecks: {
@@ -411,10 +445,10 @@ function urgencyPipeline(filter, skip, limit) {
   ];
 }
 
-async function list(query = {}) {
+async function list(query = {}, { maxLimit = 100 } = {}) {
   const filter = buildFilter(query);
 
-  const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit: 100 });
+  const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit });
   const [items, total] = await Promise.all([
     query.sort === 'urgency'
       ? ProductionTask.aggregate([...urgencyPipeline(filter, getPaginationOffset({ page, limit }), limit),

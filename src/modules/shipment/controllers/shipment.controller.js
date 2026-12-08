@@ -7,6 +7,7 @@ const {
   exportShipmentsQuerySchema,
   listWebhookLogsQuerySchema,
   listShipmentsQuerySchema,
+  recheckSelectedShipmentsSchema,
   summaryQuerySchema,
   updateStatusSchema,
   updateTrackingSchema,
@@ -71,7 +72,7 @@ async function updateTracking(req, res) {
   const payload = assertValid(updateTrackingSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.updateTracking(req.params.id, payload, auditAuth(req)),
+    data: await service.updateTracking(req.params.id, { ...payload, reportedShippedAt: payload.shippedAt }, auditAuth(req)),
   });
 }
 
@@ -95,6 +96,14 @@ async function recheckShipment(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.recheckShipment(req.params.id, auditAuth(req)),
+  });
+}
+
+async function recheckSelectedShipments(req, res) {
+  const { shipmentIds, pendingProvider } = assertValid(recheckSelectedShipmentsSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.recheckSelectedShipments(shipmentIds, auditAuth(req), pendingProvider),
   });
 }
 
@@ -167,6 +176,7 @@ module.exports = {
   listVendorWebhookLogs,
   listShipments,
   getTrackingSyncConfig,
+  recheckSelectedShipments,
   recheckSubmittedVendorTracking,
   recheckVendorTracking,
   recheckShipment,

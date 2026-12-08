@@ -1,4 +1,5 @@
 const shipmentPublic = require('../../shipment/public');
+const { printMethodValues } = require('../../../shared/constants/printMethods');
 
 const CONNECTION_PROBE_ORDER_ID = '__connection_test__';
 
@@ -274,10 +275,90 @@ function getAdapter(adapterKey) {
     async fetchProduct({ credential, productId } = {}) {
       const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
       if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
-      const response = await fetch(`${baseUrl}/product/${encodeURIComponent(productId)}`, { headers: { Accept: 'application/json', 'api-key': credential.accessToken } });
+      const response = await fetch(`${baseUrl}/product/${encodeURIComponent(productId)}`, {
+        headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+        signal: AbortSignal.timeout(12000),
+      });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.variations)) throw new Error('BURGERPRINTS product request failed');
       return body.data;
+    },
+    async fetchOutOfStockSkus({ credential } = {}) {
+      if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
+      const baseUrl = String(credential.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      const url = new URL(`${baseUrl}/product/outofstock`);
+      url.searchParams.set('page_size', '500');
+      const signal = AbortSignal.timeout(5000);
+      const skus = new Set();
+      let received = 0;
+      let total;
+      for (let page = 1; total === undefined || received < total; page += 1) {
+        url.searchParams.set('page', String(page));
+        const response = await fetch(new URL(url), {
+          headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+          signal,
+          redirect: 'error',
+        });
+        const body = await response.json();
+        const { result, total: rowTotal, page: currentPage } = body?.data || {};
+        if (!response.ok || Number(body?.code) !== 200 || Number(currentPage) !== page
+          || !Array.isArray(result) || !Number.isSafeInteger(rowTotal) || rowTotal < 0
+          || (total !== undefined && rowTotal !== total)
+          || received + result.length > rowTotal || (!result.length && received < rowTotal)) {
+          throw new Error('BURGERPRINTS stock list is incomplete');
+        }
+        total = rowTotal;
+        received += result.length;
+        for (const row of result) {
+          if (!Array.isArray(row?.sku) || !row.sku.every((sku) => typeof sku === 'string' && sku.trim())) {
+            throw new Error('BURGERPRINTS stock list has invalid SKUs');
+          }
+          for (const sku of row.sku) skus.add(sku.trim().toUpperCase());
+        }
+      }
+      return skus;
+    },
+    async fetchFacilityShipping(productId, partnerId) {
+      const query = new URLSearchParams({ option: 'manual', short_code: productId, tab: 'shipping', partnerId });
+      const response = await fetch(`https://burgerprints.com/catalog/api/catalog/catalogsV2/detail/tabs?${query}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.data)) {
+        throw new Error('BurgerPrints facility shipping unavailable');
+      }
+      const rates = body.data.data.filter((region) => region.countryCode === 'US')
+        .flatMap((region) => Array.isArray(region.details) ? region.details : [])
+        .filter((rate) => rate.method === 'standard');
+      if (rates.length !== 1) return null;
+      const toMinor = (value) => /^\d+(?:\.\d{1,2})?$/.test(String(value))
+        ? Math.round(Number(value) * 100)
+        : NaN;
+      const economyAmount = toMinor(rates[0].firstItemPrice);
+      const additionalAmount = toMinor(rates[0].additionalItemPrice);
+      return Number.isSafeInteger(economyAmount) && economyAmount > 0 && Number.isSafeInteger(additionalAmount)
+        ? { economyAmount, additionalAmount }
+        : null;
+    },
+    async fetchFacilityPrintMethods(productId) {
+      const query = new URLSearchParams({ shortCode: productId, option: 'MANUAL' });
+      const response = await fetch(`https://burgerprints.com/catalog/api/catalog/catalogsV2/fulfillment-option?${query}`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(5000),
+      });
+      const body = await response.json();
+      if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.manualOptionList)) {
+        throw new Error('BurgerPrints facility catalog unavailable');
+      }
+      const methods = new Map();
+      for (const facility of body.data.manualOptionList) {
+        const advertised = Array.isArray(facility?.highlights) ? facility.highlights : [];
+        const known = [...new Set(advertised.map((value) => String(value).trim().toUpperCase())
+          .filter((value) => value !== 'OTHER' && printMethodValues.includes(value)))];
+        if (facility?.id && known.length === 1) methods.set(facility.id, known[0]);
+      }
+      return methods;
     },
     async fetchTracking({ credential, externalOrderId } = {}) {
       const adapter = shipmentPublic.getVendorTrackingAdapter(provider);

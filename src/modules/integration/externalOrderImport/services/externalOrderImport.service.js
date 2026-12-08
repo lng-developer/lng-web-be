@@ -6,6 +6,7 @@ const jobRepository = require('../repositories/externalOrderImportJob.repository
 const issueRepository = require('../repositories/externalOrderImportIssue.repository');
 const rawRecordRepository = require('../repositories/externalOrderRawRecord.repository');
 const manualExcelImportService = require('../sources/manualExcel/manualExcelImport.service');
+const { compactCompletedJob } = require('./importSourceFile.service');
 const postImportMappingQueue = require('./postImportMappingQueue.service');
 const externalOrderImportQueue = require('./externalOrderImportQueue.service');
 const authPublic = require('../../../auth/public');
@@ -113,7 +114,7 @@ async function getImportJob(jobId, authContext) {
   return {
     ...job,
     ...(await require('./importJobPresentation.service').enrichJobs([job]))[0],
-    summary: await buildImportJobSummary(jobId),
+    summary: await buildImportJobSummary(jobId, job),
   };
 }
 
@@ -130,16 +131,32 @@ function isTerminalJobStatus(status) {
   ].includes(status);
 }
 
+function countArchivedSkippedRows(job, rawCounts) {
+  const missingSkipped = job.skippedCount - (rawCounts.importSkipped || 0);
+  // Completed job counters let us recover skipped rows while imported details still drive post-import progress.
+  return job.status === externalOrderImportJobStatuses.COMPLETED
+    && missingSkipped > 0
+    && job.failedCount === 0
+    && job.parsedCount === job.totalRecords
+    && job.importedCount === (rawCounts.imported || 0)
+    && job.importedCount + job.skippedCount === job.totalRecords
+    && (rawCounts.total || 0) + missingSkipped === job.totalRecords
+    ? missingSkipped
+    : 0;
+}
+
 async function getImportJobProgress(jobId, authContext) {
   const job = await loadAuthorizedImportJob(jobId, ORDER_READ_PERMISSION, authContext);
   const [rawCounts, issueCounts] = await Promise.all([
     rawRecordRepository.countStatusesByJob(jobId),
     issueRepository.countByJobStatus(jobId),
   ]);
-  const total = rawCounts.total || job.totalRecords || 0;
+  const archivedSkipped = countArchivedSkippedRows(job, rawCounts);
+  const total = ((rawCounts.total || 0) + archivedSkipped) || job.totalRecords || 0;
   const postImportTotal = rawCounts.imported || 0;
-  const parsedDone = (rawCounts.normalized || 0) + (rawCounts.normalizeFailed || 0) + (rawCounts.normalizeSkipped || 0);
-  const importDone = (rawCounts.imported || 0) + (rawCounts.importFailed || 0) + (rawCounts.importSkipped || 0);
+  const parsedDone = (rawCounts.normalized || 0) + (rawCounts.normalizeFailed || 0) + (rawCounts.normalizeSkipped || 0) + archivedSkipped;
+  const importSkipped = (rawCounts.importSkipped || 0) + archivedSkipped;
+  const importDone = postImportTotal + (rawCounts.importFailed || 0) + importSkipped;
   const mappingDone = (rawCounts.postImportCompleted || 0) + (rawCounts.postImportFailed || 0);
 
   return {
@@ -159,7 +176,7 @@ async function getImportJobProgress(jobId, authContext) {
         completed: importDone,
         imported: rawCounts.imported || 0,
         failed: rawCounts.importFailed || 0,
-        skipped: rawCounts.importSkipped || 0,
+        skipped: importSkipped,
         percentage: percent(importDone, total),
       },
       postImport: {
@@ -169,7 +186,7 @@ async function getImportJobProgress(jobId, authContext) {
         processing: rawCounts.postImportProcessing || 0,
         completed: rawCounts.postImportCompleted || 0,
         failed: rawCounts.postImportFailed || 0,
-        skipped: rawCounts.postImportSkipped || 0,
+        skipped: (rawCounts.postImportSkipped || 0) + archivedSkipped,
         percentage: percent(mappingDone, postImportTotal),
       },
     },
@@ -185,7 +202,8 @@ async function getImportJobProgress(jobId, authContext) {
   };
 }
 
-async function buildImportJobSummary(jobId) {
+async function buildImportJobSummary(jobId, job) {
+  const archived = job.skippedArchiveSha256 ? job.skippedCount : 0;
   const rawRecords = await rawRecordRepository.listAllByJob(jobId);
   const orderItemIds = unique(rawRecords.map((rawRecord) => rawRecord.orderItemId));
   const [orderItems, plans, productionTasks] = await Promise.all([
@@ -196,12 +214,12 @@ async function buildImportJobSummary(jobId) {
 
   return {
     rawRecords: {
-      total: rawRecords.length,
-      normalized: rawRecords.filter((record) => record.normalizeStatus === externalOrderRawRecordNormalizeStatuses.NORMALIZED).length,
+      total: archived + rawRecords.length,
+      normalized: archived + rawRecords.filter((record) => record.normalizeStatus === externalOrderRawRecordNormalizeStatuses.NORMALIZED).length,
       normalizeFailed: rawRecords.filter((record) => record.normalizeStatus === externalOrderRawRecordNormalizeStatuses.FAILED).length,
       imported: rawRecords.filter((record) => record.importStatus === externalOrderRawRecordImportStatuses.IMPORTED).length,
       importFailed: rawRecords.filter((record) => record.importStatus === externalOrderRawRecordImportStatuses.FAILED).length,
-      skipped: rawRecords.filter((record) => record.importStatus === externalOrderRawRecordImportStatuses.SKIPPED).length,
+      skipped: archived + rawRecords.filter((record) => record.importStatus === externalOrderRawRecordImportStatuses.SKIPPED).length,
     },
     postImport: {
       pending: rawRecords.filter((record) => record.postImportStatus === externalOrderPostImportStatuses.PENDING).length,
@@ -209,7 +227,7 @@ async function buildImportJobSummary(jobId) {
       processing: rawRecords.filter((record) => record.postImportStatus === externalOrderPostImportStatuses.PROCESSING).length,
       completed: rawRecords.filter((record) => record.postImportStatus === externalOrderPostImportStatuses.COMPLETED).length,
       failed: rawRecords.filter((record) => record.postImportStatus === externalOrderPostImportStatuses.FAILED).length,
-      skipped: rawRecords.filter((record) => record.postImportStatus === externalOrderPostImportStatuses.SKIPPED).length,
+      skipped: archived + rawRecords.filter((record) => record.postImportStatus === externalOrderPostImportStatuses.SKIPPED).length,
     },
     orderItems: {
       total: orderItems.length,
@@ -365,9 +383,21 @@ async function updateIssueStatus(issueId, { status, note }, authContext = {}) {
   return updated;
 }
 
-async function listImportJobRawRecords(jobId, params, authContext) {
-  await loadAuthorizedImportJob(jobId, ORDER_READ_PERMISSION, authContext);
-  return rawRecordRepository.listByJob(jobId, params);
+async function listImportJobRawRecords(jobId, params = {}, authContext) {
+  const job = await loadAuthorizedImportJob(jobId, ORDER_READ_PERMISSION, authContext);
+  if (!job.skippedArchiveSha256) return rawRecordRepository.listByJob(jobId, params);
+
+  const { page, limit } = normalizePagination(params);
+  const [live, skipped] = await Promise.all([
+    rawRecordRepository.listAllByJob(jobId),
+    require('./importSourceFile.service').readArchivedSkippedRows(job),
+  ]);
+  const rows = live.concat(skipped)
+    .filter(row => ['importStatus', 'normalizeStatus', 'postImportStatus', 'externalOrderId']
+      .every(field => !params[field] || row[field] === params[field]))
+    .sort((a, b) => a.rowNumber - b.rowNumber);
+  const offset = (page - 1) * limit;
+  return { items: rows.slice(offset, offset + limit), total: rows.length, page, limit };
 }
 
 async function retryPostImportRawRecords(jobId, rawRecordIds = [], authContext) {
@@ -416,6 +446,7 @@ async function processImportJob(jobId, authContext = {}) {
   const job = authContext.system === true
     ? await loadImportJob(jobId)
     : await loadAuthorizedImportJob(jobId, ORDER_WRITE_PERMISSION, authContext);
+  if (job.skippedArchiveSha256) return { jobId: toId(job), status: job.status, replayedRawRecords: 0 };
   if (job.salesChannelCode === 'ETSY' && isTerminalJobStatus(job.status)) return { jobId: toId(job), status: job.status, replayedRawRecords: 0 };
   await jobRepository.updateStatus(jobId, externalOrderImportJobStatuses.IMPORTING, {
     startedAt: new Date(),
@@ -494,6 +525,7 @@ async function processImportJob(jobId, authContext = {}) {
       }),
     };
     await jobRepository.updateStatus(jobId, status, finalPatch);
+    await compactCompletedJob({ ...importJob, status });
 
     return {
       jobId,
@@ -517,6 +549,7 @@ async function processImportJob(jobId, authContext = {}) {
 async function retryImportJob(jobId, authContext) {
   if (authContext?.system === true) return processImportJob(jobId, authContext);
   const job = await loadAuthorizedImportJob(jobId, ORDER_WRITE_PERMISSION, authContext);
+  if (job.skippedArchiveSha256) return { jobId: toId(job), status: job.status, replayedRawRecords: 0 };
   await jobRepository.updateStatus(jobId, externalOrderImportJobStatuses.PENDING, {
     startedAt: null,
     finishedAt: null,

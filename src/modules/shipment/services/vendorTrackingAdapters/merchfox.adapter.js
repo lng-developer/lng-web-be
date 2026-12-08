@@ -1,12 +1,13 @@
 const {
-  cleanString,
+  selectTracking, cleanString, trackingDates,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 
 function normalizeMerchfoxTracking(externalOrderId, payload = {}) {
   const order = payload.data || {};
-  const tracking = order.tracking || {};
+  const tracking = selectTracking(Array.isArray(order.tracking) ? order.tracking : [order.tracking], entry => entry.number);
   return {
+    ...trackingDates(tracking),
     provider: 'MERCHFOX',
     externalOrderId,
     carrier: cleanString(tracking.carrier),

@@ -1,4 +1,5 @@
-const { allocateVendorOrderCost } = require('./vendorCostAllocation.service');
+const { persistSubmittedVendorCost, trySyncSubmittedCosts } = require('./vendorOrderCost.service');
+const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
@@ -12,7 +13,6 @@ const orderPublic = require('../../order/public');
 const productionPublic = require('../../production/public');
 const mediaPublic = require('../../media/public');
 const vendorPublic = require('../../vendor/public');
-const financePublic = require('../../finance/public');
 const submitRegistry = require('./submitAdapters/registry');
 const vendorOrderId = require('./vendorOrderId.service');
 const {
@@ -164,6 +164,12 @@ async function refreshSubmissionVendorUrls(submission) {
   };
 }
 
+async function updateReadySnapshot(submissionId, payloadSnapshot) {
+  const updated = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.READY], { payloadSnapshot });
+  if (!updated) throw conflict('Vendor submission changed before dispatch');
+  return updated;
+}
+
 async function refreshSubmissionOrderSnapshot(submission) {
   const snapshot = submission.payloadSnapshot || {};
   if (snapshot.orderSnapshot?.shippingAddress) return submission;
@@ -180,8 +186,7 @@ async function refreshSubmissionOrderSnapshot(submission) {
       shippingService: order.shippingService || null,
     }),
   };
-  const refreshed = await repository.updateById(submission._id || submission.id, { payloadSnapshot: nextSnapshot });
-  return refreshed || { ...submission, payloadSnapshot: nextSnapshot };
+  return updateReadySnapshot(submission._id || submission.id, nextSnapshot);
 }
 
 async function refreshSubmissionVendorCostCenter(submission) {
@@ -207,8 +212,7 @@ async function refreshSubmissionVendorCostCenter(submission) {
     ...refresh(snapshot),
     ...(snapshot.bundledItems ? { bundledItems: snapshot.bundledItems.map(refresh) } : {}),
   };
-  const refreshed = await repository.updateById(submission._id || submission.id, { payloadSnapshot: nextSnapshot });
-  return refreshed || { ...submission, payloadSnapshot: nextSnapshot };
+  return updateReadySnapshot(submission._id || submission.id, nextSnapshot);
 }
 
 async function snapshotFromTask(task) {
@@ -298,7 +302,7 @@ function auditReasonProvided(value) {
   return Boolean(String(value || '').trim());
 }
 
-async function recordSubmissionOperation({ action, submission, authContext = {}, changes = null, metadata = {} }) {
+async function recordSubmissionOperation({ action, submission, authContext = {}, changes = null, metadata = {}, session }) {
   const entityId = String(submission._id || submission.id);
   try {
     await auditPublic.record({
@@ -317,8 +321,9 @@ async function recordSubmissionOperation({ action, submission, authContext = {},
       changes,
       metadata,
       deduplicationKey: `operations:${action.toLowerCase()}:${entityId}:${auditMutationIdentity(submission, authContext)}`,
-    }, {});
+    }, session ? { session } : {});
   } catch (error) {
+    if (session) throw error;
     logger.warn('vendor_submission_audit_write_failed', { action, entityId, error });
   }
 }
@@ -680,7 +685,7 @@ async function resolveVendorGroupForTask(task, authContext) {
   return { order, items, tasks, vendorTasks, currentVendor };
 }
 
-async function bundleReadySiblingSubmissions(submission, authContext) {
+async function bundleReadySiblingSubmissions(submission, authContext, provider) {
   if (!submission.orderId) return submission;
   const vendor = submission.payloadSnapshot?.vendorProduct?.vendor || {};
   const vendorCodeKey = String(
@@ -719,13 +724,16 @@ async function bundleReadySiblingSubmissions(submission, authContext) {
     })
   );
 
-  const validSubmissions = submissions.filter(Boolean);
+  const validSubmissions = submissions.filter((entry) => entry
+    && (provider !== 'BURGERPRINTS' || entry.status === vendorSubmissionStatuses.READY));
   if (validSubmissions.length <= 1) return submission;
 
   const readySubmissions = await Promise.all(validSubmissions.map(refreshSubmissionVendorUrls));
   const bundledItems = readySubmissions.map((s) => s.payloadSnapshot);
   const bundledSubmissionIds = validSubmissions.map((s) => String(s.id || s._id));
-  const bundledTaskIds = vendorTasks.map((t) => String(t.id || t._id));
+  const bundledTaskIds = provider === 'BURGERPRINTS'
+    ? validSubmissions.map((entry) => String(entry.productionTaskId))
+    : vendorTasks.map((t) => String(t.id || t._id));
 
   const payloadSnapshot = {
     ...(submission.payloadSnapshot || {}),
@@ -733,8 +741,7 @@ async function bundleReadySiblingSubmissions(submission, authContext) {
     bundledSubmissionIds,
     bundledTaskIds,
   };
-  const updated = await repository.updateById(submission._id || submission.id, { payloadSnapshot });
-  return updated || { ...submission, payloadSnapshot };
+  return updateReadySnapshot(submission._id || submission.id, payloadSnapshot);
 }
 
 async function createAndSubmitFromProductionTask(productionTaskId, authContext) {
@@ -779,7 +786,7 @@ async function createAndSubmitFromProductionTask(productionTaskId, authContext) 
       bundledSubmissionIds,
       bundledTaskIds,
     };
-    await repository.updateById(primarySubmission.id, { payloadSnapshot });
+    await updateReadySnapshot(primarySubmission.id, payloadSnapshot);
     return submitToVendor(primarySubmission.id, { dryRun: false }, authContext);
   }
 
@@ -995,6 +1002,9 @@ async function cancel(submissionId, payload = {}, authContext) {
   if (submission.status === vendorSubmissionStatuses.CANCELLED) {
     return toVendorSubmissionDto(submission, { detail: true });
   }
+  if (payload.expectedStatus && payload.expectedStatus !== submission.status) {
+    throw conflict('Vendor submission changed during cancellation', { status: submission.status });
+  }
   if (!(authContext?.system && authContext.localOrderCancellation === true)
     && ![vendorSubmissionStatuses.DRAFT, vendorSubmissionStatuses.READY, vendorSubmissionStatuses.FAILED].includes(submission.status)) {
     throw conflict('Vendor submission must be reconciled before cancellation', { status: submission.status });
@@ -1024,15 +1034,24 @@ async function cancel(submissionId, payload = {}, authContext) {
   return toVendorSubmissionDto(updated, { detail: true });
 }
 
-async function cancelAfterExternalCancellation(submissionId, payload = {}, authContext) {
+async function cancelAfterExternalCancellation(submissionId, payload = {}, authContext, session) {
   const submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
   if (submission.status === vendorSubmissionStatuses.CANCELLED) return toVendorSubmissionDto(submission, { detail: true });
   if (submission.status !== vendorSubmissionStatuses.SUBMITTED) throw conflict('Only submitted vendor submissions can be externally cancelled');
   const reason = String(payload.cancelReason || '').trim();
   if (!reason) throw validationError('Cancellation reason is required');
-  const updated = await repository.updateById(submissionId, { status: vendorSubmissionStatuses.CANCELLED, cancelledBy: authContext?.accountId || null, cancelledAt: new Date(), cancelReason: reason, statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.CANCELLED, authContext, reason) });
-  await recordSubmissionOperation({ action: 'VENDOR_SUBMISSION_CANCELLED', submission: updated, authContext, changes: { status: { from: submission.status, to: vendorSubmissionStatuses.CANCELLED } }, metadata: { externalCancellationConfirmed: true } });
+  const updated = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTED], {
+    status: vendorSubmissionStatuses.CANCELLED,
+    cancelledBy: authContext?.accountId || null,
+    cancelledAt: new Date(),
+    cancelReason: reason,
+    statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.CANCELLED, authContext, reason),
+  }, session);
+  if (!updated) throw conflict('Vendor submission changed during cancellation');
+  await recordSubmissionOperation({ action: 'VENDOR_SUBMISSION_CANCELLED', submission: updated, authContext,
+    changes: { status: { from: submission.status, to: vendorSubmissionStatuses.CANCELLED } },
+    metadata: { externalCancellationConfirmed: true }, session });
   return toVendorSubmissionDto(updated, { detail: true });
 }
 
@@ -1045,7 +1064,7 @@ async function retry(submissionId, payload = {}, authContext) {
   }
   const reason = payload.reason ? String(payload.reason).trim() : null;
   const fulfillmentOrder = await refreshLngFulfillmentOrder(submission, authContext);
-  const updated = await repository.updateById(submissionId, {
+  const updated = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.FAILED], {
     status: vendorSubmissionStatuses.READY,
     failedAt: submission.failedAt || null,
     failureReason: submission.failureReason || null,
@@ -1057,6 +1076,7 @@ async function retry(submissionId, payload = {}, authContext) {
     } : {}),
     statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.READY, authContext, reason),
   });
+  if (!updated) throw conflict('Vendor submission changed during retry');
   await recordSubmissionOperation({
     action: 'VENDOR_SUBMISSION_RETRIED', submission: updated, authContext,
     changes: {
@@ -1068,6 +1088,11 @@ async function retry(submissionId, payload = {}, authContext) {
 }
 
 async function previewVendorCosts(primary) {
+  if (primary.status === vendorSubmissionStatuses.SUBMITTED && primary.vendorCost?.source
+    && primary.vendorCost.totalAmount != null) {
+    return [{ submissionId: String(primary._id || primary.id), orderItemId: String(primary.orderItemId),
+      vendorCost: primary.vendorCost }];
+  }
   if (primary.provider !== 'MANGOTEE' || !primary.vendorExternalOrderId) return [];
   const members = await repository.listCostBundle(primary) || [];
   if (members.length > 1) {
@@ -1084,30 +1109,8 @@ async function previewVendorCosts(primary) {
   if (submissions.some(row => !row || String(row.orderId) !== String(primary.orderId)
     || String(row.shopId) !== String(primary.shopId) || row.status !== vendorSubmissionStatuses.SUBMITTED
     || row.vendorExternalOrderId !== primary.vendorExternalOrderId)) throw conflict('Vendor cost bundle needs reconciliation');
-  const items = submissions.map(row => ({
-    orderItemId: String(row.orderItemId),
-    currency: row.payloadSnapshot?.orderItem?.price?.currency || row.payloadSnapshot?.orderItem?.currency || row.payloadSnapshot?.vendorCostCenter?.currency,
-    estimatedAmount: row.payloadSnapshot?.costEstimate?.totalAmount
-      ?? (row.payloadSnapshot?.vendorCostCenter?.baseCostAmount != null
-        ? row.payloadSnapshot.vendorCostCenter.baseCostAmount * row.payloadSnapshot.fulfillQty : null),
-    quantity: row.payloadSnapshot?.fulfillQty ?? row.payloadSnapshot?.orderItem?.quantity,
-  }));
-  const allocate = amount => allocateVendorOrderCost({ vendorOrderId: primary.vendorExternalOrderId,
-    currency: cost.currency, totalAmount: amount, items, sourceVersion: primary.submittedAt || null });
-  // A single item needs no weighting, but still retains source evidence.
-  if (items.length === 1) items[0].quantity = 1;
-  const result = allocate(cost.totalAmount);
-  const components = Object.fromEntries(['vendorBaseCostAmount', 'shippingAmount', 'taxAmount', 'additionalFeesAmount']
-    .map(key => [key, cost[key] == null ? null : allocate(cost[key]).allocations]));
-  return submissions.map(row => {
-    const itemId = String(row.orderItemId);
-    const vendorCost = { ...cost, capturedAt: primary.submittedAt || primary.vendorCost?.capturedAt || null,
-      totalAmount: result.allocations.find(part => part.orderItemId === itemId).totalAmount,
-      allocation: result.provenance,
-    };
-    for (const [key, shares] of Object.entries(components)) vendorCost[key] = shares?.find(part => part.orderItemId === itemId)?.totalAmount ?? null;
-    vendorCost.baseCostAmount = vendorCost.vendorBaseCostAmount;
-    return { submissionId: String(row._id || row.id), orderItemId: String(row.orderItemId), vendorCost };
+  return allocateSubmittedOrderCost(primary, submissions, {
+    ...cost, capturedAt: primary.submittedAt || primary.vendorCost?.capturedAt || null,
   });
 }
 
@@ -1119,10 +1122,29 @@ async function previewCostForOrderItem(orderItemId) {
 }
 
 async function syncVendorCosts(primary) {
-  for (const row of await previewVendorCosts(primary)) {
-    await repository.updateById(row.submissionId, { vendorCost: row.vendorCost });
-    await financePublic.updateActualVendorCost(row.orderItemId, row.vendorCost);
+  if (primary.provider !== 'MANGOTEE') {
+    await trySyncSubmittedCosts(primary);
+    return;
   }
+
+  try {
+    const rows = await previewVendorCosts(primary);
+    if (rows.length && rows.every((row) => row.vendorCost.source === 'MANGOTEE_ORDER_RESPONSE')) {
+      for (const row of rows) {
+        await persistSubmittedVendorCost({
+          ...row,
+          provider: primary.provider,
+          vendorExternalOrderId: primary.vendorExternalOrderId,
+        });
+      }
+      return;
+    }
+  } catch (error) {
+    logger.warn('vendor_order_response_cost_sync_failed', { provider: primary.provider, submissionId: primary._id || primary.id,
+      error: error.message });
+  }
+
+  await trySyncSubmittedCosts(primary);
 }
 
 async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitResult, adapter, authContext) {
@@ -1152,7 +1174,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
               payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
-                ...(adapter.provider === 'BURGERPRINTS' ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
+                ...(['BURGERPRINTS', 'MERCHIZE'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
             submittedBy: authContext?.accountId || null,
@@ -1233,6 +1255,35 @@ async function syncBundledSiblingSubmissionsOnFailure(primarySubmission, error, 
   }
 }
 
+async function assertBurgerprintsBundleReady(submission, vendorId) {
+  const submissionId = String(submission._id || submission.id);
+  for (const id of submission.payloadSnapshot?.bundledSubmissionIds || []) {
+    if (String(id) === submissionId) continue;
+    const sibling = await repository.findById(id);
+    const vendor = sibling?.payloadSnapshot?.vendorProduct?.vendor;
+    if (sibling?.status !== vendorSubmissionStatuses.READY
+      || String(sibling.orderId) !== String(submission.orderId)
+      || String(vendor?.id || vendor?._id || '') !== vendorId) {
+      throw conflict('BurgerPrints bundle contains a submission that is no longer ready');
+    }
+    await orderPublic.assertMarketplaceAllowsFulfillment(sibling.orderId, sibling.orderItemId);
+  }
+}
+
+async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential }) {
+  const readySubmission = await refreshSubmissionVendorUrls(submission);
+  let catalogSkus;
+  if (burgerprintsCredential) {
+    const snapshot = readySubmission.payloadSnapshot || {};
+    const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+    catalogSkus = await vendorPublic.resolveBurgerprintsCatalogSkus(burgerprintsCredential, items.map((item) => ({
+      productId: item.vendorProduct?.code || item.vendorProductSnapshot?.code,
+      sku: item.vendorCostCenter?.sku,
+    })));
+  }
+  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus });
+}
+
 async function submitToVendor(submissionId, payload = {}, authContext) {
   const dryRun = payload.dryRun !== false;
   let submission = await loadSubmission(submissionId);
@@ -1273,24 +1324,29 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
 
   submission = await refreshSubmissionOrderSnapshot(submission);
   if (!submission.payloadSnapshot?.bundledItems?.length) {
-    submission = await bundleReadySiblingSubmissions(submission, authContext);
+    submission = await bundleReadySiblingSubmissions(submission, authContext, provider);
   }
   submission = await refreshSubmissionVendorCostCenter(submission);
   const fulfillmentOrder = await refreshLngFulfillmentOrder(submission, authContext);
   if (fulfillmentOrder) {
-    submission = await repository.updateById(submissionId, {
-      payloadSnapshot: {
-        ...(submission.payloadSnapshot || {}),
-        fulfillmentOrder,
-      },
+    submission = await updateReadySnapshot(submissionId, {
+      ...(submission.payloadSnapshot || {}),
+      fulfillmentOrder,
     });
   }
 
   const operationKey = `vendor-submission:${submissionId}`;
+  const sandbox = provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true;
+  const burgerprintsCredential = provider === 'BURGERPRINTS'
+    ? await vendorPublic.getVendorIntegrationCredential(vendorId, provider)
+    : null;
+  if (provider === 'BURGERPRINTS' && !burgerprintsCredential) {
+    throw validationError('Vendor credentials are not configured');
+  }
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential };
 
   if (dryRun) {
-    const readySubmission = await refreshSubmissionVendorUrls(submission);
-    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox: provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true });
+    const submitPayload = await buildSubmitPayload(submission, payloadOptions);
     adapter.validatePayload(submitPayload);
     return {
       provider: adapter.provider,
@@ -1320,11 +1376,11 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
       if (!reserved) throw conflict('Vendor submission changed before dispatch');
       claimed = reserved;
     }
-    const readySubmission = await refreshSubmissionVendorUrls(claimed);
-    const submitPayload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox: provider === 'BURGERPRINTS' && integration.metadata?.sandbox === true });
+    const submitPayload = await buildSubmitPayload(claimed, payloadOptions);
     adapter.validatePayload(submitPayload);
-    const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
+    const credential = burgerprintsCredential || await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor credentials are not configured');
+    if (provider === 'BURGERPRINTS') await assertBurgerprintsBundleReady(claimed, vendorId);
     await orderPublic.assertMarketplaceAllowsFulfillment(claimed.orderId, claimed.orderItemId);
     dispatchStarted = true;
     submitResult = await adapter.submitPayload(submitPayload, { credential, idempotencyKey: operationKey });
@@ -1426,6 +1482,7 @@ async function reconcile(submissionId, payload = {}, authContext) {
         externalId: updated.vendorExternalOrderId,
       }, { provider: updated.provider }, authContext);
     }
+    await syncVendorCosts(updated);
   }
   return toVendorSubmissionDto(updated, { detail: true });
 }
@@ -1445,18 +1502,25 @@ async function getByProductionTaskId(productionTaskId) {
   return toVendorSubmissionDto(await repository.findByProductionTaskId(productionTaskId), { detail: true });
 }
 
-async function getByOrderItemId(orderItemId) {
+async function getByOrderItemId(orderItemId, options) {
   assertValidObjectId(orderItemId, 'orderItemId');
-  return toVendorSubmissionDto(await repository.findByOrderItemId(orderItemId), { detail: true });
+  return toVendorSubmissionDto(await repository.findByOrderItemId(orderItemId, options), { detail: true });
 }
 
-async function getByProviderExternalOrderId({ provider, vendorExternalOrderId } = {}) {
+async function listSubmittedHistoryForTracking(orderItemId) {
+  assertValidObjectId(orderItemId, 'orderItemId');
+  const submissions = await repository.listSubmittedHistoryForTracking(orderItemId);
+  return submissions.map(submission => toVendorSubmissionDto(submission, { detail: true }));
+}
+
+async function getByProviderExternalOrderId({ provider, vendorExternalOrderId, orderItemId } = {}) {
   const normalizedProvider = String(provider || '').trim().toUpperCase();
   const normalizedExternalOrderId = String(vendorExternalOrderId || '').trim();
   if (!normalizedProvider || !normalizedExternalOrderId) return null;
   return toVendorSubmissionDto(await repository.findByProviderExternalOrderId({
     provider: normalizedProvider,
     vendorExternalOrderId: normalizedExternalOrderId,
+    ...(orderItemId && { orderItemId }),
   }), { detail: true });
 }
 
@@ -1489,6 +1553,7 @@ module.exports = {
   getSubmission,
   listSubmissions,
   listSubmittedForTracking,
+  listSubmittedHistoryForTracking,
   listTrackingDiscoveryPage,
   listLatestByProductionTaskIds,
   markFailed,

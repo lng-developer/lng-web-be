@@ -17,6 +17,10 @@ jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/mapping/public', () => ({
+  normalizeAmazonAdsSellerRows: async (rows) => rows,
+}));
+
 jest.mock('../../../src/modules/finance/repositories/financeImport.repository', () => ({
   completeImportBatch: jest.fn(),
   updateImportProgress: jest.fn(),

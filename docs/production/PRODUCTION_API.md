@@ -32,7 +32,10 @@ Query:
 | `tab` | `ADDRESS_INVALID` or `FAILED`. |
 | `view` | Optional `QC`. Returns the QC projection without scale/template or vendor-submission payloads. |
 | `search` | Search task/order/listing fields. |
-| `assignedDesignUserId` | Scale designer account id. |
+| `fileOutput` | `PRESENT` requires an attached output file. `MISSING` finds tasks with no attached output. |
+| `outputFilename` | Case-insensitive prefix of an output file's original name. |
+| `fileQcStatus` | `NOT_READY`, `PENDING`, `PASSED`, or `REJECTED` for an attached output file. |
+| `assignedDesignUserId` | Scale designer account id. Applied to the task list, queue counts, and exports within the caller's read scope. |
 | `scaleBy` | Alias-style scale designer filter. |
 | `qcBy` | QC reviewer account id. |
 | `csAssigneeId` | CS account id. |
@@ -44,6 +47,10 @@ Query:
 | `readyAtFrom`, `readyAtTo` | Ready date range. |
 | `sort` | Comma sort, allowed fields: `createdAt`, `updatedAt`, `assignedAt`, `readyAt`, `sentToVendorAt`, `status`, `scaleStatus`, `qcStatus`. Prefix `-` for desc. |
 | `page`, `limit` | Pagination, max `100`. |
+
+The filename and file QC filters must match the same output slot. The task
+queue counts and task exports apply the same output file filters. CSV export
+uses the existing export limit of 5,000 tasks across pages.
 
 Response item fields FE should use:
 

@@ -28,6 +28,8 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
 
 jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository', () => ({
   bulkUpsertBurgerprints: jest.fn(),
+  bulkAppendBurgerprintsShipping: jest.fn(),
+  updateBurgerprintsFacilities: jest.fn(),
   countByProduct: jest.fn(),
   create: jest.fn(),
   createMany: jest.fn(),
@@ -39,6 +41,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository'
   listActiveByProducts: jest.fn(),
   listActiveMatchProbesByProducts: jest.fn(),
   listActiveByIds: jest.fn(),
+  listFacilitiesByIds: jest.fn(),
   listOptionsByProduct: jest.fn(),
   search: jest.fn(),
   update: jest.fn(),
@@ -100,6 +103,56 @@ describe('vendor.service', () => {
   const productId = '660000000000000000000601';
   const costCenterId = '660000000000000000000701';
   const groupId = '660000000000000000000301';
+
+  test('shares BurgerPrints stock checks across concurrent requests and leaves other vendors alone', async () => {
+    const burgerprintsId = '660000000000000000000599';
+    const burgerprints = { _id: burgerprintsId, code: 'BURGERPRINTS' };
+    const settings = {
+      vendorId: burgerprintsId, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2',
+    };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (update) => update);
+    await service.updateVendorIntegrationConfig(burgerprintsId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const cfg = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...cfg, ...settings, status: 'CONNECTED' });
+    const fetchOutOfStockSkus = jest.fn().mockResolvedValue(new Set(['AS-XL']));
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchOutOfStockSkus });
+    const choices = [{ sku: 'As-XL' }, { sku: 'ZI-XL' }];
+    const results = await Promise.all([
+      service.filterAvailableVendorCostCenters(burgerprints, choices),
+      service.filterAvailableVendorCostCenters(burgerprints, choices),
+      service.filterAvailableVendorCostCenters({ code: 'OTHER' }, choices),
+    ]);
+    expect(results).toEqual([[choices[1]], [choices[1]], choices]);
+    expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+  });
+
+  test('resolves legacy BurgerPrints SKUs by product and preserves catalog case', async () => {
+    const credential = { accessToken: 'test-key' };
+    const fetchProduct = jest.fn()
+      .mockResolvedValueOnce({ variations: [{ sku: 'SKU-Black-L' }, { sku: 'SKU-Blue-L' }] })
+      .mockResolvedValueOnce({ variations: [{ sku: 'SKU-BLACK-L' }] });
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchProduct });
+
+    await expect(service.resolveBurgerprintsCatalogSkus(credential, [
+      { productId: 'SHIRT', sku: 'SKU-BLACK-L' },
+      { productId: 'SWEATSHIRT', sku: 'SKU-BLACK-L' },
+      { productId: 'SHIRT', sku: 'SKU-Blue-L' },
+    ])).resolves.toEqual(['SKU-Black-L', 'SKU-BLACK-L', 'SKU-Blue-L']);
+    expect(fetchProduct).toHaveBeenCalledTimes(2);
+    expect(fetchProduct).toHaveBeenCalledWith({ credential, productId: 'SHIRT' });
+  });
+
+  test.each([
+    [['OTHER-Black-L'], 'not found'],
+    [['SKU-Black-L', 'SKU-black-L'], 'ambiguous'],
+  ])('rejects unresolved BurgerPrints SKUs (%j)', async (skus, reason) => {
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({
+      fetchProduct: jest.fn().mockResolvedValue({ variations: skus.map((sku) => ({ sku })) }),
+    });
+    await expect(service.resolveBurgerprintsCatalogSkus({}, [
+      { productId: 'SHIRT', sku: 'SKU-BLACK-L' },
+    ])).rejects.toThrow(reason);
+  });
 
   test('returns only BurgerPrints sandbox metadata in the integration assignment', async () => {
     integrationRepository.findByVendorId.mockResolvedValueOnce({
@@ -306,6 +359,18 @@ describe('vendor.service', () => {
       costRate: { effectiveFrom: '2026-07-01', baseCostAmount: 800 },
     })).rejects.toThrow('COST_RATE_CHANGE_REQUIRED');
     expect(costCenterRepository.update).not.toHaveBeenCalled();
+  });
+
+  test('loads facility names in one batch without exposing vendor metadata', async () => {
+    costCenterRepository.listFacilitiesByIds.mockResolvedValue([
+      { _id: costCenterId, metadata: { burgerprints: { partnerName: 'Aspen', partnerId: 'private' } } },
+    ]);
+    await expect(service.listVendorCostCenterFacilitiesByIds([costCenterId, costCenterId])).resolves.toEqual([
+      { id: costCenterId, facilityName: 'Aspen' },
+    ]);
+    expect(costCenterRepository.listFacilitiesByIds).toHaveBeenCalledWith([costCenterId]);
+    await expect(service.listVendorCostCenterFacilitiesByIds(['invalid'])).rejects.toThrow();
+    await expect(service.listVendorCostCenterFacilitiesByIds([])).resolves.toEqual([]);
   });
 
   beforeEach(() => {
@@ -805,6 +870,60 @@ describe('vendor.service', () => {
     expect(integrationRepository.findByVendorId).toHaveBeenCalledWith(vendorId);
   });
 
+  test('limits verified BurgerPrints Standard shipping to eligible US orders', () => {
+    const rate = { domesticShipping: { economyAmount: 515, additionalAmount: 229 } };
+    const us = { shippingAddress: { countryCode: 'US' }, shippingService: { level: 'Standard' } };
+    expect(service.getBurgerprintsStandardShipping(us, rate)).toEqual(rate.domesticShipping);
+    expect(service.getBurgerprintsStandardShipping({ ...us, shippingService: { level: 'Express' } }, rate)).toBeNull();
+    expect(service.getBurgerprintsStandardShipping({ shippingAddress: { countryCode: 'CA' } }, rate)).toBeNull();
+    expect(service.getBurgerprintsStandardShipping(us, { domesticShipping: { economyAmount: 0, additionalAmount: 0 } })).toBeNull();
+  });
+
+  test('syncs BurgerPrints shipping once per facility and versions only changed rates', async () => {
+    productRepository.findById.mockResolvedValue({
+      _id: productId, code: 'USG18500', name: 'Hoodie', status: 'ACTIVE',
+      vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
+    });
+    const shipping = { economyAmount: 805, additionalAmount: 299 };
+    const fetchFacilityShipping = jest.fn().mockResolvedValueOnce(shipping).mockResolvedValueOnce(null);
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchFacilityShipping });
+    const facility = (partnerId) => ({ burgerprints: { partnerId } });
+    costCenterRepository.listByProduct.mockResolvedValue([
+      { _id: costCenterId, __v: 3, sku: 'UPDATE', baseCostAmount: 1400, metadata: facility('Sierra') },
+      { _id: 'same', __v: 4, sku: 'SAME', domesticShipping: shipping, metadata: facility('Sierra') },
+      { _id: 'missing', __v: 5, sku: 'MISSING', domesticShipping: shipping, metadata: facility('Spire') },
+    ]);
+    costCenterRepository.bulkAppendBurgerprintsShipping.mockResolvedValue(1);
+    await expect(service.syncVendorProductFromIntegration(productId, {})).resolves.toMatchObject({
+      total: 3, matched: 2, updated: 1, missing: ['MISSING'],
+    });
+    expect(fetchFacilityShipping.mock.calls).toEqual([['USG18500', 'Sierra'], ['USG18500', 'Spire']]);
+    expect(costCenterRepository.bulkAppendBurgerprintsShipping).toHaveBeenCalledWith([
+      expect.objectContaining({ id: costCenterId, version: 3, domesticShipping: shipping,
+        costRateHistory: expect.arrayContaining([expect.objectContaining({
+          version: 2, baseCostAmount: 1400, domesticShipping: shipping,
+        })]),
+      }),
+    ]);
+  });
+
+  test('preserves the local outbound error when syncing BurgerPrints shipping', async () => {
+    productRepository.findById.mockResolvedValue({
+      _id: productId, code: 'USG18500', status: 'ACTIVE',
+      vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
+    });
+    const blocked = Object.assign(new Error('Outbound integrations are disabled in this environment'), { code: 'OUTBOUND_BLOCKED' });
+    integrationAdapterRegistry.getAdapter.mockReturnValue({
+      fetchFacilityShipping: jest.fn().mockRejectedValue(blocked),
+    });
+    costCenterRepository.listByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'HOODIE', metadata: { burgerprints: { partnerId: 'Sierra' } } },
+    ]);
+
+    await expect(service.syncVendorProductFromIntegration(productId, {})).rejects.toBe(blocked);
+    expect(costCenterRepository.bulkAppendBurgerprintsShipping).not.toHaveBeenCalled();
+  });
+
   test('imports BurgerPrints variant price as dollars and preserves SKU', async () => {
     let storedConfig;
     integrationRepository.upsertByVendorAndProvider.mockImplementation(async (payload) => {
@@ -813,19 +932,37 @@ describe('vendor.service', () => {
     });
     await service.updateVendorIntegrationConfig(vendorId, { providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2', authType: 'API_KEY', accessToken: 'test-token' });
     integrationRepository.findByVendorId.mockResolvedValue({ ...storedConfig, status: 'CONNECTED' });
-    const variations = Array.from({ length: 1002 }, (_, i) => ({ sku: `BASE-${i}`, color: 'Black', size: 'L', price: '12' }));
-    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', variations }) });
+    const imageUrl = 'https://example.com/base.png';
+    const variations = Array.from({ length: 1002 }, (_, i) => ({ sku: `BASE-${i}`, color: 'Black', size: 'L', price: '12', partner_id: 'p1', partner_name: 'Facility' }));
+    integrationAdapterRegistry.getAdapter.mockReturnValue({
+      fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', url: imageUrl, variations }),
+      fetchFacilityPrintMethods: jest.fn().mockResolvedValue(new Map([['p1', 'DTF']])),
+      fetchFacilityShipping: jest.fn().mockResolvedValue({ economyAmount: 805, additionalAmount: 299 }),
+    });
     productRepository.findByCode.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: productId, vendorId, name: 'Shirt' });
     productRepository.create.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', baseCostAmount: 1200 });
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', imageUrl: null });
+    productRepository.update.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', imageUrl });
     costCenterRepository.findByProductAndCode.mockResolvedValue(null);
     costCenterRepository.create.mockResolvedValue({ _id: costCenterId });
     costCenterRepository.bulkUpsertBurgerprints.mockImplementation(async (_vendor, _product, batch) => ({ upsertedCount: batch.length, modifiedCount: 0 }));
+    costCenterRepository.listByProduct.mockResolvedValue([{
+      _id: costCenterId, __v: 0, sku: 'BASE-0', baseCostAmount: 1200,
+      metadata: { burgerprints: { partnerId: 'p1' } },
+    }]);
+    costCenterRepository.bulkAppendBurgerprintsShipping.mockResolvedValue(1);
     const result = await service.importBurgerprintsCatalogProducts({ vendorId, products: [{ id: 'BASE' }] }, {});
     expect(result.failed).toEqual([]);
     expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({ sku: 'BASE-0', baseCostAmount: 1200 }));
     expect(result).toMatchObject({ total: 1002, createdCostCenters: 1002 });
     expect(costCenterRepository.bulkUpsertBurgerprints).toHaveBeenCalledTimes(3);
     expect(costCenterRepository.bulkUpsertBurgerprints.mock.calls[0][2][0]).toMatchObject({ sku: 'BASE-1', baseCostAmount: 1200 });
+    expect(costCenterRepository.bulkAppendBurgerprintsShipping).toHaveBeenCalledWith([expect.objectContaining({
+      id: costCenterId, domesticShipping: { economyAmount: 805, additionalAmount: 299 },
+    })]);
+    expect(productRepository.update).toHaveBeenCalledWith(productId, { imageUrl });
+    expect(costCenterRepository.updateBurgerprintsFacilities).toHaveBeenCalledWith(vendorId, productId,
+      expect.arrayContaining([expect.objectContaining({ sku: 'BASE-0', partnerId: 'p1', printMethod: 'DTF' })]));
   });
 
   test('reads Lenful catalog and tracking without refreshing or persisting credentials', async () => {

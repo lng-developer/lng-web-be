@@ -73,6 +73,8 @@ const shipmentSchema = new Schema({
     type: Date,
     default: null,
   },
+  reportedShippedAt: { type: Date, default: null },
+  vendorShipDate: { type: String, default: null },
   deliveredAt: {
     type: Date,
     default: null,

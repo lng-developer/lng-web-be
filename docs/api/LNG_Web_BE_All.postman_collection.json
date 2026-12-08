@@ -350,6 +350,10 @@
       "value": "ANNUAL"
     },
     {
+      "key": "previewId",
+      "value": ""
+    },
+    {
       "key": "memberAccountId",
       "value": ""
     },
@@ -3539,6 +3543,85 @@
                   ]
                 }
               }
+            },
+            {
+              "name": "GET /api/design/files",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): DESIGN:READ, DESIGN:WRITE, DESIGN:WORK, DESIGN:REVIEW, DESIGN:PSD_REQUEST. Lists file links within the caller’s task scope.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/design/files?taskType=PSD_TEMPLATE&page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "design",
+                    "files"
+                  ],
+                  "query": [
+                    {
+                      "key": "taskType",
+                      "value": "PSD_TEMPLATE"
+                    },
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/design/files/export.csv",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): DESIGN:READ, DESIGN:WRITE, DESIGN:WORK, DESIGN:REVIEW, DESIGN:PSD_REQUEST. Exports filtered file links and totals as CSV.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/design/files/export.csv?taskType=PSD_TEMPLATE",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "design",
+                    "files",
+                    "export.csv"
+                  ],
+                  "query": [
+                    {
+                      "key": "taskType",
+                      "value": "PSD_TEMPLATE"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
             }
           ]
         },
@@ -4463,6 +4546,46 @@
                     "design",
                     "tasks",
                     "psd-export.csv"
+                  ],
+                  "query": [
+                    {
+                      "key": "salesChannelCode",
+                      "value": "AMAZON"
+                    },
+                    {
+                      "key": "requireAsin",
+                      "value": "true"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/design/tasks/psd-export.xlsx",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): DESIGN:READ, DESIGN:WRITE, DESIGN:WORK, DESIGN:REVIEW, DESIGN:PSD_REQUEST.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/design/tasks/psd-export.xlsx?salesChannelCode=AMAZON&requireAsin=true",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "design",
+                    "tasks",
+                    "psd-export.xlsx"
                   ],
                   "query": [
                     {
@@ -12015,6 +12138,145 @@
                     "mapping",
                     "sku-normalize-rules",
                     "{{id}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/mapping/sku-normalize-rules/:id/activate",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activate",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "mapping",
+                    "sku-normalize-rules",
+                    "{{id}}",
+                    "activate"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"previewId\": \"{{previewId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/mapping/sku-normalize-rules/:id/activation-preview",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/activation-preview",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "mapping",
+                    "sku-normalize-rules",
+                    "{{id}}",
+                    "activation-preview"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/mapping/sku-normalize-rules/:id/backfill",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): MAPPING:READ, MAPPING:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/mapping/sku-normalize-rules/{{id}}/backfill",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "mapping",
+                    "sku-normalize-rules",
+                    "{{id}}",
+                    "backfill"
                   ],
                   "variable": [
                     {

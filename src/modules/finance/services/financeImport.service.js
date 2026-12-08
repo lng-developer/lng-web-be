@@ -494,7 +494,7 @@ async function processAdsRow(row, context, summary) {
     }
     summary.validRows += 1;
     if (!context.dryRun) {
-      await repository.upsertAdsSpend({
+      const saved = await repository.upsertAdsSpend({
         shopId: context.shopId,
         salesChannelCode: context.salesChannelCode,
         marketplaceCode: context.marketplaceCode,
@@ -505,6 +505,7 @@ async function processAdsRow(row, context, summary) {
         rawReference: { importKey: row.importKey, raw: row.raw },
       });
       summary.upserted.adsRows += 1;
+      return saved;
     }
   } catch (error) {
     summary.skippedRows += 1;
@@ -519,8 +520,23 @@ async function importAds(text, rawContext = {}, authContext) {
   const rows = parsed.rows.filter((row) => !allowedImportKeys || allowedImportKeys.has(row.importKey));
   const summary = summaryFromParsed(context, { ...parsed, rows });
 
-  for (const row of rows) {
-    await processAdsRow(row, context, summary);
+  const mapping = require('../../mapping/public');
+  const mappedRows = context.dryRun ? rows : await mapping.normalizeAmazonAdsSellerRows(rows, context);
+  const savedById = new Map();
+  for (const [index, row] of mappedRows.entries()) {
+    const saved = await processAdsRow(row, context, summary);
+    if (saved?._id) savedById.set(String(saved._id), { saved, original: rows[index] });
+  }
+
+  if (savedById.size) {
+    // A rule may be enabled while the batch is writing. Re-read it once all
+    // campaign days exist, and update only attribution from this batch.
+    const savedRows = [...savedById.values()];
+    const freshRows = await mapping.normalizeAmazonAdsSellerRows(savedRows.map(({ original }) => original), context);
+    for (const [index, { saved }] of savedRows.entries()) {
+      const seller = freshRows[index].sellerEmployeeCode;
+      if (seller !== saved.sellerEmployeeCode) await repository.refreshImportedAdsSeller(saved, seller);
+    }
   }
 
   if (context.reconcileMissingToZero && !context.dryRun && !allowedImportKeys && summary.errors.length === 0) {

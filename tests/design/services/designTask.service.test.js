@@ -65,7 +65,7 @@ jest.mock('../../../src/modules/design/repositories/designTask.repository', () =
   getWorkload: jest.fn(),
   countActiveByDesigner: jest.fn(),
   list: jest.fn(),
-  listPsdFileLinks: jest.fn(),
+  listTaskFileLinks: jest.fn(),
   updateById: jest.fn(),
 }));
 
@@ -96,38 +96,133 @@ const auditPublic = require('../../../src/modules/audit/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const service = require('../../../src/modules/design/services/designTask.service');
 
+const { text } = require('node:stream/consumers');
+const { fromBufferPromise } = require('yauzl');
+
 describe('designTask.service', () => {
-  test('exports matching PSD rows across pages and totals the listings within each priority', async () => {
+  test.each(['Csv', 'Xlsx'])('exports matching PSD rows across pages and totals each priority (%s)', async (format) => {
     const auth = { accountId: 'manager', permissions: ['DESIGN:READ'] };
     const task = (_id, asin, listingId, priority) => ({ _id, listingId, priority, shopId: 'shop-1',
-      taskType: 'PSD_TEMPLATE', status: 'REQUESTED', listingSnapshot: { asin, salesChannelCode: 'AMAZON' } });
+      taskType: 'PSD_TEMPLATE', status: 'REQUESTED', listingSnapshot: { asin, sku: '=1+1', salesChannelCode: 'AMAZON' } });
     const tasks = [task('psd-1', 'B001', 'listing-1', 'URGENT'),
-      task('psd-2', 'B001', 'listing-1', 'URGENT'), task('psd-3', 'B002', 'listing-2', 'NORMAL')];
+      task('psd-2', 'B001', 'listing-1', 'NORMAL'), task('psd-3', 'B002', 'listing-2', 'NORMAL')];
     repository.list.mockResolvedValue({ items: tasks, total: 3, page: 2, limit: 1 });
     repository.listAsinGroups.mockResolvedValue({ items: [
       { _id: 'B001', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
       { _id: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
     ] });
-    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups) => groups.map(({ asin }) => ({
-      asin, totalFileCount: ['B001', 'URGENT'].includes(asin) ? 5 : 2,
-      orderCount: asin === 'URGENT' ? 3 : 1,
+    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups) => groups.map(({ asin, listings }) => ({
+      asin,
+      totalFileCount: listings.length === 2 ? 7 : (['B001', 'URGENT'].includes(asin) ? 5 : 2),
+      orderCount: 3,
+      orderItemCount: listings.length === 2 ? 5 : (asin === 'B002' ? 1 : 4),
+      pendingOrderItemCount: 1,
     })));
 
-    const report = await service.exportPsdTasksCsv({ page: 2, limit: 1, search: 'SKU',
+    const dateFrom = '2026-10-31T17:00:00.000Z';
+    const dateTo = '2026-11-30T16:59:59.999Z';
+    const report = await service['exportPsdTasks' + format]({ page: 2, limit: 1, search: 'SKU',
       status: 'REQUESTED', salesChannelCode: 'AMAZON', assignedDesignerId: 'designer',
-      requireAsin: true, sortBy: 'totalFileCount', sortOrder: 'asc' }, auth);
+      dateFrom, dateTo, requireAsin: true, sortBy: 'totalFileCount', sortOrder: 'asc' }, auth);
 
     expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ taskType: 'PSD_TEMPLATE',
       search: 'SKU', status: 'REQUESTED', salesChannelCode: 'AMAZON', requireAsin: true,
       assignedDesignerId: 'designer' }), { paginate: false });
-    const lines = report.content.split('\r\n');
-    expect(lines[1]).toContain('B002');
-    expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
-    expect(lines).toEqual(expect.arrayContaining(['Priority,Total scale files,Total orders', 'URGENT,5,3', 'NORMAL,2,1']));
+    if (format === 'Csv') {
+      const lines = report.content.split('\r\n');
+      expect(lines[1]).toContain('B002');
+      expect(lines.filter((line) => line.includes('B001'))).toHaveLength(2);
+      expect(lines).toEqual(expect.arrayContaining([
+        'Priority,Total order items,Total orders,Items with no pending scale,Items pending scale,Total PSD tasks',
+        'URGENT,4,3,3,1,1', 'NORMAL,5,3,4,1,2', 'ALL,5,3,4,1,3',
+      ]));
+    } else {
+      expect(report.filename).toMatch(/^psd-tasks-\d{4}-\d{2}-\d{2}\.xlsx$/);
+      expect(report.contentType).toBe('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      const zip = await fromBufferPromise(report.content, { lazyEntries: true });
+      const xml = new Map();
+      for await (const entry of zip.eachEntry()) {
+        if (/^xl\/(?:workbook|sharedStrings|worksheets\/sheet[12])\.xml$/.test(entry.fileName)) {
+          xml.set(entry.fileName, await text(await zip.openReadStreamPromise(entry)));
+        }
+      }
+      expect(xml.get('xl/workbook.xml')).toContain('name="PSD Tasks"');
+      expect(xml.get('xl/workbook.xml')).toContain('name="Priority Summary"');
+      const detail = xml.get('xl/worksheets/sheet1.xml');
+      const summary = xml.get('xl/worksheets/sheet2.xml');
+      expect(detail.match(/<row\b/g)).toHaveLength(4);
+      expect(detail).toMatch(/<c\b[^>]*r="B2"[^>]*t="(?:inlineStr|s|str)"/);
+      expect(detail).toMatch(/<c\b[^>]*r="D2"[^>]*><v>1<\/v>/);
+      expect(detail + xml.get('xl/sharedStrings.xml')).toContain('=1+1');
+      expect(detail).not.toMatch(/<f[ >]/);
+      expect(summary).toMatch(/<c\b[^>]*r="B2"[^>]*><v>5<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="C2"[^>]*><v>3<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="F2"[^>]*><v>3<\/v>/);
+      expect(summary).toMatch(/<c\b[^>]*r="B3"[^>]*><v>4<\/v>/);
+      expect(summary + xml.get('xl/sharedStrings.xml')).toContain('Total PSD tasks');
+    }
     expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
       { asin: 'URGENT', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
-    ], { sellerCode: undefined, includeOrderCount: true });
+    ], { sellerCode: undefined, dateFrom, dateTo, includeOrderCount: true });
+    expect(productionPublic.summarizeScaleFilesByListings).toHaveBeenCalledWith([
+      { asin: 'B001', listings: [{ listingId: 'listing-1', shopId: 'shop-1' }] },
+      { asin: 'B002', listings: [{ listingId: 'listing-2', shopId: 'shop-1' }] },
+    ], { sellerCode: undefined, dateFrom, dateTo, includeOrderCount: true });
   });
+  test('XLSX summarizes designers and platforms without counting shared listings twice in All', async () => {
+    const auth = { permissions: ['DESIGN:READ'] };
+    const dateFrom = '2026-10-31T17:00:00.000Z';
+    const dateTo = '2026-11-30T16:59:59.999Z';
+    const task = (_id, code, listingId, assignedDesignerId, salesChannelCode = 'AMAZON') => ({ _id, listingId, assignedDesignerId,
+      shopId: 'shop-1', taskType: 'PSD_TEMPLATE', priority: 'NORMAL', status: 'REQUESTED',
+      listingSnapshot: { salesChannelCode, [salesChannelCode === 'ETSY' ? 'etsyListingId' : 'asin']: code } });
+    repository.list.mockResolvedValue({ items: [
+      task('p1', 'B001', 'l1', 'bob'), task('p2', 'B001', 'l1', 'alice'),
+      task('p3', 'B001', 'l1', 'alice'), task('p4', 'B001', 'l2', null, 'ETSY'),
+    ] });
+    repository.listAsinGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'l1', shopId: 'shop-1' }] },
+    ] });
+    repository.listListingGroups.mockResolvedValue({ items: [
+      { _id: 'B001', listings: [{ listingId: 'l2', shopId: 'shop-1' }] },
+    ] });
+    hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
+      { accountId: 'bob', fullName: 'Bob' }, { accountId: 'alice', fullName: 'Alice' },
+    ]);
+    productionPublic.summarizeScaleFilesByListings.mockImplementation(async (groups, options) => {
+      expect(options).toMatchObject({ dateFrom, dateTo, includeOrderCount: true });
+      return groups.map(({ asin, listings }) => ({ asin,
+        orderItemCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 2 : 1), 0),
+        pendingOrderItemCount: listings.filter(({ listingId }) => listingId === 'l1').length,
+        totalFileCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 4 : 2), 0),
+        scaledFileCount: listings.reduce((sum, { listingId }) => sum + (listingId === 'l1' ? 3 : 1), 0),
+      }));
+    });
+
+    const report = await service.exportPsdTasksXlsx({ dateFrom, dateTo }, auth);
+    const zip = await fromBufferPromise(report.content, { lazyEntries: true });
+    const xml = new Map();
+    for await (const entry of zip.eachEntry()) {
+      if (['xl/workbook.xml', 'xl/sharedStrings.xml', 'xl/worksheets/sheet3.xml', 'xl/worksheets/sheet4.xml'].includes(entry.fileName)) {
+        xml.set(entry.fileName, await text(await zip.openReadStreamPromise(entry)));
+      }
+    }
+    expect(xml.get('xl/workbook.xml')).toContain('name="Designer Summary"');
+    const summary = xml.get('xl/worksheets/sheet3.xml');
+    const rowNumbers = (sheet) => [...sheet.matchAll(/<row\b[^>]*>(.*?)<\/row>/g)].slice(1)
+      .map(([, row]) => [...row.matchAll(/<c\b[^>]*r="[B-F]\d+"[^>]*><v>(\d+)<\/v>/g)].map(([, value]) => Number(value)));
+    expect(rowNumbers(summary)).toEqual([[4, 2, 3, 2, 1], [2, 1, 2, 1, 1], [1, 1, 2, 1, 1], [1, 1, 1, 1, 0]]);
+    expect(xml.get('xl/workbook.xml')).toContain('name="Platform Summary"');
+    const platforms = xml.get('xl/worksheets/sheet4.xml');
+    expect(rowNumbers(platforms)).toEqual([[4, 2, 3, 2, 1], [3, 1, 2, 1, 1], [1, 1, 1, 1, 0]]);
+    for (const channel of ['AMAZON', 'ETSY']) {
+      expect(platforms + (xml.get('xl/sharedStrings.xml') || '')).toContain('>' + channel + '<');
+    }
+    for (const designer of ['All', 'Alice', 'Bob', 'Unassigned']) {
+      expect(summary + (xml.get('xl/sharedStrings.xml') || '')).toContain('>' + designer + '<');
+    }
+  });
+
   test('Etsy totals stay separate from identical Amazon ids and sort globally within seller scope', async () => {
     const auth = { accountId: 'seller-a', scopes: [{ roles: ['SALES'], scopeType: 'team', permissions: ['DESIGN:READ'] }] };
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });
@@ -442,7 +537,7 @@ describe('designTask.service', () => {
       page: 1,
       limit: 20,
     });
-    repository.listPsdFileLinks.mockResolvedValue({
+    repository.listTaskFileLinks.mockResolvedValue({
       items: [],
       total: 0,
       page: 1,
@@ -1776,7 +1871,7 @@ describe('designTask.service', () => {
 
   test('lists PSD file links through scoped shops and maps only PSD task rows', async () => {
     const submissionId = '660000000000000000510022';
-    repository.listPsdFileLinks.mockResolvedValue({
+    repository.listTaskFileLinks.mockResolvedValue({
       items: [{
         ...openTask,
         fileLinks: {
@@ -1798,8 +1893,8 @@ describe('designTask.service', () => {
       scopedShopAuth(accountId, ['DESIGN:READ']),
     );
 
-    expect(mediaPublic.findAssetIdsByOriginalFilename).toHaveBeenCalledWith('master');
-    expect(repository.listPsdFileLinks).toHaveBeenCalledWith(expect.objectContaining({
+    expect(mediaPublic.findAssetIdsByOriginalFilename).toHaveBeenCalledWith('master', 5001);
+    expect(repository.listTaskFileLinks).toHaveBeenCalledWith(expect.objectContaining({
       assignedDesignerId: accountId,
       matchingAssetIds: [],
       shopIds: [shopId],
@@ -1820,6 +1915,38 @@ describe('designTask.service', () => {
     expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([accountId]);
     expect(result.items.every((row) => row.task.taskType === 'PSD_TEMPLATE')).toBe(true);
     expect(JSON.stringify(result)).not.toContain('relativeStoragePath');
+  });
+
+  test('file reports cannot expand a PSD requester scope to Idea tasks', async () => {
+    const auth = { accountId, permissions: ['DESIGN:PSD_REQUEST'] };
+    await expect(service.listDesignFiles({ taskType: 'IDEA' }, auth))
+      .resolves.toMatchObject({ items: [], total: 0 });
+    const exportResult = await service.exportDesignFilesCsv({ taskType: 'IDEA' }, auth);
+    expect(exportResult.content.split('\r\n')).toEqual(expect.arrayContaining(['Total file links,0', 'Total PSD files,0']));
+    expect(repository.listTaskFileLinks).not.toHaveBeenCalled();
+  });
+
+  test('file CSV counts a PSD once even when it is linked to two tasks', async () => {
+    const pngAssetId = '660000000000000000510028';
+    const secondTaskId = '660000000000000000510029';
+    repository.listTaskFileLinks.mockResolvedValueOnce({
+      items: [
+        { ...openTask, fileLinks: { assetId, role: 'SUBMISSION' } },
+        { ...openTask, _id: secondTaskId, fileLinks: { assetId, role: 'APPROVED_PSD' } },
+        { ...openTask, _id: secondTaskId, fileLinks: { assetId: pngAssetId, role: 'SUBMISSION' } },
+      ],
+    });
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce([
+      { _id: assetId, originalFilename: 'master.PSD', mimeType: 'application/octet-stream' },
+      { _id: pngAssetId, originalFilename: 'preview.png', mimeType: 'image/png' },
+    ]);
+
+    const report = await service.exportDesignFilesCsv({ taskType: 'PSD_TEMPLATE' }, scopedShopAuth(accountId, ['DESIGN:READ']));
+
+    expect(report.content.split('\r\n')).toEqual(expect.arrayContaining([
+      'Total files,2', 'Total PSD files,1', 'Total file links,3', 'Total design tasks,2',
+      'SUBMISSION,2,2', 'APPROVED_PSD,1,1',
+    ]));
   });
 
   test('listTasks filters by external order id through production readiness', async () => {

@@ -41,6 +41,7 @@ function toSubmissionDetailDto(sub) {
       carrierName: row.carrierName || null,
       trackingNumber: row.trackingNumber,
       shipMethod: row.shipMethod,
+      trackingFallbackApplied: row.trackingFallbackApplied === true,
     })),
   };
 }
@@ -49,7 +50,7 @@ function toPreviewDto(data) {
   if (!data) return null;
   return {
     items: (data.items || []).map((r) => ({
-      key: r.key || `${r.externalOrderId}__${r.trackingNumber || r.shipmentId}`,
+      key: r.key || `${r.externalOrderId}__${r.trackingNumber || ''}__${toId(r.shipmentId)}`,
       shipmentId: toId(r.shipmentId),
       orderId: toId(r.orderId),
       orderItemId: toId(r.orderItemId),
@@ -58,11 +59,14 @@ function toPreviewDto(data) {
       externalItemId: r.externalItemId || '',
       quantity: r.quantity !== undefined && r.quantity !== null && r.quantity !== '' ? String(r.quantity) : '',
       shipDate: r.shipDate || '',
+      shipDateEstimated: r.shipDateEstimated === true,
+      shipByDate: r.shipByDate || null,
       carrier: r.carrier || '',
       carrierCode: r.carrierCode || '',
       carrierName: r.carrierName || '',
       trackingNumber: r.trackingNumber || '',
       shipMethod: r.shipMethod || '',
+      trackingFallbackApplied: r.trackingFallbackApplied === true,
       itemCount: r.itemCount || 1,
       marketplaceConfirmationStatus: r.marketplaceConfirmationStatus || 'PENDING',
       marketplaceConfirmedAt: r.marketplaceConfirmedAt || null,
@@ -71,6 +75,7 @@ function toPreviewDto(data) {
     })),
     tsv: data.tsv || '',
     rowCount: data.rowCount || 0,
+    ...(data.total !== undefined ? { total: data.total, counts: data.counts } : {}),
     summary: data.summary || {
       totalOrders: 0,
       totalShipments: 0,
@@ -93,9 +98,28 @@ function toLeasedPayloadDto(sub) {
   };
 }
 
+function toCommandTrackingResultDto(sub, { importedCount, failedCount, issues, rows, outcomes }) {
+  return {
+    batchId: sub.amazonBatchId || null,
+    status: sub.status,
+    rowCount: sub.rowCount,
+    importedCount,
+    failedCount,
+    issues,
+    rows: rows.map((row, index) => ({
+      orderId: row.externalOrderId,
+      itemId: row.externalItemId || null,
+      trackingNumber: row.trackingNumber,
+      carrier: row.carrierName || row.carrierCode || null,
+      ...outcomes[index],
+    })),
+  };
+}
+
 module.exports = {
   toSubmissionDto,
   toSubmissionDetailDto,
   toLeasedPayloadDto,
   toPreviewDto,
+  toCommandTrackingResultDto,
 };

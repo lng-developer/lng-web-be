@@ -12,8 +12,19 @@ function addScopeConstraint(filter, scopes) {
 }
 
 function buildFilter(query = {}, scopes = null) {
-  const { cursor, limit, dateFrom, dateTo, ...fields } = query;
+  const { cursor, limit, dateFrom, dateTo, importantOnly, ...fields } = query;
   const filter = { ...fields };
+  if (importantOnly) {
+    filter.$nor = [{
+      action: 'FINANCE_ORDER_ITEM_RECALCULATED',
+      entityType: 'ORDER_ITEM',
+      actorType: 'SYSTEM',
+      actorAccountId: null,
+      source: 'SYSTEM',
+      outcome: 'SUCCEEDED',
+      changes: null,
+    }];
+  }
   if (dateFrom || dateTo) {
     filter.createdAt = {
       ...(dateFrom ? { $gte: dateFrom } : {}),

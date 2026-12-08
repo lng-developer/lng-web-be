@@ -1,3 +1,7 @@
+jest.mock('../../../src/modules/vendor/public', () => ({
+  listVendorCostCenterFacilitiesByIds: jest.fn().mockResolvedValue([]),
+}));
+
 const mockSession = {
   withTransaction: jest.fn(async (work) => work()),
   endSession: jest.fn(),
@@ -54,6 +58,8 @@ jest.mock('../../../src/modules/customization/public', () => ({
 jest.mock('../../../src/modules/media/public', () => ({
   bindProductionOutput: jest.fn(),
   assertMediaAssetExists: jest.fn(),
+  getAssetsByIds: jest.fn(),
+  findAssetIdsByOriginalFilename: jest.fn(),
   discardUnattachedAsset: jest.fn(),
   getStorageProvider: jest.fn(),
   storeAsset: jest.fn(),
@@ -143,6 +149,7 @@ const auditPublic = require('../../../src/modules/audit/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const workScorePublic = require('../../../src/modules/workScore/public');
 const repository = require('../../../src/modules/production/repositories/productionTask.repository');
+const vendorPublic = require('../../../src/modules/vendor/public');
 const service = require('../../../src/modules/production/services/productionTask.service');
 
 describe('syncOrderItemQuantity', () => {
@@ -332,6 +339,7 @@ describe('productionTask.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    vendorPublic.listVendorCostCenterFacilitiesByIds.mockResolvedValue([]);
     service.__clearListEnrichmentCachesForTest?.();
     notificationPublic.notify.mockResolvedValue({ delivered: true, id: 'notification-1' });
     workScorePublic.recordProductionScaleScores.mockResolvedValue([]);
@@ -354,6 +362,7 @@ describe('productionTask.service', () => {
     customizationPublic.getOrderItemCustomizationView.mockResolvedValue(customization);
     customizationPublic.listOrderItemCustomizationViews.mockResolvedValue([]);
     mediaPublic.assertMediaAssetExists.mockResolvedValue({ id: outputAssetId });
+    mediaPublic.getAssetsByIds.mockResolvedValue([]);
     mediaPublic.getStorageProvider.mockReturnValue('cloudinary');
     mediaPublic.storeAsset.mockResolvedValue({ id: outputAssetId });
     repository.updateScaledOutputIfMutable.mockImplementation(async (_taskId, patch) => patch);
@@ -481,13 +490,28 @@ describe('productionTask.service', () => {
     expect(result).toMatchObject({ designType, designTypeSource: 'LISTING' });
   });
 
-  test.each([template, { ...template, artworkSlots: [] }])('blocks custom-image listings without buyer assets (%j)', async (configuredTemplate) => {
+  test.each([template, { ...template, artworkSlots: [] }])('allows custom-image production without buyer assets but requires output (%j)', async (configuredTemplate) => {
     catalogPublic.getListingById.mockResolvedValue({ ...listing, designType: 'CUSTOM_IMAGE' });
     catalogPublic.getInternalTemplateById.mockResolvedValue(configuredTemplate);
     customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [] } });
     const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
-    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'BLOCKED' });
-    expect(result.blockers).toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'NEED_SCALE' });
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result.blockers).toContain('SCALED_OUTPUT_MISSING');
+  });
+
+  test.each(['LISTING', 'MANUAL'])('rechecks existing %s custom-image tasks without buyer input', async (designTypeSource) => {
+    const current = { _id: taskId, designType: 'CUSTOM_IMAGE', designTypeSource, status: 'BLOCKED', fileChecks: [
+      { slotKey: 'CUSTOMER_IMAGE', sourceType: 'CUSTOMER_IMAGE', required: true, inputAssetId: null, outputAssetId: null, blockers: ['CUSTOMER_IMAGE_MISSING'] },
+    ] };
+    repository.findByOrderItem.mockResolvedValue(current);
+    repository.updateById.mockImplementation(async (id, patch) => ({ ...current, ...patch }));
+    customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [] } });
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'NEED_SCALE' });
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result.blockers).toContain('SCALED_OUTPUT_MISSING');
+    expect(result.fileChecks.some((check) => check.required && check.sourceType === 'CUSTOMER_IMAGE')).toBe(true);
   });
 
   test('keeps accepted-key image matching when making an optional slot required', async () => {
@@ -2232,6 +2256,7 @@ describe('productionTask.service', () => {
       limit: 10,
     });
 
+    vendorPublic.listVendorCostCenterFacilitiesByIds.mockResolvedValueOnce([{ id: plan.vendorCostCenter.id, facilityName: 'Aspen' }]);
     const result = await service.listTasks({
       status: 'NEED_SCALE',
       scaleStatus: 'NEED_SCALE',
@@ -2255,6 +2280,8 @@ describe('productionTask.service', () => {
       limit: 10,
     }, { permissions: ['PRODUCTION:READ'] });
 
+    expect(result.items[0].vendorCostCenter.facilityName).toBe('Aspen');
+    expect(vendorPublic.listVendorCostCenterFacilitiesByIds).toHaveBeenCalledWith([plan.vendorCostCenter.id]);
     expect(repository.list).toHaveBeenCalledWith({
       status: 'NEED_SCALE',
       scaleStatus: 'NEED_SCALE',
@@ -2400,6 +2427,15 @@ describe('productionTask.service', () => {
     expect(repository.list.mock.calls.at(-1)[0]).not.toHaveProperty('assignedDesignUserIds');
   });
 
+  test('an assignee filter outside the own-task scope returns no tasks', async () => {
+    const result = await service.listTasks(
+      { assignedDesignUserId: qcUserId },
+      scopedTeamAuth(designerId, ['DESIGN:WORK']),
+    );
+    expect(result).toMatchObject({ total: 0, items: [] });
+    expect(repository.list).not.toHaveBeenCalled();
+  });
+
   test('team leader can list team-assigned production tasks without shop scope', async () => {
     authPublic.hasTeamQueueScope.mockReturnValueOnce(true);
     repository.list.mockResolvedValueOnce({
@@ -2528,12 +2564,14 @@ describe('productionTask.service', () => {
     const result = await service.summarizeQueueCounts({
       search: 'J2605',
       salesChannelCode: 'etsy',
+      assignedDesignUserId: designerId,
       psdReadyOnly: true,
     }, scopedShopAuth(designerId, ['PRODUCTION:READ']));
 
     expect(repository.summarizeQueueCounts).toHaveBeenCalledWith({
       search: 'J2605',
       salesChannelCode: 'ETSY',
+      assignedDesignUserId: designerId,
       shopIds: [shopId],
     });
     expect(result).toEqual({ blocked: 3, scaleQueue: 5, qcQueue: 2 });
@@ -2559,6 +2597,64 @@ describe('productionTask.service', () => {
       dateTo,
     }));
     expect(result).toEqual({ blocked: 1, scaleQueue: 2, qcQueue: 1 });
+  });
+
+  test('resolves a filename for the task queue counts and existing CSV export', async () => {
+    const assetId = '660000000000000000101011';
+    mediaPublic.findAssetIdsByOriginalFilename.mockResolvedValue([assetId]);
+    repository.summarizeQueueCounts.mockResolvedValueOnce({ blocked: 0, scaleQueue: 1, qcQueue: 0 });
+    repository.list.mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 5000 });
+    const filters = { outputFilename: 'front.png', fileQcStatus: 'PASSED' };
+    const auth = scopedShopAuth(designerId, ['PRODUCTION:READ']);
+
+    await service.summarizeQueueCounts(filters, auth);
+    await service.exportTasksCsv(filters, auth);
+
+    expect(mediaPublic.findAssetIdsByOriginalFilename).toHaveBeenCalledWith('front.png', 5001);
+    const scopedFilters = { outputAssetIds: [assetId], fileQcStatus: 'PASSED', shopIds: [shopId] };
+    expect(repository.summarizeQueueCounts).toHaveBeenCalledWith(expect.objectContaining(scopedFilters));
+    expect(repository.list).toHaveBeenCalledWith(
+      expect.objectContaining({ ...scopedFilters, page: 1, limit: 5000 }),
+      { maxLimit: 5000 },
+    );
+  });
+
+  test('CSV counts filtered output assets by PSD and ASIN without double-counting orders', async () => {
+    const psdAssetId = '660000000000000000101022';
+    const extraAssetId = '660000000000000000101024';
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce([{ _id: psdAssetId, originalFilename: 'master.psd' }]);
+    mediaPublic.findAssetIdsByOriginalFilename.mockResolvedValueOnce([outputAssetId]);
+    const task = (_id, itemId, files) => ({
+      _id, orderItemId: itemId, orderId, shopId, fulfillQty: 2,
+      orderItemSnapshot: { asin: 'B001', salesChannelCode: 'AMAZON' },
+      listingSnapshot: { psdTemplateAssetId: psdAssetId },
+      fileChecks: files.map(([outputAssetId, qcStatus]) => ({ outputAssetId, qcStatus, sourceType: 'CUSTOMER_IMAGE' })),
+    });
+    repository.list.mockResolvedValueOnce({
+      items: [
+        task(taskId, orderItemId, [[outputAssetId, 'PASSED'], [extraAssetId, 'PASSED']]),
+        task('660000000000000000101025', '660000000000000000101026', [[outputAssetId, 'PASSED'], [outputAssetId, 'REJECTED']]),
+      ], total: 2, page: 1, limit: 5000,
+    });
+
+    const report = await service.exportTasksCsv({ page: 2, limit: 1, fileQcStatus: 'PASSED', outputFilename: 'front.png' },
+      scopedShopAuth(designerId, ['PRODUCTION:READ']));
+
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ page: 1, limit: 5000 }), { maxLimit: 5000 });
+    expect(report.content.split('\r\n')).toEqual(expect.arrayContaining([
+      'Total orders,1', 'Total order items,2', 'Total fulfill qty,4',
+      'Total uploaded files,1', 'Total output file links,2', 'Total PSD assets,1',
+      'Channel,ASIN / Listing ID,Tasks,Orders,Order items,Uploaded files,Output file links',
+      'AMAZON,B001,2,1,2,1,2',
+      'QC passed file links,2', 'QC rejected file links,0', `${psdAssetId},master.psd,1,2,1,2`,
+    ]));
+  });
+
+  test('CSV rejects a scope too large to export instead of writing partial totals', async () => {
+    repository.list.mockResolvedValueOnce({ items: [], total: 5001, page: 1, limit: 5000 });
+
+    await expect(service.exportTasksCsv({}, scopedShopAuth(designerId, ['PRODUCTION:READ'])))
+      .rejects.toMatchObject({ statusCode: 400, message: expect.stringContaining('Narrow the filters') });
   });
 
   test('preserves the PSD-ready filter from the validated list query', async () => {
@@ -3762,7 +3858,7 @@ describe('productionTask.service', () => {
     mockTaskUpdate({ _id: taskId, shopId, orderItemId, assignedDesignUserId: designerId,
       status: 'NEED_SCALE', qcStatus: 'NOT_READY', blockers: [],
       fileChecks: [{ _id: fileCheckId, slotKey: 'FRONT', required: true, sourceType: 'CUSTOMER_IMAGE',
-        inputAssetId: mediaAssetId, outputAssetId, scaleStatus: 'SCALED', qcStatus: 'NOT_READY', blockers: [] }],
+        inputAssetId: mediaAssetId, outputAssetId, outputWorkerId: designerId, scaleStatus: 'SCALED', qcStatus: 'NOT_READY', blockers: [] }],
     });
     const auth = { accountId: designerId, permissions: [], scopes: [{ scopeType: 'team', scopeId: '660000000000000000000102', permissions: ['DESIGN:WORK'] }] };
     const result = action === 'upload' ? await service.uploadScaledFile(taskId, fileCheckId, outputAssetId, auth)
@@ -3822,6 +3918,10 @@ describe('productionTask.service', () => {
       }],
     });
 
+    const uploaderId = '660000000000000000000907';
+    mediaPublic.assertMediaAssetExists.mockResolvedValueOnce({
+      id: outputAssetId, metadata: { source: 'MEDIA_UPLOAD', uploadedBy: uploaderId },
+    });
     const result = await service.uploadScaledFile(taskId, fileCheckId, outputAssetId, {
       accountId: designerId,
       permissions: ['PRODUCTION:WRITE'],
@@ -3835,7 +3935,7 @@ describe('productionTask.service', () => {
     });
     expect(result.fileChecks[1]).toMatchObject({
       outputAssetId,
-      outputWorkerId: designerId,
+      outputWorkerId: uploaderId,
       scaleStatus: 'SCALED',
       qcStatus: 'NOT_READY',
       blockers: [],
@@ -4408,7 +4508,41 @@ describe('productionTask.service', () => {
     }));
   });
 
+  test('QC credits the asset uploader and skips files with no uploader evidence', async () => {
+    const uploaderId = '660000000000000000000907';
+    const checks = [1, 2, 3].map((value) => ({
+      _id: `66000000000000000010009${value}`,
+      slotKey: `SLOT_${value}`,
+      required: true,
+      sourceType: 'CUSTOMER_IMAGE',
+      outputAssetId: `66000000000000000020009${value}`,
+      outputWorkerId: value === 1 ? designerId : null,
+      qcStatus: 'NOT_READY',
+      blockers: [],
+    }));
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce(checks.slice(0, 2).map((check) => ({
+      _id: check.outputAssetId,
+      metadata: { source: 'MEDIA_UPLOAD', uploadedBy: uploaderId },
+    })));
+    mockTaskUpdate({ _id: taskId, shopId, orderItemId, assignedDesignUserId: designerId, fileChecks: checks });
+
+    await service.submitQc(taskId, { decision: 'PASSED' }, { permissions: ['PRODUCTION:WRITE'], accountId: qcUserId });
+
+    expect(workScorePublic.recordProductionScaleScores).toHaveBeenCalledWith(expect.objectContaining({
+      outputs: checks.slice(0, 2).map((check) => expect.objectContaining({
+        fileCheckId: check._id,
+        assetId: check.outputAssetId,
+        workerId: uploaderId,
+      })),
+    }));
+  });
+
   test('listWorkScoreCandidates includes scaled outputs with required=false', async () => {
+    const uploaderId = '660000000000000000000907';
+    mediaPublic.getAssetsByIds.mockResolvedValueOnce([{
+      _id: outputAssetId,
+      metadata: { source: 'PRODUCTION_SCALED_OUTPUT', uploadedBy: uploaderId },
+    }]);
     catalogPublic.getListingVariantById.mockResolvedValueOnce({ scaleDifficulty: { level: 'NORMAL' } });
     repository.listQcPassedForWorkScore.mockResolvedValueOnce([{
       _id: taskId,
@@ -4435,7 +4569,7 @@ describe('productionTask.service', () => {
     expect(candidates[0].outputs[0]).toMatchObject({
       fileCheckId,
       assetId: outputAssetId,
-      workerId: designerId,
+      workerId: uploaderId,
     });
   });
 

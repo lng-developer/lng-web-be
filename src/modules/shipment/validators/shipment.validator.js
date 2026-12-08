@@ -69,6 +69,7 @@ const updateTrackingSchema = Joi.object({
   carrier: Joi.string().trim().min(1).max(80).required(),
   trackingNumber: Joi.string().trim().min(1).max(160).required(),
   trackingUrl: Joi.string().trim().uri().max(1000).allow(null, ''),
+  shippedAt: Joi.date().iso(),
   note: Joi.string().trim().max(1000).allow(null, ''),
 });
 
@@ -108,6 +109,11 @@ const vendorTrackingBatchRecheckSchema = Joi.object({
   perVendor: Joi.boolean(),
 });
 
+const recheckSelectedShipmentsSchema = Joi.object({
+  pendingProvider: Joi.string().trim().uppercase().valid(...SUPPORTED_TRACKING_PROVIDERS),
+  shipmentIds: Joi.array().items(objectId.lowercase()).min(1).max(100).unique().required(),
+}).required();
+
 const trackingSyncConfigSchema = Joi.object({
   enabled: Joi.boolean().required(),
   intervalMinutes: Joi.number().integer().valid(5, 15, 30, 60).required(),
@@ -118,6 +124,7 @@ module.exports = {
   exportShipmentsQuerySchema,
   listWebhookLogsQuerySchema,
   listShipmentsQuerySchema,
+  recheckSelectedShipmentsSchema,
   summaryQuerySchema,
   trackingSyncConfigSchema,
   updateStatusSchema,

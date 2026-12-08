@@ -25,6 +25,7 @@ test('duplicate notification cannot poll an owned or not-due submission', async 
 
 test.each([
   [{ reason: 'NO_LONGER_ELIGIBLE' }, 'COMPLETE', null],
+  [{ reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' }, 'MANUAL_TRACKING_ALLOCATION_REQUIRED', 3600000],
   [{ reason: 'TRACKING_NOT_FOUND' }, 'TRACKING_NOT_FOUND', 3600000],
 ])('records terminal or hourly schedule after result %j', async (result, outcome, delay) => {
   shipment.recheckVendorTracking.mockResolvedValue(result);
@@ -98,4 +99,15 @@ test('busy admission delays the same BullMQ job without waiting for scheduler re
   expect(moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'queue-token');
   expect(polls.finish.mock.calls[0][2]).toBe('CLIENT_BUSY');
   expect(polls.finish.mock.calls[0][5]).toBe(2);
+});
+
+test('shares reads only between jobs of the same discovery pass', async () => {
+  shipment.recheckVendorTracking.mockResolvedValue({ reason: 'TRACKING_NOT_FOUND' });
+  for (const discoveryId of ['first', 'first', 'next']) {
+    await worker.processTrackingCheck({ data: { ...job.data, discoveryId } });
+  }
+  const [first, sibling, next] = shipment.recheckVendorTracking.mock.calls.map(call => call[3].lookups);
+  expect(first).toBeInstanceOf(Map);
+  expect(first).toBe(sibling);
+  expect(first).not.toBe(next);
 });

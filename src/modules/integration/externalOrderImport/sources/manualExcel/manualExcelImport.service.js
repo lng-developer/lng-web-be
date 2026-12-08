@@ -6,6 +6,7 @@ const customizationPublic = require('../../../../customization/public');
 const mappingPublic = require('../../../../mapping/public');
 const jobRepository = require('../../repositories/externalOrderImportJob.repository');
 const sourceFileRepository = require('../../repositories/externalOrderImportSourceFile.repository');
+const importSourceFile = require('../../services/importSourceFile.service');
 const rawRecordRepository = require('../../repositories/externalOrderRawRecord.repository');
 const issueRepository = require('../../repositories/externalOrderImportIssue.repository');
 const postImportMappingQueue = require('../../services/postImportMappingQueue.service');
@@ -155,6 +156,21 @@ function validateRequiredRowFields(row, config) {
     if (!getFirstRowValue(row, candidates)) missingFields.push(label);
   });
   return missingFields;
+}
+
+async function createSourceFile({ buffer, jobId, shopId, source, originalFilename, mimeType, triggeredBy, persistInline }) {
+  const assetId = importSourceFile.objectStorageEnabled()
+    ? await importSourceFile.storeSourceAsset({ buffer, jobId, shopId, originalFilename, mimeType })
+    : null;
+  return sourceFileRepository.create({
+    importJobId: jobId,
+    source,
+    originalFilename,
+    mimeType,
+    fileHash: calculateFileHash(buffer),
+    ...(assetId ? { assetId } : persistInline ? { contentBase64: buffer.toString('base64') } : {}),
+    uploadedBy: triggeredBy,
+  });
 }
 
 async function createRawRecord({
@@ -452,6 +468,7 @@ async function normalizeDtoSkus(dto) {
       shopId: toId(dto.shopId),
       salesChannelCode: dto.salesChannelCode,
       marketplaceCode: dto.marketplaceCode,
+      orderedAt: dto.orderedAt,
     });
     if (!result.appliedRuleIds.length || result.canonicalSku === result.originalSku) return item;
     return {
@@ -606,14 +623,7 @@ async function importManualFileReport({
   let postImportQueuedCount = 0;
 
   try {
-    const sourceFile = await sourceFileRepository.create({
-      importJobId: jobId,
-      source,
-      originalFilename,
-      mimeType,
-      fileHash: calculateFileHash(buffer),
-      uploadedBy: triggeredBy,
-    });
+    const sourceFile = await createSourceFile({ buffer, jobId, shopId, source, originalFilename, mimeType, triggeredBy });
     await sourceFileRepository.linkToJob(toId(sourceFile), jobId);
     await jobRepository.updateStatus(jobId, externalOrderImportJobStatuses.PARSING, { sourceFileId: toId(sourceFile) });
 
@@ -684,6 +694,7 @@ async function importManualFileReport({
       finishedAt: new Date(),
     });
     await jobRepository.updateStatus(jobId, status, { finishedAt: new Date() });
+    await importSourceFile.compactCompletedJob({ _id: jobId, source, status, sourceFileId: toId(sourceFile) });
 
     return {
       jobId,
@@ -765,18 +776,13 @@ async function prepareQueuedManualFileReport({
     }
   }
   const jobId = toId(job);
-  const sourceFile = await sourceFileRepository.create({
-    importJobId: jobId,
-    source,
-    originalFilename,
-    mimeType,
-    fileHash: calculateFileHash(buffer),
-    contentBase64: buffer.toString('base64'),
-    uploadedBy: triggeredBy,
-  });
+  const sourceFile = await createSourceFile({ buffer, jobId, shopId, source, originalFilename, mimeType, triggeredBy, persistInline: true });
 
   await sourceFileRepository.linkToJob(toId(sourceFile), jobId);
   const attached = await jobRepository.attachSourceIfMissing(jobId, toId(sourceFile));
+  if (sourceFile.assetId && attached?.sourceFileId && toId(attached.sourceFileId) !== toId(sourceFile)) {
+    await importSourceFile.discardUnattachedSourceAsset(sourceFile.assetId, jobId);
+  }
   return queuedImportResult(attached);
 }
 
@@ -849,7 +855,8 @@ async function prepareRawRecordsForJob(job) {
     };
   }
   const sourceFile = await sourceFileRepository.findByIdWithContent(job.sourceFileId);
-  if (!sourceFile || !sourceFile.contentBase64) {
+  const buffer = await importSourceFile.readSourceBuffer(sourceFile);
+  if (!buffer) {
     throw new AppError('Import source file content is missing', httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR);
   }
 
@@ -861,7 +868,6 @@ async function prepareRawRecordsForJob(job) {
   });
 
   const config = getConfigForJob(job);
-  const buffer = Buffer.from(sourceFile.contentBase64, 'base64');
   const parsed = parseUploadedOrderReport(buffer, {
     originalFilename: sourceFile.originalFilename,
     mimeType: sourceFile.mimeType,

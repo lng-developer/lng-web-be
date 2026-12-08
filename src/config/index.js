@@ -5,6 +5,7 @@ const Joi = require('joi');
 const schema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
   BACKGROUND_JOBS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
+  AUDIT_EVENTS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
   RUNTIME_ROLE: Joi.string().valid('combined', 'api', 'worker', 'scheduler').default('combined'),
   VENDOR_TRACKING_MIN_INTERVAL_MS: Joi.number().integer().min(250).max(60000).default(1000),
   VENDOR_TRACKING_QUEUE_ENABLED: Joi.boolean().truthy('true').falsy('false').default(false),
@@ -89,6 +90,7 @@ if (error) {
 module.exports = {
   env: value.NODE_ENV,
   backgroundJobsEnabled: value.BACKGROUND_JOBS_ENABLED,
+  auditEventsEnabled: value.AUDIT_EVENTS_ENABLED,
   outboundEnabled: !require('../shared/utils/outboundPolicy').isOutboundBlocked(),
   runtime: { role: value.RUNTIME_ROLE },
   shipment: { trackingQueueEnabled: value.VENDOR_TRACKING_QUEUE_ENABLED, minIntervalMs: value.VENDOR_TRACKING_MIN_INTERVAL_MS },

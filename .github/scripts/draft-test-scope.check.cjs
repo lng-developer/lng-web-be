@@ -34,3 +34,15 @@ test('classifies a real committed git diff and fails closed on an invalid base',
     assert.equal(run(base), 'full');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('skips documentation-only changes and targets runtime edits accompanied by generated docs', () => {
+  const docs = ['M', 'docs/api/postman/mapping.postman_collection.json'];
+  assert.equal(classify([docs]), 'docs');
+  assert.equal(classify([
+    ['M', 'tools/api-contract/buildAggregatePostmanCollection.js'],
+    ['M', 'tests/tools/api-contract/buildOperationsPostmanCollections.test.js'],
+  ]), 'docs');
+  assert.equal(classify([['M', 'tests/tools/api-contract/routeInventory.test.js']]), 'targeted');
+  assert.equal(classify([docs, ['M', 'src/modules/mapping/services/mappingRule.service.js']]), 'targeted');
+  assert.equal(classify([docs, ['M', 'src/config/index.js']]), 'full');
+});

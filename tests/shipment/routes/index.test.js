@@ -237,6 +237,53 @@ describe('shipment routes', () => {
     expect(service.recheckVendorTracking).not.toHaveBeenCalled();
   });
 
+  test('POST selected recheck uses SHIPMENTS:WRITE and forwards the exact selection in order', async () => {
+    const otherId = '6b1365d1e0c065641a3ae423';
+    const items = [{ shipmentId, status: 'APPLIED' }, {
+      shipmentId: otherId, status: 'SKIPPED', reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED',
+    }];
+    service.recheckSelectedShipments.mockResolvedValue({ items });
+    const body = { shipmentIds: [shipmentId, otherId.toUpperCase()] };
+
+    const forbidden = await request(createServer(), {
+      method: 'POST',
+      path: '/recheck-selected',
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:READ'] }) },
+      body,
+    });
+    expect(forbidden.statusCode).toBe(403);
+    expect(service.recheckSelectedShipments).not.toHaveBeenCalled();
+
+    const allowed = await request(createServer(), {
+      method: 'POST',
+      path: '/recheck-selected',
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:WRITE'] }) },
+      body: { ...body, pendingProvider: 'merchize' },
+    });
+    expect(allowed.statusCode).toBe(200);
+    expect(allowed.body).toEqual({ success: true, data: { items } });
+    expect(service.recheckSelectedShipments).toHaveBeenCalledWith(
+      [shipmentId, otherId], expect.objectContaining({ permissions: ['SHIPMENTS:WRITE'], source: 'HTTP' }), 'MERCHIZE',
+    );
+  });
+
+  test.each([
+    ['missing', undefined],
+    ['empty', []],
+    ['malformed', ['not-a-shipment-id']],
+    ['duplicates', ['6b1365d1e0c065641a3ae423', '6B1365D1E0C065641A3AE423']],
+    ['oversized', Array.from({ length: 101 }, (_, index) => index.toString(16).padStart(24, '0'))],
+  ])('POST selected recheck rejects %s shipment IDs before calling the service', async (_, shipmentIds) => {
+    const response = await request(createServer(), {
+      method: 'POST',
+      path: '/recheck-selected',
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:WRITE'] }) },
+      body: { shipmentIds },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(service.recheckSelectedShipments).not.toHaveBeenCalled();
+  });
+
   test('POST submitted vendor tracking recheck requires SHIPMENTS:WRITE and caps limit', async () => {
     service.recheckSubmittedVendorTracking.mockResolvedValue({
       checked: 0,

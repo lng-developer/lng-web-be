@@ -4,6 +4,7 @@ const catalogPublic = require('../../catalog/public');
 const auditPublic = require('../../audit/public');
 const crypto = require('crypto');
 const logger = require('../../../shared/utils/logger');
+const errorCodes = require('../../../shared/constants/errorCodes');
 const {
   recordStatuses,
   vendorIntegrationModes,
@@ -828,6 +829,30 @@ async function getBurgerprintsCatalog(vendorId, query = {}) {
   return integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchCatalog({ credential, query });
 }
 
+async function resolveBurgerprintsCatalogSkus(credential, items) {
+  if (items.some(({ productId, sku }) => !productId || !sku)) {
+    throw validationError('BurgerPrints product code and catalog SKU are required for each item');
+  }
+
+  const adapter = integrationAdapterRegistry.getAdapter('BURGERPRINTS');
+  const productIds = [...new Set(items.map(({ productId }) => productId))];
+  const productSkus = await Promise.all(productIds.map(async (productId) => {
+    const product = await adapter.fetchProduct({ credential, productId });
+    return [productId, new Set(product.variations.map((variant) => variant.sku).filter(Boolean))];
+  }));
+  const skusByProduct = new Map(productSkus);
+
+  return items.map(({ productId, sku }) => {
+    const normalizedSku = normalizeCode(sku);
+    const matches = [...skusByProduct.get(productId)].filter((candidate) => normalizeCode(candidate) === normalizedSku);
+    if (matches.length !== 1) {
+      const reason = matches.length ? 'ambiguous' : 'not found';
+      throw validationError(`BurgerPrints catalog SKU ${sku} is ${reason} for product ${productId}`);
+    }
+    return matches[0];
+  });
+}
+
 async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, authContext) {
   await assertVendorActive(vendorId);
   const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
@@ -837,12 +862,20 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
   for (const product of products) {
     const detail = await adapter.fetchProduct({ credential, productId: product.id });
     if (!detail.short_code || !detail.name || !detail.variations.length) throw validationError('BurgerPrints product has no usable variations');
+    const methods = await adapter.fetchFacilityPrintMethods(detail.short_code).catch(() => {
+      logger.warn('burgerprints_facility_catalog_unavailable', { productCode: detail.short_code });
+      return new Map();
+    });
+    const imageUrl = typeof detail.url === 'string' && URL.canParse(detail.url)
+      && new URL(detail.url).protocol === 'https:' ? detail.url : null;
     for (const variant of detail.variations) {
       if (!variant.sku || variant.price === undefined || variant.price === null || variant.price === '') throw validationError('BurgerPrints variation is missing SKU or price');
       const price = Number(variant.price);
       if (!Number.isFinite(price) || price < 0) throw validationError('BurgerPrints variation has an invalid price');
       rows.push({ code: detail.short_code, name: detail.name, sku: variant.sku, costCenterCode: variant.sku,
-        size: variant.size || '', color: variant.color || '', baseCostAmount: price.toFixed(2), currency: 'USD' });
+        size: variant.size || '', color: variant.color || '', baseCostAmount: price.toFixed(2), currency: 'USD',
+        imageUrl, partnerId: variant.partner_id, partnerName: variant.partner_name,
+        facilityPrintMethod: methods.get(variant.partner_id) });
     }
   }
   const result = { total: rows.length, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
@@ -862,12 +895,22 @@ async function importBurgerprintsCatalogProducts({ vendorId, products = [] }, au
     if (first.failed.length) continue;
     const product = await productRepository.findByCode({ vendorId, code, includeInactive: true });
     if (!product) throw validationError('BurgerPrints imported product was not found');
+    if (!product.imageUrl && variants[0].imageUrl) {
+      await updateVendorProduct(product._id || product.id, { imageUrl: variants[0].imageUrl }, authContext);
+    }
     for (let i = 1; i < variants.length; i += 500) {
       const batch = variants.slice(i, i + 500).map((row) => ({ code: normalizeCode(row.sku), name: `${row.name} - ${[row.size, row.color].filter(Boolean).join(' / ')}`,
         sku: row.sku, size: row.size, color: row.color, baseCostAmount: Math.round(Number(row.baseCostAmount) * 100) }));
       const saved = await costCenterRepository.bulkUpsertBurgerprints(vendorId, product._id || product.id, batch);
       result.createdCostCenters += saved.upsertedCount;
       result.updatedCostCenters += saved.modifiedCount;
+    }
+    await costCenterRepository.updateBurgerprintsFacilities(vendorId, product._id || product.id,
+      variants.map((row) => ({ ...row, printMethod: row.facilityPrintMethod })));
+    try {
+      await syncBurgerprintsShipping({ _id: product._id || product.id, code }, adapter);
+    } catch {
+      logger.warn('burgerprints_shipping_sync_unavailable', { productCode: code });
     }
   }
   result.created = result.createdProducts + result.createdCostCenters;
@@ -1954,12 +1997,66 @@ async function listActiveVendorProductsByVendor(vendorId, { productTypeGroupId }
   }));
 }
 
-async function getVendorProductOptions(productId, { size, color } = {}) {
-  const [, costCenters] = await Promise.all([
+function isBurgerprintsVendor(vendor = {}) {
+  return vendor?.providerKey === 'BURGERPRINTS' || vendor?.code === 'BURGERPRINTS';
+}
+
+const burgerprintsStock = new Map();
+const burgerprintsStockTtlMs = 5 * 60_000;
+const burgerprintsStockRetryMs = 30_000;
+
+function getBurgerprintsOutOfStockSkus(vendorId) {
+  const cached = burgerprintsStock.get(vendorId);
+  if (cached?.refresh) return cached.refresh;
+  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.skus);
+
+  const entry = { skus: cached?.skus || null };
+  entry.refresh = (async () => {
+    try {
+      const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
+      if (credential) {
+        entry.skus = await integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchOutOfStockSkus({ credential });
+      }
+      entry.expiresAt = Date.now() + (credential ? burgerprintsStockTtlMs : burgerprintsStockRetryMs);
+    } catch (error) {
+      entry.expiresAt = Date.now() + burgerprintsStockRetryMs;
+      logger.warn('burgerprints_stock_unavailable', { vendorId, errorCode: error?.code, hasCachedStock: Boolean(entry.skus) });
+    } finally {
+      entry.refresh = null;
+    }
+    return entry.skus;
+  })();
+  burgerprintsStock.set(vendorId, entry);
+  return entry.refresh;
+}
+
+async function filterAvailableVendorCostCenters(vendor, rows) {
+  if (!isBurgerprintsVendor(vendor) || !rows.length) return rows;
+  const vendorId = String(vendor._id || vendor.id || '');
+  if (!vendorId) return rows;
+  const unavailable = await getBurgerprintsOutOfStockSkus(vendorId);
+  return unavailable ? rows.filter((row) => !unavailable.has(normalizeCode(row.sku))) : rows;
+}
+
+function getBurgerprintsStandardShipping(order = {}, costCenter = {}) {
+  const service = `${order.shippingService?.level || ''} ${order.shippingService?.name || ''}`.toUpperCase();
+  if (String(order.shippingAddress?.countryCode || '').toUpperCase() !== 'US'
+    || !/\b(?:STANDARD|STD)\b/.test(service)
+    || /EXPEDITED|PRIORITY|EXPRESS|ECONOMY|OVERNIGHT|NEXT.DAY|TWO.DAY/.test(service)) return null;
+  const { economyAmount, additionalAmount } = costCenter.domesticShipping || {};
+  return Number.isInteger(economyAmount) && economyAmount > 0
+    && Number.isInteger(additionalAmount) && additionalAmount >= 0
+    ? { economyAmount, additionalAmount }
+    : null;
+}
+
+async function getVendorProductOptions(productId, { size, color, countryCode, shippingService, orderedAt } = {}) {
+  const [product, costCenters] = await Promise.all([
     assertActiveVendorProduct(productId),
     costCenterRepository.listOptionsByProduct(productId),
   ]);
-  const rows = costCenters.map((row) => ({
+  const availableCostCenters = await filterAvailableVendorCostCenters(product.vendorId, costCenters);
+  const rows = availableCostCenters.map((row) => ({
     ...row,
     standardSize: row.standardSize || row.vendorSize || null,
     standardColor: row.standardColor || row.vendorColor || null,
@@ -1972,15 +2069,27 @@ async function getVendorProductOptions(productId, { size, color } = {}) {
   ));
   const unique = (values) => [...new Set(values.filter(Boolean))].sort();
 
-  const toCandidate = (row) => ({
-    id: String(row._id || row.id),
-    code: row.code,
-    sku: row.sku,
-    size: row.standardSize || null,
-    color: row.standardColor || null,
-    baseCostAmount: row.baseCostAmount,
-    currency: row.currency,
-  });
+  const burgerprints = isBurgerprintsVendor(product?.vendorId);
+  const toCandidate = (row) => {
+    const rate = burgerprints && orderedAt ? selectCostRate(row, orderedAt) : row;
+    return {
+      id: String(row._id || row.id),
+      code: row.code,
+      sku: row.sku,
+      size: row.standardSize || null,
+      color: row.standardColor || null,
+      baseCostAmount: rate.baseCostAmount,
+      currency: rate.currency,
+      ...(burgerprints ? {
+        facilityName: row.metadata?.burgerprints?.partnerName || null,
+        printMethod: row.printMethod || row.metadata?.burgerprints?.printMethod || null,
+        standardShipping: orderedAt ? getBurgerprintsStandardShipping({
+          shippingAddress: { countryCode },
+          shippingService: { name: shippingService },
+        }, rate) : null,
+      } : {}),
+    };
+  };
   return {
     dimensions: { hasSize, hasColor },
     options: {
@@ -2221,10 +2330,61 @@ async function listVendorCostCenters(productId, query = {}) {
   return toPaginatedResponse(result, toVendorCostCenterDto);
 }
 
+async function syncBurgerprintsShipping(product, adapter) {
+  const centers = (await costCenterRepository.listByProduct(product._id))
+    .filter((center) => center.status !== recordStatuses.INACTIVE);
+  const partnerIds = [...new Set(centers.map((center) => center.metadata?.burgerprints?.partnerId).filter(Boolean))];
+  const shippingByPartner = new Map();
+  let failed = 0;
+  for (let i = 0; i < partnerIds.length; i += 6) {
+    const batch = partnerIds.slice(i, i + 6);
+    await Promise.all(batch.map(async (partnerId) => {
+      try {
+        shippingByPartner.set(partnerId, await adapter.fetchFacilityShipping(product.code, partnerId));
+      } catch (error) {
+        if (error?.code === errorCodes.OUTBOUND_BLOCKED) throw error;
+        failed += 1;
+      }
+    }));
+  }
+  if (failed && failed === partnerIds.length) {
+    throw validationError('BurgerPrints shipping rates are unavailable');
+  }
+
+  const now = new Date();
+  const updates = [];
+  const result = { total: centers.length, matched: 0, updated: 0, missing: [], items: [] };
+  for (const center of centers) {
+    const shipping = shippingByPartner.get(center.metadata?.burgerprints?.partnerId);
+    if (!shipping) {
+      result.missing.push(center.sku || center.code);
+      continue;
+    }
+    result.matched += 1;
+    if (center.costRateHistory?.some((rate) => new Date(rate.effectiveFrom) >= now)) continue;
+    const current = selectCostRate(center, now).domesticShipping;
+    if (current?.economyAmount === shipping.economyAmount && current?.additionalAmount === shipping.additionalAmount) continue;
+    updates.push({
+      id: center._id,
+      version: center.__v,
+      domesticShipping: shipping,
+      costRateHistory: appendCostRate(center, { effectiveFrom: now, domesticShipping: shipping }),
+    });
+  }
+  if (updates.length) result.updated = await costCenterRepository.bulkAppendBurgerprintsShipping(updates);
+  return result;
+}
+
 async function syncVendorProductFromIntegration(productId, authContext) {
   const product = await assertActiveVendorProduct(productId);
   const provider = String(product.vendorId?.providerKey || product.vendorId?.code || '').toUpperCase();
   const adapter = integrationAdapterRegistry.getAdapter(provider);
+  if (provider === 'BURGERPRINTS') {
+    const result = await syncBurgerprintsShipping(product, adapter);
+    await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT', entity: product, authContext,
+      metadata: { ...result, missing: result.missing.slice(0, 100) } });
+    return result;
+  }
   if (!adapter?.fetchVariations || !product.externalProductId) {
     throw validationError(`Catalog sync is not supported for ${provider || 'vendor'}`);
   }
@@ -2401,6 +2561,17 @@ async function listActiveVendorCostCenterMatchProbesByProductIds(productIds = []
   );
 }
 
+async function listVendorCostCenterFacilitiesByIds(costCenterIds = []) {
+  const ids = [...new Set(costCenterIds.filter(Boolean).map(String))];
+  ids.forEach((id) => assertValidObjectId(id, 'vendorCostCenterId'));
+  if (!ids.length) return [];
+  const rows = await costCenterRepository.listFacilitiesByIds(ids);
+  return rows.map((row) => ({
+    id: toId(row),
+    facilityName: row.metadata?.burgerprints?.partnerName || null,
+  }));
+}
+
 async function listActiveVendorCostCentersByIds(costCenterIds = []) {
   const uniqueCostCenterIds = [...new Set((costCenterIds || []).filter(Boolean).map(String))];
   uniqueCostCenterIds.forEach((costCenterId) => assertValidObjectId(costCenterId, 'vendorCostCenterId'));
@@ -2460,6 +2631,7 @@ module.exports = {
   getMangoteeCatalog,
   importMangoteeCatalogProducts,
   getBurgerprintsCatalog,
+  resolveBurgerprintsCatalogSkus,
   importBurgerprintsCatalogProducts,
   getPrintwayCatalog,
   importPrintwayCatalogProducts,
@@ -2483,6 +2655,9 @@ module.exports = {
   searchActiveVendors,
   listActiveVendorProductsByVendor,
   getVendorProductOptions,
+  isBurgerprintsVendor,
+  filterAvailableVendorCostCenters,
+  getBurgerprintsStandardShipping,
   getVendorProduct,
   createVendorProduct,
   updateVendorProduct,
@@ -2500,6 +2675,7 @@ module.exports = {
   listActiveVendorCostCentersByProductIds,
   listActiveVendorCostCenterMatchProbesByProductIds,
   listActiveVendorCostCentersByIds,
+  listVendorCostCenterFacilitiesByIds,
   searchVendorCostCenters,
   findVendorCostCenterByCode,
   findVendorCostCenterByLegacyId,

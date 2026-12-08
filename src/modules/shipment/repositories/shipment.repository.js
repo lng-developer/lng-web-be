@@ -2,7 +2,7 @@ const Shipment = require('../models/shipment.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex } = require('../../../shared/utils/search');
-const { shipmentStatuses } = require('../constants/shipment.constants');
+const { shipmentStatuses, AMAZON_TRACKING_NUMBER_PATTERN, AMAZON_SHIPPING_SERVICES } = require('../constants/shipment.constants');
 
 function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
@@ -44,6 +44,10 @@ function buildFilter(query = {}) {
   return filter;
 }
 
+function withTrackingWrite(mutate) {
+  return Shipment.db.transaction(mutate);
+}
+
 async function create(payload, session) {
   const shipment = await new Shipment(payload).save({ session });
   return shipment.toObject();
@@ -53,8 +57,9 @@ async function findById(shipmentId) {
   return Shipment.findById(shipmentId).lean();
 }
 
-async function findActiveByVendorSubmission(vendorSubmissionId) {
-  return Shipment.findOne({ vendorSubmissionId }).lean();
+async function findActiveByVendorSubmission(vendorSubmissionId, session) {
+  const query = Shipment.findOne({ vendorSubmissionId });
+  return (session ? query.session(session) : query).lean();
 }
 
 async function findByOrderItem(orderItemId) {
@@ -68,26 +73,44 @@ async function listByOrderItemIds(orderItemIds = []) {
   }).lean();
 }
 
-async function findReadyForMarketplaceUpload(shopId, { limit = 100 } = {}) {
-  return Shipment.find({
+const marketplaceServicePatterns = Object.keys(AMAZON_SHIPPING_SERVICES)
+  .map(service => new RegExp('^' + escapeRegex(service) + '$', 'i'));
+
+function validMarketplaceTrackingFields() {
+  return {
+    carrier: { $in: marketplaceServicePatterns },
+    trackingNumber: AMAZON_TRACKING_NUMBER_PATTERN,
+    reportedShippedAt: { $type: 'date', $lte: new Date() },
+  };
+}
+
+function pendingMarketplaceTrackingFilter(shopId) {
+  return {
     shopId: toObjectId(shopId),
     status: shipmentStatuses.SHIPPED,
-    carrier: { $ne: null },
-    trackingNumber: { $ne: null },
-    shippedAt: { $ne: null },
+    trackingNumber: { $type: 'string', $ne: '' },
     marketplaceConfirmationStatus: { $in: ['PENDING', 'FAILED'] },
+  };
+}
+
+async function findReadyForMarketplaceUpload(shopId, { limit = 100 } = {}) {
+  return Shipment.find({
+    ...pendingMarketplaceTrackingFilter(shopId),
+    ...validMarketplaceTrackingFields(),
   })
     .sort({ shippedAt: 1 })
     .limit(limit)
     .lean();
 }
 
-async function findShippedByShop(shopId, { limit = 200 } = {}) {
+async function findShippedByShop(shopId, { limit = 200, pendingMarketplaceOnly = false } = {}) {
+  const direction = pendingMarketplaceOnly ? 1 : -1;
   return Shipment.find({
     shopId: toObjectId(shopId),
     status: shipmentStatuses.SHIPPED,
+    ...(pendingMarketplaceOnly ? { marketplaceConfirmationStatus: { $in: [null, '', 'PENDING', 'FAILED'] } } : {}),
   })
-    .sort({ shippedAt: -1, _id: -1 })
+    .sort({ shippedAt: direction, _id: direction })
     .limit(limit)
     .lean();
 }
@@ -189,10 +212,31 @@ async function updateTrackingIfNotDelivered(shipmentId, patch, session) {
   ).lean();
 }
 
+async function updatePendingTracking(shipmentId, patch, session) {
+  return Shipment.findOneAndUpdate(
+    { _id: shipmentId, status: shipmentStatuses.TRACKING_PENDING },
+    { $set: patch, $inc: { __v: 1 } },
+    { returnDocument: 'after', runValidators: true, session },
+  ).lean();
+}
+
 async function touchLastCheckedAtByVendorSubmission(vendorSubmissionId, lastCheckedAt, session) {
   return Shipment.findOneAndUpdate(
     { vendorSubmissionId },
-    { $set: { lastCheckedAt }, $inc: { __v: 1 } },
+    { $max: { lastCheckedAt } },
+    { returnDocument: 'after', runValidators: true, timestamps: false, session },
+  ).lean();
+}
+
+async function updateVendorShipDateIfCurrent(shipment, vendorShipDate, session) {
+  return Shipment.findOneAndUpdate(
+    {
+      _id: shipment._id,
+      trackingNumber: shipment.trackingNumber,
+      status: shipment.status,
+      updatedAt: shipment.updatedAt,
+    },
+    { $set: { vendorShipDate }, $inc: { __v: 1 } },
     { returnDocument: 'after', runValidators: true, session },
   ).lean();
 }
@@ -207,6 +251,10 @@ async function updateStatusIfCurrent(shipmentId, currentStatus, patch, session) 
 
 async function findByIds(shipmentIds = []) {
   return Shipment.find({ _id: { $in: shipmentIds } }).lean();
+}
+
+function findFulfillmentRecords(ids) {
+  return Shipment.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
 }
 
 async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId }) {
@@ -232,6 +280,9 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  withTrackingWrite,
+  fulfillmentCollection: Shipment.collection.name,
+  findFulfillmentRecords,
   recordVendorOrderIdentity,
   buildFilter,
   create,
@@ -239,6 +290,7 @@ module.exports = {
   findById,
   findByIds,
   findReadyForMarketplaceUpload,
+  updateVendorShipDateIfCurrent,
   findShippedByShop,
   updateMarketplaceConfirmation,
   findByOrderItem,
@@ -250,4 +302,5 @@ module.exports = {
   touchLastCheckedAtByVendorSubmission,
   updateStatusIfCurrent,
   updateTrackingIfNotDelivered,
+  updatePendingTracking,
 };

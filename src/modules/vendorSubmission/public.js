@@ -1,8 +1,26 @@
 const service = require('./services/vendorSubmission.service');
+const repository = require('./repositories/vendorSubmission.repository');
+const { toFulfillmentSubmissionDto } = require('./dtos/vendorSubmission.dto');
+const { vendorSubmissionPermissions, vendorSubmissionStatuses } = require('./constants/vendorSubmission.constants');
 
 const publicPort = {
+  fulfillmentReadSource: {
+    permission: vendorSubmissionPermissions.READ,
+    collection: repository.fulfillmentCollection,
+    externalOrderIdFields: [
+      '$payloadSnapshot.orderItem.externalOrderId',
+      '$payloadSnapshot.orderItemSnapshot.externalOrderId',
+      '$payloadSnapshot.externalOrderId',
+      '$payloadSnapshot.orderSnapshot.externalOrderId',
+    ],
+    statuses: vendorSubmissionStatuses,
+    listByIds: repository.findFulfillmentRecords,
+    listCancelledByIds: repository.findCancelledFulfillmentRecords,
+    toDto: toFulfillmentSubmissionDto,
+  },
   previewCostForOrderItem: service.previewCostForOrderItem,
   recordVendorOrderCode: service.recordVendorOrderCode,
+  guardSubmittedTrackingWrite: repository.guardSubmittedTrackingWrite,
   cancel: service.cancel,
   cancelAfterExternalCancellation: service.cancelAfterExternalCancellation,
   createAndSubmitFromProductionTask: service.createAndSubmitFromProductionTask,
@@ -13,7 +31,9 @@ const publicPort = {
   getByProviderExternalOrderId: service.getByProviderExternalOrderId,
   getByProductionTaskId: service.getByProductionTaskId,
   listLatestByProductionTaskIds: service.listLatestByProductionTaskIds,
+  listTrackingSiblingIds: repository.listTrackingSiblingIds,
   listSubmittedForTracking: service.listSubmittedForTracking,
+  listSubmittedHistoryForTracking: service.listSubmittedHistoryForTracking,
   listTrackingDiscoveryPage: service.listTrackingDiscoveryPage,
   recheckReadyProductionTasks: service.recheckReadyProductionTasks,
   summarizePerformance: service.summarizePerformance,

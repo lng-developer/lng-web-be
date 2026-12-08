@@ -680,4 +680,56 @@ describe('mapping routes', () => {
       appliesWhenValues: ['L'],
     }), { permissions: ['MAPPING:WRITE'] });
   });
+
+  test('accepts or clears an Amazon Ads effective date and rejects invalid dates', async () => {
+    const ruleId = '660000000000000000010004';
+    const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:WRITE'] }) };
+    const patch = (amazonAdsEffectiveFrom) => request(createServer(), {
+      method: 'PATCH', path: `/sku-normalize-rules/${ruleId}`, headers, body: { amazonAdsEffectiveFrom },
+    });
+
+    for (const invalid of ['2026-02-30', '2026-11-26T12:00:00Z']) {
+      expect((await patch(invalid)).statusCode).toBe(400);
+    }
+    for (const date of ['2026-11-26', null]) {
+      ruleService.updateSkuNormalizeRule.mockResolvedValue({ id: ruleId, amazonAdsEffectiveFrom: date });
+      const response = await patch(date);
+      expect(response.statusCode).toBe(200);
+      expect(response.body.data.amazonAdsEffectiveFrom).toBe(date);
+      expect(ruleService.updateSkuNormalizeRule).toHaveBeenLastCalledWith(
+        ruleId, { amazonAdsEffectiveFrom: date }, { permissions: ['MAPPING:WRITE'] },
+      );
+    }
+  });
+
+  test('requires write access and a valid preview receipt to activate seller mapping', async () => {
+    const ruleId = '660000000000000000010004';
+    const previewId = '660000000000000000010005';
+    const path = `/sku-normalize-rules/${ruleId}`;
+    const readAuth = { permissions: ['MAPPING:READ'] };
+    const writeAuth = { permissions: ['MAPPING:WRITE'] };
+    const headers = (auth) => ({ 'X-Auth-Context': JSON.stringify(auth) });
+    expect((await request(createServer(), {
+      method: 'POST', path: `${path}/activation-preview`, headers: headers(readAuth), body: {},
+    })).statusCode).toBe(403);
+    ruleService.previewSellerMappingActivation.mockResolvedValue({ previewId });
+    const preview = await request(createServer(), {
+      method: 'POST', path: `${path}/activation-preview`, headers: headers(writeAuth), body: {},
+    });
+    expect(preview.body.data).toEqual({ previewId });
+    expect((await request(createServer(), {
+      method: 'POST', path: `${path}/activate`, headers: headers(writeAuth), body: { previewId: 'invalid' },
+    })).statusCode).toBe(400);
+    ruleService.activateSellerMappingRule.mockResolvedValue({ id: ruleId, status: 'ACTIVE' });
+    const activation = await request(createServer(), {
+      method: 'POST', path: `${path}/activate`, headers: headers(writeAuth), body: { previewId },
+    });
+    expect(activation.body.data).toEqual({ id: ruleId, status: 'ACTIVE' });
+    expect(ruleService.activateSellerMappingRule).toHaveBeenCalledWith(ruleId, { previewId }, writeAuth);
+    ruleService.getSellerMappingBackfill.mockResolvedValue(null);
+    const status = await request(createServer(), {
+      method: 'GET', path: `${path}/backfill`, headers: headers(readAuth),
+    });
+    expect(status.body.data).toBeNull();
+  });
 });

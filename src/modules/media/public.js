@@ -52,6 +52,16 @@ const publicPort = {
   getPublicAssetUrl: mediaAssetService.getPublicAssetUrl,
   getPublicDownloadUrl: mediaAssetService.getPublicDownloadUrl,
   getStorageProvider: mediaAssetService.getStorageProvider,
+  readSkippedImportArchive(jobId, sha256) {
+    if (!/^[a-f0-9]{24}$/.test(jobId) || !/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new Error('Invalid import archive reference');
+    }
+    return require('./services/wasabiStorage.service').readObjectRange({
+      key: `archives/lng_web_be/externalorderrawrecords/skipped/${jobId}/${sha256}.bson.gz`,
+      start: 0,
+      end: 1024 * 1024 - 1,
+    });
+  },
   readAssetBuffer: mediaAssetService.readAssetBuffer,
   storeAsset: mediaAssetService.storeAsset,
   registerExternalAsset: mediaAssetService.registerExternalAsset,

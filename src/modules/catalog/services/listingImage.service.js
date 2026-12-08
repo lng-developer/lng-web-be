@@ -37,9 +37,12 @@ async function getImageSyncListing({ listingId, shopId, asin }) {
 function applySyncedListingImage(listing, patch) {
   return repository.compareAndSetImage(listing, patch);
 }
+function resolveListingDisplayImage(listing) {
+  return listing.previewImageUrl || listing.productImageUrl || null;
+}
 async function syncListingDisplayImage(listing) {
-  const image = listing.previewImageUrl || listing.productImageUrl || null;
+  const image = resolveListingDisplayImage(listing);
   await require('../../order/public').syncOrderWorkbenchListingImage(listing._id || listing.id, image);
   await require('../../production/public').syncListingDisplayImage(listing._id || listing.id, image);
 }
-module.exports = { syncListingDisplayImage, isAmazonImageUrl, canSyncListingImage, findImageSyncCandidates, getImageSyncListing, applySyncedListingImage };
+module.exports = { resolveListingDisplayImage, syncListingDisplayImage, isAmazonImageUrl, canSyncListingImage, findImageSyncCandidates, getImageSyncListing, applySyncedListingImage };

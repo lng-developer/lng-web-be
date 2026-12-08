@@ -6,10 +6,10 @@ const slots = { FRONT: 'design_url_front', BACK: 'design_url_back', LEFT_SLEEVE:
 const first = (...values) => values.find((value) => value !== undefined && value !== null && String(value).trim() !== '');
 const invalid = (message, details) => new AppError(message, 400, true, errorCodes.VALIDATION_ERROR, details);
 
-function buildItem(snapshot = {}) {
+function buildItem(snapshot, catalogSku) {
   const item = snapshot.orderItemSnapshot || snapshot.orderItem || {};
   const result = {
-    catalog_sku: snapshot.vendorCostCenter?.sku || '',
+    catalog_sku: catalogSku ?? (snapshot.vendorCostCenter?.sku || ''),
     quantity: Number(snapshot.fulfillQty ?? item.quantity ?? 1),
   };
   for (const file of snapshot.fileChecks || []) {
@@ -22,7 +22,7 @@ function buildItem(snapshot = {}) {
   return result;
 }
 
-function buildPayload(submission = {}, { idempotencyKey, sandbox = false } = {}) {
+function buildPayload(submission = {}, { idempotencyKey, sandbox = false, catalogSkus } = {}) {
   const snapshot = submission.payloadSnapshot || {};
   const address = snapshot.orderSnapshot?.shippingAddress || snapshot.order?.shippingAddress || {};
   const item = snapshot.orderItemSnapshot || snapshot.orderItem || {};
@@ -37,7 +37,7 @@ function buildPayload(submission = {}, { idempotencyKey, sandbox = false } = {})
     shipping_country: first(address.countryCode, address.country) || '',
     shipping_email: first(address.email, snapshot.orderSnapshot?.buyer?.emailMasked) || '',
     shipping_phone: first(address.phone, address.phoneNumber) || '',
-    items: (snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot]).map(buildItem),
+    items: (snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot]).map((itemSnapshot, index) => buildItem(itemSnapshot, catalogSkus?.[index])),
     sandbox: sandbox === true,
   };
 }
@@ -75,4 +75,18 @@ async function submitPayload(payload, { credential } = {}) {
   return { provider, externalId: String(body.order_id), response: body };
 }
 
-module.exports = { provider, buildPayload, validatePayload, submitPayload };
+async function fetchOrderDetail(externalId, { credential } = {}) {
+  const base = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+  if (!credential?.accessToken) throw invalid('BurgerPrints credentials are not configured');
+  const response = await fetch(`${base}/order/${encodeURIComponent(externalId)}`, {
+    headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+    signal: AbortSignal.timeout(6000),
+  });
+  const body = await response.json().catch(() => null);
+  if (!response.ok || Number(body?.code) !== 200 || !body?.data) {
+    throw new Error('BurgerPrints order detail is unavailable');
+  }
+  return body.data;
+}
+
+module.exports = { provider, buildPayload, validatePayload, submitPayload, fetchOrderDetail };

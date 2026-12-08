@@ -1,3 +1,5 @@
+const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.constants');
+
 function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
 }
@@ -91,6 +93,25 @@ function toVendorSubmissionDto(submission, { detail = false } = {}) {
   return dto;
 }
 
+function toFulfillmentSubmissionDto(submission) {
+  const dto = toVendorSubmissionDto(submission);
+  const errors = submission?.submittedResponse?.errors;
+  if (submission?.provider !== 'BURGERPRINTS'
+      || ![vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW].includes(dto.status)
+      || !Array.isArray(errors)) return dto;
+
+  const failureDetails = errors.flatMap((entry) => {
+    if (typeof entry?.error !== 'string') return [];
+    const message = entry.error.replace(/https?:\/\/\S+/gi, '[URL]')
+      .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]').trim().slice(0, 300);
+    if (!message) return [];
+    const sku = typeof entry.catalog_sku === 'string' ? entry.catalog_sku.trim() : '';
+    return [{ sku: /^[\w.-]{1,100}$/.test(sku) ? sku : null, message }];
+  });
+
+  return { ...dto, failureDetails };
+}
+
 function toPayloadPreviewDto(snapshot = {}) {
   return stripUnsafe(snapshot);
 }
@@ -108,6 +129,7 @@ function toPaginatedResponse(result) {
 
 module.exports = {
   stripUnsafe,
+  toFulfillmentSubmissionDto,
   toId,
   toPaginatedResponse,
   toPayloadPreviewDto,

@@ -7,9 +7,55 @@ jest.mock('../../../src/modules/shipment/services/vendorTrackingAdapterRegistry.
 }));
 
 const { fetchLenfulOrder, getAdapter } = require('../../../src/modules/vendor/services/vendorIntegrationAdapterRegistry.service');
-const { toLenfulOrderDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
+const { toLenfulOrderDto, toVendorCostCenterDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
 
 describe('vendorIntegrationAdapterRegistry.service', () => {
+  test('loads all pages of the BurgerPrints out-of-stock list and normalizes SKUs', async () => {
+    const response = (page, sku) => ({
+      ok: true,
+      json: async () => ({ code: 200, data: { page, total: 2, result: [{ sku }] } }),
+    });
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(response(1, ['USAEG18500-Black-L']))
+      .mockResolvedValueOnce(response(2, ['USAEG18500-Navy-2XL', ' usAEG18500-black-l ']));
+    await expect(getAdapter('BURGERPRINTS').fetchOutOfStockSkus({ credential: { accessToken: 'test-key' } }))
+      .resolves.toEqual(new Set(['USAEG18500-BLACK-L', 'USAEG18500-NAVY-2XL']));
+    expect(String(global.fetch.mock.calls[0][0])).toBe('https://api.burgerprints.com/v2/product/outofstock?page_size=500&page=1');
+    expect(String(global.fetch.mock.calls[1][0])).toContain('page=2');
+  });
+
+  test('uses a single advertised technique as the BurgerPrints print method fallback', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ code: 200, data: { manualOptionList: [
+      { id: 'clear', highlights: ['DTF', 'Worldwide Shipping'] },
+      { id: 'ambiguous', highlights: ['DTF', 'DTG'] },
+      { id: 'missing' },
+    ] } }) });
+    const methods = await getAdapter('BURGERPRINTS').fetchFacilityPrintMethods('USG5000');
+    expect([...methods]).toEqual([['clear', 'DTF']]);
+    const metadata = { burgerprints: { printMethod: methods.get('clear') } };
+    expect(toVendorCostCenterDto({ metadata }).printMethod).toBe('DTF');
+    expect(toVendorCostCenterDto({ metadata, printMethod: 'DTG' }).printMethod).toBe('DTG');
+  });
+  test('only uses complete US Standard rates from the facility shipping tab', async () => {
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { data: [
+        { countryCode: 'CA', details: [{ method: 'standard', firstItemPrice: '2.00', additionalItemPrice: '1.00' }] },
+        { countryCode: 'US', details: [
+          { method: 'express', firstItemPrice: '16.00', additionalItemPrice: '5.00' },
+          { method: 'standard', firstItemPrice: '8.05', additionalItemPrice: '2.99' },
+        ] },
+      ] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { data: [
+        { countryCode: 'US', details: [{ method: 'standard', firstItemPrice: '8.05', additionalItemPrice: null }] },
+      ] } }) });
+    const adapter = getAdapter('BURGERPRINTS');
+    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).resolves.toEqual({
+      economyAmount: 805, additionalAmount: 299,
+    });
+    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).resolves.toBeNull();
+    expect(global.fetch.mock.calls[0][0]).toContain('short_code=USG18500&tab=shipping&partnerId=partner');
+  });
+
   test('verifies BurgerPrints credentials using its authenticated endpoint', async () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, json: async () => ({ is_success: true }) });
     await expect(getAdapter('BURGERPRINTS').testConnection({ credential: { accessToken: 'test-key' } }))

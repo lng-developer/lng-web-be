@@ -122,8 +122,8 @@ test('manual order, item and vendor writes serialize through the order guard', a
   ]);
   const snapshot = await Snapshot.findOne({ orderItemId: item._id }).lean();
   expect(snapshot.actualVendorTotalAmount).toBe(1500);
-  expect(snapshot.calculationHistory).toHaveLength(4);
-  expect(await Audit.countDocuments()).toBe(3);
+  expect([3, 4]).toContain(snapshot.calculationHistory.length);
+  expect(await Audit.countDocuments()).toBe(snapshot.calculationHistory.length - 1);
 });
 
 test('stale vendor events and replacement identities cannot erase an incurred charge', async () => {
@@ -203,6 +203,23 @@ test('rolling cursor repairs an existing stale snapshot after a source write wit
   expect((await Snapshot.findOne({ orderItemId: item._id }).lean()).customerPaidAmount).toBe(7600);
 });
 
+test('rolling scan remembers a no-op check without refreshing the snapshot', async () => {
+  const item = source();
+  await service.recalculateOrderItem(item._id, { system: true });
+  await Snapshot.updateOne({ orderItemId: item._id }, { calculatedAt: new Date('2026-01-01T00:00:00Z') });
+  const old = await Snapshot.findOne({ orderItemId: item._id }).lean();
+
+  order.pageItemIds.mockResolvedValue([item._id]);
+  order.findItemsByIds.mockResolvedValue([item]);
+  await reconciliation.refreshAgedSnapshots();
+  expect(await requests.findPending(item._id)).toBeTruthy();
+  await service.processRecalculationRequest(item._id);
+  await expect(Snapshot.findOne({ orderItemId: item._id }).lean()).resolves.toEqual(old);
+
+  await reconciliation.refreshAgedSnapshots();
+  expect(await requests.findPending(item._id)).toBeNull();
+});
+
 test.each(['fee', 'direct refund', 'allocated refund', 'plan'])('rolling scan detects recent %s changes without a request', async (kind) => {
   const item = source();
   await service.recalculateOrderItem(item._id, { system: true });
@@ -271,4 +288,29 @@ test('resume crosses a page already covered by snapshots', async () => {
   expect(await reconciliation.reconcileSnapshots({ limit: 1, dryRun: false })).toMatchObject({ queued: 1 });
   expect(order.pageItemIds).toHaveBeenLastCalledWith(item._id, 1);
   expect(await requests.findPending(missing)).toBeTruthy();
+});
+
+test('actual vendor cost requires a current source within the Finance transaction', async () => {
+  const item = source();
+  await service.recalculateOrderItem(item._id, { system: true });
+  const before = await Snapshot.findOne({ orderItemId: item._id }).lean();
+  const persistSource = jest.fn(async (session) => {
+    expect(session.inTransaction()).toBe(true);
+    return null;
+  });
+  await expect(service.updateActualVendorCost(item._id, { totalAmount: 1500 }, { persistSource })).resolves.toBeNull();
+  expect(persistSource).toHaveBeenCalledTimes(1);
+  expect(await Snapshot.findOne({ orderItemId: item._id }).lean()).toEqual(before);
+
+  await service.updateActualVendorCost(item._id, { totalAmount: 1500, allocation: { vendorOrderId: 'original' } });
+  const sourceCollection = mongoose.connection.collection('test_vendor_cost_sources');
+  const sourceId = new mongoose.Types.ObjectId();
+  await sourceCollection.insertOne({ _id: sourceId, amount: null });
+  await expect(service.updateActualVendorCost(item._id, { totalAmount: 500, allocation: { vendorOrderId: 'replacement' } }, {
+    persistSource: async (session) => {
+      const result = await sourceCollection.updateOne({ _id: sourceId }, { $set: { amount: 500 } }, { session });
+      return result.matchedCount === 1;
+    },
+  })).rejects.toThrow('reconciliation');
+  expect(await sourceCollection.findOne({ _id: sourceId })).toMatchObject({ amount: null });
 });

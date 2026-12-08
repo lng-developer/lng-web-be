@@ -161,7 +161,16 @@ async function findByFinanceIdentity({
     return orderMatches.length === 1 ? orderMatches[0] : null;
   }
   const matches = await OrderItem.find({ ...filter, sku }).limit(2).lean();
-  return matches.length === 1 ? matches[0] : null;
+  if (matches.length) return matches.length === 1 ? matches[0] : null;
+
+  const originals = await OrderItem.find({
+    ...filter,
+    $or: [
+      { 'externalData.originalSku': sku },
+      { 'externalData.skuNormalization.originalSku': sku },
+    ],
+  }).limit(2).lean();
+  return originals.length === 1 ? originals[0] : null;
 }
 
 function buildAtomicUpdate({ set = {}, addToSet = {} } = {}) {
@@ -507,10 +516,16 @@ async function summarizeSalesByAsins(asins = []) {
 
 async function findIdsBySellerCode(employeeCode) {
   if (!employeeCode) return [];
-  return OrderItem.distinct('_id', { sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' } });
+  return OrderItem.distinct('_id', sellerSkuFilter(employeeCode));
+}
+
+function sellerSkuFilter(employeeCode) {
+  return { sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' } };
 }
 
 module.exports = {
+  get orderItemCollection() { return OrderItem.collection.name; },
+  sellerSkuFilter,
   pageFinanceItems,
   findItemListingRefs,
   updateQuantity,

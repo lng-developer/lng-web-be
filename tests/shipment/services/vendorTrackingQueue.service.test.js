@@ -34,5 +34,8 @@ test('one failed provider does not block the others; retry preserves job ID', as
   createQueue.mockReturnValue({ add, close: jest.fn() });
   expect(await queue.discoverAndEnqueue(1)).toMatchObject({ queued: 6, failedProviders: ['LNG_GROUP'] });
   await queue.discoverAndEnqueue(1);
-  expect(add.mock.calls[0]).toEqual(add.mock.calls[7]);
+  const [name, data, options] = add.mock.calls[0];
+  expect(add.mock.calls[7]).toEqual([name, { ...data, discoveryId: expect.any(String) }, options]);
+  expect(add.mock.calls[7][1].discoveryId).not.toBe(data.discoveryId);
+  expect(add.mock.calls[1][1].discoveryId).toBe(data.discoveryId);
 });

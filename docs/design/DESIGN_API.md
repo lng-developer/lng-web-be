@@ -96,8 +96,10 @@ Response item fields FE should use:
 
 ### Export the PSD task queue
 
-`GET /api/design/tasks/psd-export.csv` accepts the list filters and sort order. It
-exports every matching PSD task within the requester's queue access. The summary
+`GET /api/design/tasks/psd-export.xlsx` accepts the list filters and sort order.
+The workbook contains every matching task within the requester's queue access
+in the **PSD Tasks** sheet and totals in the **Priority Summary** sheet.
+`GET /api/design/tasks/psd-export.csv` returns the same report as CSV. The summary
 counts scale files and distinct non-cancelled orders for the listings in each
 PSD task priority. A listing repeated within one priority is counted once.
 
@@ -433,21 +435,33 @@ Only non-approved submissions can be removed. The record is marked `REMOVED` for
 Removal does not currently recalculate task status or clear the task-level latest
 submitted asset fields.
 
-## PSD File Workspace
+## Design File Workspace
 
 ```http
-GET /api/design/psd-files
+GET /api/design/files
 ```
 
 Query:
 
 - `search`: asset filename prefix, task id, SKU, ASIN, or title.
 - `role`: `REFERENCE`, `SUBMISSION`, or `APPROVED`.
-- `designerId`, `taskStatus`, `dateFrom`, `dateTo`.
+- `taskType`: `PSD_TEMPLATE`, `IDEA`, `MOCKUP`, `PNG_ASSET`, or `CLONE`.
+- `designerId` filters the assignee. `submitterId` filters the recorded author of a submission.
+- `salesChannelCode` accepts `AMAZON` or `ETSY`. Other filters include `taskStatus`, `dateFrom`, and `dateTo`.
 - `page`, `limit`, `sortBy=createdAt|submittedAt`, `sortOrder`.
 
 Returns flattened Media links with their task, Listing, designer, submission, and
-link role. Normal task Shop/assigned-designer read rules apply.
+link role. `byRole` counts all matching links across pages with the role filter
+omitted. `submitters` contains identities from matching links with both file role
+and submitter filters omitted. `total` includes all active filters. Normal task
+read scopes apply.
+
+`GET /api/design/files/export.csv` applies the same filters and scope. It
+ignores pagination and returns UTF-8 CSV for up to 5,000 links. Larger results
+return HTTP 400 so the user can narrow the filters.
+
+`GET /api/design/psd-files` remains available as a PSD-only list. PSD-requester
+and personal-seller accounts retain their existing PSD-only access scope.
 
 ## Submission Scores
 

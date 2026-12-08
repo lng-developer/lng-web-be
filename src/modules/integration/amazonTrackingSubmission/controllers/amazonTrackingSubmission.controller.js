@@ -5,6 +5,7 @@ const {
   createSubmissionSchema,
   previewSubmissionSchema,
   listSubmissionsQuerySchema,
+  commandTrackingResultParamsSchema,
   leasePayloadBodySchema,
   recordBatchBodySchema,
   terminalBodySchema,
@@ -39,6 +40,12 @@ async function listSubmissions(req, res) {
 
 async function getSubmission(req, res) {
   const data = await service.getSubmission(req.params.submissionId, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
+async function getCommandTrackingResult(req, res) {
+  const { commandId } = assertValid(commandTrackingResultParamsSchema, req.params);
+  const data = await service.getCommandTrackingResult(commandId, req.auth);
   res.status(httpStatus.OK).json({ success: true, data });
 }
 
@@ -78,6 +85,7 @@ module.exports = {
   previewSubmission,
   listSubmissions,
   getSubmission,
+  getCommandTrackingResult,
   getLeasedPayload,
   markSubmitted,
   markWaiting,

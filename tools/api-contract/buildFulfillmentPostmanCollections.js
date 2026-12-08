@@ -60,8 +60,11 @@ const bodyByRoute = {
 const queryByRoute = {
   'GET /api/design/tasks': { page: '1', limit: '20', sortBy: 'createdAt', sortOrder: 'desc' },
   'GET /api/design/tasks/psd-export.csv': { salesChannelCode: 'AMAZON', requireAsin: 'true' },
+  'GET /api/design/tasks/psd-export.xlsx': { salesChannelCode: 'AMAZON', requireAsin: 'true' },
   'GET /api/design/submission-scores': { page: '1', limit: '20', scoreStatus: 'ACTIVE' },
   'GET /api/design/psd-files': { page: '1', limit: '20', role: 'APPROVED' },
+  'GET /api/design/files': { taskType: 'PSD_TEMPLATE', page: '1', limit: '20' },
+  'GET /api/design/files/export.csv': { taskType: 'PSD_TEMPLATE' },
   'GET /api/production/tasks': { page: '1', limit: '20', sort: '-createdAt' },
   'GET /api/production/tasks/qc/export': { view: 'QC' },
   'GET /api/vendor-submissions': { page: '1', limit: '20' },

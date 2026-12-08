@@ -15,6 +15,25 @@ describe('vendorTrackingAdapterRegistry.service', () => {
     jest.restoreAllMocks();
   });
 
+  test('reads label dates only from the selected tracking and preserves date-only values', () => {
+    const data = [
+      { order_number: 'B', number: '12345678', create_tracking_date: '2025-12-01' },
+      { order_number: 'A', number: '87654321', create_tracking_date: '2025-12-07' },
+    ];
+    expect(normalizeLenfulTracking('A', { data })).toMatchObject({ vendorShipDate: '2025-12-07' });
+    expect(normalizePrintwayTracking('A', { data: [{ order_name: 'A', trackings: [
+      { trackingNumber: '87654321', createTrackingDate: '20251207T100149Z' },
+    ] }] })).toMatchObject({ vendorShipDate: '2025-12-07T10:01:49.000Z' });
+  });
+
+  test('Merchize reports shipment time ahead of order creation', () => {
+    const row = { external_number: 'A', tracking_number: '87654321', created: '2025-12-01',
+      shipped_at: '2025-12-07T10:01:49Z' };
+    expect(merchizeAdapter.normalizeMerchizeTracking('A', { data: row })).toMatchObject({
+      reportedShippedAt: '2025-12-07T10:01:49.000Z',
+    });
+  });
+
   test('fetches MangoTee order detail and normalizes shipment tracking', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -80,11 +99,17 @@ describe('vendorTrackingAdapterRegistry.service', () => {
       vendorStatus: 'IN_TRANSIT',
       rawStatus: 'IN_TRANSIT',
       shippedAt: '',
+      reportedShippedAt: '',
+      vendorShipDate: '',
     });
 
     expect(lngGroupAdapter.normalizeLngGroupTracking('113-6964403-3922666', {
       data: { packages: [] },
     })).toMatchObject({ trackingNumber: '', carrier: '' });
+
+    expect(lngGroupAdapter.normalizeLngGroupTracking('113-6964403-3922666', {
+      data: { packages: [{ trackingNumber: '9214490374008505030947', shippedAt: null, shipDate: '2026-12-04' }] },
+    })).toMatchObject({ shippedAt: '2026-12-04', reportedShippedAt: '', vendorShipDate: '2026-12-04' });
   });
 
   test('uses MangoTee tracking event created_at for shippedAt', () => {
@@ -364,5 +389,39 @@ describe('vendorTrackingAdapterRegistry.service', () => {
       .rejects.toThrow('MERCHIZE tracking credentials are not configured');
     delete process.env.MERCHIZE_API_BASE_URL;
     delete process.env.MERCHIZE_ACCESS_TOKEN;
+  });
+});
+
+describe('vendor order package selection', () => {
+  const codes = ['940000000001', '940000000002'];
+  test.each([
+    ['Printway', () => normalizePrintwayTracking('A', { data: [{ order_name: 'A', trackings: codes.map(trackingNumber => ({ trackingNumber })) }] })],
+    ['Lenful', () => normalizeLenfulTracking('A', { data: codes.map(number => ({ order_number: 'A', number })) })],
+    ['LNG Group', () => lngGroupAdapter.normalizeLngGroupTracking('A', { packages: codes.map(trackingNumber => ({ trackingNumber })) })],
+    ['Merchize', () => merchizeAdapter.normalizeMerchizeOrderDetail('A', { data: [{ external_number: 'A', shipment_statuses: codes.map(tracking_number => ({ tracking_number })) }] })],
+    ['MangoTee', () => mangoteeAdapter.normalizeMangoteeTracking('A', { events: codes.map(tracking_number => ({ tracking_number })) })],
+  ])('%s requires manual allocation for conflicting codes', (_, normalize) => {
+    expect(normalize).toThrow(expect.objectContaining({ manualAllocation: true }));
+  });
+
+  test('Merchfox rejects conflicting tracking records', async () => {
+    const response = { code: 0, data: { tracking: codes.map(number => ({ number })) } };
+    const mock = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => response });
+    try {
+      await expect(getTrackingAdapter('MERCHFOX').fetchTrackingByExternalOrderId('A', {
+        credential: { baseUrl: 'https://test.invalid', apiKey: 'key', apiSecret: 'secret' },
+      })).rejects.toMatchObject({ manualAllocation: true });
+    } finally { mock.mockRestore(); }
+  });
+
+  test('LNG Group ignores voided packages even when listed first', () => {
+    const packages = [{ trackingNumber: codes[0], status: 'VOIDED' }, { trackingNumber: codes[1], shipDate: '2026-12-04' }];
+    expect(lngGroupAdapter.normalizeLngGroupTracking('A', { packages })).toMatchObject({
+      trackingNumber: codes[1], vendorShipDate: '2026-12-04',
+    });
+  });
+  test('duplicate Lenful numbers and empty rows resolve to the tracked row', () => {
+    const data = ['', codes[0], codes[0]].map(number => ({ order_number: 'A', number }));
+    expect(normalizeLenfulTracking('A', { data }).trackingNumber).toBe(codes[0]);
   });
 });

@@ -59,6 +59,9 @@ const manualVendorProductsSchema = Joi.object({
 const manualVendorProductOptionsSchema = Joi.object({
   size: Joi.string().trim().max(80),
   color: Joi.string().trim().max(80),
+  countryCode: Joi.string().trim().length(2).pattern(/^[a-z]{2}$/i),
+  shippingService: Joi.string().trim().max(160),
+  orderedAt: Joi.string().isoDate(),
 });
 
 const unmatchedOrderItemsQuerySchema = Joi.object({

@@ -8,8 +8,15 @@ const polls = require('../repositories/vendorTrackingPoll.repository');
 const shipment = require('../services/shipment.service');
 
 const settingsService = require('../services/trackingSyncConfig.service');
-const { SUPPORTED_TRACKING_PROVIDERS } = require('../constants/shipment.constants');
+const { MANUAL_TRACKING_ALLOCATION_REQUIRED, SUPPORTED_TRACKING_PROVIDERS } = require('../constants/shipment.constants');
 let workers = [];
+// Each submission keeps its own lease. Share vendor reads only within one discovery pass.
+let currentBatch;
+function trackingBatch(discoveryId) {
+  if (!discoveryId) return undefined;
+  if (currentBatch?.discoveryId !== discoveryId) currentBatch = { discoveryId, lookups: new Map() };
+  return currentBatch;
+}
 
 function classifyError(err, attempt) {
   if (err.trackingBusy) return { outcome: 'CLIENT_BUSY', delay: err.retryMs || 1000, attempt };
@@ -42,10 +49,13 @@ async function processTrackingCheck(job, jobToken) {
       renew: () => polls.renew(id, token),
       remember: update => polls.remember(id, token, update),
       write: mutate => polls.withOwnedWrite(id, token, mutate),
-    });
+    }, trackingBatch(job.data.discoveryId));
     if (result.reason === 'LEASE_LOST') return { outcome: 'LEASE_LOST' };
     clearPending = true;
-    if (result.reason === 'NO_LONGER_ELIGIBLE' || shipment.shouldSkipShipment(result.shipment)) {
+    if (result.reason === MANUAL_TRACKING_ALLOCATION_REQUIRED) {
+      outcome = result.reason;
+      delay = settings.intervalMinutes * 60000;
+    } else if (result.reason === 'NO_LONGER_ELIGIBLE' || shipment.shouldSkipShipment(result.shipment)) {
       outcome = 'COMPLETE';
       delay = null;
     } else {

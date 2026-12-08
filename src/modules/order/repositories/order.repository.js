@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const Order = require('../models/order.model');
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
+const { trackingSlaPageStages } = require('./orderSortStages');
 const {
   activeOrderStatuses,
   addressValidationStatuses,
@@ -413,6 +414,7 @@ function currentPsdStages() {
 
 function listPipeline({
   filter, sort, page, limit, search, employeeCode, itemStatus, vendorId, includeItems = false, projectItems = false, currentPsd = false, prePagination,
+  paginationStages,
 }) {
   const matching = prePagination || matchingStages({
     filter, search, employeeCode, itemStatus, vendorId, projectItems, currentPsd,
@@ -420,9 +422,7 @@ function listPipeline({
 
   return [
     ...matching,
-    { $sort: sort },
-    { $skip: getPaginationOffset({ page, limit }) },
-    { $limit: limit },
+    ...(paginationStages || [{ $sort: sort }, { $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }]),
     ...(matching.some((stage) => stage.$lookup) ? [] : [itemsLookupStage({ projectItems })]),
     ...(employeeCode ? [{ $set: { items: { $filter: {
       input: '$items', as: 'sellerItem', cond: { $regexMatch: {
@@ -849,9 +849,13 @@ async function listWorkbench(query = {}) {
   const prePagination = matchingStages({
     filter, search, employeeCode, itemStatus, vendorId, projectItems: true, currentPsd,
   });
+  const sortFields = parseSort(sort);
+  if (sortFields.shipByDate && !prePagination.some(stage => stage.$lookup?.as === 'items')) {
+    prePagination.push(itemsLookupStage({ projectItems: true }));
+  }
   const itemsPipeline = listPipeline({
     filter,
-    sort: parseSort(sort),
+    sort: sortFields,
     page,
     limit,
     search,
@@ -862,6 +866,9 @@ async function listWorkbench(query = {}) {
     projectItems: true,
     currentPsd,
     prePagination,
+    paginationStages: sortFields.shipByDate ? trackingSlaPageStages({
+      direction: sortFields.shipByDate, itemStatusPath: '$items.status', offset: getPaginationOffset({ page, limit }), limit,
+    }) : undefined,
   });
   const [result = {}] = await Order.aggregate([
     ...prePagination,
@@ -888,12 +895,14 @@ async function listWorkbench(query = {}) {
   };
 }
 
-async function countByTabs({ search, employeeCode, vendorId, ...filters } = {}) {
+async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, ...filters } = {}) {
   const baseFilter = buildFilter(filters);
+  const statusFilter = stage || itemStatus;
   if (!search && !employeeCode) {
     const [result] = await Order.aggregate([
       { $match: baseFilter },
       itemsLookupStage(),
+      ...(statusFilter ? [{ $match: { 'items.status': statusFilter } }] : []),
       ...(vendorId ? [{
         $lookup: {
           from: 'fulfillmentplans',
@@ -919,7 +928,7 @@ async function countByTabs({ search, employeeCode, vendorId, ...filters } = {}) 
       search,
       employeeCode,
       vendorId,
-      itemStatus: getItemStatusForTab(tabName),
+      itemStatus: statusFilter || getItemStatusForTab(tabName),
       currentPsd: tabName === orderListTabs.NO_PSD,
     }),
   ]);

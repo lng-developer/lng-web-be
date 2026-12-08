@@ -70,6 +70,40 @@ async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
   return VendorCostCenter.bulkWrite(operations, { ordered: false });
 }
 
+async function bulkAppendBurgerprintsShipping(rows) {
+  let updated = 0;
+  for (let i = 0; i < rows.length; i += 500) {
+    const operations = rows.slice(i, i + 500).map(({ id, version, domesticShipping, costRateHistory }) => ({
+      updateOne: {
+        filter: { _id: id, __v: version ?? { $exists: false } },
+        update: { $set: { domesticShipping, costRateHistory }, $inc: { __v: 1 } },
+      },
+    }));
+    const result = await VendorCostCenter.bulkWrite(operations, { ordered: false });
+    updated += result.modifiedCount;
+  }
+  return updated;
+}
+
+async function updateBurgerprintsFacilities(vendorId, vendorProductId, rows) {
+  const operations = rows.filter((row) => row.partnerId && row.partnerName).map((row) => ({
+    updateOne: {
+      filter: { vendorId, vendorProductId, code: row.sku.trim().toUpperCase() },
+      update: { $set: {
+        'metadata.burgerprints.partnerId': row.partnerId,
+        'metadata.burgerprints.partnerName': row.partnerName,
+        ...(row.printMethod ? { 'metadata.burgerprints.printMethod': row.printMethod } : {}),
+      } },
+    },
+  }));
+  let modifiedCount = 0;
+  for (let i = 0; i < operations.length; i += 500) {
+    const result = await VendorCostCenter.bulkWrite(operations.slice(i, i + 500), { ordered: false });
+    modifiedCount += result.modifiedCount;
+  }
+  return modifiedCount;
+}
+
 async function countAll() {
   return VendorCostCenter.countDocuments();
 }
@@ -129,8 +163,13 @@ async function listActiveMatchProbesByProducts(vendorProductIds = []) {
     vendorProductId: { $in: vendorProductIds },
     status: recordStatuses.ACTIVE,
   })
-    .select('_id vendorProductId vendorId sku lngCode vendorSize vendorColor standardSize standardColor printMethod attributes')
+    .select('_id vendorProductId vendorId sku lngCode vendorSize vendorColor standardSize standardColor printMethod attributes metadata.burgerprints.printMethod')
     .lean();
+}
+
+async function listFacilitiesByIds(costCenterIds = []) {
+  return VendorCostCenter.find({ _id: { $in: costCenterIds } })
+    .select('_id metadata.burgerprints.partnerName').lean();
 }
 
 async function listActiveByIds(costCenterIds = []) {
@@ -146,7 +185,7 @@ async function listOptionsByProduct(vendorProductId) {
     vendorProductId,
     status: recordStatuses.ACTIVE,
   })
-    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency')
+    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod metadata.burgerprints domesticShipping costRateHistory')
     .sort({ code: 1, _id: 1 })
     .lean();
 }
@@ -385,6 +424,8 @@ async function deleteByProduct(vendorProductId) {
 
 module.exports = {
   bulkUpsertBurgerprints,
+  bulkAppendBurgerprintsShipping,
+  updateBurgerprintsFacilities,
   create,
   createMany,
   countAll,
@@ -398,6 +439,7 @@ module.exports = {
   listActiveByProducts,
   listActiveMatchProbesByProducts,
   listActiveByIds,
+  listFacilitiesByIds,
   listOptionsByProduct,
   search,
   countByProduct,

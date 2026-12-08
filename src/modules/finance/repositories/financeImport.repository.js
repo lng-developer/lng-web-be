@@ -96,7 +96,12 @@ async function markImportBatchRecalculationCompleted(batchId, orderItemId, optio
     $addToSet: { recalculationFinishedItemIds: String(orderItemId) },
     $inc: { recalculationCompleted: 1 },
   }, { returnDocument: 'after', runValidators: true, ...options }).lean();
-  return finalizeImportBatchRecalculation(batch, options);
+  if (batch) return (await finalizeImportBatchRecalculation(batch, options)) || batch;
+  return FinanceImportBatch.findOne({
+    _id: batchId,
+    recalculationFinishedItemIds: String(orderItemId),
+    'recalculationErrors.orderItemId': { $ne: String(orderItemId) },
+  }, { _id: 1 }, options).lean();
 }
 
 async function markImportBatchRecalculationFailed(batchId, orderItemId, error, options) {
@@ -616,6 +621,9 @@ async function listRefundReviewRecords(query = {}) {
 }
 
 async function upsertAdsSpend(payload) {
+  if (payload.sellerEmployeeCode !== undefined) {
+    payload = { ...payload, sellerMappingBackfill: null };
+  }
   const scope = {
     shopId: payload.shopId,
     salesChannelCode: payload.salesChannelCode,
@@ -645,6 +653,18 @@ async function upsertAdsSpend(payload) {
     if (raced) return raced;
     throw error;
   }
+}
+
+function refreshImportedAdsSeller(row, sellerEmployeeCode) {
+  return AdsSpendDaily.updateOne({
+    _id: row._id,
+    importBatchId: row.importBatchId,
+    sourceRef: row.sourceRef,
+    sellerEmployeeCode: row.sellerEmployeeCode,
+    sellerMappingBackfill: null,
+    campaignName: row.campaignName,
+    portfolioName: row.portfolioName,
+  }, { $set: { sellerEmployeeCode } }, { timestamps: false, runValidators: true });
 }
 
 async function reconcileMissingAdsSpendToZero({
@@ -783,6 +803,7 @@ async function sumRefundsByOrderItem(orderItemId) {
 }
 
 module.exports = {
+  refreshImportedAdsSeller,
   buildScopeFilter,
   completeImportBatch,
   createImportBatch,

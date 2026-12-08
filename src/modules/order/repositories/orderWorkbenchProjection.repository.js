@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const OrderWorkbenchProjection = require('../models/orderWorkbenchProjection.model');
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
+const { trackingSlaPageStages } = require('./orderSortStages');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const {
   activeOrderStatuses, addressValidationStatuses, caseStatuses, costCenterStatuses, orderItemStatuses, orderListTabs, orderStatuses, paymentStatuses,
@@ -527,15 +528,18 @@ async function setListingVariantPsdById(variantId, psdTemplateAssetId, psdReadin
 }
 
 async function findPage({ page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
-  const filter = applyTabFilter(buildFilter(query), tab);
+  const filter = applyTabFilter(buildSummaryFilter(query), tab);
   applyStageFilter(filter, stage || itemStatus);
   appendSearchFilters(filter, { search, employeeCode, vendorId });
+  const sortFields = parseSort(sort);
+  const offset = getPaginationOffset({ page, limit });
   const [items, total, itemsCountAgg] = await Promise.all([
-    OrderWorkbenchProjection.find(filter)
-      .sort(parseSort(sort))
-      .skip(getPaginationOffset({ page, limit }))
-      .limit(limit)
-      .lean(),
+    sortFields.shipByDate
+      ? OrderWorkbenchProjection.aggregate([
+        { $match: filter },
+        ...trackingSlaPageStages({ direction: sortFields.shipByDate, itemStatusPath: '$items.item.status', offset, limit }),
+      ])
+      : OrderWorkbenchProjection.find(filter).sort(sortFields).skip(offset).limit(limit).lean(),
     OrderWorkbenchProjection.countDocuments(filter),
     OrderWorkbenchProjection.aggregate([
       { $match: filter },
@@ -567,8 +571,9 @@ async function findPage({ page = 1, limit = 20, tab = orderListTabs.ALL, sort, s
   };
 }
 
-async function countByTabs({ search, employeeCode, vendorId, ...query } = {}) {
+async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
   const filter = buildSummaryFilter(query);
+  applyStageFilter(filter, stage || itemStatus);
   appendSearchFilters(filter, { search, employeeCode, vendorId });
   const [result = {}] = await OrderWorkbenchProjection.aggregate([
     { $match: filter },
