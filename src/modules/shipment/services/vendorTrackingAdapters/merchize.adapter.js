@@ -1,5 +1,5 @@
 const {
-  selectTracking, cleanString,
+  selectTracking, cleanString, trackingDates,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 const requestJson = require('./requestJson');
@@ -22,8 +22,10 @@ function normalizeMerchizeTracking(externalOrderId, payload = {}, vendorOrderCod
   const row = matchingOrder(externalOrderId, payload, vendorOrderCode);
   const selected = selectTracking([row, ...(Array.isArray(row.shipment_statuses) ? row.shipment_statuses : [])]);
   const status = cleanString(row?.order_status || row?.production_status || row?.shipment_status || row?.status);
-  const shippedAt = cleanString(row?.created || row?.updated || row?.shipped_at || row?.shippedAt);
+  const dates = { ...trackingDates(row), ...trackingDates(selected) };
+  const shippedAt = dates.reportedShippedAt || dates.vendorShipDate || cleanString(row?.created || row?.updated || row?.shipped_at || row?.shippedAt);
   return {
+    ...dates,
     provider: 'MERCHIZE',
     externalOrderId,
     vendorOrderCode: cleanString(row?.code) || (row?.name && vendorOrderCode ? vendorOrderCode : null),
@@ -41,7 +43,8 @@ function normalizeMerchizeOrderDetail(externalOrderId, payload = {}, vendorOrder
   const statuses = Array.isArray(row.shipment_statuses) ? row.shipment_statuses : [];
   const shipment = selectTracking([...statuses, row]);
   const status = cleanString(row?.order_status || row?.production_status || row?.status || shipment?.status || shipment?.shipment_status);
-  const shippedAt = cleanString(
+  const dates = { ...trackingDates(row), ...trackingDates(shipment) };
+  const shippedAt = dates.reportedShippedAt || dates.vendorShipDate || cleanString(
     shipment?.created
     || shipment?.updated
     || shipment?.shipped_at
@@ -53,6 +56,7 @@ function normalizeMerchizeOrderDetail(externalOrderId, payload = {}, vendorOrder
   );
 
   return {
+    ...dates,
     provider: 'MERCHIZE',
     externalOrderId,
     vendorOrderCode: cleanString(row?.code) || null,

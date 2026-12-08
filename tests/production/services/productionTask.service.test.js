@@ -1,3 +1,7 @@
+jest.mock('../../../src/modules/vendor/public', () => ({
+  listVendorCostCenterFacilitiesByIds: jest.fn().mockResolvedValue([]),
+}));
+
 const mockSession = {
   withTransaction: jest.fn(async (work) => work()),
   endSession: jest.fn(),
@@ -145,6 +149,7 @@ const auditPublic = require('../../../src/modules/audit/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const workScorePublic = require('../../../src/modules/workScore/public');
 const repository = require('../../../src/modules/production/repositories/productionTask.repository');
+const vendorPublic = require('../../../src/modules/vendor/public');
 const service = require('../../../src/modules/production/services/productionTask.service');
 
 describe('syncOrderItemQuantity', () => {
@@ -334,6 +339,7 @@ describe('productionTask.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    vendorPublic.listVendorCostCenterFacilitiesByIds.mockResolvedValue([]);
     service.__clearListEnrichmentCachesForTest?.();
     notificationPublic.notify.mockResolvedValue({ delivered: true, id: 'notification-1' });
     workScorePublic.recordProductionScaleScores.mockResolvedValue([]);
@@ -484,13 +490,28 @@ describe('productionTask.service', () => {
     expect(result).toMatchObject({ designType, designTypeSource: 'LISTING' });
   });
 
-  test.each([template, { ...template, artworkSlots: [] }])('blocks custom-image listings without buyer assets (%j)', async (configuredTemplate) => {
+  test.each([template, { ...template, artworkSlots: [] }])('allows custom-image production without buyer assets but requires output (%j)', async (configuredTemplate) => {
     catalogPublic.getListingById.mockResolvedValue({ ...listing, designType: 'CUSTOM_IMAGE' });
     catalogPublic.getInternalTemplateById.mockResolvedValue(configuredTemplate);
     customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [] } });
     const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
-    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'BLOCKED' });
-    expect(result.blockers).toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'NEED_SCALE' });
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result.blockers).toContain('SCALED_OUTPUT_MISSING');
+  });
+
+  test.each(['LISTING', 'MANUAL'])('rechecks existing %s custom-image tasks without buyer input', async (designTypeSource) => {
+    const current = { _id: taskId, designType: 'CUSTOM_IMAGE', designTypeSource, status: 'BLOCKED', fileChecks: [
+      { slotKey: 'CUSTOMER_IMAGE', sourceType: 'CUSTOMER_IMAGE', required: true, inputAssetId: null, outputAssetId: null, blockers: ['CUSTOMER_IMAGE_MISSING'] },
+    ] };
+    repository.findByOrderItem.mockResolvedValue(current);
+    repository.updateById.mockImplementation(async (id, patch) => ({ ...current, ...patch }));
+    customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [] } });
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'NEED_SCALE' });
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result.blockers).toContain('SCALED_OUTPUT_MISSING');
+    expect(result.fileChecks.some((check) => check.required && check.sourceType === 'CUSTOMER_IMAGE')).toBe(true);
   });
 
   test('keeps accepted-key image matching when making an optional slot required', async () => {
@@ -2235,6 +2256,7 @@ describe('productionTask.service', () => {
       limit: 10,
     });
 
+    vendorPublic.listVendorCostCenterFacilitiesByIds.mockResolvedValueOnce([{ id: plan.vendorCostCenter.id, facilityName: 'Aspen' }]);
     const result = await service.listTasks({
       status: 'NEED_SCALE',
       scaleStatus: 'NEED_SCALE',
@@ -2258,6 +2280,8 @@ describe('productionTask.service', () => {
       limit: 10,
     }, { permissions: ['PRODUCTION:READ'] });
 
+    expect(result.items[0].vendorCostCenter.facilityName).toBe('Aspen');
+    expect(vendorPublic.listVendorCostCenterFacilitiesByIds).toHaveBeenCalledWith([plan.vendorCostCenter.id]);
     expect(repository.list).toHaveBeenCalledWith({
       status: 'NEED_SCALE',
       scaleStatus: 'NEED_SCALE',

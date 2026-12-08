@@ -1,4 +1,4 @@
-const { AMAZON_SHIPPING_SERVICES, AMAZON_TRACKING_NUMBER_PATTERN } = require('../constants/shipment.constants');
+const { SUPPORTED_TRACKING_PROVIDERS, AMAZON_SHIPPING_SERVICES, AMAZON_TRACKING_NUMBER_PATTERN } = require('../constants/shipment.constants');
 const pacificDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
 });
@@ -27,9 +27,12 @@ function normalizeForAmazon(
   const matchedCarrier = AMAZON_SHIPPING_SERVICES[backlogShipMethod('', validTracking)];
   const trackingCarrierMismatch = Boolean(explicitMethod && matchedCarrier
     && ['USPS', 'UniUni'].includes(carrierCode) && carrierCode !== matchedCarrier);
-  const sourceDate = (provider === 'LNG_GROUP' && vendorShipDate) || reportedShippedAt
-    || (provider === 'BURGERPRINTS' && (vendorShipDate || (allowBacklogTrackingFallback && firstSeen)))
-    || (fallback && provider === 'MERCHIZE' ? shippedAt : null);
+  // LNG Group's package date is authoritative for existing shipments.
+  const supported = SUPPORTED_TRACKING_PROVIDERS.includes(provider);
+  const label = supported && vendorShipDate;
+  const vendorDate = (provider === 'LNG_GROUP' && label) || reportedShippedAt || label;
+  const estimated = !vendorDate && allowBacklogTrackingFallback && supported && firstSeen;
+  const sourceDate = vendorDate || estimated || (fallback && provider === 'MERCHIZE' ? shippedAt : null);
   const date = sourceDate ? new Date(sourceDate) : null;
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate);
   const shipDate = date && Number.isFinite(date.getTime()) && date <= now
@@ -37,7 +40,9 @@ function normalizeForAmazon(
     ? (dateOnly ? sourceDate : pacificDate.format(date))
     : '';
 
+  const validShipDate = shipDate <= pacificDate.format(now) ? shipDate : '';
   return {
+    ...(estimated && validShipDate && { shipDateEstimated: true }),
     carrier: carrierCode,
     carrierCode,
     carrierName: '',
@@ -45,7 +50,7 @@ function normalizeForAmazon(
     trackingNumber: validTracking,
     trackingCarrierMismatch,
     trackingFallbackApplied: Boolean(fallback),
-    shipDate: shipDate <= pacificDate.format(now) ? shipDate : '',
+    shipDate: validShipDate,
   };
 }
 

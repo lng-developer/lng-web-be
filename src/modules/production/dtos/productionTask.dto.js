@@ -245,6 +245,7 @@ function toVendorCostCenterDto(snapshot) {
     name: snapshot.name || null,
     standardSize: snapshot.standardSize || null,
     standardColor: snapshot.standardColor || null,
+    facilityName: snapshot.facilityName || null,
     printMethod: snapshot.printMethod || null,
     baseCostAmount: snapshot.baseCostAmount ?? null,
     currency: snapshot.currency || null,
