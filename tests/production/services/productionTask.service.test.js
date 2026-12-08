@@ -1690,6 +1690,28 @@ describe('productionTask.service', () => {
     expect(result.fileChecks).toEqual([]);
   });
 
+  test.each(['PASSED', 'REJECTED', 'NOT_READY'])('removing rejected slot derives readiness from remaining %s output', async (qcStatus) => {
+    const rejected = { _id: fileCheckId, slotKey: 'RIGHT_SLEEVE', sourceType: 'CUSTOMER_IMAGE', required: false, outputAssetId: '660000000000000000000902', qcStatus: 'REJECTED', blockers: ['QC_REJECTED'] };
+    const remaining = { ...rejected, _id: '660000000000000000009999', slotKey: 'FRONT', qcStatus, blockers: qcStatus === 'REJECTED' ? ['QC_REJECTED'] : [] };
+    const task = { _id: taskId, shopId, orderItemId, status: 'QC_REJECTED', fileChecks: [remaining, rejected] };
+    repository.findById.mockResolvedValue(task);
+    repository.removeFileCheckIfMutable.mockResolvedValue({ ...task, fileChecks: [remaining] });
+    orderPublic.findItemById.mockResolvedValue({ _id: orderItemId, status: 'QC_REJECTED' });
+    const { canTransition } = jest.requireActual('../../../src/modules/order/services/orderItemStatusTransition.service');
+    let status = 'QC_REJECTED';
+    orderPublic.transitionItemStatus.mockImplementation(async (id, target, context) => {
+      if (!canTransition(status, target, context)) throw new Error('Invalid order item status transition');
+      status = target;
+      return { _id: id, status };
+    });
+    const result = await service.removeFileCheck(taskId, fileCheckId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result.status).toBe(qcStatus === 'PASSED' ? 'READY_TO_SEND_VENDOR' : qcStatus === 'REJECTED' ? 'QC_REJECTED' : 'NEED_SCALE');
+    if (qcStatus === 'PASSED') {
+      expect(orderPublic.transitionItemStatus.mock.calls.map(call => call[1])).toEqual(['IN_PRODUCTION', 'READY_TO_SEND_VENDOR']);
+      expect(orderPublic.transitionItemStatus.mock.calls.every(call => call[2].session === mockSession)).toBe(true);
+    }
+  });
+
   test('removeFileCheck rejects deleting PSD template file check', async () => {
     const psdCheck = {
       _id: fileCheckId,

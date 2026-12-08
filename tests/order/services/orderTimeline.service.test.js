@@ -31,6 +31,10 @@ describe('orderTimeline.service', () => {
     expect(repository.createOnce).toHaveBeenCalledWith(entry);
   });
 
+  test('accepts slot removal timeline entries', async () => {
+    await expect(service.appendTimeline({ ...payload, eventType: 'PRODUCTION_FILE_CHECK_REMOVED', source: 'PRODUCTION' })).resolves.toEqual({ _id: '660000000000000000140005' });
+  });
+
   test('accepts production scale submitted to QC timeline entries', async () => {
     await expect(service.appendTimeline({
       ...payload,
