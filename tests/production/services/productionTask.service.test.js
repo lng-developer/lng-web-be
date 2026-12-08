@@ -490,13 +490,28 @@ describe('productionTask.service', () => {
     expect(result).toMatchObject({ designType, designTypeSource: 'LISTING' });
   });
 
-  test.each([template, { ...template, artworkSlots: [] }])('blocks custom-image listings without buyer assets (%j)', async (configuredTemplate) => {
+  test.each([template, { ...template, artworkSlots: [] }])('allows custom-image production without buyer assets but requires output (%j)', async (configuredTemplate) => {
     catalogPublic.getListingById.mockResolvedValue({ ...listing, designType: 'CUSTOM_IMAGE' });
     catalogPublic.getInternalTemplateById.mockResolvedValue(configuredTemplate);
     customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [] } });
     const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
-    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'BLOCKED' });
-    expect(result.blockers).toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'NEED_SCALE' });
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result.blockers).toContain('SCALED_OUTPUT_MISSING');
+  });
+
+  test.each(['LISTING', 'MANUAL'])('rechecks existing %s custom-image tasks without buyer input', async (designTypeSource) => {
+    const current = { _id: taskId, designType: 'CUSTOM_IMAGE', designTypeSource, status: 'BLOCKED', fileChecks: [
+      { slotKey: 'CUSTOMER_IMAGE', sourceType: 'CUSTOMER_IMAGE', required: true, inputAssetId: null, outputAssetId: null, blockers: ['CUSTOMER_IMAGE_MISSING'] },
+    ] };
+    repository.findByOrderItem.mockResolvedValue(current);
+    repository.updateById.mockImplementation(async (id, patch) => ({ ...current, ...patch }));
+    customizationPublic.getOrderItemCustomizationView.mockResolvedValue({ status: 'PARSED', customerInputs: { images: [] } });
+    const result = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(result).toMatchObject({ designType: 'CUSTOM_IMAGE', status: 'NEED_SCALE' });
+    expect(result.blockers).not.toContain('CUSTOMER_IMAGE_MISSING');
+    expect(result.blockers).toContain('SCALED_OUTPUT_MISSING');
+    expect(result.fileChecks.some((check) => check.required && check.sourceType === 'CUSTOMER_IMAGE')).toBe(true);
   });
 
   test('keeps accepted-key image matching when making an optional slot required', async () => {
