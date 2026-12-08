@@ -53,6 +53,7 @@ const publicPort = {
   listItems: orderItemRepository.list,
   listItemsByOrder: orderItemRepository.listAllByOrder,
   listItemsByOrderIds: orderItemRepository.listByOrderIds,
+  summarizeProductSales: orderRepository.summarizeProductSales,
   summarizeBuyerInsights: orderRepository.summarizeBuyerInsights,
   summarizeNewBuyersByChannel: orderRepository.summarizeNewBuyersByChannel,
   summarizeOrderItems: orderItemRepository.summarize,

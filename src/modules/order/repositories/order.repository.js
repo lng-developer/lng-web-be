@@ -946,6 +946,84 @@ function buyerIdentityFilter() {
   };
 }
 
+// Prefer mapped attributes; older imports may only have marketplace variations.
+function salesAttribute(...values) {
+  return {
+    $ifNull: [...values.map(value => ({
+      $let: {
+        vars: { text: { $trim: { input: { $convert: { input: value, to: 'string', onError: '', onNull: '' } } } } },
+        in: { $cond: [{ $eq: ['$$text', ''] }, null, '$$text'] },
+      },
+    })), null],
+  };
+}
+
+function importedVariation(pattern) {
+  return {
+    $let: {
+      vars: {
+        match: { $regexFind: {
+          input: { $cond: [{ $eq: [{ $type: '$items.variantRaw' }, 'string'] }, '$items.variantRaw', ''] },
+          regex: pattern, options: 'i',
+        } },
+      },
+      in: { $arrayElemAt: ['$$match.captures', 0] },
+    },
+  };
+}
+
+async function summarizeProductSales(query) {
+  const cost = '$mapped.fulfillmentPlan.vendorCostCenter';
+  const excluded = { $nin: [orderStatuses.CANCELLED, orderStatuses.REFUNDED] };
+  return Order.aggregate([
+    { $match: { ...buildFilter(query), status: excluded, replacementOfOrderId: null, replacementOfOrderItemId: null } },
+    { $lookup: {
+      from: 'orderworkbenchprojections', localField: '_id', foreignField: 'orderId',
+      pipeline: [{ $project: {
+        'items.orderItemId': 1, 'items.listingVariant.productTypeGroup': 1,
+        'items.fulfillmentPlan.vendorProduct.name': 1, 'items.fulfillmentPlan.vendorCostCenter': 1,
+      } }], as: 'projection',
+    } },
+    itemsLookupStage(),
+    { $unwind: '$items' },
+    { $match: { 'items.status': excluded, 'items.replacementOfOrderId': null, 'items.replacementOfOrderItemId': null } },
+    // Before marketplaceQuantity existed, the first quantity edit recorded the original.
+    { $set: { legacyEditedItem: { $cond: [
+      { $and: [{ $eq: [{ $type: '$items.marketplaceQuantity' }, 'missing'] },
+        { $ne: [{ $ifNull: ['$items.quantityOverride', null] }, null] }] }, '$items._id', false,
+    ] } } },
+    { $lookup: {
+      from: 'ordertimelines', localField: 'legacyEditedItem', foreignField: 'orderItemId',
+      pipeline: [{ $match: { eventType: 'ORDER_ITEM_QUANTITY_UPDATED' } },
+        { $sort: { createdAt: 1, _id: 1 } }, { $limit: 1 }, { $project: { 'metadata.previousQuantity': 1 } }],
+      as: 'firstEdit',
+    } },
+    { $set: { soldQuantity: { $cond: [
+      { $eq: [{ $type: '$items.marketplaceQuantity' }, 'missing'] },
+      { $cond: [{ $eq: [{ $ifNull: ['$items.quantityOverride', null] }, null] },
+        '$items.quantity', { $first: '$firstEdit.metadata.previousQuantity' }] },
+      '$items.marketplaceQuantity',
+    ] } } },
+    { $set: { mapped: { $first: { $filter: {
+      input: { $ifNull: [{ $first: '$projection.items' }, []] }, as: 'line',
+      cond: { $eq: ['$$line.orderItemId', '$items._id'] },
+    } } } } },
+    { $group: {
+      _id: {
+        type: salesAttribute('$mapped.listingVariant.productTypeGroup.name', '$items.variantRaw.productType',
+          '$items.variantRaw.Type', '$mapped.fulfillmentPlan.vendorProduct.name', importedVariation('(?:^|[,;])\\s*(?:product type|type|style)\\s*:\\s*([^,;]+)')),
+        size: salesAttribute(cost + '.standardSize', cost + '.vendorSize', '$items.variantRaw.size', '$items.variantRaw.Size',
+          importedVariation('(?:^|[,;])\\s*(?:choose (?:your )?)?sizes?\\s*:\\s*([^,;]+)')),
+        color: salesAttribute(cost + '.standardColor', cost + '.vendorColor', '$items.variantRaw.color', '$items.variantRaw.Color',
+          importedVariation('(?:^|[,;])\\s*(?:choose (?:your )?)?colou?rs?\\s*:\\s*([^,;]+)')),
+      },
+      units: { $sum: '$soldQuantity' },
+      unknownQuantityLines: { $sum: { $cond: [{ $gt: ['$soldQuantity', 0] }, 0, 1] } },
+    } },
+    { $sort: { units: -1, '_id.type': 1, '_id.size': 1, '_id.color': 1 } },
+  ]).collation({ locale: 'en', strength: 2 }).allowDiskUse(true);
+}
+
 async function summarizeBuyerInsights(query = {}) {
   const periodFilter = buildFilter(query);
   const scopeFilter = buildFilter({ ...query, dateFrom: undefined, dateTo: undefined });
@@ -1168,6 +1246,7 @@ module.exports = {
   countByTabs,
   list,
   listWorkbench,
+  summarizeProductSales,
   summarizeBuyerInsights,
   summarizeNewBuyersByChannel,
 };
