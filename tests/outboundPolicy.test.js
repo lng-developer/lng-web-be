@@ -50,6 +50,40 @@ test('development cannot opt into live outbound', () => {
   expect(() => run('policy.install()', { OUTBOUND_MODE: 'live' })).toThrow();
 });
 
+test('a development opt-in permits only the configured read and its HTTPS connection', () => {
+  expect(run(`
+    const assert = require('node:assert/strict'), net = require('node:net');
+    const endpoint = 'https://api.burgerprints.com/v2/product';
+    const allowed = { endpoint, enabled: true };
+    const connections = [];
+    net.Socket.prototype.connect = function (argument) {
+      const options = Array.isArray(argument) ? argument[0] : argument;
+      connections.push([options.host, options.port]);
+      return this;
+    };
+    globalThis.fetch = async (url, options) => {
+      assert.equal(String(url), endpoint + '?page=1');
+      assert.equal(options.method, 'GET');
+      assert.equal(options.redirect, 'error');
+      net.connect({ host: 'api.burgerprints.com', port: 443 });
+      return 'catalog response';
+    };
+    policy.install();
+    (async () => {
+      await assert.rejects(policy.fetchReadOnly(endpoint, {}, { ...allowed, enabled: false }), { code: 'OUTBOUND_BLOCKED' });
+      await assert.rejects(policy.fetchReadOnly(endpoint + '/another', {}, allowed), { code: 'OUTBOUND_BLOCKED' });
+      await assert.rejects(policy.fetchReadOnly('https://example.invalid/v2/product', {}, allowed), { code: 'OUTBOUND_BLOCKED' });
+      await assert.rejects(policy.fetchReadOnly(endpoint, { method: 'POST' }, allowed), { code: 'OUTBOUND_BLOCKED' });
+      await assert.rejects(fetch(endpoint), { code: 'OUTBOUND_BLOCKED' });
+      assert.equal(await policy.fetchReadOnly(endpoint + '?page=1', {}, allowed), 'catalog response');
+      await new Promise(resolve => net.connect({ host: 'api.burgerprints.com', port: 443 })
+        .on('error', error => { assert.equal(error.code, 'OUTBOUND_BLOCKED'); resolve(); }));
+      assert.deepEqual(connections, [['api.burgerprints.com', 443]]);
+      console.log('scoped read');
+    })().catch(error => { console.error(error); process.exitCode = 1; });
+  `)).toBe('scoped read');
+});
+
 test('invalid mode fails closed', () => {
   expect(() => run('policy.install()', { APP_ENV: 'production', OUTBOUND_MODE: 'typo' })).toThrow();
 });
