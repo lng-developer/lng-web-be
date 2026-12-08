@@ -684,15 +684,16 @@ function baseFileCheck({
   inputSlotKey,
   inputImageName,
   blockers,
+  inputOptional = false,
 }) {
-  const missingInput = required && !inputAssetId;
+  const missingInput = required && !inputAssetId && !inputOptional;
   const needsScaledOutput = sourceType === productionSourceTypes.CUSTOMER_IMAGE;
   const nextBlockers = unique([
     ...(blockers || []),
     ...(missingInput ? [sourceType === productionSourceTypes.PSD_TEMPLATE
       ? productionBlockers.PSD_MISSING
       : productionBlockers.CUSTOMER_IMAGE_MISSING] : []),
-    ...(needsScaledOutput && inputAssetId ? [productionBlockers.SCALED_OUTPUT_MISSING] : []),
+    ...(needsScaledOutput && (inputAssetId || (required && inputOptional)) ? [productionBlockers.SCALED_OUTPUT_MISSING] : []),
   ]);
 
   return {
@@ -705,7 +706,7 @@ function baseFileCheck({
     inputSlotKey: inputSlotKey || null,
     inputImageName: inputImageName || null,
     outputAssetId: null,
-    scaleStatus: needsScaledOutput && inputAssetId ? productionScaleStatuses.NEED_SCALE : productionScaleStatuses.NOT_REQUIRED,
+    scaleStatus: needsScaledOutput && (inputAssetId || (required && inputOptional)) ? productionScaleStatuses.NEED_SCALE : productionScaleStatuses.NOT_REQUIRED,
     qcStatus: productionQcStatuses.NOT_READY,
     blockers: nextBlockers,
     note: null,
@@ -737,7 +738,8 @@ function buildFileChecks({ listing, template, customization, requireCustomerImag
     checks.push(baseFileCheck({
       slotKey: slot.key,
       slotLabel: slot.label || slot.key,
-      required: shouldRequireCustomerImageForSlot({
+      inputOptional: requireCustomerImage,
+      required: (requireCustomerImage && slot.required) || shouldRequireCustomerImageForSlot({
         customization,
         slot,
         index,
@@ -762,6 +764,7 @@ function buildFileChecks({ listing, template, customization, requireCustomerImag
       sourceType: productionSourceTypes.CUSTOMER_IMAGE,
       inputAssetId: image?.assetId || null,
       ...check,
+      inputOptional: true,
       required: true,
     });
     if (check) Object.assign(check, requiredImage);
@@ -1609,7 +1612,7 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext) {
   const operation = await withProductionOperation(async (session) => {
     const current = await repository.findByOrderItem(orderItemId, { session });
     const listingDesignType = current ? null : listing?.designType;
-    const requireCustomerImage = (current?.designTypeSource === 'LISTING'
+    const requireCustomerImage = (['LISTING', 'MANUAL'].includes(current?.designTypeSource)
       ? current.designType : listingDesignType) === 'CUSTOM_IMAGE';
     const derivedFileChecks = buildFileChecks({
       listing: listing ? { ...listing, psdReadiness } : listing,
