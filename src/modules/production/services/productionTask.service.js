@@ -19,6 +19,7 @@ const notificationPublic = require('../../notification/public');
 const orderPublic = require('../../order/public');
 const organizationPublic = require('../../organization/public');
 const shopPublic = require('../../shop/public');
+const vendorPublic = require('../../vendor/public');
 const auditPublic = require('../../audit/public');
 const workScorePublic = require('../../workScore/public');
 const {
@@ -1057,6 +1058,7 @@ function toVendorCostCenterSnapshot(costCenter) {
     lngCode: costCenter.lngCode || null,
     standardSize: costCenter.standardSize || null,
     standardColor: costCenter.standardColor || null,
+    facilityName: costCenter.facilityName || null,
     printMethod: costCenter.printMethod || null,
     baseCostAmount: costCenter.baseCostAmount ?? null,
     currency: costCenter.currency || null,
@@ -1168,6 +1170,20 @@ function snapshotPayload({ item, order, plan, listing, template, customization, 
     fileChecks,
     ...aggregate,
   };
+}
+
+async function attachVendorFacilities(tasks = []) {
+  const ids = unique(tasks.filter((task) => task?.vendorCostCenterSnapshot
+    && !task.vendorCostCenterSnapshot.facilityName)
+    .map((task) => toId(task.vendorCostCenterSnapshot)).filter(Boolean));
+  if (!ids.length) return tasks;
+  const facilities = await vendorPublic.listVendorCostCenterFacilitiesByIds(ids);
+  const byId = new Map(facilities.map((row) => [row.id, row.facilityName]));
+  return tasks.map((task) => {
+    const center = task?.vendorCostCenterSnapshot;
+    if (!center || center.facilityName || !byId.get(toId(center))) return task;
+    return { ...task, vendorCostCenterSnapshot: { ...center, facilityName: byId.get(toId(center)) } };
+  });
 }
 
 async function attachCustomizationSnapshots(tasks = [], authContext) {
@@ -1790,7 +1806,7 @@ async function getTaskByOrderItem(orderItemId, authContext) {
       await attachCustomizationSnapshot(await repository.findByOrderItem(orderItemId), authContext),
     ]))),
   ])));
-  return toProductionTaskDto(task);
+  return toProductionTaskDto((await attachVendorFacilities([task]))[0]);
 }
 
 async function listPsdBlockedTasksByListings(listingIds = []) {
@@ -2029,7 +2045,7 @@ async function getTaskById(taskId, authContext) {
       await attachCustomizationSnapshot(task, authContext),
     ])),
   ]))));
-  return toProductionTaskDto(enrichedTask);
+  return toProductionTaskDto((await attachVendorFacilities([enrichedTask]))[0]);
 }
 
 async function getTasksByOrderId(orderId, authContext) {
@@ -2220,7 +2236,7 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
     ...(isQcView ? {} : { vendorSubmission: vendorItems[index]?.vendorSubmission || null }),
   }));
   const response = {
-    items: items.map((item) => {
+    items: (await attachVendorFacilities(items)).map((item) => {
       if (forCsv) return { ...toProductionTaskSummaryDto(item), orderId: toId(item.orderId) };
       return isQcView ? toQcTaskSummaryDto(item) : toProductionTaskSummaryDto(item);
     }),
@@ -3340,7 +3356,7 @@ async function listTaskSummariesByOrderItemIds(orderItemIds = [], authContext) {
     attachProductionUsers(tasks),
     attachVendorSubmissions(tasks),
   ]);
-  return tasks.map((task, index) => toProductionTaskSummaryDto({
+  return (await attachVendorFacilities(tasks)).map((task, index) => toProductionTaskSummaryDto({
     ...task,
     shop: withShops[index]?.shop || null,
     scaleByUser: withUsers[index]?.scaleByUser || null,

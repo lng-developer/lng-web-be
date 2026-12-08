@@ -17,6 +17,7 @@ const publicPort = {
   listActiveVendorCostCenters: service.listActiveVendorCostCenters,
   listActiveVendorCostCentersByProductIds: service.listActiveVendorCostCentersByProductIds,
   listActiveVendorCostCenterMatchProbesByProductIds: service.listActiveVendorCostCenterMatchProbesByProductIds,
+  listVendorCostCenterFacilitiesByIds: service.listVendorCostCenterFacilitiesByIds,
   listActiveVendorCostCentersByIds: service.listActiveVendorCostCentersByIds,
   searchVendorCostCenters: service.searchVendorCostCenters,
   findVendorCostCenterByCode: service.findVendorCostCenterByCode,
