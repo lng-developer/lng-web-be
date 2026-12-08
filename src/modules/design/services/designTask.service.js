@@ -1546,6 +1546,54 @@ async function submitTask(taskId, payload = {}, authContext) {
   return toDesignTaskDto(updated, { detail: true });
 }
 
+async function replacePsdTaskAsset(taskId, payload = {}, authContext = {}) {
+  const task = await loadTask(taskId);
+  assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
+  if (task.taskType !== designTaskTypes.PSD_TEMPLATE) throw validationError('Only PSD tasks support direct PSD replacement');
+  if (task.status === designTaskStatuses.CANCELLED) throw conflict('Cancelled tasks cannot receive PSD files');
+  const assetId = String(payload.approvedAssetId);
+  await mediaPublic.assertMediaAssetReady(assetId);
+  if (!isPsdLikeAsset(await mediaPublic.getAsset(assetId))) throw validationError('A PSD, ZIP or RAR file is required');
+  const context = { ...authContext, source: 'DESIGN_TASK', taskId };
+  if (task.listingVariantId) {
+    await catalogPublic.setListingVariantPsdTemplateAsset(task.listingVariantId, assetId, context);
+  } else {
+    await catalogPublic.setListingPsdTemplateAsset(task.targetListingId || task.listingId, assetId, context);
+  }
+  const now = new Date();
+  const submissions = getSubmissions(task);
+  const updated = await repository.updateById(taskId, {
+    approvedAssetId: assetId,
+    approvedBy: authContext.accountId || null,
+    approvedAt: now,
+    submittedAssetIds: [assetId],
+    submittedBy: authContext.accountId || null,
+    submittedAt: now,
+    rejectReason: null,
+    status: designTaskStatuses.APPROVED,
+    submissions: [...submissions, {
+      version: nextSubmissionVersion(submissions),
+      assetIds: [assetId],
+      submittedBy: authContext.accountId || null,
+      submittedAt: now,
+      approvedAssetId: assetId,
+      approvedBy: authContext.accountId || null,
+      approvedAt: now,
+      status: designTaskSubmissionStatuses.APPROVED,
+      note: payload.note || null,
+    }],
+  }, { updatedAt: task.updatedAt });
+  if (!updated) throw conflict('Task changed. Refresh before replacing PSD.');
+  await recordDesignOperation({
+    action: 'DESIGN_TASK_PSD_REPLACED', entityId: taskId, shopId: task.shopId, authContext,
+    changes: { approvedAssetId: { from: toId(task.approvedAssetId), to: assetId } },
+  });
+  const dto = toDesignTaskDto(updated, { detail: true });
+  const warnings = await recheckProductionAfterPsdApproval(task, authContext);
+  if (warnings.length) dto.warnings = warnings;
+  return dto;
+}
+
 async function approveTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId);
   await assertCanReviewTask(task, authContext);
@@ -1936,6 +1984,7 @@ async function canReadSellerAsset(assetId, authContext) {
 }
 
 module.exports = {
+  replacePsdTaskAsset,
   listAsinSummary,
   canReadSellerAsset,
   approveTask,
