@@ -257,6 +257,44 @@ describe('orderImportService', () => {
     );
   });
 
+  test('uses marketplace SKU for catalog identity after seller normalization', async () => {
+    orderItemRepository.create.mockReset();
+    orderItemRepository.updateListingId.mockReset();
+    orderRepository.findByExternalIdentity.mockResolvedValue(null);
+    orderRepository.create.mockResolvedValue({ _id: 'order-1', shopId: 'shop-1' });
+    orderItemRepository.findByExternalIdentity.mockResolvedValue(null);
+    orderItemRepository.create.mockResolvedValue({ _id: 'item-1', orderId: 'order-1', sku: 'SKU-1', listingId: null });
+    catalogPublic.findOrCreateDraftListingForOrderItem.mockResolvedValue({ _id: 'listing-1', qcStatus: 'DRAFT' });
+    orderItemRepository.updateListingId.mockResolvedValue({ _id: 'item-1', orderId: 'order-1', sku: 'SKU-1', listingId: 'listing-1' });
+
+    await orderImportService.importExternalOrder({
+      ...oneItemDto,
+      items: [{
+        externalItemId: 'line-1', quantity: 1, sku: 'J2504-ACO-TEST', externalData: { originalSku: 'J2605-ACO-TEST' }, asin: 'B0H7QZQX6H', title: 'Imported Amazon shirt',
+      }],
+    });
+
+    expect(catalogPublic.findOrCreateDraftListingForOrderItem).toHaveBeenCalledWith({
+      shopId: 'shop-1', salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US',
+      asin: 'B0H7QZQX6H', sku: 'J2605-ACO-TEST', title: 'Imported Amazon shirt', currency: null,
+    }, { system: true, source: 'ORDER_IMPORT' });
+    expect(orderItemRepository.updateListingId).toHaveBeenCalledWith('item-1', 'listing-1');
+    expect(designPublic.createPsdTemplateTask).toHaveBeenCalledWith(
+      expect.objectContaining({
+        listingId: 'listing-1',
+        orderId: 'order-1',
+        orderItemId: 'item-1',
+        priority: 'NORMAL',
+      }),
+      { system: true, source: 'AMAZON_ORDER_IMPORT' },
+    );
+    expect(orderWorkbenchProjectionService.rebuildOrderWorkbenchProjection).toHaveBeenCalledWith(
+      'order-1',
+      { permissions: ['ORDERS:READ'], system: true },
+      { source: 'ORDER_IMPORT' },
+    );
+  });
+
   test.each(['AMAZON', 'ETSY'])('skips auto PSD request when imported %s listing already has PSD', async (salesChannelCode) => {
     designPublic.createPsdTemplateTask.mockClear();
     orderRepository.findByExternalIdentity.mockResolvedValue(null);

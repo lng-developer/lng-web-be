@@ -760,6 +760,27 @@ async function updateListing(listingId, patch, authContext = {}) {
     }
   }
 
+  if (Object.hasOwn(updatePatch, 'defaultPsdTemplateAssetId')
+    && toPlainId(existing.defaultPsdTemplateAssetId) !== toPlainId(updated.defaultPsdTemplateAssetId)) {
+    await require('../../audit/public').record({
+      actorType: authContext.accountId ? 'ACCOUNT' : 'SYSTEM',
+      actorAccountId: authContext.accountId || null,
+      action: 'CATALOG_LISTING_PSD_UPDATED',
+      entityType: 'LISTING',
+      entityId: String(listingId),
+      scopeType: 'SHOP',
+      scopeId: String(existing.shopId),
+      outcome: 'SUCCEEDED',
+      source: authContext.system ? 'SYSTEM' : 'HTTP',
+      changes: { defaultPsdTemplateAssetId: {
+        from: toPlainId(existing.defaultPsdTemplateAssetId),
+        to: toPlainId(updated.defaultPsdTemplateAssetId),
+      } },
+    }).catch((error) => {
+      logger.warn('Catalog PSD audit failed after update', { listingId, error });
+    });
+    await recheckAfterListingPsdUpdate(listingId, updated.defaultPsdTemplateAssetId, authContext);
+  }
   return listingDetailResponseWithoutSales(updated);
 }
 
