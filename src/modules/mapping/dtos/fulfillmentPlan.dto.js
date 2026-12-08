@@ -57,6 +57,7 @@ function compactCostCenter(costCenter) {
     lngCode: costCenter.lngCode || null,
     standardSize: costCenter.standardSize || null,
     standardColor: costCenter.standardColor || null,
+    facilityName: costCenter.facilityName || costCenter.metadata?.burgerprints?.partnerName || null,
     printMethod: costCenter.printMethod || null,
     baseCostAmount: costCenter.baseCostAmount ?? null,
     currency: costCenter.currency || null,

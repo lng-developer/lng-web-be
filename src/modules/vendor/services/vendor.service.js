@@ -2561,6 +2561,17 @@ async function listActiveVendorCostCenterMatchProbesByProductIds(productIds = []
   );
 }
 
+async function listVendorCostCenterFacilitiesByIds(costCenterIds = []) {
+  const ids = [...new Set(costCenterIds.filter(Boolean).map(String))];
+  ids.forEach((id) => assertValidObjectId(id, 'vendorCostCenterId'));
+  if (!ids.length) return [];
+  const rows = await costCenterRepository.listFacilitiesByIds(ids);
+  return rows.map((row) => ({
+    id: toId(row),
+    facilityName: row.metadata?.burgerprints?.partnerName || null,
+  }));
+}
+
 async function listActiveVendorCostCentersByIds(costCenterIds = []) {
   const uniqueCostCenterIds = [...new Set((costCenterIds || []).filter(Boolean).map(String))];
   uniqueCostCenterIds.forEach((costCenterId) => assertValidObjectId(costCenterId, 'vendorCostCenterId'));
@@ -2664,6 +2675,7 @@ module.exports = {
   listActiveVendorCostCentersByProductIds,
   listActiveVendorCostCenterMatchProbesByProductIds,
   listActiveVendorCostCentersByIds,
+  listVendorCostCenterFacilitiesByIds,
   searchVendorCostCenters,
   findVendorCostCenterByCode,
   findVendorCostCenterByLegacyId,

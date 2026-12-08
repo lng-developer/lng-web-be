@@ -1,10 +1,18 @@
 const {
   toFileCheckDto,
+  toProductionTaskDto,
   toQcTaskSummaryDto,
   toProductionTaskSummaryDto,
 } = require('../../../src/modules/production/dtos/productionTask.dto');
 
 describe('productionTask.dto', () => {
+  test.each([toProductionTaskDto, toProductionTaskSummaryDto, toQcTaskSummaryDto])('exposes the selected cost center facility without leaking metadata (%#)', (toDto) => {
+    const dto = toDto({ vendorCostCenterSnapshot: { id: 'center', facilityName: 'Aspen', metadata: { secret: 'hidden' } } });
+    expect(dto.vendorCostCenter.facilityName).toBe('Aspen');
+    expect(dto.vendorCostCenter).not.toHaveProperty('metadata');
+    expect(toDto({ vendorCostCenterSnapshot: { id: 'other' } }).vendorCostCenter.facilityName).toBeNull();
+  });
+
   test('exposes Etsy variant selections separately from customization', () => {
     const dto = toProductionTaskSummaryDto({
       _id: '660000000000000000100001',
