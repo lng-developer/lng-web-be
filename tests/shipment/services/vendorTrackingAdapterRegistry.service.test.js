@@ -15,6 +15,25 @@ describe('vendorTrackingAdapterRegistry.service', () => {
     jest.restoreAllMocks();
   });
 
+  test('reads label dates only from the selected tracking and preserves date-only values', () => {
+    const data = [
+      { order_number: 'B', number: '12345678', create_tracking_date: '2025-12-01' },
+      { order_number: 'A', number: '87654321', create_tracking_date: '2025-12-07' },
+    ];
+    expect(normalizeLenfulTracking('A', { data })).toMatchObject({ vendorShipDate: '2025-12-07' });
+    expect(normalizePrintwayTracking('A', { data: [{ order_name: 'A', trackings: [
+      { trackingNumber: '87654321', createTrackingDate: '20251207T100149Z' },
+    ] }] })).toMatchObject({ vendorShipDate: '2025-12-07T10:01:49.000Z' });
+  });
+
+  test('Merchize reports shipment time ahead of order creation', () => {
+    const row = { external_number: 'A', tracking_number: '87654321', created: '2025-12-01',
+      shipped_at: '2025-12-07T10:01:49Z' };
+    expect(merchizeAdapter.normalizeMerchizeTracking('A', { data: row })).toMatchObject({
+      reportedShippedAt: '2025-12-07T10:01:49.000Z',
+    });
+  });
+
   test('fetches MangoTee order detail and normalizes shipment tracking', async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,

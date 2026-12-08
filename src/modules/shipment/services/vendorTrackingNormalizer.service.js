@@ -20,6 +20,31 @@ function cleanString(value) {
   return result;
 }
 
+function parseVendorTime(value) {
+  const iso = cleanString(value).replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z');
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(iso)) return null;
+  const date = new Date(iso);
+  const day = new Date(iso.slice(0, 10));
+  if (!Number.isFinite(date.getTime()) || date.getTime() > Date.now()) return null;
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== iso.slice(0, 10)) return null;
+  return date.toISOString();
+}
+
+// Only read explicit shipment or label dates from the selected tracking record.
+function trackingDates(row = {}) {
+  const actual = row.actualShipAt || row.shipped_at || row.shippedAt || row.shipped_date;
+  const label = row.shipDate || row.shipdate || row.ship_date || row.create_tracking_date || row.createTrackingDate;
+  const reportedShippedAt = parseVendorTime(actual);
+  const value = /^\d{4}-\d{2}-\d{2}$/.test(actual) ? actual : label;
+  const vendorShipDate = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? (parseVendorTime(value + 'T00:00:00Z') ? value : null)
+    : parseVendorTime(value);
+  return {
+    ...(reportedShippedAt && { reportedShippedAt }),
+    ...(vendorShipDate && { vendorShipDate }),
+  };
+}
+
 function normalizeProviderKey(value) {
   const source = cleanString(value).toLowerCase();
   if (!source) return 'CUSTOM';
@@ -164,6 +189,7 @@ function collectTrackingCandidates(root) {
 
     if (trackingNumber || carrier || status || trackingUrl) {
       candidates.push({
+        dates: trackingNumber ? trackingDates(obj) : {},
         trackingNumber,
         carrier,
         status,
@@ -221,6 +247,7 @@ function pickBestTracking(payload) {
     carrier: picked.carrier || '',
     status: lower(picked.status),
     trackingUrl: picked.trackingUrl || '',
+    dates: picked.dates || {},
     updatedAt: picked.updatedAt || null,
   };
 }
@@ -266,7 +293,8 @@ function normalizeVendorTrackingPayload(provider, payload = {}) {
     trackingNumber: picked.trackingNumber,
     carrier: picked.carrier,
     trackingUrl: picked.trackingUrl,
-    shippedAt: picked.updatedAt || null,
+    ...picked.dates,
+    shippedAt: picked.dates.reportedShippedAt || picked.updatedAt || null,
     vendorStatus,
     shipmentStatus,
     delivered: shipmentStatus === 'DELIVERED',
@@ -291,6 +319,7 @@ function selectTracking(rows, getNumber = row => row.trackingNumber || row.track
 }
 
 module.exports = {
+  trackingDates,
   selectTracking,
   cleanString,
   collectTrackingCandidates,
