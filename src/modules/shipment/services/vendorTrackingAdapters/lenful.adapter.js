@@ -1,5 +1,5 @@
 const {
-  selectTracking, cleanString,
+  selectTracking, cleanString, trackingDates,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 const requestJson = require('./requestJson');
@@ -9,6 +9,7 @@ function normalizeLenfulTracking(externalOrderId, payload = {}) {
   const matches = rows.filter(entry => cleanString(entry?.order_number) === externalOrderId);
   const row = selectTracking(matches, entry => entry.number || entry.tracking_number || entry.trackingNumber);
   return {
+    ...trackingDates(row),
     provider: 'LENFUL',
     externalOrderId,
     carrier: cleanString(row.company || row.translation?.name),

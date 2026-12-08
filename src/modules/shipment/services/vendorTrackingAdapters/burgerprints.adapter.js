@@ -1,4 +1,4 @@
-const { cleanString, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
+const { cleanString, trackingDates, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
 
 function manualAllocation() {
   return Object.assign(new Error('BURGERPRINTS returned multiple tracking numbers requiring manual review'),
@@ -24,16 +24,6 @@ function trackingForItem(rows, items, snapshot) {
   return rows.find(row => numbers.has(cleanString(row.tracking_code)));
 }
 
-function parseVendorTime(value) {
-  const iso = cleanString(value).replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, '$1-$2-$3T$4:$5:$6Z');
-  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(iso)) return null;
-  const date = new Date(iso);
-  const day = new Date(iso.slice(0, 10));
-  if (!Number.isFinite(date.getTime()) || date.getTime() > Date.now()) return null;
-  if (day.toISOString().slice(0, 10) !== iso.slice(0, 10)) return null;
-  return date.toISOString();
-}
-
 function shipmentDates(rows, detail, trackingNumber, single) {
   if (!trackingNumber) return { shippedAt: null, vendorShipDate: null };
   // create_tracking_date records label creation, which can precede carrier handoff.
@@ -41,11 +31,12 @@ function shipmentDates(rows, detail, trackingNumber, single) {
   const records = [...rows, ...(Array.isArray(detail?.trackings) ? detail.trackings : []),
     ...items.flatMap(item => item?.trackings || [])];
   const matching = records.filter(row => cleanString(row?.tracking_code || row?.code) === trackingNumber);
-  const times = new Set(matching.map(row => parseVendorTime(row.shipped_at || row.shipped_date || row.shippedAt)).filter(Boolean));
+  const dates = matching.map(trackingDates);
+  const times = new Set(dates.map(row => row.reportedShippedAt).filter(Boolean));
   if (times.size > 1) return { shippedAt: null, vendorShipDate: null };
-  const orderTime = single ? parseVendorTime(detail?.shipped_at || detail?.shipped_date || detail?.shippedAt) : null;
-  const shippedAt = [...times][0] || orderTime;
-  const labels = new Set(matching.map(row => parseVendorTime(row.create_tracking_date)).filter(Boolean));
+  const orderTime = single ? trackingDates(detail || {}).reportedShippedAt : null;
+  const shippedAt = [...times][0] || orderTime || null;
+  const labels = new Set(dates.map(row => row.vendorShipDate).filter(Boolean));
   return { shippedAt, vendorShipDate: !shippedAt && labels.size === 1 ? [...labels][0] : null };
 }
 

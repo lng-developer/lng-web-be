@@ -766,7 +766,7 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     && existing.trackingNumber !== trackingNumber && existing.status === shipmentStatuses.SHIPPED) {
     return { applied: false, reason: MANUAL_TRACKING_ALLOCATION_REQUIRED, shipment: toShipmentDto(existing) };
   }
-  const vendorShipDate = ['LNG_GROUP', 'BURGERPRINTS'].includes(update.provider) && Number.isFinite(Date.parse(update.vendorShipDate))
+  const vendorShipDate = SUPPORTED_TRACKING_PROVIDERS.includes(update.provider) && Number.isFinite(Date.parse(update.vendorShipDate))
     ? update.vendorShipDate
     : null;
   const trackingUnchanged = Boolean(existing && trackingNumber
@@ -777,7 +777,7 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     && (!update.reportedShippedAt
       || asDateOrNull(existing.reportedShippedAt)?.getTime() === asDateOrNull(update.reportedShippedAt)?.getTime()));
   const labelDate = vendorShipDate || (existing?.trackingNumber === trackingNumber ? existing.vendorShipDate : null);
-  const normalized = normalizeForAmazon({ provider: 'LNG_GROUP', trackingNumber, vendorShipDate: labelDate });
+  const normalized = normalizeForAmazon({ provider: update.provider, trackingNumber, vendorShipDate: labelDate });
   const lngReady = update.provider === 'LNG_GROUP' && Boolean(normalized.trackingNumber && normalized.shipDate);
   const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus)
     && !(lngReady && existing.status === shipmentStatuses.TRACKING_PENDING));
