@@ -8,6 +8,12 @@ Common query filters are `dateFrom`, `dateTo`, `shopId`, `salesChannelCode`, `ma
 
 Finance snapshot dates are filtered and grouped in `Asia/Ho_Chi_Minh`; the date range is inclusive.
 
+## GET /api/reports/product-sales
+
+Pass a calendar month such as `?month=2026-12`. The report uses the order date in Asia/Ho_Chi_Minh and the caller's global or shop report access. Cancelled, refunded and replacement orders and lines are excluded.
+
+Each row contains `type`, `size`, `color`, `units` and `unknownQuantityLines`. Missing attributes are returned as null. Units reflect the original marketplace quantity. Lines with an unknown original quantity contribute to the warning count. Clients can combine attribute filters and sum the matching groups.
+
 ## GET /api/reports/finance/daily
 
 Daily finance totals from `FinanceSnapshot.calculatedAt`.

@@ -19,6 +19,8 @@ router.get('/finance/coverage', authPublic.authenticate, requireRead, asyncHandl
 
 router.get('/finance/daily', authPublic.authenticate, requireRead, asyncHandler(controller.getFinanceDaily));
 
+router.get('/product-sales', authPublic.authenticate, requireRead, asyncHandler(controller.getProductSales));
+
 router.get('/buyers/insights', authPublic.authenticate, requireRead, asyncHandler(controller.getBuyerInsights));
 
 router.get(

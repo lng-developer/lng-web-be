@@ -1,6 +1,7 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
 const service = require('../services/report.service');
 const {
+  productSalesQuerySchema,
   baseReportQuerySchema,
   financeOrderProfitabilityQuerySchema,
   financeReportQuerySchema,
@@ -36,6 +37,11 @@ async function getFinanceCoverage(req, res) {
 
 async function getFilterOptions(req, res) {
   res.status(httpStatus.OK).json({ success: true, data: await service.getFilterOptions(req.auth) });
+}
+
+async function getProductSales(req, res) {
+  const query = assertValid(productSalesQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ success: true, data: await service.getProductSales(query, req.auth) });
 }
 
 async function getBuyerInsights(req, res) {
@@ -113,6 +119,7 @@ async function exportReportCsv(req, res) {
 }
 
 module.exports = {
+  getProductSales,
   exportReportCsv,
   getAdsChannelPerformance,
   getAdsDaily,
