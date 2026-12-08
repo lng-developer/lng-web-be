@@ -41,6 +41,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository'
   listActiveByProducts: jest.fn(),
   listActiveMatchProbesByProducts: jest.fn(),
   listActiveByIds: jest.fn(),
+  listFacilitiesByIds: jest.fn(),
   listOptionsByProduct: jest.fn(),
   search: jest.fn(),
   update: jest.fn(),
@@ -358,6 +359,18 @@ describe('vendor.service', () => {
       costRate: { effectiveFrom: '2026-07-01', baseCostAmount: 800 },
     })).rejects.toThrow('COST_RATE_CHANGE_REQUIRED');
     expect(costCenterRepository.update).not.toHaveBeenCalled();
+  });
+
+  test('loads facility names in one batch without exposing vendor metadata', async () => {
+    costCenterRepository.listFacilitiesByIds.mockResolvedValue([
+      { _id: costCenterId, metadata: { burgerprints: { partnerName: 'Aspen', partnerId: 'private' } } },
+    ]);
+    await expect(service.listVendorCostCenterFacilitiesByIds([costCenterId, costCenterId])).resolves.toEqual([
+      { id: costCenterId, facilityName: 'Aspen' },
+    ]);
+    expect(costCenterRepository.listFacilitiesByIds).toHaveBeenCalledWith([costCenterId]);
+    await expect(service.listVendorCostCenterFacilitiesByIds(['invalid'])).rejects.toThrow();
+    await expect(service.listVendorCostCenterFacilitiesByIds([])).resolves.toEqual([]);
   });
 
   beforeEach(() => {

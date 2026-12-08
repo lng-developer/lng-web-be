@@ -161,6 +161,7 @@ const vendorCostCenterSnapshotSchema = new mongoose.Schema(
     lngCode: { type: String, trim: true, default: null },
     standardSize: { type: String, trim: true, default: null },
     standardColor: { type: String, trim: true, default: null },
+    facilityName: { type: String, trim: true, default: null },
     printMethod: { type: String, trim: true, uppercase: true, default: null },
     baseCostAmount: { type: Number, default: null },
     currency: { type: String, trim: true, default: null },

@@ -1,3 +1,7 @@
+jest.mock('../../../src/modules/vendor/public', () => ({
+  listVendorCostCenterFacilitiesByIds: jest.fn().mockResolvedValue([]),
+}));
+
 const mockSession = {
   withTransaction: jest.fn(async (work) => work()),
   endSession: jest.fn(),
@@ -145,6 +149,7 @@ const auditPublic = require('../../../src/modules/audit/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const workScorePublic = require('../../../src/modules/workScore/public');
 const repository = require('../../../src/modules/production/repositories/productionTask.repository');
+const vendorPublic = require('../../../src/modules/vendor/public');
 const service = require('../../../src/modules/production/services/productionTask.service');
 
 describe('syncOrderItemQuantity', () => {
@@ -334,6 +339,7 @@ describe('productionTask.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    vendorPublic.listVendorCostCenterFacilitiesByIds.mockResolvedValue([]);
     service.__clearListEnrichmentCachesForTest?.();
     notificationPublic.notify.mockResolvedValue({ delivered: true, id: 'notification-1' });
     workScorePublic.recordProductionScaleScores.mockResolvedValue([]);
@@ -2235,6 +2241,7 @@ describe('productionTask.service', () => {
       limit: 10,
     });
 
+    vendorPublic.listVendorCostCenterFacilitiesByIds.mockResolvedValueOnce([{ id: plan.vendorCostCenter.id, facilityName: 'Aspen' }]);
     const result = await service.listTasks({
       status: 'NEED_SCALE',
       scaleStatus: 'NEED_SCALE',
@@ -2258,6 +2265,8 @@ describe('productionTask.service', () => {
       limit: 10,
     }, { permissions: ['PRODUCTION:READ'] });
 
+    expect(result.items[0].vendorCostCenter.facilityName).toBe('Aspen');
+    expect(vendorPublic.listVendorCostCenterFacilitiesByIds).toHaveBeenCalledWith([plan.vendorCostCenter.id]);
     expect(repository.list).toHaveBeenCalledWith({
       status: 'NEED_SCALE',
       scaleStatus: 'NEED_SCALE',

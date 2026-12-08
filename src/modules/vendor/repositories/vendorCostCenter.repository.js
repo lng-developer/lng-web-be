@@ -167,6 +167,11 @@ async function listActiveMatchProbesByProducts(vendorProductIds = []) {
     .lean();
 }
 
+async function listFacilitiesByIds(costCenterIds = []) {
+  return VendorCostCenter.find({ _id: { $in: costCenterIds } })
+    .select('_id metadata.burgerprints.partnerName').lean();
+}
+
 async function listActiveByIds(costCenterIds = []) {
   if (!costCenterIds.length) return [];
   return VendorCostCenter.find({
@@ -434,6 +439,7 @@ module.exports = {
   listActiveByProducts,
   listActiveMatchProbesByProducts,
   listActiveByIds,
+  listFacilitiesByIds,
   listOptionsByProduct,
   search,
   countByProduct,
