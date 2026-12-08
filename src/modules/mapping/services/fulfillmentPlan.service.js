@@ -1126,9 +1126,14 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     orderPromise,
   ]);
   preview.skuNormalization = applySkuNormalizeRules(
-    item.sku,
+    item.externalData?.originalSku || item.externalData?.skuNormalization?.originalSku || item.sku,
     skuNormalizeRules.filter((rule) => isOrderRuleEffective(rule, order?.orderedAt)),
   );
+  const catalogSku = applySkuNormalizeRules(
+    item.externalData?.originalSku || item.externalData?.skuNormalization?.originalSku || item.sku,
+    skuNormalizeRules.filter((rule) => isOrderRuleEffective(rule, order?.orderedAt)
+      && !(rule.segmentRole === 'EMPLOYEE' && rule.outputAction === 'REPLACE_SEGMENT')),
+  ).canonicalSku;
   const effectiveItem = { ...item, sku: preview.skuNormalization.canonicalSku };
 
   const parsedSku = parseInternalSku(preview.skuNormalization.canonicalSku);
@@ -1139,11 +1144,11 @@ async function buildPreview(orderItemId, authContext, options = {}) {
       salesChannelCode: item.salesChannelCode,
       marketplaceCode: item.marketplaceCode,
       asin: item.asin,
-      sku: preview.skuNormalization.canonicalSku,
+      sku: catalogSku,
       etsyListingId: item.salesChannelCode === 'ETSY' ? item.externalListingId : null,
       fallbackSku: preview.skuNormalization.originalSku,
     });
-    if (primary || preview.skuNormalization.canonicalSku === preview.skuNormalization.originalSku) return primary;
+    if (primary || catalogSku === preview.skuNormalization.originalSku) return primary;
     return findListingForOrderItem({
       shopId: item.shopId,
       salesChannelCode: item.salesChannelCode,
@@ -1252,7 +1257,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
         salesChannelCode: item.salesChannelCode,
         marketplaceCode: item.marketplaceCode,
         asin: item.asin,
-        sku: preview.skuNormalization.canonicalSku,
+        sku: catalogSku,
         etsyListingId: item.salesChannelCode === 'ETSY' ? item.externalListingId : null,
         fallbackSku: preview.skuNormalization.originalSku,
         title: item.title,
@@ -1280,7 +1285,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
       salesChannelCode: item.salesChannelCode,
       marketplaceCode: item.marketplaceCode,
       asin: item.asin,
-      sku: preview.skuNormalization.canonicalSku,
+      sku: catalogSku,
       etsyListingId: item.salesChannelCode === 'ETSY' ? item.externalListingId : null,
       fallbackSku: preview.skuNormalization.originalSku,
       title: item.title,

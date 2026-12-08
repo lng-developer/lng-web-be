@@ -45,6 +45,8 @@ const upload = multer({
   limits: { fileSize: config.media.uploadMaxBytes },
 });
 
+router.patch('/tasks/:taskId/psd', authPublic.authenticate, requireWrite, asyncHandler(controller.replacePsdTaskAsset));
+
 router.get('/health', (req, res) => {
   res.status(200).json({ module: 'design', status: 'ok' });
 });

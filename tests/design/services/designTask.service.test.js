@@ -441,6 +441,33 @@ describe('designTask.service', () => {
     submittedAssetIds: [],
   };
 
+  test('writer directly replaces an approved PSD and retains previous submissions', async () => {
+    const previous = { version: 1, assetIds: [thumbnailAssetId], status: 'APPROVED', approvedAssetId: thumbnailAssetId };
+    const task = { ...openTask, listingVariantId: null, taskType: 'PSD_TEMPLATE', status: 'APPROVED', approvedAssetId: thumbnailAssetId, submissions: [previous] };
+    repository.findById.mockResolvedValue(task);
+    repository.updateById.mockImplementation(async (id, patch) => ({ ...task, ...patch }));
+    mediaPublic.getAsset.mockResolvedValue({ originalFilename: 'replacement.psd' });
+    const result = await service.replacePsdTaskAsset(taskId, { approvedAssetId: assetId }, { accountId: managerId, permissions: ['DESIGN:WRITE'] });
+    expect(result.status).toBe('APPROVED');
+    expect(catalogPublic.setListingPsdTemplateAsset).toHaveBeenCalledWith(listingId, assetId, expect.any(Object));
+    expect(repository.updateById.mock.calls[0][1].submissions).toEqual([expect.objectContaining(previous), expect.objectContaining({ version: 2, approvedAssetId: assetId })]);
+  });
+
+  test('does not approve the task when catalog rejects the replacement', async () => {
+    repository.findById.mockResolvedValue({ ...openTask, listingVariantId: null });
+    mediaPublic.getAsset.mockResolvedValue({ originalFilename: 'replacement.psd' });
+    catalogPublic.setListingPsdTemplateAsset.mockRejectedValue(new Error('Listing unavailable'));
+    await expect(service.replacePsdTaskAsset(taskId, { approvedAssetId: assetId }, { permissions: ['DESIGN:WRITE'] })).rejects.toThrow('Listing unavailable');
+    expect(repository.updateById).not.toHaveBeenCalled();
+  });
+
+  test('review permission alone cannot directly replace PSD', async () => {
+    authPublic.canAccessScope.mockReturnValue(false);
+    repository.findById.mockResolvedValue({ ...openTask, taskType: 'PSD_TEMPLATE' });
+    await expect(service.replacePsdTaskAsset(taskId, { approvedAssetId: assetId }, { permissions: ['DESIGN:REVIEW'] })).rejects.toMatchObject({ statusCode: 403 });
+    expect(catalogPublic.setListingPsdTemplateAsset).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.resetAllMocks();
     catalogPublic.getListingsByIds.mockResolvedValue([]);

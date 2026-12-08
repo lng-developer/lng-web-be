@@ -287,7 +287,8 @@ async function ensureImportedListing({ item, orderItem, dto, identity, orderId }
   const etsyListingId = salesChannelCode === 'ETSY'
     ? normalizeTrimmed(item.externalListingId || orderItem.externalListingId) : null;
   const asin = (normalizeTrimmed(item.asin) || '').toUpperCase();
-  const sku = (normalizeTrimmed(item.sku || orderItem.sku) || '').toUpperCase();
+  const sku = (normalizeTrimmed(item.externalData?.originalSku || item.externalData?.skuNormalization?.originalSku
+    || orderItem.externalData?.originalSku || item.sku || orderItem.sku) || '').toUpperCase();
   const title = normalizeTrimmed(item.title || orderItem.title) || '';
   if (!title) return orderItem;
   if (salesChannelCode === 'AMAZON' && (!/^[A-Z0-9]{10}$/.test(asin) || !sku)) return orderItem;

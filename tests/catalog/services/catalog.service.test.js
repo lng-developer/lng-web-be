@@ -1,3 +1,4 @@
+jest.mock('../../../src/modules/audit/public', () => ({ record: jest.fn().mockResolvedValue(null) }));
 jest.mock('../../../src/modules/catalog/repositories/productTypeGroup.repository', () => ({
   create: jest.fn(),
   findById: jest.fn(),
@@ -870,6 +871,44 @@ describe('catalog.service', () => {
       listingId,
       expect.objectContaining({ system: true, source: 'CATALOG_LISTING_PSD' }),
     );
+  });
+
+  test('catalog writer replaces an existing PSD and rechecks dependent work', async () => {
+    const psdAssetId = '660000000000000000000901';
+    listingRepository.findById.mockResolvedValue(listingFixture({
+      _id: listingId,
+      shopId,
+      defaultPsdTemplateAssetId: '660000000000000000000902',
+    }));
+    listingRepository.update.mockResolvedValue(listingFixture({
+      _id: listingId,
+      shopId,
+      defaultPsdTemplateAssetId: psdAssetId,
+    }));
+
+    await expect(service.updateListing(listingId, { defaultPsdTemplateAssetId: psdAssetId }, {
+      permissions: ['CATALOG:WRITE'],
+      source: 'DESIGN_TASK',
+      accountId: '660000000000000000000901',
+    })).resolves.toMatchObject({ id: listingId, defaultPsdTemplateAssetId: psdAssetId });
+
+    expect(listingRepository.update).toHaveBeenCalledWith(listingId, {
+      defaultPsdTemplateAssetId: psdAssetId,
+    });
+    expect(orderPublic.updatePsdStatusesForListing).toHaveBeenCalledWith(listingId);
+    expect(orderPublic.syncOrderWorkbenchListingPsd).toHaveBeenCalledWith(listingId, psdAssetId);
+    expect(productionPublic.recheckPsdBlockedTasksByListing).toHaveBeenCalledWith(
+      listingId,
+      expect.objectContaining({ system: true, source: 'CATALOG_LISTING_PSD' }),
+    );
+  });
+
+  test('PSD replacement requires catalog write permission', async () => {
+    listingRepository.findById.mockResolvedValue(listingFixture({ _id: listingId, shopId }));
+    await expect(service.updateListing(listingId, {
+      defaultPsdTemplateAssetId: '660000000000000000000901',
+    }, { permissions: ['CATALOG:READ'], scopes: [] })).rejects.toMatchObject({ statusCode: 403 });
+    expect(listingRepository.update).not.toHaveBeenCalled();
   });
 
   test('setListingPsdTemplateAsset accepts Windows ZIP MIME type', async () => {
