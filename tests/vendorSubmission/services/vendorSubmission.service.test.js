@@ -872,22 +872,27 @@ describe('vendorSubmission.service', () => {
       expect.objectContaining({ status: 'FAILED' }));
   });
 
-  test('blocks unknown Amazon shipping before sending to BurgerPrints', async () => {
+  test.each(['Priority', 'Expedited'])('blocks Amazon %s if any bundled BurgerPrints item has no matching shipping rate', async (level) => {
+    const firstCenter = { id: 'center-1', sku: 'SKU-1' };
+    const secondCenter = { id: 'center-2', sku: 'SKU-2' };
     const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
-      vendorCostCenter: { id: 'center-1', sku: 'SKU' }, fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
+      vendorCostCenter: firstCenter,
+      bundledItems: [{ vendorCostCenter: firstCenter }, { vendorCostCenter: secondCenter }],
       orderSnapshot: { shippingAddress: { name: 'Jane', addressLine1: 'Main', city: 'Austin', stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
     } };
     repository.findById.mockResolvedValue(row);
     repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
     repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...row, ...patch }));
-    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Priority' } });
+    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level } });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
-    vendorPublic.resolveBurgerprintsCatalogSkus.mockResolvedValue(['SKU']);
-    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([{ id: 'center-1' }]);
-    vendorPublic.getBurgerprintsShipping.mockReturnValue(null);
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([firstCenter, secondCenter]);
+    vendorPublic.getBurgerprintsShipping.mockImplementation((_order, center) =>
+      level === 'Expedited' && center.id === firstCenter.id ? { method: 'express' } : null);
     const adapter = { ...require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter'), submitPayload: jest.fn() };
     submitRegistry.getAdapter.mockReturnValue(adapter);
     await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('shipping is unavailable');
+    expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith([firstCenter.id, secondCenter.id]);
+    expect(vendorPublic.resolveBurgerprintsCatalogSkus).not.toHaveBeenCalled();
     expect(adapter.submitPayload).not.toHaveBeenCalled();
   });
 
