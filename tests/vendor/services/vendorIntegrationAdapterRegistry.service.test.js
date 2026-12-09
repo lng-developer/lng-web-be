@@ -32,8 +32,8 @@ describe('vendorIntegrationAdapterRegistry.service', () => {
     ] } }) });
     const methods = await getAdapter('BURGERPRINTS').fetchFacilityPrintMethods('USG5000');
     expect([...methods]).toEqual([['clear', 'DTF']]);
-    const metadata = { burgerprints: { printMethod: methods.get('clear') } };
-    expect(toVendorCostCenterDto({ metadata }).printMethod).toBe('DTF');
+    const metadata = { burgerprints: { printMethod: methods.get('clear'), partnerName: 'Sierra' } };
+    expect(toVendorCostCenterDto({ metadata })).toMatchObject({ printMethod: 'DTF', facilityName: 'Sierra' });
     expect(toVendorCostCenterDto({ metadata, printMethod: 'DTG' }).printMethod).toBe('DTG');
   });
   test('normalizes all country and method rates and rejects incomplete data', async () => {
