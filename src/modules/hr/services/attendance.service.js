@@ -669,7 +669,8 @@ async function importAttendancePunches(payload, dependencies = {}) {
         }),
       };
       if (existing) {
-        await attendanceRecords.updateById(toId(existing), patch);
+        const updated = await attendanceRecords.updateImportIfUnchanged(toId(existing), existing.updatedAt, patch);
+        if (!updated) throw conflict("Attendance changed during import");
         result.updated += group.punches.length;
       } else {
         await attendanceRecords.createDaily(patch);

@@ -28,7 +28,7 @@ function inMemoryDependencies() {
         records.set(`${payload.profileId}:${payload.workDateKey}`, record);
         return record;
       },
-      updateById: async (id, patch) => {
+      updateImportIfUnchanged: async (id, _updatedAt, patch) => {
         const entry = [...records.entries()].find(([, record]) => record._id === id);
         const updated = { ...entry[1], ...patch };
         records.set(entry[0], updated);
@@ -253,4 +253,14 @@ test('replayed punch in another batch does not create a checkout', async () => {
   expect([...dependencies.records.values()][0]).toEqual(expect.objectContaining({
     checkInAt: new Date('2026-07-18T01:00:00.000Z'), checkOutAt: null,
   }));
+});
+
+test('concurrent attendance changes fail the batch for retry', async () => {
+  const dependencies = inMemoryDependencies();
+  const punch = { sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' };
+  await service.importAttendancePunches({ sourceBatchId: 'original', punches: [punch] }, dependencies);
+  dependencies.attendanceRepository.updateImportIfUnchanged = async () => null;
+  const result = await service.importAttendancePunches({ sourceBatchId: 'concurrent', punches: [punch] }, dependencies);
+  expect(result.failed).toBe(1);
+  expect(dependencies.batches.get('concurrent').status).toBe('FAILED');
 });
