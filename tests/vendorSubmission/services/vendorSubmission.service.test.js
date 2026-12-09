@@ -1486,3 +1486,34 @@ describe('recordVendorOrderCode internal port', () => {
       .rejects.toMatchObject({statusCode:400});
   });
 });
+
+describe('buildCostCenterSnapshot', () => {
+  test('maps vendorProduct and vendorCostCenter fields for fulfillment handoff', () => {
+    expect(
+      service.buildCostCenterSnapshot({
+        vendorProduct: {
+          id: '6afa5c4206fe3db47d616e5f',
+          name: 'Custom Shape Acrylic Ornament Copy',
+        },
+        vendorCostCenter: {
+          sku: 'PW-CSAONMT-3.93X3.93 INCHES-TWO SIDES',
+          vendorSize: '3.93X3.93 INCHES/TWO SIDES',
+          vendorColor: null,
+          standardSize: '3.93X3.93 INCHES/TWO SIDES',
+          standardColor: null,
+        },
+      })
+    ).toEqual({
+      vendorProductId: '6afa5c4206fe3db47d616e5f',
+      vendorProductDisplayName: 'Custom Shape Acrylic Ornament Copy',
+      vendorProductSKU: 'PW-CSAONMT-3.93X3.93 INCHES-TWO SIDES',
+      sizeValue: '3.93X3.93 INCHES/TWO SIDES',
+      colorValue: null,
+    });
+  });
+
+  test('returns null when neither vendorProduct nor vendorCostCenter is present', () => {
+    expect(service.buildCostCenterSnapshot({})).toBeNull();
+    expect(service.buildCostCenterSnapshot(null)).toBeNull();
+  });
+});
