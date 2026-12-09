@@ -1276,6 +1276,15 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
   if (burgerprintsCredential) {
     const snapshot = readySubmission.payloadSnapshot || {};
     const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+    if (order?.salesChannelCode === 'AMAZON') {
+      const ids = items.map((item) => item.vendorCostCenter?.id || item.vendorCostCenter?._id);
+      if (ids.some((id) => !id)) throw validationError('BurgerPrints facility is missing; cannot verify shipping');
+      const centers = await vendorPublic.listActiveVendorCostCentersByIds(ids);
+      const byId = new Map((centers || []).map((center) => [String(center.id || center._id), center]));
+      if (ids.some((id) => !vendorPublic.getBurgerprintsShipping(order, byId.get(String(id))))) {
+        throw validationError('BurgerPrints shipping is unavailable for the selected facility and destination');
+      }
+    }
     catalogSkus = await vendorPublic.resolveBurgerprintsCatalogSkus(burgerprintsCredential, items.map((item) => ({
       productId: item.vendorProduct?.code || item.vendorProductSnapshot?.code,
       sku: item.vendorCostCenter?.sku,

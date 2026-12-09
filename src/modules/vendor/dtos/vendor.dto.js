@@ -112,6 +112,7 @@ function toVendorCostCenterDto(costCenter, { detail = false } = {}) {
     domesticShipping: costCenter.domesticShipping || {},
     internationalShipping: costCenter.internationalShipping || {},
     priorityShipping: costCenter.priorityShipping || {},
+    shippingRates: costCenter.shippingRates || [],
     importTaxAmount: costCenter.importTaxAmount,
     additionalCosts: costCenter.additionalCosts || {},
     status: costCenter.status,

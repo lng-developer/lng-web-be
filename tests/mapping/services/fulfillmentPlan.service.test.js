@@ -54,7 +54,7 @@ jest.mock('../../../src/modules/vendor/public', () => ({
   selectCostRate: jest.fn(),
   isBurgerprintsVendor: ({ code } = {}) => code === 'BURGERPRINTS',
   filterAvailableVendorCostCenters: jest.fn(),
-  getBurgerprintsStandardShipping: (order, row) => order.shippingAddress.countryCode === 'US' && row.domesticShipping?.economyAmount > 0 ? row.domesticShipping : null,
+  getBurgerprintsShipping: (order, row) => order.shippingAddress.countryCode === 'US' && row.domesticShipping?.economyAmount > 0 ? { ...row.domesticShipping, method: 'standard' } : null,
 }));
 
 jest.mock('../../../src/modules/production/public', () => ({

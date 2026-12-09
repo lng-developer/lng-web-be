@@ -36,7 +36,7 @@ describe('vendorIntegrationAdapterRegistry.service', () => {
     expect(toVendorCostCenterDto({ metadata }).printMethod).toBe('DTF');
     expect(toVendorCostCenterDto({ metadata, printMethod: 'DTG' }).printMethod).toBe('DTG');
   });
-  test('only uses complete US Standard rates from the facility shipping tab', async () => {
+  test('normalizes all country and method rates and rejects incomplete data', async () => {
     global.fetch = jest.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ code: 200, data: { data: [
         { countryCode: 'CA', details: [{ method: 'standard', firstItemPrice: '2.00', additionalItemPrice: '1.00' }] },
@@ -49,10 +49,12 @@ describe('vendorIntegrationAdapterRegistry.service', () => {
         { countryCode: 'US', details: [{ method: 'standard', firstItemPrice: '8.05', additionalItemPrice: null }] },
       ] } }) });
     const adapter = getAdapter('BURGERPRINTS');
-    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).resolves.toEqual({
-      economyAmount: 805, additionalAmount: 299,
-    });
-    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).resolves.toBeNull();
+    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).resolves.toEqual([
+      { countryCode: 'CA', method: 'standard', economyAmount: 200, additionalAmount: 100 },
+      { countryCode: 'US', method: 'express', economyAmount: 1600, additionalAmount: 500 },
+      { countryCode: 'US', method: 'standard', economyAmount: 805, additionalAmount: 299 },
+    ]);
+    await expect(adapter.fetchFacilityShipping('USG18500', 'partner')).rejects.toThrow('Invalid or ambiguous');
     expect(global.fetch.mock.calls[0][0]).toContain('short_code=USG18500&tab=shipping&partnerId=partner');
   });
 
