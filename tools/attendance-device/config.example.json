@@ -1,0 +1,7 @@
+{
+  "api_url": "https://example.invalid",
+  "token": "replace-with-a-random-token-of-at-least-32-characters",
+  "device_ip": "192.168.1.161",
+  "device_port": 4370,
+  "device_password": 0
+}

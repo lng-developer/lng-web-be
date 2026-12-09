@@ -244,3 +244,13 @@ test('marks a malformed punch failed instead of leaving its batch processing', a
   }, dependencies)).resolves.toEqual({ inserted: 0, updated: 0, unchanged: 0, failed: 1 });
   expect(dependencies.batches.get('sql:malformed')).toMatchObject({ status: 'FAILED' });
 });
+
+test('replayed punch in another batch does not create a checkout', async () => {
+  const dependencies = inMemoryDependencies();
+  const punch = { sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' };
+  await service.importAttendancePunches({ sourceBatchId: 'first', punches: [punch] }, dependencies);
+  await service.importAttendancePunches({ sourceBatchId: 'different-page', punches: [punch] }, dependencies);
+  expect([...dependencies.records.values()][0]).toEqual(expect.objectContaining({
+    checkInAt: new Date('2026-07-18T01:00:00.000Z'), checkOutAt: null,
+  }));
+});

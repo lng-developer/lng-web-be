@@ -614,11 +614,11 @@ async function importAttendancePunches(payload, dependencies = {}) {
       }
       const snapshot =
         existing?.scheduleSnapshot || buildScheduleSnapshot(context);
-      const instants = [
-        ...(existing?.checkInAt ? [new Date(existing.checkInAt)] : []),
-        ...(existing?.checkOutAt ? [new Date(existing.checkOutAt)] : []),
-        ...group.punches.map((punch) => punch.occurredAt),
-      ].sort((left, right) => left - right);
+      const instants = [...new Set([
+        ...(existing?.checkInAt ? [new Date(existing.checkInAt).getTime()] : []),
+        ...(existing?.checkOutAt ? [new Date(existing.checkOutAt).getTime()] : []),
+        ...group.punches.map((punch) => punch.occurredAt.getTime()),
+      ])].sort((left, right) => left - right).map((value) => new Date(value));
       const checkInAt = instants[0];
       const checkOutAt =
         instants.length > 1 ? instants[instants.length - 1] : null;

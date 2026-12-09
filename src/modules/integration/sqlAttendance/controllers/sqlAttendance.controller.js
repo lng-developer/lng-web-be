@@ -13,4 +13,9 @@ async function status(_req, res) {
   res.json({ success: true, data: await sqlAttendance.getStatus() });
 }
 
-module.exports = { status, sync };
+async function devicePunches(req, res) {
+  const result = await sqlAttendance.importDevicePunches(req.body.punches);
+  res.json({ success: true, data: result });
+}
+
+module.exports = { status, sync, devicePunches };

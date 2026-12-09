@@ -1,4 +1,5 @@
 const repository = require('./repositories/sqlAttendanceSync.repository');
+const { importDevicePunches } = require('./services/deviceAttendanceImport.service');
 const { syncPage } = require('./services/sqlAttendanceImport.service');
 const { QUEUE_NAME } = require('./workers/sqlAttendance.worker');
 const {
@@ -54,6 +55,7 @@ module.exports = {
   enqueueSync,
   getExistingStatus,
   getStatus,
+  importDevicePunches,
   migrateLegacyState,
   routeContracts: ['/api/hr/integrations/sql-attendance/sync', '/api/hr/integrations/sql-attendance/status'],
   runSqlAttendanceOnce,
