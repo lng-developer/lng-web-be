@@ -319,9 +319,9 @@ function buildCostEstimate({ vendor, costCenter = {}, item = {}, order = {}, sku
   const additionalCosts = costCenter.additionalCosts || {};
   const quantity = Math.max(1, Number(item.quantity) || 1);
   const burgerprints = vendorPublic.isBurgerprintsVendor(vendor);
-  const burgerprintsRates = burgerprints ? vendorPublic.getBurgerprintsStandardShipping(order, costCenter) : null;
+  const burgerprintsRates = burgerprints ? vendorPublic.getBurgerprintsShipping(order, costCenter) : null;
   const shipping = burgerprints
-    ? { name: burgerprintsRates ? 'domestic' : null, rates: burgerprintsRates || {} }
+    ? { name: burgerprintsRates ? `${costCenter.metadata?.burgerprints?.partnerId || 'unknown'}:${burgerprintsRates.method}` : null, rates: burgerprintsRates || {} }
     : shippingProfileFor(order, costCenter);
   const lines = [
     { code: 'BASE_COST', label: 'Base cost', amount: moneyAmount(costCenter.baseCostAmount) * quantity },

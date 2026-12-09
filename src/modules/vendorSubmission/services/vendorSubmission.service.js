@@ -1270,18 +1270,27 @@ async function assertBurgerprintsBundleReady(submission, vendorId) {
   }
 }
 
-async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential }) {
+async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order }) {
   const readySubmission = await refreshSubmissionVendorUrls(submission);
   let catalogSkus;
   if (burgerprintsCredential) {
     const snapshot = readySubmission.payloadSnapshot || {};
     const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+    if (order?.salesChannelCode === 'AMAZON') {
+      const ids = items.map((item) => item.vendorCostCenter?.id || item.vendorCostCenter?._id);
+      if (ids.some((id) => !id)) throw validationError('BurgerPrints facility is missing; cannot verify shipping');
+      const centers = await vendorPublic.listActiveVendorCostCentersByIds(ids);
+      const byId = new Map((centers || []).map((center) => [String(center.id || center._id), center]));
+      if (ids.some((id) => !vendorPublic.getBurgerprintsShipping(order, byId.get(String(id))))) {
+        throw validationError('BurgerPrints shipping is unavailable for the selected facility and destination');
+      }
+    }
     catalogSkus = await vendorPublic.resolveBurgerprintsCatalogSkus(burgerprintsCredential, items.map((item) => ({
       productId: item.vendorProduct?.code || item.vendorProductSnapshot?.code,
       sku: item.vendorCostCenter?.sku,
     })));
   }
-  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus });
+  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
 }
 
 async function submitToVendor(submissionId, payload = {}, authContext) {
@@ -1343,7 +1352,8 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   if (provider === 'BURGERPRINTS' && !burgerprintsCredential) {
     throw validationError('Vendor credentials are not configured');
   }
-  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential };
+  const order = provider === 'BURGERPRINTS' ? await orderPublic.findById(submission.orderId) : undefined;
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order };
 
   if (dryRun) {
     const submitPayload = await buildSubmitPayload(submission, payloadOptions);

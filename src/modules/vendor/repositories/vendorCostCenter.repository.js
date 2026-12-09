@@ -73,10 +73,10 @@ async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
 async function bulkAppendBurgerprintsShipping(rows) {
   let updated = 0;
   for (let i = 0; i < rows.length; i += 500) {
-    const operations = rows.slice(i, i + 500).map(({ id, version, domesticShipping, costRateHistory }) => ({
+    const operations = rows.slice(i, i + 500).map(({ id, version, domesticShipping, shippingRates, costRateHistory }) => ({
       updateOne: {
         filter: { _id: id, __v: version ?? { $exists: false } },
-        update: { $set: { domesticShipping, costRateHistory }, $inc: { __v: 1 } },
+        update: { $set: { domesticShipping, shippingRates, costRateHistory }, $inc: { __v: 1 } },
       },
     }));
     const result = await VendorCostCenter.bulkWrite(operations, { ordered: false });
@@ -185,7 +185,7 @@ async function listOptionsByProduct(vendorProductId) {
     vendorProductId,
     status: recordStatuses.ACTIVE,
   })
-    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod metadata.burgerprints domesticShipping costRateHistory')
+    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod metadata.burgerprints domesticShipping shippingRates costRateHistory')
     .sort({ code: 1, _id: 1 })
     .lean();
 }

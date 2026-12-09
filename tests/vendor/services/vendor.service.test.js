@@ -885,12 +885,13 @@ describe('vendor.service', () => {
       vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
     });
     const shipping = { economyAmount: 805, additionalAmount: 299 };
-    const fetchFacilityShipping = jest.fn().mockResolvedValueOnce(shipping).mockResolvedValueOnce(null);
+    const rates = [{ countryCode: 'US', method: 'standard', ...shipping }];
+    const fetchFacilityShipping = jest.fn().mockResolvedValueOnce(rates).mockResolvedValueOnce(null);
     integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchFacilityShipping });
     const facility = (partnerId) => ({ burgerprints: { partnerId } });
     costCenterRepository.listByProduct.mockResolvedValue([
       { _id: costCenterId, __v: 3, sku: 'UPDATE', baseCostAmount: 1400, metadata: facility('Sierra') },
-      { _id: 'same', __v: 4, sku: 'SAME', domesticShipping: shipping, metadata: facility('Sierra') },
+      { _id: 'same', __v: 4, sku: 'SAME', domesticShipping: shipping, shippingRates: rates, metadata: facility('Sierra') },
       { _id: 'missing', __v: 5, sku: 'MISSING', domesticShipping: shipping, metadata: facility('Spire') },
     ]);
     costCenterRepository.bulkAppendBurgerprintsShipping.mockResolvedValue(1);
@@ -905,6 +906,19 @@ describe('vendor.service', () => {
         })]),
       }),
     ]);
+  });
+
+  test('selects country and service rates without falling back to a different method', () => {
+    const rates = { shippingRates: [
+      { countryCode: 'US', method: 'standard', economyAmount: 500, additionalAmount: 150 },
+      { countryCode: 'US', method: 'express', economyAmount: 1100, additionalAmount: 299 },
+      { countryCode: 'CA', method: 'express', economyAmount: 1800, additionalAmount: 400 },
+    ] };
+    const order = (countryCode, level) => ({ shippingAddress: { countryCode }, shippingService: { level } });
+    expect(service.getBurgerprintsShipping(order('US', 'Standard'), rates)).toEqual({ method: 'standard', economyAmount: 500, additionalAmount: 150 });
+    expect(service.getBurgerprintsShipping(order('CA', 'Expedited'), rates)).toEqual({ method: 'express', economyAmount: 1800, additionalAmount: 400 });
+    expect(service.getBurgerprintsShipping(order('CA', 'Standard'), rates)).toBeNull();
+    expect(service.getBurgerprintsShipping(order('US', 'Priority'), rates)).toBeNull();
   });
 
   test('preserves the local outbound error when syncing BurgerPrints shipping', async () => {
@@ -937,7 +951,7 @@ describe('vendor.service', () => {
     integrationAdapterRegistry.getAdapter.mockReturnValue({
       fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', url: imageUrl, variations }),
       fetchFacilityPrintMethods: jest.fn().mockResolvedValue(new Map([['p1', 'DTF']])),
-      fetchFacilityShipping: jest.fn().mockResolvedValue({ economyAmount: 805, additionalAmount: 299 }),
+      fetchFacilityShipping: jest.fn().mockResolvedValue([{ countryCode: 'US', method: 'standard', economyAmount: 805, additionalAmount: 299 }]),
     });
     productRepository.findByCode.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: productId, vendorId, name: 'Shirt' });
     productRepository.create.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', baseCostAmount: 1200 });
