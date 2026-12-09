@@ -794,6 +794,21 @@ async function createAndSubmitFromProductionTask(productionTaskId, authContext) 
   return submitToVendor(submission.id, { dryRun: false }, authContext);
 }
 
+function buildCostCenterSnapshot(snapshot) {
+  const vendorProduct = snapshot?.vendorProduct || null;
+  const costCenter = snapshot?.vendorCostCenter || null;
+  if (!vendorProduct && !costCenter) return null;
+
+  const result = {
+    vendorProductId: vendorProduct?.id || (vendorProduct?._id ? String(vendorProduct._id) : null),
+    vendorProductDisplayName: vendorProduct?.name || null,
+    vendorProductSKU: costCenter?.sku || null,
+    sizeValue: costCenter?.vendorSize || costCenter?.standardSize || null,
+    colorValue: costCenter?.vendorColor || costCenter?.standardColor || null,
+  };
+  return Object.values(result).some((v) => v !== null && v !== '') ? result : null;
+}
+
 async function buildFulfillmentOrder(order, items, tasks) {
   const taskByItemId = new Map(tasks.map((task) => [String(task.orderItemId), task]));
   const activeItems = items.filter(isActiveOrderItem);
@@ -848,6 +863,8 @@ async function buildFulfillmentOrder(order, items, tasks) {
               ? { customerInputs }
               : item.customization || null;
 
+    const costCenterSnapshot = buildCostCenterSnapshot(snapshot);
+
     return {
       externalItemId: item.externalItemId,
       sku: item.sku || null,
@@ -861,6 +878,7 @@ async function buildFulfillmentOrder(order, items, tasks) {
       customizationUrl,
       customizationData,
       snapshotImageUrl,
+      ...(costCenterSnapshot ? { costCenterSnapshot } : {}),
       fulfillmentFile: { assets: (snapshot.fileChecks || []).filter((file) => file.outputVendorUrl).map((file) => ({
         slotKey: file.slotKey,
         slotLabel: file.slotLabel || null,
@@ -1536,6 +1554,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 }
 
 module.exports = {
+  buildCostCenterSnapshot,
   previewVendorCosts,
   previewCostForOrderItem,
   syncVendorCosts,
