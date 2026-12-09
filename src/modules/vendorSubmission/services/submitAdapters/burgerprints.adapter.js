@@ -22,10 +22,17 @@ function buildItem(snapshot, catalogSku) {
   return result;
 }
 
-function buildPayload(submission = {}, { idempotencyKey, sandbox = false, catalogSkus } = {}) {
+function buildPayload(submission = {}, { idempotencyKey, sandbox = false, catalogSkus, order } = {}) {
   const snapshot = submission.payloadSnapshot || {};
   const address = snapshot.orderSnapshot?.shippingAddress || snapshot.order?.shippingAddress || {};
   const item = snapshot.orderItemSnapshot || snapshot.orderItem || {};
+  let shippingMethod;
+  if (!order?.salesChannelCode) throw invalid('Cannot determine order sales channel for BurgerPrints shipping');
+  if (order.salesChannelCode === 'AMAZON') {
+    const level = String(order.shippingService?.level || '').trim().toLowerCase();
+    shippingMethod = level === 'standard' ? 'standard' : level === 'expedited' ? 'express' : null;
+    if (!shippingMethod) throw invalid('Amazon shipping service is missing or unsupported for BurgerPrints', { shippingServiceLevel: level || null });
+  }
   return {
     reference_order_id: String(first(snapshot.vendorClientOrderId, item.externalOrderId, snapshot.externalOrderId, idempotencyKey, submission.orderItemId, submission.id) || ''),
     shipping_name: first(address.name, address.fullName, address.recipientName) || '',
@@ -37,6 +44,7 @@ function buildPayload(submission = {}, { idempotencyKey, sandbox = false, catalo
     shipping_country: first(address.countryCode, address.country) || '',
     shipping_email: first(address.email, snapshot.orderSnapshot?.buyer?.emailMasked) || '',
     shipping_phone: first(address.phone, address.phoneNumber) || '',
+    ...(shippingMethod ? { shipping_method: shippingMethod } : {}),
     items: (snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot]).map((itemSnapshot, index) => buildItem(itemSnapshot, catalogSkus?.[index])),
     sandbox: sandbox === true,
   };

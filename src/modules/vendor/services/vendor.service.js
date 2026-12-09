@@ -53,6 +53,7 @@ const costRateFields = Object.freeze([
   'domesticShipping',
   'internationalShipping',
   'priorityShipping',
+  'shippingRates',
   'importTaxAmount',
   'additionalCosts',
 ]);
@@ -2050,6 +2051,21 @@ function getBurgerprintsStandardShipping(order = {}, costCenter = {}) {
     : null;
 }
 
+function getBurgerprintsShipping(order = {}, costCenter = {}) {
+  const level = String(order.shippingService?.level || '').trim().toLowerCase();
+  const legacyStandard = !level && getBurgerprintsStandardShipping(order, costCenter);
+  const method = level === 'standard' || legacyStandard ? 'standard' : level === 'expedited' ? 'express' : null;
+  const country = String(order.shippingAddress?.countryCode || '').trim().toUpperCase();
+  if (!method || !country) return null;
+  const rate = costCenter.shippingRates?.find((entry) => entry.countryCode === country && entry.method === method);
+  if (rate) return { method, economyAmount: rate.economyAmount, additionalAmount: rate.additionalAmount };
+  if (!costCenter.shippingRates && method === 'standard') {
+    const legacy = getBurgerprintsStandardShipping(order, costCenter);
+    if (legacy) return { method, ...legacy };
+  }
+  return null;
+}
+
 async function getVendorProductOptions(productId, { size, color, countryCode, shippingService, orderedAt } = {}) {
   const [product, costCenters] = await Promise.all([
     assertActiveVendorProduct(productId),
@@ -2356,19 +2372,22 @@ async function syncBurgerprintsShipping(product, adapter) {
   const result = { total: centers.length, matched: 0, updated: 0, missing: [], items: [] };
   for (const center of centers) {
     const shipping = shippingByPartner.get(center.metadata?.burgerprints?.partnerId);
-    if (!shipping) {
+    if (!Array.isArray(shipping)) {
       result.missing.push(center.sku || center.code);
       continue;
     }
     result.matched += 1;
     if (center.costRateHistory?.some((rate) => new Date(rate.effectiveFrom) >= now)) continue;
-    const current = selectCostRate(center, now).domesticShipping;
-    if (current?.economyAmount === shipping.economyAmount && current?.additionalAmount === shipping.additionalAmount) continue;
+    const current = selectCostRate(center, now);
+    const standard = shipping.find((rate) => rate.countryCode === 'US' && rate.method === 'standard');
+    const domesticShipping = standard ? { economyAmount: standard.economyAmount, additionalAmount: standard.additionalAmount } : { economyAmount: 0, additionalAmount: 0 };
+    if (isDeepStrictEqual(current.shippingRates, shipping) && isDeepStrictEqual(current.domesticShipping, domesticShipping)) continue;
     updates.push({
       id: center._id,
       version: center.__v,
-      domesticShipping: shipping,
-      costRateHistory: appendCostRate(center, { effectiveFrom: now, domesticShipping: shipping }),
+      domesticShipping,
+      shippingRates: shipping,
+      costRateHistory: appendCostRate(center, { effectiveFrom: now, domesticShipping, shippingRates: shipping }),
     });
   }
   if (updates.length) result.updated = await costCenterRepository.bulkAppendBurgerprintsShipping(updates);
@@ -2658,6 +2677,7 @@ module.exports = {
   isBurgerprintsVendor,
   filterAvailableVendorCostCenters,
   getBurgerprintsStandardShipping,
+  getBurgerprintsShipping,
   getVendorProduct,
   createVendorProduct,
   updateVendorProduct,

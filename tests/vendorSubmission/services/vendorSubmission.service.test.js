@@ -22,6 +22,7 @@ jest.mock('../../../src/modules/media/public', () => ({
 
 jest.mock('../../../src/modules/vendor/public', () => ({
   listActiveVendorCostCentersByIds: jest.fn(),
+  getBurgerprintsShipping: jest.fn(),
   resolveBurgerprintsCatalogSkus: jest.fn(),
   getVendorIntegrationAssignment: jest.fn(),
   getVendorIntegrationCredential: jest.fn(),
@@ -829,8 +830,9 @@ describe('vendorSubmission.service', () => {
   });
 
   test.each([true, false])('BurgerPrints sandbox metadata reaches %s dry run and dispatch', async (sandbox) => {
+    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Expedited' } });
     const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
-      vendorCostCenter: { sku: 'USBCC1717DTF-BLACK-L' },
+      vendorCostCenter: { id: 'center-1', sku: 'USBCC1717DTF-BLACK-L' },
       fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
       orderSnapshot: { shippingAddress: { name: 'Jane', addressLine1: 'Main', city: 'Austin',
         stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
@@ -840,15 +842,17 @@ describe('vendorSubmission.service', () => {
     repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...row, ...patch }));
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED', metadata: { sandbox } });
     vendorPublic.resolveBurgerprintsCatalogSkus.mockResolvedValue(['USBCC1717DTF-Black-L']);
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([{ id: 'center-1' }]);
+    vendorPublic.getBurgerprintsShipping.mockReturnValue({ method: 'express' });
     const realAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter');
     const adapter = { ...realAdapter, submitPayload: jest.fn().mockResolvedValue({ provider: 'BURGERPRINTS', externalId: 'BP-1' }) };
     submitRegistry.getAdapter.mockReturnValue(adapter);
 
     const preview = await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
-    expect(preview.payload).toMatchObject({ sandbox, items: [{ catalog_sku: 'USBCC1717DTF-Black-L' }] });
+    expect(preview.payload).toMatchObject({ sandbox, shipping_method: 'express', items: [{ catalog_sku: 'USBCC1717DTF-Black-L' }] });
     await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
     expect(adapter.submitPayload).toHaveBeenCalledWith(expect.objectContaining({
-      sandbox, items: [expect.objectContaining({ catalog_sku: 'USBCC1717DTF-Black-L' })],
+      sandbox, shipping_method: 'express', items: [expect.objectContaining({ catalog_sku: 'USBCC1717DTF-Black-L' })],
     }), expect.any(Object));
     expect(vendorPublic.resolveBurgerprintsCatalogSkus).toHaveBeenCalledWith(
       expect.any(Object), [{ productId: 'PRODUCT_1', sku: 'USBCC1717DTF-BLACK-L' }],
@@ -866,6 +870,25 @@ describe('vendorSubmission.service', () => {
     expect(adapter.submitPayload).not.toHaveBeenCalled();
     expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'],
       expect.objectContaining({ status: 'FAILED' }));
+  });
+
+  test('blocks unknown Amazon shipping before sending to BurgerPrints', async () => {
+    const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
+      vendorCostCenter: { id: 'center-1', sku: 'SKU' }, fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
+      orderSnapshot: { shippingAddress: { name: 'Jane', addressLine1: 'Main', city: 'Austin', stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
+    } };
+    repository.findById.mockResolvedValue(row);
+    repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...row, ...patch }));
+    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Priority' } });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    vendorPublic.resolveBurgerprintsCatalogSkus.mockResolvedValue(['SKU']);
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([{ id: 'center-1' }]);
+    vendorPublic.getBurgerprintsShipping.mockReturnValue(null);
+    const adapter = { ...require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter'), submitPayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('shipping is unavailable');
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
   });
 
   test.each(['available', 'not visible', 'wrong reference'])('syncs BurgerPrints cost with detail initially %s', async (scenario) => {
@@ -1461,5 +1484,36 @@ describe('recordVendorOrderCode internal port', () => {
       .rejects.toMatchObject({statusCode:409});
     await expect(service.recordVendorOrderCode('660000000000000000120001','660000000000000000120005','receipt',''))
       .rejects.toMatchObject({statusCode:400});
+  });
+});
+
+describe('buildCostCenterSnapshot', () => {
+  test('maps vendorProduct and vendorCostCenter fields for fulfillment handoff', () => {
+    expect(
+      service.buildCostCenterSnapshot({
+        vendorProduct: {
+          id: '6afa5c4206fe3db47d616e5f',
+          name: 'Custom Shape Acrylic Ornament Copy',
+        },
+        vendorCostCenter: {
+          sku: 'PW-CSAONMT-3.93X3.93 INCHES-TWO SIDES',
+          vendorSize: '3.93X3.93 INCHES/TWO SIDES',
+          vendorColor: null,
+          standardSize: '3.93X3.93 INCHES/TWO SIDES',
+          standardColor: null,
+        },
+      })
+    ).toEqual({
+      vendorProductId: '6afa5c4206fe3db47d616e5f',
+      vendorProductDisplayName: 'Custom Shape Acrylic Ornament Copy',
+      vendorProductSKU: 'PW-CSAONMT-3.93X3.93 INCHES-TWO SIDES',
+      sizeValue: '3.93X3.93 INCHES/TWO SIDES',
+      colorValue: null,
+    });
+  });
+
+  test('returns null when neither vendorProduct nor vendorCostCenter is present', () => {
+    expect(service.buildCostCenterSnapshot({})).toBeNull();
+    expect(service.buildCostCenterSnapshot(null)).toBeNull();
   });
 });
