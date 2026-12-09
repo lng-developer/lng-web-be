@@ -547,7 +547,10 @@ async function importAttendancePunches(payload, dependencies = {}) {
   const profilesByCode = new Map();
   const contextsByWorkDate = new Map();
   let failed = 0;
-  for (const punch of payload.punches) {
+  for (const [index, punch] of payload.punches.entries()) {
+    if (claim.token && index % 20 === 0 && !(await batches.renew(sourceBatchId, claim.token))) {
+      throw conflict("Attendance import lease expired");
+    }
     try {
       const occurredAt = toDate(punch?.occurredAt);
       const employeeCode = String(punch?.employeeCode || "")
@@ -589,6 +592,9 @@ async function importAttendancePunches(payload, dependencies = {}) {
 
   const result = { inserted: 0, updated: 0, unchanged: 0, failed };
   for (const group of groups.values()) {
+    if (claim.token && !(await batches.renew(sourceBatchId, claim.token))) {
+      throw conflict("Attendance import lease expired");
+    }
     try {
       const profileId = toId(group.profile);
       const existing = await attendanceRecords.findByProfileAndWorkDate(
@@ -681,8 +687,10 @@ async function importAttendancePunches(payload, dependencies = {}) {
     }
   }
 
-  if (result.failed) await batches.fail(sourceBatchId, result);
-  else await batches.complete(sourceBatchId, result);
+  const finished = result.failed
+    ? await batches.fail(sourceBatchId, result, claim.token)
+    : await batches.complete(sourceBatchId, result, claim.token);
+  if (claim.token && !finished) throw conflict("Attendance import lease expired");
   await recordAttendanceAudit({
     action: "HR_ATTENDANCE_IMPORTED",
     record: {

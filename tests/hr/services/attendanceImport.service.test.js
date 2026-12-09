@@ -264,3 +264,15 @@ test('concurrent attendance changes fail the batch for retry', async () => {
   expect(result.failed).toBe(1);
   expect(dependencies.batches.get('concurrent').status).toBe('FAILED');
 });
+
+test('device import stops if it no longer owns the batch lease', async () => {
+  const dependencies = inMemoryDependencies();
+  const originalClaim = dependencies.batchRepository.claim;
+  dependencies.batchRepository.claim = async (...args) => ({ ...(await originalClaim(...args)), token: 'owner-a' });
+  dependencies.batchRepository.renew = async () => false;
+  await expect(service.importAttendancePunches({
+    sourceBatchId: 'device-attendance:lease',
+    punches: [{ sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' }],
+  }, dependencies)).rejects.toMatchObject({ statusCode: 409 });
+  expect(dependencies.records.size).toBe(0);
+});
