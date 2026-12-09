@@ -1270,7 +1270,7 @@ async function assertBurgerprintsBundleReady(submission, vendorId) {
   }
 }
 
-async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential }) {
+async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order }) {
   const readySubmission = await refreshSubmissionVendorUrls(submission);
   let catalogSkus;
   if (burgerprintsCredential) {
@@ -1281,7 +1281,7 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
       sku: item.vendorCostCenter?.sku,
     })));
   }
-  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus });
+  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
 }
 
 async function submitToVendor(submissionId, payload = {}, authContext) {
@@ -1343,7 +1343,8 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   if (provider === 'BURGERPRINTS' && !burgerprintsCredential) {
     throw validationError('Vendor credentials are not configured');
   }
-  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential };
+  const order = provider === 'BURGERPRINTS' ? await orderPublic.findById(submission.orderId) : undefined;
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order };
 
   if (dryRun) {
     const submitPayload = await buildSubmitPayload(submission, payloadOptions);

@@ -829,6 +829,7 @@ describe('vendorSubmission.service', () => {
   });
 
   test.each([true, false])('BurgerPrints sandbox metadata reaches %s dry run and dispatch', async (sandbox) => {
+    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Expedited' } });
     const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
       vendorCostCenter: { sku: 'USBCC1717DTF-BLACK-L' },
       fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
@@ -845,10 +846,10 @@ describe('vendorSubmission.service', () => {
     submitRegistry.getAdapter.mockReturnValue(adapter);
 
     const preview = await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
-    expect(preview.payload).toMatchObject({ sandbox, items: [{ catalog_sku: 'USBCC1717DTF-Black-L' }] });
+    expect(preview.payload).toMatchObject({ sandbox, shipping_method: 'express', items: [{ catalog_sku: 'USBCC1717DTF-Black-L' }] });
     await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
     expect(adapter.submitPayload).toHaveBeenCalledWith(expect.objectContaining({
-      sandbox, items: [expect.objectContaining({ catalog_sku: 'USBCC1717DTF-Black-L' })],
+      sandbox, shipping_method: 'express', items: [expect.objectContaining({ catalog_sku: 'USBCC1717DTF-Black-L' })],
     }), expect.any(Object));
     expect(vendorPublic.resolveBurgerprintsCatalogSkus).toHaveBeenCalledWith(
       expect.any(Object), [{ productId: 'PRODUCT_1', sku: 'USBCC1717DTF-BLACK-L' }],
@@ -866,6 +867,23 @@ describe('vendorSubmission.service', () => {
     expect(adapter.submitPayload).not.toHaveBeenCalled();
     expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'],
       expect.objectContaining({ status: 'FAILED' }));
+  });
+
+  test('blocks unknown Amazon shipping before sending to BurgerPrints', async () => {
+    const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
+      vendorCostCenter: { sku: 'SKU' }, fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
+      orderSnapshot: { shippingAddress: { name: 'Jane', addressLine1: 'Main', city: 'Austin', stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
+    } };
+    repository.findById.mockResolvedValue(row);
+    repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...row, ...patch }));
+    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Priority' } });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
+    vendorPublic.resolveBurgerprintsCatalogSkus.mockResolvedValue(['SKU']);
+    const adapter = { ...require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter'), submitPayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('missing or unsupported');
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
   });
 
   test.each(['available', 'not visible', 'wrong reference'])('syncs BurgerPrints cost with detail initially %s', async (scenario) => {
