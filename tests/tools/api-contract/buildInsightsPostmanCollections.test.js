@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildInsightsPostmanCollections');
 
-const expectedCounts = { finance: 28, report: 17, audit: 5, notification: 4, workScore: 7 };
+const expectedCounts = { finance: 28, report: 18, audit: 5, notification: 4, workScore: 7, customer: 8, system: 3 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('insight Postman collections', () => {
@@ -8,6 +8,14 @@ describe('insight Postman collections', () => {
     const items = requests(buildCollection(moduleName));
     expect(items).toHaveLength(count);
     expect(new Set(items.map(({ name }) => name)).size).toBe(count);
+  });
+
+  test('product sales request includes the required calendar month', () => {
+    const sales = requests(buildCollection('report'))
+      .find(({ name }) => name === 'GET /api/reports/product-sales');
+    expect(sales?.request.url.query).toEqual([
+      { key: 'month', value: expect.stringMatching(/^\d{4}-(0[1-9]|1[0-2])$/) },
+    ]);
   });
 
   test.each(['transactions', 'settlements', 'ads'])('finance %s import uses multipart', (source) => {

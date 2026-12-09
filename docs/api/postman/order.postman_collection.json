@@ -1137,9 +1137,39 @@
           }
         },
         {
+          "name": "POST /api/orders/items/:orderItemId/mark-fulfillment-ready",
+          "request": {
+            "method": "POST",
+            "header": [],
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/mark-fulfillment-ready",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "items",
+                "{{orderItemId}}",
+                "mark-fulfillment-ready"
+              ]
+            }
+          }
+        },
+        {
           "name": "PATCH /api/orders/items/:orderItemId/quantity",
           "request": {
-            "description": "Change internal quantity before vendor dispatch. Requires ORDERS:WRITE. Customer-paid amounts remain unchanged; production and estimated costs are synchronized. Marketplace reimports preserve the override.",
+            "description": "Bearer token required. Permissions (ANY): ORDERS:WRITE.",
             "method": "PATCH",
             "header": [
               {
@@ -1184,36 +1214,6 @@
                   "language": "json"
                 }
               }
-            }
-          }
-        },
-        {
-          "name": "POST /api/orders/items/:orderItemId/mark-fulfillment-ready",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/mark-fulfillment-ready",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "items",
-                "{{orderItemId}}",
-                "mark-fulfillment-ready"
-              ]
             }
           }
         },
@@ -1350,43 +1350,6 @@
           }
         },
         {
-          "name": "POST /api/orders/items/:orderItemId/request-psd",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
-            "method": "POST",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/request-psd",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "items",
-                "{{orderItemId}}",
-                "request-psd"
-              ],
-              "variable": [
-                {
-                  "key": "orderItemId",
-                  "value": "{{orderItemId}}"
-                }
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        },
-        {
           "name": "GET /api/orders/items/:orderItemId/timeline",
           "request": {
             "auth": {
@@ -1423,6 +1386,57 @@
                   "value": "20"
                 }
               ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/orders/items/:orderItemId/vendor-rematch-recovery",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): ORDERS:FULFILL.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/vendor-rematch-recovery",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "items",
+                "{{orderItemId}}",
+                "vendor-rematch-recovery"
+              ],
+              "variable": [
+                {
+                  "key": "orderItemId",
+                  "value": "{{orderItemId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"reason\": \"Recover the vendor match after reviewing the order item\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         }

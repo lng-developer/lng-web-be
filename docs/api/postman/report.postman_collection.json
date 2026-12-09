@@ -690,6 +690,46 @@
       ]
     },
     {
+      "name": "Product Sales",
+      "item": [
+        {
+          "name": "GET /api/reports/product-sales",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): REPORTS:READ.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/reports/product-sales?month=2026-12",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "reports",
+                "product-sales"
+              ],
+              "query": [
+                {
+                  "key": "month",
+                  "value": "2026-12"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Vendor",
       "item": [
         {

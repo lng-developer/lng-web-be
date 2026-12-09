@@ -40,6 +40,7 @@ const bodyByRoute = {
   'PATCH /api/orders/items/:orderItemId/quantity': { quantity: 2, expectedQuantity: 1, reason: 'Buyer selected pack 2' },
   'POST /api/orders/items/:orderItemId/mark-fulfillment-ready': {},
   'POST /api/orders/items/:orderItemId/recheck': {},
+  'POST /api/orders/items/:orderItemId/vendor-rematch-recovery': { reason: 'Recover the vendor match after reviewing the order item' },
   'POST /api/orders/items/:orderItemId/replacement': { reason: 'Print defect', quantity: 1 },
   'POST /api/customizations/pending': { orderItemId: oid('orderItemId'), orderId: oid('orderId'), shopId: oid('shopId'), source: 'MANUAL_EXCEL', rawCustomization: { productType: 'Unisex Hoodie', color: 'Black', size: 'L' }, assets: [] },
   'PATCH /api/customizations/:payloadId/failed': { errorCode: 'ASSET_DOWNLOAD_FAILED', errorMessage: 'Source asset could not be downloaded.' },
@@ -110,7 +111,10 @@ function buildCollection(moduleName) {
     if (!groups.has(folderName)) groups.set(folderName, []);
     groups.get(folderName).push({ name: routeId(route), request: legacy.get(key(route.method, route.path)) || generatedRequest(route) });
   }
-  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes with frontend-ready path, query, body, auth, and multipart examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: variables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  const collectionVariables = moduleName === 'integration'
+    ? [...variables, ['sha256', '']]
+    : variables;
+  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes with frontend-ready path, query, body, auth, and multipart examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
 }
 
 function main() {

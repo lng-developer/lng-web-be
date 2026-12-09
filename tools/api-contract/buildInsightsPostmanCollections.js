@@ -3,7 +3,7 @@ const path = require('path');
 const { buildRouteInventory } = require('./routeInventory');
 
 const root = path.resolve(__dirname, '../..');
-const modules = ['finance', 'report', 'audit', 'notification', 'workScore'];
+const modules = ['finance', 'report', 'audit', 'notification', 'workScore', 'customer', 'system'];
 const oid = (name) => `{{${name}}}`;
 const variables = [
   ['baseUrl', 'http://localhost:3000'], ['accessToken', ''],
@@ -14,11 +14,20 @@ const variables = [
 ];
 
 const bodyByRoute = {
+  'POST /api/finance/orders/recalculate-bulk': { orderIds: [oid('orderId')] },
+  'PATCH /api/customers/:customerId/care-status': { careStatus: 'NEEDS_FOLLOW_UP' },
+  'POST /api/customers/:customerId/notes': { body: 'Follow up on the latest order', type: 'CARE' },
   'PATCH /api/work-scores/:scoreId/override': { points: 8, scoreLevel: 'STANDARD', reason: 'Corrected after manual review.', expectedVersion: 0 },
   'PATCH /api/work-scores/:scoreId/void': { reason: 'Source task was cancelled.', expectedVersion: 0 },
 };
 
 const queryByRoute = {
+  'GET /api/reports/product-sales': { month: '2026-12' },
+  'GET /api/finance/cash-flow': { page: '1', limit: '20' },
+  'GET /api/customers': { page: '1', limit: '20' },
+  'GET /api/customers/:customerId/timeline': { page: '1', limit: '50' },
+  'GET /api/customers/export.csv': { page: '1', limit: '100' },
+  'GET /api/system/logs': { process: 'lng-web-be', stream: 'out', lines: '100' },
   'GET /api/finance/import-batches': { page: '1', limit: '20' },
   'GET /api/finance/imported-data/:sourceType': { page: '1', limit: '20' },
   'GET /api/finance/snapshots': { page: '1', limit: '20', dateFrom: '2026-08-01', dateTo: '2026-08-31' },
@@ -65,12 +74,17 @@ function requestFor(route) {
 function folder(routePath) { return (routePath.split('/')[3] || 'health').split('-').map((word) => word[0].toUpperCase() + word.slice(1)).join(' '); }
 function buildCollection(moduleName) {
   const groups = new Map();
+  const collectionVariables = [...variables];
+  if (moduleName === 'finance') {
+    collectionVariables.push(['referenceId', ''], ['refundId', ''], ['settlementId', '']);
+  }
+  if (moduleName === 'customer') collectionVariables.push(['customerId', '']);
   for (const route of buildRouteInventory().filter(({ module }) => module === moduleName)) {
     const name = folder(route.path);
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push({ name: routeId(route), request: requestFor(route) });
   }
-  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete reporting and operational insight API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: variables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete reporting and operational insight API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
 }
 
 function main() {

@@ -3,7 +3,7 @@ const path = require('path');
 const { buildRouteInventory } = require('./routeInventory');
 
 const root = path.resolve(__dirname, '../..');
-const modules = ['design', 'production', 'vendorSubmission', 'shipment'];
+const modules = ['design', 'production', 'vendorSubmission', 'shipment', 'fulfillment'];
 const oid = (name) => `{{${name}}}`;
 const variables = [
   ['baseUrl', 'http://localhost:3000'], ['accessToken', ''],
@@ -26,6 +26,7 @@ const bodyByRoute = {
   'PATCH /api/design/tasks/:taskId/start': { note: 'Started working on the PSD.' },
   'PATCH /api/design/tasks/:taskId/submit': { submittedAssetIds: [oid('assetId')], note: 'PSD ready for review.' },
   'PATCH /api/design/tasks/:taskId/approve': { approvedAssetId: oid('assetId') },
+  'PATCH /api/design/tasks/:taskId/psd': { approvedAssetId: oid('assetId') },
   'PATCH /api/design/tasks/:taskId/reject': { rejectReason: 'Please correct the safe print area.' },
   'PATCH /api/design/tasks/:taskId/cancel': { cancelReason: 'Listing is no longer active.' },
   'PATCH /api/design/submission-scores/:scoreId/override': { points: 8, scoreLevel: 'STANDARD', overrideReason: 'Manual review correction.' },
@@ -52,6 +53,7 @@ const bodyByRoute = {
   'POST /api/vendor-submissions/:id/cancel': { cancelReason: 'Order cancelled before submission.' },
   'PATCH /api/shipments/:id/tracking': { carrier: 'USPS', trackingNumber: '9400111899560000000000', trackingUrl: 'https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899560000000000', note: 'Tracking received from vendor.' },
   'PATCH /api/shipments/:id/status': { status: 'DELIVERED', note: 'Confirmed delivered by carrier.' },
+  'POST /api/shipments/recheck-selected': { shipmentIds: [oid('id')] },
   'POST /api/shipments/vendor-tracking/recheck': { provider: 'PRINTWAY', vendorSubmissionId: oid('vendorSubmissionId') },
   'POST /api/shipments/vendor-tracking/recheck-submitted': { provider: 'PRINTWAY', limit: 50 },
   'POST /api/shipments/vendor-webhooks/:provider': { vendorSubmissionId: oid('vendorSubmissionId'), tracking: { trackingNumber: '9400111899560000000000', carrierName: 'USPS', url: 'https://tools.usps.com/' }, status: 'shipped' },
@@ -68,6 +70,7 @@ const queryByRoute = {
   'GET /api/production/tasks': { page: '1', limit: '20', sort: '-createdAt' },
   'GET /api/production/tasks/qc/export': { view: 'QC' },
   'GET /api/vendor-submissions': { page: '1', limit: '20' },
+  'GET /api/fulfillment/orders': { page: '1', limit: '20', sort: '-updatedAt' },
   'GET /api/shipments': { page: '1', limit: '20' },
   'GET /api/shipments/vendor-webhooks/logs': { page: '1', limit: '20' },
 };
