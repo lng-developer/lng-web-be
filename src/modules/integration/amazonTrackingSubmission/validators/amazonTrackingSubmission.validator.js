@@ -38,6 +38,11 @@ const leasePayloadBodySchema = Joi.object({
   leaseToken: Joi.string().trim().required(),
 });
 
+const manualStatusSchema = Joi.object({
+  status: Joi.string().valid('SUCCEEDED', 'FAILED').allow(null).required(),
+  expectedStatus: Joi.string().valid('SUCCEEDED', 'FAILED').allow(null).required(),
+}).required();
+
 const recordBatchBodySchema = leasePayloadBodySchema.keys({
   amazonBatchId: Joi.string().trim().required(),
 });
@@ -58,6 +63,7 @@ module.exports = {
   listSubmissionsQuerySchema,
   commandTrackingResultParamsSchema,
   leasePayloadBodySchema,
+  manualStatusSchema,
   recordBatchBodySchema,
   terminalBodySchema,
 };

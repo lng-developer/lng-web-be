@@ -9,6 +9,7 @@ const {
   listShipmentsQuerySchema,
   recheckSelectedShipmentsSchema,
   summaryQuerySchema,
+  marketplaceConfirmationSchema,
   updateStatusSchema,
   updateTrackingSchema,
   trackingSyncConfigSchema,
@@ -74,6 +75,11 @@ async function updateTracking(req, res) {
     success: true,
     data: await service.updateTracking(req.params.id, { ...payload, reportedShippedAt: payload.shippedAt }, auditAuth(req)),
   });
+}
+
+async function updateMarketplaceConfirmationStatus(req, res) {
+  const payload = assertValid(marketplaceConfirmationSchema, req.body);
+  res.status(httpStatus.OK).json({ success: true, data: await service.updateMarketplaceConfirmationStatus(req.params.id, payload, auditAuth(req)) });
 }
 
 async function updateStatus(req, res) {
@@ -183,6 +189,7 @@ module.exports = {
   runTrackingSyncNow,
   receiveVendorWebhook,
   summarizeShipments,
+  updateMarketplaceConfirmationStatus,
   updateStatus,
   updateTrackingSyncConfig,
   updateTracking,

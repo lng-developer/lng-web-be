@@ -4,11 +4,13 @@ const repository = require('../repositories/amazonTrackingSubmission.repository'
 const extensionCommandRepository = require('../../extensionCommand/repositories/extensionCommand.repository');
 const shipmentPublic = require('../../../shipment/public');
 const authPublic = require('../../../auth/public');
+const auditPublic = require('../../../audit/public');
 
 jest.mock('../repositories/amazonTrackingSubmission.repository');
 jest.mock('../../extensionCommand/repositories/extensionCommand.repository');
 jest.mock('../../../shipment/public');
 jest.mock('../../../auth/public');
+jest.mock('../../../audit/public');
 
 describe('AmazonTrackingSubmission Service', () => {
   const shopId = '507f1f77bcf86cd799439011';
@@ -35,6 +37,23 @@ describe('AmazonTrackingSubmission Service', () => {
     shipmentPublic.normalizeTrackingForAmazon.mockImplementation(jest.requireActual('../../../shipment/public').normalizeTrackingForAmazon);
     authPublic.canAccessScope.mockReturnValue(true);
       });
+
+  it('records a manual batch status while preserving the Amazon result', async () => {
+    const batch = { _id: submissionId, shopId, status: 'FAILED', manualStatus: null, updatedAt: new Date(), result: { importedCount: 10, failedCount: 1 } };
+    repository.findById.mockResolvedValue(batch);
+    repository.updateManualStatus.mockResolvedValue({ ...batch, manualStatus: 'SUCCEEDED' });
+    const result = await service.updateManualStatus(submissionId, { status: 'SUCCEEDED', expectedStatus: null }, authUser);
+    expect(result).toMatchObject({ status: 'FAILED', manualStatus: 'SUCCEEDED', result: { importedCount: 10, failedCount: 1 } });
+    expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'AMAZON_TRACKING_BATCH_MANUAL_STATUS_UPDATED' }), {});
+    authPublic.canAccessScope.mockReturnValue(false);
+    await expect(service.updateManualStatus(submissionId, { status: 'SUCCEEDED', expectedStatus: null }, authUser)).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  it('rejects a stale manual batch change', async () => {
+    repository.findById.mockResolvedValue({ _id: submissionId, shopId, manualStatus: 'FAILED' });
+    await expect(service.updateManualStatus(submissionId, { status: 'SUCCEEDED', expectedStatus: null }, authUser)).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.updateManualStatus).not.toHaveBeenCalled();
+  });
 
   describe('createSubmission', () => {
     it('creates an Amazon tracking submission, generates valid TSV feed and links command', async () => {

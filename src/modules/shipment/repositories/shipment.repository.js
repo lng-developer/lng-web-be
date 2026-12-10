@@ -261,6 +261,12 @@ function findFulfillmentRecords(ids) {
   return Shipment.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
 }
 
+async function updateMarketplaceConfirmationIfCurrent(shipmentId, expectedStatus, patch) {
+  const status = expectedStatus === 'PENDING' ? { $in: ['PENDING', null, ''] } : expectedStatus;
+  return Shipment.findOneAndUpdate({ _id: shipmentId, marketplaceConfirmationStatus: status },
+    { $set: patch }, { returnDocument: 'after', runValidators: true }).lean();
+}
+
 async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId }) {
   return Shipment.updateMany(
     { _id: { $in: shipmentIds } },
@@ -297,6 +303,7 @@ module.exports = {
   updateVendorShipDateIfCurrent,
   findShippedByShop,
   updateMarketplaceConfirmation,
+  updateMarketplaceConfirmationIfCurrent,
   findByOrderItem,
   list,
   listByOrderItemIds,

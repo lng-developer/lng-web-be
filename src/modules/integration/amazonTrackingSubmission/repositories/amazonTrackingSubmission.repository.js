@@ -26,6 +26,11 @@ async function updateById(id, patch) {
   ).lean();
 }
 
+async function updateManualStatus(id, updatedAt, manualStatus) {
+  return AmazonTrackingSubmission.findOneAndUpdate({ _id: id, updatedAt }, { $set: { manualStatus } },
+    { returnDocument: 'after', runValidators: true }).lean();
+}
+
 async function listSubmissions({ shopIds, page, limit }) {
   const filter = { ...(shopIds ? { shopId: { $in: shopIds } } : {}) };
   const [items, total] = await Promise.all([
@@ -46,5 +51,6 @@ module.exports = {
   findDraftByChecksum,
   findByCommandId,
   updateById,
+  updateManualStatus,
   listSubmissions,
 };
