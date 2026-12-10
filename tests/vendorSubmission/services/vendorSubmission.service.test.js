@@ -22,6 +22,8 @@ jest.mock('../../../src/modules/media/public', () => ({
 
 jest.mock('../../../src/modules/vendor/public', () => ({
   listActiveVendorCostCentersByIds: jest.fn(),
+  getVendorProductById: jest.fn(),
+  getVendorProductionLines: jest.fn(),
   getBurgerprintsShipping: jest.fn(),
   resolveBurgerprintsCatalogSkus: jest.fn(),
   getVendorIntegrationAssignment: jest.fn(),
@@ -149,6 +151,8 @@ describe('vendorSubmission.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    vendorPublic.getVendorProductById.mockResolvedValue({});
+    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [] });
     vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER');
     productionPublic.getTaskById.mockResolvedValue(readyTask);
     productionPublic.listTasks.mockResolvedValue({
@@ -1085,6 +1089,51 @@ describe('vendorSubmission.service', () => {
     await service.submitToVendor(submissionId, {}, { system: true });
     expect(vendorOrderId.allocate).not.toHaveBeenCalled();
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+  });
+
+  test('uses the configured active MangoTee line for a submission', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorPublic.getVendorProductById.mockResolvedValue({ mangoteeProductionLineId: 'ALPHA' });
+    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [{ id: 'ALPHA', isActive: true }] });
+    const adapter = { provider: 'MANGOTEE', buildPayload: jest.fn((row) => ({ production_line_id: row.payloadSnapshot.mangoteeProductionLineId })), validatePayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    const result = await service.submitToVendor(submissionId, {}, { system: true });
+    expect(result.payload.production_line_id).toBe('ALPHA');
+  });
+
+  test('persists the configured MangoTee line before dispatch', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorPublic.getVendorProductById.mockResolvedValue({ mangoteeProductionLineId: 'ALPHA' });
+    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [{ id: 'ALPHA', isActive: true }] });
+    const adapter = { provider: 'MANGOTEE', buildPayload: jest.fn((row) => ({ production_line_id: row.payloadSnapshot.mangoteeProductionLineId })), validatePayload: jest.fn(), submitPayload: jest.fn(async (payload) => {
+      expect(payload.production_line_id).toBe('ALPHA');
+      expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], { payloadSnapshot: expect.objectContaining({ mangoteeProductionLineId: 'ALPHA' }) });
+      throw new Error('socket hang up');
+    }) };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('socket hang up');
+  });
+
+  test('does not send a bundle configured with different lines', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorPublic.getVendorProductById.mockImplementation(async (id) => ({ mangoteeProductionLineId: id === vendorProductId ? 'ALPHA' : 'ORM1' }));
+    const bundled = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot, bundledItems: [
+      submission.payloadSnapshot, { vendorProduct: { id: '660000000000000000120099' } },
+    ] } };
+    repository.findById.mockResolvedValue(bundled);
+    repository.claimReadyForSubmit.mockResolvedValue({ ...bundled, status: 'SUBMITTING' });
+    submitRegistry.getAdapter.mockReturnValue({ provider: 'MANGOTEE' });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('different production lines');
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'FAILED' }));
+  });
+
+  test('does not send when the configured MangoTee line is inactive', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorPublic.getVendorProductById.mockResolvedValue({ mangoteeProductionLineId: 'ALPHA' });
+    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [{ id: 'ALPHA', isActive: false }] });
+    submitRegistry.getAdapter.mockReturnValue({ provider: 'MANGOTEE' });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('not active');
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'FAILED' }));
   });
 
   test('never sends if the allocated client ID cannot be persisted', async () => {

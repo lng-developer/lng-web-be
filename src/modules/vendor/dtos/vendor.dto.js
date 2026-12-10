@@ -63,6 +63,7 @@ function toVendorProductDto(product, { detail = false, costCenterCount = 0 } = {
     code: product.code,
     name: product.name,
     externalProductId: product.externalProductId || null,
+    mangoteeProductionLineId: product.mangoteeProductionLineId || null,
     imageUrl: product.imageUrl || null,
     productUrl: product.productUrl || null,
     designTemplateUrl: product.designTemplateUrl || null,

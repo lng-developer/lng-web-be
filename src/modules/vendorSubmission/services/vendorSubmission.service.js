@@ -1192,6 +1192,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
               payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
+                ...(adapter.provider === 'MANGOTEE' ? { mangoteeProductionLineId: primarySubmission.payloadSnapshot.mangoteeProductionLineId || null } : {}),
                 ...(['BURGERPRINTS', 'MERCHIZE'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
@@ -1311,6 +1312,26 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
   return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
 }
 
+async function resolveMangoteeProductionLine(submission, vendorId) {
+  const snapshot = submission.payloadSnapshot || {};
+  const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+  const ids = [...new Set(items.map((item) => item.vendorProduct?.id).filter(Boolean).map(String))];
+  if (ids.length !== new Set(items.map((item) => String(item.vendorProduct?.id || ''))).size || !ids.length) {
+    throw validationError('MangoTee vendor product is missing');
+  }
+  const products = await Promise.all(ids.map((id) => vendorPublic.getVendorProductById(id)));
+  if (products.some((product) => !product)) throw validationError('MangoTee vendor product is unavailable');
+  const lines = [...new Set(products.map((product) => product.mangoteeProductionLineId).filter(Boolean))];
+  if (lines.length > 1) throw validationError('MangoTee products in this order have different production lines');
+  if (lines.length) {
+    const available = await vendorPublic.getVendorProductionLines(vendorId, 'MANGOTEE');
+    if (!available.items.some((line) => line.id === lines[0] && line.isActive)) {
+      throw validationError('Configured MangoTee production line is not active');
+    }
+  }
+  return lines[0] || null;
+}
+
 async function submitToVendor(submissionId, payload = {}, authContext) {
   const dryRun = payload.dryRun !== false;
   let submission = await loadSubmission(submissionId);
@@ -1374,6 +1395,9 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order };
 
   if (dryRun) {
+    if (provider === 'MANGOTEE') {
+      submission = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot, mangoteeProductionLineId: await resolveMangoteeProductionLine(submission, vendorId) } };
+    }
     const submitPayload = await buildSubmitPayload(submission, payloadOptions);
     adapter.validatePayload(submitPayload);
     return {
@@ -1392,12 +1416,14 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   let submitResult;
   let dispatchStarted = false;
   try {
+    const mangoteeProductionLineId = provider === 'MANGOTEE' ? await resolveMangoteeProductionLine(claimed, vendorId) : null;
     if (['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider)) {
       const vendorClientOrderId = await vendorOrderId.allocate(claimed, provider, vendorId);
       const reserved = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         payloadSnapshot: {
           ...claimed.payloadSnapshot,
           vendorClientOrderId,
+          ...(provider === 'MANGOTEE' ? { mangoteeProductionLineId } : {}),
           ...(provider === 'MERCHIZE' ? { merchizeExternalOrderId: vendorClientOrderId } : {}),
         },
       });
