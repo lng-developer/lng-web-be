@@ -61,6 +61,15 @@ async function updateImportResult(rawRecordId, patch) {
   ).lean();
 }
 
+async function markUnchangedOrdersSkipped(jobId, rows) {
+  return ExternalOrderRawRecord.bulkWrite(rows.map(({ rawRecordId, orderId }) => ({
+    updateOne: {
+      filter: { _id: rawRecordId, importJobId: jobId, importStatus: { $in: ['PENDING', 'FAILED'] } },
+      update: { $set: { importStatus: 'SKIPPED', postImportStatus: 'SKIPPED', orderId, errorCode: null, errorMessage: null } },
+    },
+  })), { ordered: false });
+}
+
 async function updatePostImportResult(rawRecordId, patch, { incrementAttempts = false } = {}) {
   const update = { $set: patch };
   if (incrementAttempts) update.$inc = { postImportAttempts: 1 };
@@ -69,6 +78,13 @@ async function updatePostImportResult(rawRecordId, patch, { incrementAttempts = 
     update,
     { returnDocument: 'after', runValidators: true },
   ).lean();
+}
+
+async function markStepRecordsQueued(rawRecordIds, patch) {
+  return ExternalOrderRawRecord.updateMany(
+    { _id: { $in: rawRecordIds }, postImportStatus: { $in: ['PENDING', 'FAILED'] }, postImportLeaseToken: null },
+    { $set: patch },
+  );
 }
 
 async function claimPostImportRecords(rawRecordIds = [], leaseToken, { now = new Date(), leaseMs = 5 * 60 * 1000 } = {}) {
@@ -82,6 +98,7 @@ async function claimPostImportRecords(rawRecordIds = [], leaseToken, { now = new
       {
         $or: [
           { postImportStatus: { $in: ['QUEUED', 'FAILED'] } },
+          { postImportStatus: 'PENDING', postImportStep: { $ne: null } },
           { postImportStatus: 'PROCESSING', postImportLeaseExpiresAt: { $lte: now } },
         ],
       },
@@ -123,10 +140,24 @@ async function updatePostImportResultForLease(rawRecordId, leaseToken, patch) {
   ).lean();
 }
 
+async function findPostImportStepRecords(importJobId, orderItemId) {
+  return ExternalOrderRawRecord.find({ importJobId, orderItemId, importStatus: 'IMPORTED', postImportStep: { $ne: null } })
+    .select('_id source postImportStep postImportStatus').lean();
+}
+
+async function checkpointPostImportStep(rawRecordIds, leaseToken, postImportStep) {
+  const result = await ExternalOrderRawRecord.updateMany(
+    { _id: { $in: rawRecordIds }, postImportLeaseToken: leaseToken },
+    { $set: { postImportStep } },
+  );
+  if (result.matchedCount !== rawRecordIds.length) throw new Error('Post-import lease no longer held');
+}
+
 async function listStalePostImportRecords({ cutoff, limit = 50 } = {}) {
   return ExternalOrderRawRecord.find({
     importStatus: 'IMPORTED',
     $or: [
+      { postImportStatus: 'PENDING', postImportStep: { $ne: null }, updatedAt: { $lte: cutoff } },
       { postImportStatus: 'QUEUED', postImportQueuedAt: { $lte: cutoff } },
       { postImportStatus: 'PROCESSING', postImportLeaseExpiresAt: { $lte: cutoff } },
     ],
@@ -179,6 +210,9 @@ async function countStatusesByJob(importJobId) {
         postImportProcessing: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'PROCESSING'] }, 1, 0] } },
         postImportCompleted: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'COMPLETED'] }, 1, 0] } },
         postImportFailed: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'FAILED'] }, 1, 0] } },
+        importedPostImportSkipped: { $sum: { $cond: [{ $and: [
+          { $eq: ['$importStatus', 'IMPORTED'] }, { $eq: ['$postImportStatus', 'SKIPPED'] },
+        ] }, 1, 0] } },
         postImportSkipped: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'SKIPPED'] }, 1, 0] } },
       },
     },
@@ -237,10 +271,14 @@ module.exports = {
   findByJobAndRow,
   updateNormalizeResult,
   updateImportResult,
+  markUnchangedOrdersSkipped,
   updatePostImportResult,
+  markStepRecordsQueued,
   claimPostImportRecords,
   updatePostImportResultForLease,
   listStalePostImportRecords,
+  findPostImportStepRecords,
+  checkpointPostImportStep,
   listAllByJob,
   countStatusesByJob,
   listByJob,

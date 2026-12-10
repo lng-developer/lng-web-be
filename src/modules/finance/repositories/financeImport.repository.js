@@ -193,7 +193,7 @@ async function listSourceReferencesByOrderItem(orderItemId) {
 
 async function linkUnlinkedFinanceRowsForOrderItem({
   shopId, salesChannelCode, marketplaceCode, externalOrderId, externalItemId, sku, orderId, orderItemId, listingId,
-}) {
+}, { session } = {}) {
   const identity = { shopId, salesChannelCode, marketplaceCode, orderItemId: null };
   const matches = [];
   if (externalItemId) matches.push({ externalItemId });
@@ -201,11 +201,17 @@ async function linkUnlinkedFinanceRowsForOrderItem({
   if (!matches.length) return { linkedCount: 0 };
   identity.$or = matches;
   const update = { $set: { orderId, orderItemId, listingId: listingId || null } };
-  const results = await Promise.all([
-    MarketplaceSettlementLedgerLine.updateMany(identity, update),
-    MarketplaceFeeLine.updateMany({ ...identity, 'allocations.0': { $exists: false } }, update),
-    RefundRecord.updateMany(identity, update),
-  ]);
+  const writes = [
+    () => MarketplaceSettlementLedgerLine.updateMany(identity, update, { session }),
+    () => MarketplaceFeeLine.updateMany({ ...identity, 'allocations.0': { $exists: false } }, update, { session }),
+    () => RefundRecord.updateMany(identity, update, { session }),
+  ];
+  const results = [];
+  if (session) {
+    for (const write of writes) results.push(await write());
+  } else {
+    results.push(...await Promise.all(writes.map((write) => write())));
+  }
   return { linkedCount: results.reduce((sum, result) => sum + (result.matchedCount ?? result.n ?? 0), 0) };
 }
 

@@ -1,6 +1,8 @@
 const { randomUUID } = require("crypto");
 const mappingPublic = require("../../../mapping/public");
 const orderPublic = require("../../../order/public");
+const customizationPublic = require("../../../customization/public");
+const { withDistributedLock } = require("../../../../shared/utils/distributedLock");
 const productionPublic = require("../../../production/public");
 const listingImageSync = require("../../listingImageSync/public");
 const logger = require("../../../../shared/utils/logger");
@@ -17,6 +19,7 @@ const {
   externalOrderImportIssueTypes,
 } = require("../constants/externalOrderImportIssueTypes");
 
+const addressChecks = new Map();
 const LEASE_MS = 5 * 60 * 1000;
 const TERMINAL_ITEM_STATUSES = new Set(["CANCELLED", "REFUNDED", "FAILED"]);
 const TERMINAL_ORDER_STATUSES = new Set(["CANCELLED", "REFUNDED"]);
@@ -84,17 +87,23 @@ async function updatePayloadRawRecords(payload, leaseToken, patch) {
   );
 }
 
-async function createFailureIssue(payload, error) {
+function issueTypeForStep(step) {
+  if (step === "ADDRESS") return externalOrderImportIssueTypes.ADDRESS_VALIDATION_FAILED;
+  if (step === "CUSTOMIZATION" || step === "ASSETS") return externalOrderImportIssueTypes.CUSTOMIZATION_CREATE_FAILED;
+  return externalOrderImportIssueTypes.MAPPING_RECHECK_FAILED;
+}
+
+async function createFailureIssue(payload, error, step) {
+  const issueType = issueTypeForStep(step);
   await issueRepository.create({
-    source: externalOrderImportSources.MANUAL_EXCEL,
+    source: payload.importSource || externalOrderImportSources.MANUAL_EXCEL,
     severity: externalOrderImportIssueSeverities.ERROR,
     importJobId: payload.importJobId,
     rawRecordId: payload.rawRecordId,
     externalOrderId: payload.externalOrderId,
     externalItemId: payload.externalItemId,
-    issueType: externalOrderImportIssueTypes.MAPPING_RECHECK_FAILED,
-    errorCode:
-      error.code || externalOrderImportIssueTypes.MAPPING_RECHECK_FAILED,
+    issueType,
+    errorCode: error.code || issueType,
     errorMessage: getErrorMessage(error),
     details: { orderId: payload.orderId, orderItemId: payload.orderItemId },
   });
@@ -194,10 +203,35 @@ async function autoRequestPsdForFulfillmentPlan(result, payload) {
   }
 }
 
+async function requireReadyAddress(order) {
+  if (!order?.shippingAddress?.countryCode) throw new Error("Shipping country is required before mapping");
+  if (order.shippingAddress.countryCode !== "US") return;
+  const ready = (current) => ["VALID", "OVERRIDDEN"].includes(current?.addressValidationStatus);
+  if (ready(order)) return;
+  const orderId = order._id || order.id;
+  const key = String(orderId);
+  if (!addressChecks.has(key)) {
+    addressChecks.set(key, withDistributedLock(`post-import-address:${key}`, async () => {
+      const current = await orderPublic.findById(orderId);
+      return ready(current) ? current : orderPublic.validateAddress(orderId);
+    }).finally(() => addressChecks.delete(key)));
+  }
+  const checked = await addressChecks.get(key);
+  if (!checked) throw new Error("Address verification is in progress");
+  if (!ready(checked)) throw new Error("Shipping address requires review before mapping");
+}
+
 async function processPostImportMapping(
   payload = {},
   { isFinalAttempt = false } = {},
 ) {
+  let step;
+  if (payload.deferred) {
+    const records = await rawRecordRepository.findPostImportStepRecords(payload.importJobId, payload.orderItemId);
+    const pending = records.filter((record) => !["COMPLETED", "SKIPPED"].includes(record.postImportStatus));
+    if (!pending.length) return { skipped: true };
+    payload = { ...payload, rawRecordIds: pending.map((record) => record._id), importSource: pending[0].source };
+  }
   const leaseToken = randomUUID();
   const claimed = await rawRecordRepository.claimPostImportRecords(
     getPayloadRawRecordIds(payload),
@@ -231,7 +265,46 @@ async function processPostImportMapping(
       return { skipped: true, reason: "ORDER_TERMINAL" };
     }
 
-    const result = await mappingPublic.recheckFulfillmentPlan(
+    const checkpoint = async (next) => {
+      await rawRecordRepository.checkpointPostImportStep(getPayloadRawRecordIds(payload), leaseToken, next);
+      step = next;
+    };
+
+    if (payload.deferred) {
+      const records = await rawRecordRepository.findPostImportStepRecords(payload.importJobId, payload.orderItemId);
+      const steps = ["ADDRESS", "CUSTOMIZATION", "ASSETS", "MAPPING", "PRODUCTION"];
+      step = steps.find((entry) => records.some((record) => record.postImportStatus === "PROCESSING" && record.postImportStep === entry));
+      if (!step) throw new Error("Post-import step is missing");
+      if (!item || !order) throw new Error("Imported order or item was not found");
+      if (step === "ADDRESS") {
+        await requireReadyAddress(order);
+        await checkpoint(item.customizationRawSummary?.hasCustomization ? "CUSTOMIZATION" : "MAPPING");
+      }
+      if (step === "CUSTOMIZATION") {
+        await customizationPublic.createPendingPayload({
+          orderItemId: payload.orderItemId,
+          orderId: targetOrderId,
+          shopId: item.shopId,
+          source: payload.importSource,
+          rawRecordId: payload.rawRecordId,
+          rawCustomization: item.customizationRawSummary,
+        });
+        await checkpoint("ASSETS");
+      }
+      if (step === "ASSETS") {
+        await require("./customizationAssetProcessor.service").processCustomizationAssets(payload, { inline: true });
+        await checkpoint("MAPPING");
+      }
+      if (step === "MAPPING") {
+        await requireReadyAddress(await orderPublic.findById(targetOrderId));
+        if (item.customizationRawSummary?.hasCustomization) {
+          const customization = await customizationPublic.getByOrderItem(payload.orderItemId);
+          if (customization?.status !== "PARSED") throw new Error("Customization requires review before mapping");
+        }
+      }
+    }
+
+    const result = step === "PRODUCTION" ? null : await mappingPublic.recheckFulfillmentPlan(
       payload.orderItemId,
       { createDraftListing: true },
       {
@@ -240,7 +313,17 @@ async function processPostImportMapping(
       },
     );
     await autoRequestPsdForFulfillmentPlan(result, payload);
-    if (result?.status === "READY") {
+    if (payload.deferred && result?.status === "BLOCKED") {
+      await updatePayloadRawRecords(payload, leaseToken, {
+        postImportStatus: externalOrderPostImportStatuses.FAILED,
+        postImportFinishedAt: new Date(),
+        postImportErrorCode: "MAPPING_REVIEW_REQUIRED",
+        postImportErrorMessage: (result.blockingReasons || []).join(", ") || "Mapping requires review",
+      });
+      return { skipped: false, result };
+    }
+    if (result?.status === "READY" || step === "PRODUCTION") {
+      if (payload.deferred && step !== "PRODUCTION") await checkpoint("PRODUCTION");
       await productionPublic.createOrRecheckTaskForOrderItem(
         payload.orderItemId,
         {
@@ -255,17 +338,18 @@ async function processPostImportMapping(
       postImportErrorCode: null,
       postImportErrorMessage: null,
     });
-    await enqueueImagesWhenImportJobIsReady(payload.importJobId, result?.shopId);
+    await enqueueImagesWhenImportJobIsReady(payload.importJobId, result?.shopId || order?.shopId);
     return { skipped: false, result };
   } catch (error) {
+    const retrying = payload.deferred && !isFinalAttempt;
     await updatePayloadRawRecords(payload, leaseToken, {
-      postImportStatus: externalOrderPostImportStatuses.FAILED,
-      postImportFinishedAt: new Date(),
-      postImportErrorCode:
-        error.code || externalOrderImportIssueTypes.MAPPING_RECHECK_FAILED,
+      postImportStatus: retrying ? externalOrderPostImportStatuses.QUEUED : externalOrderPostImportStatuses.FAILED,
+      ...(retrying ? { postImportQueuedAt: new Date() } : {}),
+      postImportFinishedAt: retrying ? null : new Date(),
+      postImportErrorCode: error.code || issueTypeForStep(step),
       postImportErrorMessage: getErrorMessage(error),
     });
-    if (isFinalAttempt) await createFailureIssue(payload, error);
+    if (isFinalAttempt) await createFailureIssue(payload, error, step);
     throw error;
   }
 }

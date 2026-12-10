@@ -546,6 +546,11 @@ async function findByExternalIdentity({ shopId, salesChannelCode, marketplaceCod
   }).lean();
 }
 
+async function listImportIdentities({ salesChannelCode, marketplaceCode, externalOrderIds }) {
+  return Order.find({ salesChannelCode, marketplaceCode, externalOrderId: { $in: externalOrderIds } })
+    .select('_id shopId externalOrderId externalStatus').lean();
+}
+
 async function findByFinanceIdentity({ shopId, salesChannelCode, marketplaceCode, externalOrderId } = {}) {
   if (!externalOrderId) return null;
   return Order.findOne({ shopId, salesChannelCode, marketplaceCode, externalOrderId }).lean();
@@ -1231,6 +1236,7 @@ module.exports = {
   findIdsByBuyerSearch,
   findTrackingDeadlineCandidates,
   findByExternalIdentity,
+  listImportIdentities,
   findByFinanceIdentity,
   updateAddressValidation,
   updateShippingAddress,

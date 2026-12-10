@@ -49,6 +49,10 @@ async function enqueuePostImportMappingJob(payload, options = {}) {
     };
   }
 
+  if (options.deferred) {
+    // The persisted step is the recovery record if Redis is unavailable.
+    payload = { ...payload, deferred: true };
+  }
   try {
     if (!config.redis.enabled) {
       throw new Error('Redis queue is disabled');
@@ -57,18 +61,21 @@ async function enqueuePostImportMappingJob(payload, options = {}) {
     const jobId = options.force
       ? `${buildPostImportJobId(payload)}-${Date.now()}`
       : buildPostImportJobId(payload);
-    await Promise.all(rawRecordIds.map((rawRecordId) => (
-      rawRecordRepository.updatePostImportResult(rawRecordId, {
-        postImportStatus: externalOrderPostImportStatuses.QUEUED,
-        postImportQueuedAt: new Date(),
-        postImportStartedAt: null,
-        postImportFinishedAt: null,
-        postImportErrorCode: null,
-        postImportErrorMessage: null,
-        postImportLeaseToken: null,
-        postImportLeaseExpiresAt: null,
-      })
-    )));
+    const queuedPatch = {
+      postImportStatus: externalOrderPostImportStatuses.QUEUED,
+      postImportQueuedAt: new Date(),
+      postImportStartedAt: null,
+      postImportFinishedAt: null,
+      postImportErrorCode: null,
+      postImportErrorMessage: null,
+      postImportLeaseToken: null,
+      postImportLeaseExpiresAt: null,
+    };
+    if (options.deferred) {
+      await rawRecordRepository.markStepRecordsQueued(rawRecordIds, queuedPatch);
+    } else {
+      await Promise.all(rawRecordIds.map((rawRecordId) => rawRecordRepository.updatePostImportResult(rawRecordId, queuedPatch)));
+    }
 
     await getQueue().add('mapping-recheck', payload, {
       jobId,
@@ -80,7 +87,7 @@ async function enqueuePostImportMappingJob(payload, options = {}) {
 
     return { queued: true, jobId };
   } catch (error) {
-    await markQueueFailure(payload, error);
+    if (!options.deferred) await markQueueFailure(payload, error);
     logger.warn('external_order_post_import_queue_unavailable', {
       importJobId: payload.importJobId,
       rawRecordId: payload.rawRecordId,

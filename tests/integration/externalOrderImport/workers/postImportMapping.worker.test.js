@@ -2,6 +2,8 @@ jest.mock(
   "../../../../src/modules/integration/externalOrderImport/repositories/externalOrderRawRecord.repository",
   () => ({
     claimPostImportRecords: jest.fn(),
+    findPostImportStepRecords: jest.fn(),
+    checkpointPostImportStep: jest.fn(),
     updatePostImportResultForLease: jest.fn(),
     listAllByJob: jest.fn(),
     hasUnfinishedPostImportRecords: jest.fn(),
@@ -22,8 +24,16 @@ jest.mock("../../../../src/modules/order/public", () => ({
   findItemsByIds: jest.fn(),
   findItemById: jest.fn(),
   findById: jest.fn(),
+  validateAddress: jest.fn(),
 }));
 
+jest.mock("../../../../src/modules/customization/public", () => ({
+  createPendingPayload: jest.fn(),
+  getByOrderItem: jest.fn(),
+}));
+jest.mock("../../../../src/modules/integration/externalOrderImport/services/customizationAssetProcessor.service", () => ({
+  processCustomizationAssets: jest.fn(),
+}));
 jest.mock("../../../../src/modules/production/public", () => ({
   createOrRecheckTaskForOrderItem: jest.fn(),
 }));
@@ -90,6 +100,61 @@ describe("postImportMapping.worker", () => {
       id: "660000000000000000000701",
     });
     listingImageSync.enqueueImportedOrderImages.mockResolvedValue(null);
+  });
+
+  test("gates mapping on address readiness and resumes from the persisted mapping step", async () => {
+    let step = "ADDRESS";
+    rawRecordRepository.findPostImportStepRecords.mockImplementation(async () => [{
+      _id: payload.rawRecordId, source: "AMAZON_EXTENSION_REPORT", postImportStep: step, postImportStatus: "PROCESSING",
+    }]);
+    rawRecordRepository.checkpointPostImportStep.mockImplementation(async (_ids, _lease, next) => { step = next; });
+    const order = { _id: payload.orderId, shippingAddress: { countryCode: "US" } };
+    orderPublic.findById.mockResolvedValue(order);
+    orderPublic.validateAddress.mockResolvedValue({ ...order, addressValidationStatus: "INVALID" });
+    const deferred = { ...payload, deferred: true };
+
+    await expect(processPostImportMappingJob({ data: deferred })).rejects.toThrow("requires review");
+    expect(mappingPublic.recheckFulfillmentPlan).not.toHaveBeenCalled();
+    expect(step).toBe("ADDRESS");
+
+    orderPublic.findById.mockResolvedValue({ ...order, addressValidationStatus: "OVERRIDDEN" });
+    mappingPublic.recheckFulfillmentPlan.mockRejectedValueOnce(new Error("mapping unavailable"));
+    await expect(processPostImportMappingJob({ data: deferred })).rejects.toThrow("mapping unavailable");
+    expect(step).toBe("MAPPING");
+    orderPublic.validateAddress.mockClear();
+
+    mappingPublic.recheckFulfillmentPlan.mockResolvedValue({ status: "READY" });
+    await processPostImportMappingJob({ data: deferred });
+    expect(orderPublic.validateAddress).not.toHaveBeenCalled();
+    expect(step).toBe("PRODUCTION");
+    expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledTimes(1);
+  });
+
+  test("retries failed customization assets without recreating the payload or running mapping early", async () => {
+    const customization = require("../../../../src/modules/customization/public");
+    const assets = require("../../../../src/modules/integration/externalOrderImport/services/customizationAssetProcessor.service");
+    const deferred = { ...payload, deferred: true };
+    let step = "ADDRESS";
+    rawRecordRepository.findPostImportStepRecords.mockImplementation(async () => [{
+      _id: payload.rawRecordId, source: "AMAZON_EXTENSION_REPORT", postImportStep: step, postImportStatus: "PROCESSING",
+    }]);
+    rawRecordRepository.checkpointPostImportStep.mockImplementation(async (_ids, _lease, next) => { step = next; });
+    orderPublic.findById.mockResolvedValue({ _id: payload.orderId, shippingAddress: { countryCode: "US" }, addressValidationStatus: "VALID" });
+    orderPublic.findItemById.mockResolvedValue({ customizationRawSummary: { hasCustomization: true } });
+    assets.processCustomizationAssets.mockRejectedValueOnce(new Error("asset download failed"));
+    await expect(processPostImportMappingJob({ data: deferred, opts: { attempts: 3 } })).rejects.toThrow("asset download failed");
+    expect(mappingPublic.recheckFulfillmentPlan).not.toHaveBeenCalled();
+    expect(rawRecordRepository.updatePostImportResultForLease).toHaveBeenLastCalledWith(
+      payload.rawRecordId, expect.any(String), expect.objectContaining({ postImportStatus: "QUEUED" }),
+    );
+    expect(step).toBe("ASSETS");
+
+    customization.getByOrderItem.mockResolvedValue({ status: "PARSED" });
+    mappingPublic.recheckFulfillmentPlan.mockResolvedValue({ status: "READY" });
+    await processPostImportMappingJob({ data: deferred });
+    expect(customization.createPendingPayload).toHaveBeenCalledTimes(1);
+    expect(assets.processCustomizationAssets).toHaveBeenCalledTimes(2);
+    expect(mappingPublic.recheckFulfillmentPlan).toHaveBeenCalledTimes(1);
   });
 
   test("runs mapping recheck and marks all raw records completed", async () => {

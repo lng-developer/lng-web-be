@@ -66,6 +66,10 @@ async function findByOrderItem(orderItemId) {
   return Shipment.findOne({ orderItemId }).sort({ updatedAt: -1 }).lean();
 }
 
+async function hasTrackedShipment(orderItemId) {
+  return Boolean(await Shipment.findOne({ orderItemId, trackingNumber: /\S/ }).select('_id').lean());
+}
+
 async function listByOrderItemIds(orderItemIds = []) {
   return Shipment.find({
     orderItemId: { $in: orderItemIds },
@@ -296,6 +300,7 @@ module.exports = {
   findByOrderItem,
   list,
   listByOrderItemIds,
+  hasTrackedShipment,
   summarize,
   summarizeShippedByOrderItemIds,
   updateById,
