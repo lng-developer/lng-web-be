@@ -1,4 +1,5 @@
 const repository = require('./repositories/sqlAttendanceSync.repository');
+const deviceControl = require('./services/attendanceDeviceControl.service');
 const { importDevicePunches } = require('./services/deviceAttendanceImport.service');
 const { syncPage } = require('./services/sqlAttendanceImport.service');
 const { QUEUE_NAME } = require('./workers/sqlAttendance.worker');
@@ -52,6 +53,7 @@ async function migrateLegacyState(state, options) {
 }
 
 module.exports = {
+  deviceControl,
   enqueueSync,
   getExistingStatus,
   getStatus,

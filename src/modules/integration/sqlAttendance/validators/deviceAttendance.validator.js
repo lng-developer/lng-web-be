@@ -23,7 +23,7 @@ function validateDevicePunches(req, _res, next) {
         typeof punch.occurredAt !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$/.test(punch.occurredAt)) return true;
     const date = new Date(punch.occurredAt);
     if (Number.isNaN(date.getTime()) || date.toISOString() !== punch.occurredAt ||
-        date.getTime() < Date.parse('2026-12-08T17:00:00.000Z') || date.getTime() > now + 300000) return true;
+        date.getTime() > now + 300000) return true;
     const key = `${punch.employeeCode}:${punch.occurredAt}`;
     if (seen.has(key)) return true;
     seen.add(key);

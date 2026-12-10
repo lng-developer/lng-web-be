@@ -10,9 +10,10 @@ async function importDevicePunches(punches, dependencies = {}) {
   const hr = dependencies.hrPort || hrPublic;
   const result = await hr.importAttendancePunches({
     sourceBatchId,
+    includeFailureDetails: true,
     punches: punches.map(({ employeeCode, occurredAt }) => ({ employeeCode, occurredAt, sourceId: `${employeeCode}:${occurredAt}` })),
   });
-  if (result.failed) throw new AppError('Some attendance punches could not be imported', httpStatus.CONFLICT, true, errorCodes.CONFLICT_ERROR);
+  if (result.failed) throw new AppError('Some attendance punches could not be imported', httpStatus.CONFLICT, true, errorCodes.CONFLICT_ERROR, { failures: result.failures || [], summary: { inserted: result.inserted, updated: result.updated, unchanged: result.unchanged, failed: result.failed } });
   return result;
 }
 

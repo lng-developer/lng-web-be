@@ -20,8 +20,19 @@ function isActive(record) {
   return record && !record.isDeleted && record.status === hrEmployeeStatuses.ACTIVE;
 }
 
-function isWorkingProfile(profile) {
-  return profile && !profile.isDeleted && [hrEmployeeStatuses.ACTIVE, hrEmployeeStatuses.PROBATION].includes(profile.status);
+function isWorkingProfile(profile, workDateKey) {
+  if (!profile || profile.isDeleted) return false;
+  const allowedStatuses = [hrEmployeeStatuses.ACTIVE, hrEmployeeStatuses.PROBATION, hrEmployeeStatuses.RESIGNED];
+  if (!allowedStatuses.includes(profile.status)) return false;
+  if (profile.status === hrEmployeeStatuses.RESIGNED && (!profile.startDate || !profile.endDate)) return false;
+  for (const [field, before] of [['startDate', true], ['endDate', false]]) {
+    if (!profile[field]) continue;
+    const date = new Date(profile[field]);
+    if (Number.isNaN(date.getTime())) return false;
+    const bound = date.toISOString().slice(0, 10);
+    if (before ? workDateKey < bound : workDateKey > bound) return false;
+  }
+  return true;
 }
 
 function unresolved(profileId, workDateKey) {
@@ -181,7 +192,7 @@ async function resolveWorkContext({ profileId, workDateKey } = {}, { cache } = {
   if (!profileId || !isValidWorkDateKey(workDateKey)) return unresolved(profileId, workDateKey);
 
   const profile = await cached(cache, `profile:${profileId}`, () => profileRepository.findById(profileId));
-  if (!isWorkingProfile(profile)) return unresolved(profileId, workDateKey);
+  if (!isWorkingProfile(profile, workDateKey)) return unresolved(profileId, workDateKey);
 
   const assignment = await scheduleRepository.findEffectiveAssignment(profileId, workDateKey);
   if (!isActive(assignment)) return unresolved(profileId, workDateKey);
@@ -221,7 +232,7 @@ async function resolveWorkContexts({ profileId, workDateKeys = [] } = {}) {
   const dateKeys = [...new Set(workDateKeys.filter(isValidWorkDateKey))];
   if (!profileId || !dateKeys.length) return dateKeys.map((workDateKey) => unresolved(profileId, workDateKey));
   const profile = await profileRepository.findById(profileId);
-  if (!isWorkingProfile(profile)) return dateKeys.map((workDateKey) => unresolved(profileId, workDateKey));
+  if (!dateKeys.some((workDateKey) => isWorkingProfile(profile, workDateKey))) return dateKeys.map((workDateKey) => unresolved(profileId, workDateKey));
 
   const dateFrom = dateKeys[0];
   const dateTo = dateKeys.at(-1);
@@ -259,6 +270,7 @@ async function resolveWorkContexts({ profileId, workDateKeys = [] } = {}) {
   const rotationDates = new Set(rotations.map((rotation) => rotation.workDateKey));
 
   return dateKeys.map((workDateKey) => {
+    if (!isWorkingProfile(profile, workDateKey)) return unresolved(profileId, workDateKey);
     const assignment = activeAssignments.find((item) => (
       item.effectiveFrom <= workDateKey && (!item.effectiveTo || item.effectiveTo >= workDateKey)
     ));

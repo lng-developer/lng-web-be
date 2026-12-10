@@ -276,3 +276,20 @@ test('device import stops if it no longer owns the batch lease', async () => {
   }, dependencies)).rejects.toMatchObject({ statusCode: 409 });
   expect(dependencies.records.size).toBe(0);
 });
+
+test('device imports report employee codes with missing profiles or schedules', async () => {
+  const dependencies = inMemoryDependencies();
+  dependencies.scheduleResolver.resolveWorkContext = async () => ({ status: 'SCHEDULE_UNRESOLVED' });
+  const result = await service.importAttendancePunches({
+    sourceBatchId: 'device-attendance:unmatched', includeFailureDetails: true,
+    punches: [
+      { sourceId: 'missing', employeeCode: 'J9999', occurredAt: '2026-12-09T00:00:00Z' },
+      { sourceId: 'no-schedule', employeeCode: 'J2501', occurredAt: '2026-12-09T00:00:00Z' },
+    ],
+  }, dependencies);
+  expect(result.failed).toBe(2);
+  expect(result.failures).toEqual(expect.arrayContaining([
+    { employeeCode: 'J9999', reason: 'PROFILE_NOT_FOUND' },
+    { employeeCode: 'J2501', reason: 'SCHEDULE_UNRESOLVED' },
+  ]));
+});

@@ -4,6 +4,7 @@ const express = require('express');
 jest.mock('../../../src/modules/auth/public', () => ({
   authenticate: (_req, _res, next) => next(),
   authorizeAnyPermission: () => (_req, _res, next) => next(),
+  authorizeAnyGlobalPermission: () => (_req, _res, next) => next(),
 }));
 jest.mock('../../../src/modules/integration/sqlAttendance/public', () => ({ importDevicePunches: jest.fn() }));
 const service = require('../../../src/modules/integration/sqlAttendance/public');

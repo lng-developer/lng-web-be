@@ -1,18 +1,20 @@
 # Đồng bộ máy chấm công vào LNG Web
 
-Worker chạy ở máy Windows cùng mạng máy chấm công. Nó đọc các lượt quẹt từ 09/12/2026, chuyển thời gian từ UTC+07:00 sang UTC, gửi HTTPS vào HR import và không đọc vân tay/khuôn mặt. Lượt trước 22:00 được gửi sau lần chạy 22:00; lượt sau đó sẽ được đọc lại ở lần chạy kế tiếp.
+Worker chạy trên Windows cùng mạng máy chấm công. Backend lưu lịch, yêu cầu thủ công và trạng thái; worker kiểm tra yêu cầu mỗi phút nhưng chỉ đọc máy khi đến lịch hoặc có yêu cầu. Khoảng ngày thủ công chỉ lấy được các lượt vẫn còn trên thiết bị. Dữ liệu vân tay/khuôn mặt không được gửi.
 
 ## Chuẩn bị backend
 
-- Triển khai revision có API `/api/hr/integrations/sql-attendance/device-punches`. Đặt biến môi trường `DEVICE_ATTENDANCE_TOKEN` thành chuỗi ngẫu nhiên bí mật ít nhất 32 ký tự. Ví dụ tạo bằng `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Cấu hình cùng token cho worker; không ghi token vào git hoặc gửi trong chat.
-- Kiểm tra/tắt nguồn SQL cũ nếu nó đồng bộ trùng dữ liệu. HR ghép mã máy `2508` với employee code `J2508` và cần cấu hình ca làm hợp lệ. Lượt không khớp nhân viên hoặc ca khiến batch báo lỗi; worker thử lại thay vì ghi nhận thành công.
+- Triển khai backend và FE cùng revision tương ứng. Đặt `DEVICE_ATTENDANCE_TOKEN` ở backend thành chuỗi bí mật ngẫu nhiên ít nhất 32 ký tự, ví dụ `python -c "import secrets; print(secrets.token_urlsafe(48))"`. Dùng cùng token trên worker; không commit hoặc chia sẻ công khai.
+- Kiểm tra và tắt nguồn SQL cũ nếu đang đồng bộ trùng dữ liệu. Mã máy `2508` được ghép vào employee code `J2508`; nhân viên cần có ca làm hợp lệ.
+- Lịch mặc định tắt. Trong HR → Chấm công, người có quyền `HR_INTEGRATIONS:MANAGE` hoặc `HR_ATTENDANCE:MANAGE` cấu hình giờ Việt Nam và bật lịch khi sẵn sàng.
 
-## Cài trên Windows
+## Cài worker trên Windows
 
-1. Chép thư mục `tools/attendance-device` lên máy cùng mạng với máy chấm công; mở PowerShell tại thư mục đó. Chạy `py -m venv .venv` rồi `.\.venv\Scripts\python.exe -m pip install pyzk==0.9`.
-2. Copy `config.example.json` thành `config.json`, điền địa chỉ gốc HTTPS API và token. Giới hạn quyền đọc file config cho tài khoản chạy task và quản trị viên. Chỉ sửa IP/cổng/mật mã thiết bị nếu cấu hình máy khác.
-3. Trong Task Scheduler tạo task chạy `cmd.exe` với arguments `/c ""C:\duong-dan-den-worker\run-worker.cmd""` và Start in là thư mục worker. Chọn không chạy instance mới khi instance trước còn hoạt động.
-4. Tạo trigger daily lúc 22:00, lặp mỗi 15 phút trong 24 giờ; thêm trigger at startup cũng lặp mỗi 15 phút trong 24 giờ. Worker chỉ thực sự gửi một lần cho kỳ 22:00 gần nhất đã hoàn thành; các lần lặp dùng để thử lại khi thất bại. Sau khi máy bật lại, worker chạy bù nếu kỳ trước chưa thành công. Đồng hồ Windows phải đúng.
-5. Xem `worker.log`, kiểm tra kết quả ở HR và đối chiếu với Wise Eye. Lần thử đầu nên ngoài giờ chấm công; kiểm tra hoạt động Wise Eye sau khi thử và kiểm tra thêm lượt quẹt sau 22:00 ở kỳ tiếp theo.
+1. Chép `tools/attendance-device` lên máy cùng mạng máy chấm công. Tạo venv bằng `py -m venv .venv`, rồi chạy `.\.venv\Scripts\python.exe -m pip install pyzk==0.9`.
+2. Copy `config.example.json` thành `config.json`, điền địa chỉ gốc HTTPS API và token. Giới hạn quyền đọc config cho tài khoản chạy task và quản trị viên. Không mở cổng thiết bị 4370 ra Internet.
+3. Tạo Windows Task Scheduler task: action `cmd.exe`, arguments `/c ""C:\duong-dan-den-worker\run-worker.cmd""`, Start in là thư mục worker; không khởi chạy instance mới nếu instance trước đang chạy. Đặt trigger at startup và lặp mỗi phút liên tục. Log nằm trong `worker.log`.
+4. Từ UI, chọn khoảng ngày và bấm đồng bộ. Khi offline yêu cầu được lưu; worker nhận khi kết nối lại. Nếu lỗi, worker thử lại sau 15 phút; có thể hủy yêu cầu đang chờ. Xem trạng thái và mã nhân viên lỗi trên UI.
+5. Bật lịch và chọn giờ. Lần tự động đầu lấy từ 09/12/2026 đến ngày đến hạn; các lần tiếp theo bao gồm ngày đã chạy trước để nhận lượt quẹt sau giờ đồng bộ. Nếu máy ngừng nhiều ngày, worker kéo bù khoảng còn thiếu khi hoạt động lại.
+6. Thử ngoài giờ chấm công, đối chiếu với Wise Eye và HR, rồi kiểm tra Wise Eye vẫn hoạt động bình thường. Trước khi thử với dev, xác nhận dev không trỏ vào dữ liệu production hoặc chỉ dùng dữ liệu được phép thử.
 
-Worker đọc lại log trên thiết bị, không xóa hoặc ghi thay đổi thiết bị. Nếu thiết bị xóa log trước lần gửi thành công, worker không thể khôi phục các log đó. Không mở cổng 4370 ra Internet. API yêu cầu HTTPS và token riêng.
+Worker không xóa hoặc sửa dữ liệu trên thiết bị. Nếu thiết bị xóa log trước lần gửi thành công, worker không thể khôi phục log đó. Các bản công đã được sửa tay được giữ nguyên. API dùng HTTPS và token riêng, UTC+07:00 cho giờ thiết bị và lịch chạy.

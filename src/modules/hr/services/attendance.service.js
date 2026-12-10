@@ -547,6 +547,7 @@ async function importAttendancePunches(payload, dependencies = {}) {
   const profilesByCode = new Map();
   const contextsByWorkDate = new Map();
   let failed = 0;
+  const failures = [];
   for (const [index, punch] of payload.punches.entries()) {
     if (claim.token && index % 20 === 0 && !(await batches.renew(sourceBatchId, claim.token))) {
       throw conflict("Attendance import lease expired");
@@ -585,8 +586,13 @@ async function importAttendancePunches(payload, dependencies = {}) {
       };
       group.punches.push({ ...punch, occurredAt });
       groups.set(key, group);
-    } catch (_error) {
+    } catch (error) {
       failed += 1;
+      if (payload.includeFailureDetails) failures.push({
+        employeeCode: String(punch?.employeeCode || "").trim().toUpperCase(),
+        reason: error.message === "Employee profile not found" ? "PROFILE_NOT_FOUND"
+          : error.message === "Schedule unresolved" ? "SCHEDULE_UNRESOLVED" : "IMPORT_FAILED",
+      });
     }
   }
 
@@ -684,7 +690,11 @@ async function importAttendancePunches(payload, dependencies = {}) {
       }
     } catch (_error) {
       result.failed += group.punches.length;
+      if (payload.includeFailureDetails) failures.push({ employeeCode: String(group.profile.employeeCode || "").toUpperCase(), reason: "IMPORT_FAILED" });
     }
+  }
+  if (payload.includeFailureDetails && failures.length) {
+    result.failures = [...new Map(failures.map((failure) => [`${failure.employeeCode}:${failure.reason}`, failure])).values()];
   }
 
   const finished = result.failed
