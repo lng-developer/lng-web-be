@@ -37,3 +37,16 @@ test('uses deterministic batches and reports import failures', async () => {
   importAttendancePunches.mockResolvedValue({ failed: 1 });
   await expect(importDevicePunches([punch], { hrPort })).rejects.toMatchObject({ statusCode: 409 });
 });
+
+test('skips unmapped employees but still fails on other import errors', async () => {
+  const missing = { employeeCode: 'J2508', reason: 'PROFILE_NOT_FOUND' };
+  const hrPort = { importAttendancePunches: jest.fn() };
+  hrPort.importAttendancePunches.mockResolvedValueOnce({ updated: 1, failed: 2, failures: [missing] });
+  await expect(importDevicePunches([punch], { hrPort })).resolves.toEqual({
+    updated: 1, failed: 0, skipped: 2, failures: [missing],
+  });
+  hrPort.importAttendancePunches.mockResolvedValueOnce({
+    failed: 2, failures: [missing, { employeeCode: 'J2509', reason: 'SCHEDULE_UNRESOLVED' }],
+  });
+  await expect(importDevicePunches([punch], { hrPort })).rejects.toMatchObject({ statusCode: 409 });
+});

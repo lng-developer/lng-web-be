@@ -62,7 +62,7 @@ async function finish({ id, leaseToken, success, count, inserted, updated, uncha
   const state = await repository.get();
   if (!state.job || state.job.id !== id || state.job.leaseToken !== leaseToken) throw conflict('Attendance device job lease expired');
   const lastResult = { id, type: state.job.type, fromDate: state.job.fromDate, toDate: state.job.toDate,
-    status: success ? 'SUCCESS' : 'FAILED', count, inserted: inserted || 0, updated: updated || 0, unchanged: unchanged || 0, failed: failed || 0, errorCode: success ? null : (errorCode || 'UPLOAD_FAILED'), failures: success ? [] : (failures || []), finishedAt: now };
+    status: success ? 'SUCCESS' : 'FAILED', count, inserted: inserted || 0, updated: updated || 0, unchanged: unchanged || 0, failed: failed || 0, errorCode: success ? null : (errorCode || 'UPLOAD_FAILED'), failures: failures || [], finishedAt: now };
   const finished = await repository.finish(id, leaseToken, now, success, lastResult, state.job.scheduledDay);
   if (!finished) throw conflict('Attendance device job lease expired');
   return { accepted: true };
