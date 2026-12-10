@@ -149,7 +149,11 @@ async function prepareFeedRows(shipments, {
       if (strict) throw badRequest(`Original marketplace quantity is unavailable for item ${shipment.orderItemId}; reimport the source order before uploading tracking`);
       issues.push('missing_marketplace_quantity');
     }
-    if (keepSelectedItems && shipment.orderItemId && !item?.externalItemId) {
+    if (item?.replacementOfOrderItemId && (!item.marketplaceExternalOrderId || !item.marketplaceExternalItemId)) {
+      if (strict) throw badRequest(`Original marketplace identity is unavailable for item ${shipment.orderItemId}`);
+      issues.push('missing_marketplace_identity');
+    }
+    if (keepSelectedItems && shipment.orderItemId && !(item?.marketplaceExternalItemId || item?.externalItemId)) {
       if (strict) throw badRequest(`Original marketplace item ID is unavailable for item ${shipment.orderItemId}`);
       issues.push('missing_marketplace_item_id');
     }
@@ -158,8 +162,9 @@ async function prepareFeedRows(shipments, {
       shipmentId: shipment._id,
       orderId: shipment.orderId || null,
       orderItemId: shipment.orderItemId || null,
-      externalOrderId: shipment.externalOrderId || '',
-      externalItemId: item?.externalItemId || null,
+      externalOrderId: item?.replacementOfOrderItemId ? item.marketplaceExternalOrderId || '' : shipment.externalOrderId || '',
+      externalItemId: item?.replacementOfOrderItemId ? item.marketplaceExternalItemId || null : item?.externalItemId || null,
+      isReplacement: Boolean(item?.replacementOfOrderItemId),
       quantity: marketplaceQuantity || null,
       shipDate,
       shipDateEstimated,
@@ -220,7 +225,7 @@ async function prepareFeedRows(shipments, {
     const coversOrder = allItemIds?.length === orderRows.length
       && orderRows.every(row => String(row.orderId) === String(first.orderId))
       && allItemIds.every(id => selectedItemIds.has(id));
-    const requiresItemRows = keepSelectedItems && orderRows.some(row => row.orderItemId) && !coversOrder;
+    const requiresItemRows = orderRows.some(row => row.isReplacement) || (keepSelectedItems && orderRows.some(row => row.orderItemId) && !coversOrder);
     if (!requiresItemRows && trackingDetails.size === 1 && !skippedRows.some(row => row.externalOrderId === first.externalOrderId)) {
       feedRows.push({
         ...orderRows[0],
