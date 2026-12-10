@@ -785,6 +785,23 @@ describe('financeSnapshot.service', () => {
     expect(shipmentPublic.hasTrackingHistoryForOrderItem).not.toHaveBeenCalled();
   });
 
+  test('keeps the actual fee when dropping a foreign-currency estimate on an untracked cancelled item', async () => {
+    orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED' });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({
+      ...fulfillmentPlan, costEstimate: { ...fulfillmentPlan.costEstimate, currency: 'EUR' },
+    });
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue(null);
+    financeImportRepository.sumFeesByOrderItem.mockResolvedValueOnce(92);
+
+    await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
+
+    expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      effectiveFulfillmentCostAmount: 0,
+      feeAmount: 92,
+      profitBeforeAdsAmount: -92,
+    }), expect.anything());
+  });
+
   test('preserves actual vendor cost for cancelled items even without tracking', async () => {
     orderPublic.findItemById.mockResolvedValue({ ...item, status: 'CANCELLED' });
     mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({ status: 'BLOCKED', vendor: null, costEstimate: null });
