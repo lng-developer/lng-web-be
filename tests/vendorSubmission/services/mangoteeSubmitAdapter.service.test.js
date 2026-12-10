@@ -40,6 +40,11 @@ describe('MangoTee submit adapter', () => {
     expect(() => adapter.validatePayload(payload)).not.toThrow();
   });
 
+  test('sends the configured production line', () => {
+    const payload = adapter.buildPayload({ ...submission, payloadSnapshot: { ...submission.payloadSnapshot, mangoteeProductionLineId: 'ALPHA' } });
+    expect(payload.production_line_id).toBe('ALPHA');
+  });
+
   test('builds multi-item payload when bundledItems are present', () => {
     const multiItemSubmission = {
       ...submission,

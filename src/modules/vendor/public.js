@@ -22,6 +22,7 @@ const publicPort = {
   listActiveVendorCostCentersByIds: service.listActiveVendorCostCentersByIds,
   searchVendorCostCenters: service.searchVendorCostCenters,
   findVendorCostCenterByCode: service.findVendorCostCenterByCode,
+  getVendorProductionLines: service.getVendorProductionLines,
   getVendorIntegrationCredential: service.getVendorIntegrationCredential,
   getVendorIntegrationConfig: service.getVendorIntegrationConfig,
   getVendorIntegrationAssignment: service.getVendorIntegrationAssignment,
