@@ -2,9 +2,13 @@ const mongoose = require('mongoose');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 jest.mock('../../src/config/queue', () => ({ createQueue: () => ({ add: mockAdd }) }));
-jest.mock('../../src/modules/order/public', () => ({ findItemById: jest.fn(), pageItemIds: jest.fn(), findItemsByIds: jest.fn(), listItemsByOrder: jest.fn() }));
+jest.mock('../../src/modules/order/public', () => ({ findItemById: jest.fn(), pageItemIds: jest.fn(), findItemsByIds: jest.fn(), listItemsByOrder: jest.fn(),
+  hasShipmentTrackingEvent: (...args) => jest.requireActual('../../src/modules/order/repositories/orderTimeline.repository').hasShipmentTrackingEvent(...args),
+}));
 jest.mock('../../src/modules/mapping/public', () => ({ getFulfillmentPlanForOrderItem: jest.fn(), listFulfillmentPlansForOrderItems: jest.fn() }));
-jest.mock('../../src/modules/shipment/public', () => ({ getShipmentByOrderItem: jest.fn() }));
+jest.mock('../../src/modules/shipment/public', () => ({
+  ...jest.requireActual('../../src/modules/shipment/public'), getShipmentByOrderItem: jest.fn(),
+}));
 jest.mock('../../src/modules/vendorSubmission/public', () => ({ previewCostForOrderItem: jest.fn().mockResolvedValue(null) }));
 
 const config = require('../../src/config');
@@ -68,6 +72,35 @@ test('notification loss recovers, transaction abort leaves no request, duplicate
   await service.processRecalculationRequest(item._id);
   expect(await Audit.countDocuments()).toBe(1);
   expect(await requests.findPending(item._id)).toBeNull();
+});
+
+test('cancelled snapshots keep the estimate when earlier shipment tracking exists', async () => {
+  const item = source();
+  item.status = 'CANCELLED';
+  const ObjectId = mongoose.Types.ObjectId;
+  const Shipment = require('../../src/modules/shipment/models/shipment.model');
+  const Timeline = require('../../src/modules/order/models/orderTimeline.model');
+  mapping.getFulfillmentPlanForOrderItem.mockResolvedValue({
+    status: 'READY', costEstimate: { totalAmount: 1690, currency: 'USD', lines: [{ code: 'BASE_COST', amount: 1690 }] },
+  });
+  const recalculate = () => service.recalculateOrderItem(item._id, { system: true });
+  const read = () => Snapshot.findOne({ orderItemId: item._id }).lean();
+  await recalculate();
+  expect(await read()).toMatchObject({ effectiveFulfillmentCostAmount: 0, profitBeforeAdsAmount: 0 });
+
+  const { insertedId } = await Shipment.collection.insertOne({
+    orderItemId: new ObjectId(item._id), status: 'CANCELLED', trackingNumber: 'TRACK123',
+  });
+  await recalculate();
+  expect(await read()).toMatchObject({ effectiveFulfillmentCostAmount: 1690, profitBeforeAdsAmount: -1690 });
+
+  await Shipment.collection.deleteOne({ _id: insertedId });
+  await Timeline.collection.insertOne({
+    orderItemId: new ObjectId(item._id), source: 'SHIPMENT', eventType: 'TRACKING_AVAILABLE',
+    metadata: { trackingNumber: 'TRACK123' },
+  });
+  await recalculate();
+  expect(await read()).toMatchObject({ effectiveFulfillmentCostAmount: 1690, profitBeforeAdsAmount: -1690 });
 });
 
 test('source update during computation converges and both batch counters settle once', async () => {

@@ -382,6 +382,11 @@ async function getShipmentByOrderItem(orderItemId, authContext) {
   return toShipmentDto(shipment);
 }
 
+async function hasTrackingHistoryForOrderItem(orderItemId) {
+  assertValidObjectId(orderItemId, 'orderItemId');
+  return await repository.hasTrackedShipment(orderItemId) || orderPublic.hasShipmentTrackingEvent(orderItemId);
+}
+
 function writeShipment(poll, mutate, ...args) {
   return poll ? poll.write(session => (session === undefined ? mutate(...args) : mutate(...args, session))) : mutate(...args);
 }
@@ -1319,6 +1324,7 @@ module.exports = {
   exportShipmentsCsv,
   getShipment,
   getShipmentByOrderItem,
+  hasTrackingHistoryForOrderItem,
   guardedVendorTrackingWrite,
   findByIds,
   findReadyForMarketplaceUpload,
