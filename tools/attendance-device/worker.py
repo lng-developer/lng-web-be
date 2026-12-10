@@ -54,7 +54,13 @@ def run():
     lease = {'id': job['id'], 'leaseToken': job['leaseToken']}
     count = 0
     summary = {'inserted': 0, 'updated': 0, 'unchanged': 0, 'failed': 0}
-    failures = []
+    failures = {}
+    def remember_failures(items):
+        for item in items:
+            key = (item['employeeCode'], item['reason'])
+            if len(failures) < 100:
+                failures[key] = item
+
     stage = 'DEVICE_READ_FAILED'
     try:
         post(CONTROL + '/renew', lease)
@@ -74,24 +80,25 @@ def run():
             except HTTPError as error:
                 try:
                     details = json.load(error).get('error', {}).get('details', {})
-                    failures = details.get('failures', [])
+                    remember_failures(details.get('failures', []))
                     if details.get('summary'):
                         count += len(punches[offset:offset + 100])
                     for key in summary:
                         summary[key] += int(details.get('summary', {}).get(key, 0))
-                except (ValueError, AttributeError):
-                    failures = []
+                except (ValueError, AttributeError, KeyError, TypeError):
+                    pass
                 raise
             if result.get('failed'):
                 raise RuntimeError('Some punches could not be imported')
             for key in summary:
                 summary[key] += int(result.get(key, 0))
-            count += len(punches[offset:offset + 100])
-        post(CONTROL + '/finish', {**lease, 'success': True, 'count': count, **summary})
+            remember_failures(result.get('failures', []))
+            count += len(punches[offset:offset + 100]) - result.get('skipped', 0)
+        post(CONTROL + '/finish', {**lease, 'success': True, 'count': count, 'failures': list(failures.values()), **summary})
         print(f"Synced {count} events from {job['fromDate']} to {job['toDate']}")
     except Exception:
         try:
-            post(CONTROL + '/finish', {**lease, 'success': False, 'count': count, 'errorCode': stage, 'failures': failures, **summary})
+            post(CONTROL + '/finish', {**lease, 'success': False, 'count': count, 'errorCode': stage, 'failures': list(failures.values()), **summary})
         except Exception:
             pass
         raise
