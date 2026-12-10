@@ -217,6 +217,14 @@ async function updateById(id, patch) {
   ).lean();
 }
 
+async function updateImportIfUnchanged(id, updatedAt, patch) {
+  return AttendanceDaily.findOneAndUpdate(
+    { _id: id, isManualEdited: { $ne: true }, updatedAt: updatedAt || { $exists: false } },
+    { $set: patch },
+    { returnDocument: "after", runValidators: true },
+  ).lean();
+}
+
 async function closeOpenById(id, patch) {
   return AttendanceDaily.findOneAndUpdate(
     { _id: id, checkOutAt: null },
@@ -337,4 +345,5 @@ module.exports = {
   summarizeByProfileIdsAndDateRange,
   updateLeaveProjection,
   updateById,
+  updateImportIfUnchanged,
 };

@@ -28,7 +28,7 @@ function inMemoryDependencies() {
         records.set(`${payload.profileId}:${payload.workDateKey}`, record);
         return record;
       },
-      updateById: async (id, patch) => {
+      updateImportIfUnchanged: async (id, _updatedAt, patch) => {
         const entry = [...records.entries()].find(([, record]) => record._id === id);
         const updated = { ...entry[1], ...patch };
         records.set(entry[0], updated);
@@ -243,4 +243,53 @@ test('marks a malformed punch failed instead of leaving its batch processing', a
     punches: [{ sourceId: 'event-1', employeeCode: 'J2501', occurredAt: 'not-a-date' }],
   }, dependencies)).resolves.toEqual({ inserted: 0, updated: 0, unchanged: 0, failed: 1 });
   expect(dependencies.batches.get('sql:malformed')).toMatchObject({ status: 'FAILED' });
+});
+
+test('replayed punch in another batch does not create a checkout', async () => {
+  const dependencies = inMemoryDependencies();
+  const punch = { sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' };
+  await service.importAttendancePunches({ sourceBatchId: 'first', punches: [punch] }, dependencies);
+  await service.importAttendancePunches({ sourceBatchId: 'different-page', punches: [punch] }, dependencies);
+  expect([...dependencies.records.values()][0]).toEqual(expect.objectContaining({
+    checkInAt: new Date('2026-07-18T01:00:00.000Z'), checkOutAt: null,
+  }));
+});
+
+test('concurrent attendance changes fail the batch for retry', async () => {
+  const dependencies = inMemoryDependencies();
+  const punch = { sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' };
+  await service.importAttendancePunches({ sourceBatchId: 'original', punches: [punch] }, dependencies);
+  dependencies.attendanceRepository.updateImportIfUnchanged = async () => null;
+  const result = await service.importAttendancePunches({ sourceBatchId: 'concurrent', punches: [punch] }, dependencies);
+  expect(result.failed).toBe(1);
+  expect(dependencies.batches.get('concurrent').status).toBe('FAILED');
+});
+
+test('device import stops if it no longer owns the batch lease', async () => {
+  const dependencies = inMemoryDependencies();
+  const originalClaim = dependencies.batchRepository.claim;
+  dependencies.batchRepository.claim = async (...args) => ({ ...(await originalClaim(...args)), token: 'owner-a' });
+  dependencies.batchRepository.renew = async () => false;
+  await expect(service.importAttendancePunches({
+    sourceBatchId: 'device-attendance:lease',
+    punches: [{ sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' }],
+  }, dependencies)).rejects.toMatchObject({ statusCode: 409 });
+  expect(dependencies.records.size).toBe(0);
+});
+
+test('device imports report employee codes with missing profiles or schedules', async () => {
+  const dependencies = inMemoryDependencies();
+  dependencies.scheduleResolver.resolveWorkContext = async () => ({ status: 'SCHEDULE_UNRESOLVED' });
+  const result = await service.importAttendancePunches({
+    sourceBatchId: 'device-attendance:unmatched', includeFailureDetails: true,
+    punches: [
+      { sourceId: 'missing', employeeCode: 'J9999', occurredAt: '2026-12-09T00:00:00Z' },
+      { sourceId: 'no-schedule', employeeCode: 'J2501', occurredAt: '2026-12-09T00:00:00Z' },
+    ],
+  }, dependencies);
+  expect(result.failed).toBe(2);
+  expect(result.failures).toEqual(expect.arrayContaining([
+    { employeeCode: 'J9999', reason: 'PROFILE_NOT_FOUND' },
+    { employeeCode: 'J2501', reason: 'SCHEDULE_UNRESOLVED' },
+  ]));
 });

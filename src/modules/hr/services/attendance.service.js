@@ -547,7 +547,11 @@ async function importAttendancePunches(payload, dependencies = {}) {
   const profilesByCode = new Map();
   const contextsByWorkDate = new Map();
   let failed = 0;
-  for (const punch of payload.punches) {
+  const failures = [];
+  for (const [index, punch] of payload.punches.entries()) {
+    if (claim.token && index % 20 === 0 && !(await batches.renew(sourceBatchId, claim.token))) {
+      throw conflict("Attendance import lease expired");
+    }
     try {
       const occurredAt = toDate(punch?.occurredAt);
       const employeeCode = String(punch?.employeeCode || "")
@@ -582,13 +586,21 @@ async function importAttendancePunches(payload, dependencies = {}) {
       };
       group.punches.push({ ...punch, occurredAt });
       groups.set(key, group);
-    } catch (_error) {
+    } catch (error) {
       failed += 1;
+      if (payload.includeFailureDetails) failures.push({
+        employeeCode: String(punch?.employeeCode || "").trim().toUpperCase(),
+        reason: error.message === "Employee profile not found" ? "PROFILE_NOT_FOUND"
+          : error.message === "Schedule unresolved" ? "SCHEDULE_UNRESOLVED" : "IMPORT_FAILED",
+      });
     }
   }
 
   const result = { inserted: 0, updated: 0, unchanged: 0, failed };
   for (const group of groups.values()) {
+    if (claim.token && !(await batches.renew(sourceBatchId, claim.token))) {
+      throw conflict("Attendance import lease expired");
+    }
     try {
       const profileId = toId(group.profile);
       const existing = await attendanceRecords.findByProfileAndWorkDate(
@@ -614,11 +626,11 @@ async function importAttendancePunches(payload, dependencies = {}) {
       }
       const snapshot =
         existing?.scheduleSnapshot || buildScheduleSnapshot(context);
-      const instants = [
-        ...(existing?.checkInAt ? [new Date(existing.checkInAt)] : []),
-        ...(existing?.checkOutAt ? [new Date(existing.checkOutAt)] : []),
-        ...group.punches.map((punch) => punch.occurredAt),
-      ].sort((left, right) => left - right);
+      const instants = [...new Set([
+        ...(existing?.checkInAt ? [new Date(existing.checkInAt).getTime()] : []),
+        ...(existing?.checkOutAt ? [new Date(existing.checkOutAt).getTime()] : []),
+        ...group.punches.map((punch) => punch.occurredAt.getTime()),
+      ])].sort((left, right) => left - right).map((value) => new Date(value));
       const checkInAt = instants[0];
       const checkOutAt =
         instants.length > 1 ? instants[instants.length - 1] : null;
@@ -669,7 +681,8 @@ async function importAttendancePunches(payload, dependencies = {}) {
         }),
       };
       if (existing) {
-        await attendanceRecords.updateById(toId(existing), patch);
+        const updated = await attendanceRecords.updateImportIfUnchanged(toId(existing), existing.updatedAt, patch);
+        if (!updated) throw conflict("Attendance changed during import");
         result.updated += group.punches.length;
       } else {
         await attendanceRecords.createDaily(patch);
@@ -677,11 +690,17 @@ async function importAttendancePunches(payload, dependencies = {}) {
       }
     } catch (_error) {
       result.failed += group.punches.length;
+      if (payload.includeFailureDetails) failures.push({ employeeCode: String(group.profile.employeeCode || "").toUpperCase(), reason: "IMPORT_FAILED" });
     }
   }
+  if (payload.includeFailureDetails && failures.length) {
+    result.failures = [...new Map(failures.map((failure) => [`${failure.employeeCode}:${failure.reason}`, failure])).values()];
+  }
 
-  if (result.failed) await batches.fail(sourceBatchId, result);
-  else await batches.complete(sourceBatchId, result);
+  const finished = result.failed
+    ? await batches.fail(sourceBatchId, result, claim.token)
+    : await batches.complete(sourceBatchId, result, claim.token);
+  if (claim.token && !finished) throw conflict("Attendance import lease expired");
   await recordAttendanceAudit({
     action: "HR_ATTENDANCE_IMPORTED",
     record: {

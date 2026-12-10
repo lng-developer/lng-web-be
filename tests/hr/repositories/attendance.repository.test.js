@@ -2,6 +2,7 @@ jest.mock('../../../src/modules/hr/models/attendanceDaily.model', () => ({
   aggregate: jest.fn(),
   countDocuments: jest.fn(),
   find: jest.fn(),
+  findOneAndUpdate: jest.fn(),
 }));
 
 const mongoose = require('mongoose');
@@ -126,4 +127,16 @@ describe('attendance repository', () => {
       lateCount: 1,
     });
   });
+});
+
+
+test('attendance import updates only unchanged non-manual records', async () => {
+  const timestamp = new Date('2026-12-09T01:00:00Z');
+  AttendanceDaily.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+  await repository.updateImportIfUnchanged('attendance-1', timestamp, { checkOutAt: timestamp });
+  expect(AttendanceDaily.findOneAndUpdate).toHaveBeenCalledWith(
+    { _id: 'attendance-1', isManualEdited: { $ne: true }, updatedAt: timestamp },
+    { $set: { checkOutAt: timestamp } },
+    { returnDocument: 'after', runValidators: true },
+  );
 });
