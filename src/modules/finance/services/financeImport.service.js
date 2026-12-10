@@ -900,6 +900,24 @@ async function relinkFinanceRowsForOrderItem(payload) {
   return repository.linkUnlinkedFinanceRowsForOrderItem(payload);
 }
 
+async function reconcileSkippedOrderItemFinance(payload, { requireSnapshotRequest = false } = {}) {
+  const request = { orderItemId: payload.orderItemId, reason: 'ORDER_IMPORTED' };
+  if (config.finance?.durableRecalculationEnabled) {
+    return mongoose.connection.transaction(async (session) => {
+      const result = await repository.linkUnlinkedFinanceRowsForOrderItem(payload, { session });
+      if (result.linkedCount > 0) await enqueueSnapshotRecalculation(request, { session });
+      return result;
+    });
+  }
+
+  const result = await relinkFinanceRowsForOrderItem(payload);
+  const scheduled = await enqueueSnapshotRecalculation(request);
+  if (requireSnapshotRequest && !scheduled?.queued && !scheduled?.persisted) {
+    throw new Error('Could not schedule finance snapshot recalculation');
+  }
+  return result;
+}
+
 async function allocateRefund(refundId, allocations, authContext, httpContext) {
   assertGlobalAccess(financePermissions.WRITE, authContext);
   assertValidObjectId(refundId, 'refundId');
@@ -1258,6 +1276,7 @@ module.exports = {
   processQueuedImportBatch,
   reconcileUnlinkedLedgerRows,
   relinkFinanceRowsForOrderItem,
+  reconcileSkippedOrderItemFinance,
   allocateRefund,
   listUnallocatedRefunds,
   listRefundReviews,

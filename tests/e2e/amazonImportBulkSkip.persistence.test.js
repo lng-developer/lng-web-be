@@ -43,6 +43,7 @@ test('imports Amazon report alongside unchanged orders and schedules finance', a
 
   const validateAddress = jest.spyOn(orderPublic, 'validateAddress').mockResolvedValue({ status: 'VALID' });
   const relink = jest.spyOn(finance, 'relinkFinanceRowsForOrderItem');
+  const reconcile = jest.spyOn(finance, 'reconcileSkippedOrderItemFinance');
   const queued = await importer.prepareQueuedManualExcelOrderReport({
     buffer: fixture.csvBuffer([...oldRows, ...newRows]),
     originalFilename: 'amazon-local.csv', shopId: String(shop._id), marketplaceCode: identity.marketplaceCode,
@@ -60,10 +61,15 @@ test('imports Amazon report alongside unchanged orders and schedules finance', a
   )));
   const { startSkippedOrderFinanceWorker } = require('../../src/modules/integration/externalOrderImport/services/skippedOrderFinanceQueue.service');
   const processor = startSkippedOrderFinanceWorker();
-  const recalculate = jest.spyOn(finance, 'requestSnapshotRecalculation').mockResolvedValue({ queued: false });
-  await expect(processor(mockJobs[0])).rejects.toThrow('Could not schedule finance snapshot recalculation');
-  recalculate.mockRestore();
-  relink.mockClear();
-  for (const job of mockJobs) await processor(job);
-  expect(relink).toHaveBeenCalledTimes(oldRows.length);
+  const { finance: financeConfig } = config;
+  const originalMode = financeConfig.durableRecalculationEnabled;
+  financeConfig.durableRecalculationEnabled = true;
+  try {
+    for (const job of mockJobs) await processor(job);
+    expect(reconcile).toHaveBeenCalledTimes(oldRows.length);
+    const Request = require('../../src/modules/finance/models/financeRecalculationRequest.model');
+    expect(await Request.countDocuments({})).toBe(0);
+  } finally {
+    financeConfig.durableRecalculationEnabled = originalMode;
+  }
 });

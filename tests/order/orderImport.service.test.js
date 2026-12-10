@@ -49,6 +49,7 @@ jest.mock('../../src/modules/order/services/orderWorkbenchProjection.service', (
 
 jest.mock('../../src/modules/finance/public', () => ({
   relinkFinanceRowsForOrderItem: jest.fn().mockResolvedValue({ linkedCount: 0 }),
+  reconcileSkippedOrderItemFinance: jest.fn().mockResolvedValue({ linkedCount: 0 }),
   requestSnapshotRecalculation: jest.fn().mockResolvedValue({ queued: true }),
 }));
 
@@ -426,15 +427,13 @@ describe('orderImportService', () => {
 
     await orderImportService.importExternalOrder(oneItemDto);
 
-    expect(financePublic.relinkFinanceRowsForOrderItem).toHaveBeenCalledWith(expect.objectContaining({
+    expect(financePublic.reconcileSkippedOrderItemFinance).toHaveBeenCalledWith(expect.objectContaining({
       orderId: 'order-1',
       orderItemId: 'item-1',
       externalItemId: 'line-1',
       sku: 'SKU-1',
-    }));
-    expect(financePublic.requestSnapshotRecalculation).toHaveBeenCalledWith({
-      orderItemId: 'item-1', reason: 'ORDER_IMPORTED',
-    });
+    }), { requireSnapshotRequest: false });
+    expect(financePublic.requestSnapshotRecalculation).not.toHaveBeenCalled();
   });
 
   test('retries a partial item import without recalculating readiness after the failed attempt', async () => {

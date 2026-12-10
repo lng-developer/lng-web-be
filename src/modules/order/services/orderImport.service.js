@@ -179,7 +179,7 @@ async function relinkExistingOrderFinance({ orderId, dto, identity, requireSnaps
   if (!items.length) return;
 
   const financePublic = require('../../finance/public');
-  await Promise.all(items.map((item) => financePublic.relinkFinanceRowsForOrderItem({
+  await Promise.all(items.map((item) => financePublic.reconcileSkippedOrderItemFinance({
     shopId: dto.shopId,
     salesChannelCode: identity.salesChannelCode,
     marketplaceCode: identity.marketplaceCode,
@@ -188,14 +188,7 @@ async function relinkExistingOrderFinance({ orderId, dto, identity, requireSnaps
     sku: item.sku,
     orderId,
     orderItemId: getEntityId(item),
-  })));
-  const requests = await Promise.all(items.map((item) => financePublic.requestSnapshotRecalculation({
-    orderItemId: getEntityId(item),
-    reason: 'ORDER_IMPORTED',
-  })));
-  if (requireSnapshotRequest && requests.some((request) => !request?.queued && !request?.persisted)) {
-    throw new Error('Could not schedule finance snapshot recalculation');
-  }
+  }, { requireSnapshotRequest })));
 }
 
 async function upsertOrder(dto, identity, now) {
