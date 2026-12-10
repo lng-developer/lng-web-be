@@ -7,6 +7,7 @@ const {
   listSubmissionsQuerySchema,
   commandTrackingResultParamsSchema,
   leasePayloadBodySchema,
+  manualStatusSchema,
   recordBatchBodySchema,
   terminalBodySchema,
 } = require('../validators/amazonTrackingSubmission.validator');
@@ -35,6 +36,12 @@ async function previewSubmission(req, res) {
 async function listSubmissions(req, res) {
   const query = assertValid(listSubmissionsQuerySchema, req.query);
   const data = await service.listSubmissions(query, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
+async function updateManualStatus(req, res) {
+  const payload = assertValid(manualStatusSchema, req.body);
+  const data = await service.updateManualStatus(req.params.submissionId, payload, req.auth);
   res.status(httpStatus.OK).json({ success: true, data });
 }
 
@@ -85,6 +92,7 @@ module.exports = {
   previewSubmission,
   listSubmissions,
   getSubmission,
+  updateManualStatus,
   getCommandTrackingResult,
   getLeasedPayload,
   markSubmitted,

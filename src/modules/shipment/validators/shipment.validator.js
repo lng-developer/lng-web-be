@@ -73,6 +73,11 @@ const updateTrackingSchema = Joi.object({
   note: Joi.string().trim().max(1000).allow(null, ''),
 });
 
+const marketplaceConfirmationSchema = Joi.object({
+  status: Joi.string().valid('PENDING', 'SUBMITTED', 'CONFIRMED', 'FAILED').required(),
+  expectedStatus: Joi.string().valid('PENDING', 'SUBMITTED', 'CONFIRMED', 'FAILED').required(),
+}).required();
+
 const updateStatusSchema = Joi.object({
   status: Joi.string().trim().uppercase().valid(
     shipmentStatuses.DELIVERED,
@@ -127,6 +132,7 @@ module.exports = {
   recheckSelectedShipmentsSchema,
   summaryQuerySchema,
   trackingSyncConfigSchema,
+  marketplaceConfirmationSchema,
   updateStatusSchema,
   updateTrackingSchema,
   vendorTrackingBatchRecheckSchema,
