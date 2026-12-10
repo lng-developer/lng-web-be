@@ -251,7 +251,7 @@ async function processPostImportMapping(
         ? await orderPublic.findById(targetOrderId)
         : null;
 
-    if (isTerminalOrderOrItem(order, item)) {
+    const skipTerminal = async () => {
       await updatePayloadRawRecords(payload, leaseToken, {
         postImportStatus: externalOrderPostImportStatuses.SKIPPED,
         postImportFinishedAt: new Date(),
@@ -263,7 +263,8 @@ async function processPostImportMapping(
         order?.shopId || item?.shopId || null,
       );
       return { skipped: true, reason: "ORDER_TERMINAL" };
-    }
+    };
+    if (isTerminalOrderOrItem(order, item)) return await skipTerminal();
 
     const checkpoint = async (next) => {
       await rawRecordRepository.checkpointPostImportStep(getPayloadRawRecordIds(payload), leaseToken, next);
@@ -276,30 +277,56 @@ async function processPostImportMapping(
       step = steps.find((entry) => records.some((record) => record.postImportStatus === "PROCESSING" && record.postImportStep === entry));
       if (!step) throw new Error("Post-import step is missing");
       if (!item || !order) throw new Error("Imported order or item was not found");
-      if (step === "ADDRESS") {
-        await requireReadyAddress(order);
-        await checkpoint(item.customizationRawSummary?.hasCustomization ? "CUSTOMIZATION" : "MAPPING");
+      const hasCustomization = item.customizationRawSummary?.hasCustomization;
+      const prepareCustomization = async () => {
+        if (step === "ADDRESS" && hasCustomization) await checkpoint("CUSTOMIZATION");
+        if (step === "CUSTOMIZATION") {
+          await customizationPublic.createPendingPayload({
+            orderItemId: payload.orderItemId,
+            orderId: targetOrderId,
+            shopId: item.shopId,
+            source: payload.importSource,
+            rawRecordId: payload.rawRecordId,
+            rawCustomization: item.customizationRawSummary,
+          });
+          await checkpoint("ASSETS");
+        }
+        if (step === "ASSETS") {
+          await require("./customizationAssetProcessor.service").processCustomizationAssets(payload, { inline: true });
+          await checkpoint("MAPPING");
+        }
+      };
+
+      if (step !== "PRODUCTION") {
+        // Wait for both branches before releasing the lease, even if one fails.
+        const [address, customization] = await Promise.allSettled([
+          requireReadyAddress(order),
+          prepareCustomization(),
+        ]);
+        if (customization.status === "rejected") throw customization.reason;
+        if (address.status === "rejected") {
+          // Preserve the persisted customization checkpoint; report the address failure.
+          step = "ADDRESS";
+          throw address.reason;
+        }
+        if (step === "ADDRESS") await checkpoint("MAPPING");
+        if (hasCustomization) {
+          const current = await customizationPublic.getByOrderItem(payload.orderItemId);
+          if (current?.status !== "PARSED") throw new Error("Customization requires review before mapping");
+        }
       }
-      if (step === "CUSTOMIZATION") {
-        await customizationPublic.createPendingPayload({
-          orderItemId: payload.orderItemId,
-          orderId: targetOrderId,
-          shopId: item.shopId,
-          source: payload.importSource,
-          rawRecordId: payload.rawRecordId,
-          rawCustomization: item.customizationRawSummary,
-        });
-        await checkpoint("ASSETS");
-      }
-      if (step === "ASSETS") {
-        await require("./customizationAssetProcessor.service").processCustomizationAssets(payload, { inline: true });
-        await checkpoint("MAPPING");
-      }
-      if (step === "MAPPING") {
-        await requireReadyAddress(await orderPublic.findById(targetOrderId));
-        if (item.customizationRawSummary?.hasCustomization) {
-          const customization = await customizationPublic.getByOrderItem(payload.orderItemId);
-          if (customization?.status !== "PARSED") throw new Error("Customization requires review before mapping");
+      const [currentOrder, currentItem] = await Promise.all([
+        orderPublic.findById(targetOrderId),
+        orderPublic.findItemById(payload.orderItemId),
+      ]);
+      if (!currentItem || !currentOrder) throw new Error("Imported order or item was not found");
+      if (isTerminalOrderOrItem(currentOrder, currentItem)) return await skipTerminal();
+      if (step !== "PRODUCTION") {
+        try {
+          await requireReadyAddress(currentOrder);
+        } catch (error) {
+          step = "ADDRESS";
+          throw error;
         }
       }
     }
