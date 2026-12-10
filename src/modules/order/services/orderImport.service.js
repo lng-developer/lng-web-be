@@ -137,12 +137,49 @@ function shouldSkipExistingOrder(dto, existingOrder) {
   return true;
 }
 
-async function relinkExistingOrderFinance({ orderId, dto, identity }) {
+async function listUnchangedAmazonImportOrders(dtos) {
+  const [first] = dtos;
+  if (!first || first.source !== externalOrderSources.AMAZON_EXTENSION_REPORT) return [];
+  const { salesChannelCode, marketplaceCode } = buildExternalIdentity(first);
+  const eligible = dtos.filter((dto) => {
+    const identity = buildExternalIdentity(dto);
+    if (dto.shopId !== first.shopId || identity.salesChannelCode !== salesChannelCode
+      || identity.marketplaceCode !== marketplaceCode || dto.source !== first.source) return false;
+    try {
+      validateDto(dto);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  if (!eligible.length) return [];
+  await shopPublic.assertShopIsActive(first.shopId);
+  const existing = await orderRepository.listImportIdentities({
+    salesChannelCode,
+    marketplaceCode,
+    externalOrderIds: eligible.map((dto) => buildExternalIdentity(dto).externalOrderId),
+  });
+  const byExternalId = new Map(existing.map((order) => [order.externalOrderId, order]));
+  return eligible.flatMap((dto) => {
+    const order = byExternalId.get(buildExternalIdentity(dto).externalOrderId);
+    return order && String(order.shopId) === String(dto.shopId) && shouldSkipExistingOrder(dto, order)
+      ? [{ externalOrderId: dto.externalOrderId, orderId: getEntityId(order) }]
+      : [];
+  });
+}
+
+async function relinkImportedOrderFinance(orderId) {
+  const order = await orderRepository.findById(orderId);
+  if (!order) return;
+  await relinkExistingOrderFinance({ orderId, dto: order, identity: order, requireSnapshotRequest: true });
+}
+
+async function relinkExistingOrderFinance({ orderId, dto, identity, requireSnapshotRequest = false }) {
   const items = await orderItemRepository.listAllByOrder(orderId);
   if (!items.length) return;
 
   const financePublic = require('../../finance/public');
-  await Promise.all(items.map((item) => financePublic.relinkFinanceRowsForOrderItem({
+  await Promise.all(items.map((item) => financePublic.reconcileSkippedOrderItemFinance({
     shopId: dto.shopId,
     salesChannelCode: identity.salesChannelCode,
     marketplaceCode: identity.marketplaceCode,
@@ -151,11 +188,7 @@ async function relinkExistingOrderFinance({ orderId, dto, identity }) {
     sku: item.sku,
     orderId,
     orderItemId: getEntityId(item),
-  })));
-  await Promise.all(items.map((item) => financePublic.requestSnapshotRecalculation({
-    orderItemId: getEntityId(item),
-    reason: 'ORDER_IMPORTED',
-  })));
+  }, { requireSnapshotRequest })));
 }
 
 async function upsertOrder(dto, identity, now) {
@@ -439,4 +472,6 @@ async function importExternalOrder(externalOrderDto = {}) {
 
 module.exports = {
   importExternalOrder,
+  listUnchangedAmazonImportOrders,
+  relinkImportedOrderFinance,
 };

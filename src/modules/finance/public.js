@@ -35,6 +35,7 @@ const publicPort = {
   importAdsFromFile: financeImportService.importAdsFromFile,
   importMappedAdsFromFile: financeImportService.importMappedAdsFromFile,
   relinkFinanceRowsForOrderItem: financeImportService.relinkFinanceRowsForOrderItem,
+  reconcileSkippedOrderItemFinance: financeImportService.reconcileSkippedOrderItemFinance,
   hasCompletedAdsImportSource: financeImportService.hasCompletedAdsImportSource,
 };
 

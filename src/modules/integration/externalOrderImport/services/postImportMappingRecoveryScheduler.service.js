@@ -21,6 +21,7 @@ function toPayload(rawRecord) {
     externalOrderId: rawRecord.externalOrderId,
     externalItemId: rawRecord.externalItemId,
     source: 'EXTERNAL_ORDER_IMPORT',
+    deferred: Boolean(rawRecord.postImportStep),
   };
 }
 

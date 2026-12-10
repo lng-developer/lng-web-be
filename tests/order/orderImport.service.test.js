@@ -15,6 +15,7 @@ jest.mock('../../src/modules/catalog/public', () => ({
 jest.mock('../../src/modules/order/repositories/order.repository', () => ({
   create: jest.fn(),
   findByExternalIdentity: jest.fn(),
+  listImportIdentities: jest.fn(),
   updateFromExternalImport: jest.fn(),
   updateAssignedStaffIds: jest.fn(),
 }));
@@ -48,6 +49,7 @@ jest.mock('../../src/modules/order/services/orderWorkbenchProjection.service', (
 
 jest.mock('../../src/modules/finance/public', () => ({
   relinkFinanceRowsForOrderItem: jest.fn().mockResolvedValue({ linkedCount: 0 }),
+  reconcileSkippedOrderItemFinance: jest.fn().mockResolvedValue({ linkedCount: 0 }),
   requestSnapshotRecalculation: jest.fn().mockResolvedValue({ queued: true }),
 }));
 
@@ -95,6 +97,27 @@ describe('orderImportService', () => {
     orderRepository.updateAssignedStaffIds.mockResolvedValue({});
     orderItemRepository.listAllByOrder.mockResolvedValue([]);
     require('../../src/modules/order/services/etsyOrderStatus.service').reconcile.mockResolvedValue(false);
+  });
+
+  test('batch skip accepts only unchanged valid orders owned by the import shop', async () => {
+    const dto = { ...oneItemDto, externalStatus: 'UNSHIPPED' };
+    const candidates = [dto, ...['changed', 'other-shop', 'invalid', 'new'].map((externalOrderId) => ({
+      ...dto, externalOrderId, items: externalOrderId === 'invalid' ? [] : dto.items,
+    }))];
+    orderRepository.listImportIdentities.mockResolvedValue([
+      { _id: 'same', shopId: dto.shopId, externalOrderId: dto.externalOrderId, externalStatus: 'UNSHIPPED' },
+      { _id: 'changed', shopId: dto.shopId, externalOrderId: 'changed', externalStatus: 'SHIPPED' },
+      { _id: 'other', shopId: 'shop-2', externalOrderId: 'other-shop', externalStatus: 'UNSHIPPED' },
+    ]);
+
+    await expect(orderImportService.listUnchangedAmazonImportOrders(candidates)).resolves.toEqual([
+      { externalOrderId: dto.externalOrderId, orderId: 'same' },
+    ]);
+    expect(orderRepository.listImportIdentities).toHaveBeenCalledTimes(1);
+    expect(orderRepository.listImportIdentities).toHaveBeenCalledWith({
+      salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US',
+      externalOrderIds: [dto.externalOrderId, 'changed', 'other-shop', 'new'],
+    });
   });
 
   test('reconciles Etsy state after rebuilding projection and returns terminal result to import pipeline', async () => {
@@ -404,15 +427,13 @@ describe('orderImportService', () => {
 
     await orderImportService.importExternalOrder(oneItemDto);
 
-    expect(financePublic.relinkFinanceRowsForOrderItem).toHaveBeenCalledWith(expect.objectContaining({
+    expect(financePublic.reconcileSkippedOrderItemFinance).toHaveBeenCalledWith(expect.objectContaining({
       orderId: 'order-1',
       orderItemId: 'item-1',
       externalItemId: 'line-1',
       sku: 'SKU-1',
-    }));
-    expect(financePublic.requestSnapshotRecalculation).toHaveBeenCalledWith({
-      orderItemId: 'item-1', reason: 'ORDER_IMPORTED',
-    });
+    }), { requireSnapshotRequest: false });
+    expect(financePublic.requestSnapshotRecalculation).not.toHaveBeenCalled();
   });
 
   test('retries a partial item import without recalculating readiness after the failed attempt', async () => {

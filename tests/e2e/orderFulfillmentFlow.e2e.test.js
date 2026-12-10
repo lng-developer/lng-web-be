@@ -123,6 +123,7 @@ jest.mock('../../src/modules/shipment/public', () => ({
   updateStatus: jest.fn(),
   ensureFromVendorSubmission: jest.fn(),
   getShipmentByOrderItem: jest.fn((...args) => mockShipmentService.getShipmentByOrderItem(...args)),
+  hasTrackingHistoryForOrderItem: jest.fn().mockResolvedValue(false),
 }));
 
 jest.mock('../../src/modules/mapping/services/mappingRule.service', () => ({
@@ -850,7 +851,8 @@ describe('order fulfillment E2E contract', () => {
     expect(financeSnapshotRepository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId,
       expect.objectContaining({
         financialStatus: 'CANCELLED',
-        effectiveFulfillmentCostAmount: null,
+        effectiveFulfillmentCostAmount: 0,
+        profitBeforeAdsAmount: -425,
         feeAmount: 425,
       }), expect.anything());
   });

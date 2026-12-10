@@ -27,6 +27,9 @@ const publicPort = {
   getShipmentByOrderItem(...args) {
     return service().getShipmentByOrderItem(...args);
   },
+  hasTrackingHistoryForOrderItem(...args) {
+    return service().hasTrackingHistoryForOrderItem(...args);
+  },
   listSummariesByOrderItemIds(...args) {
     return service().listSummariesByOrderItemIds(...args);
   },
