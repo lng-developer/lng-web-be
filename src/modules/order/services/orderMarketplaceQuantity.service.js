@@ -23,7 +23,35 @@ async function resolveMarketplaceQuantities(orderItems, { session } = {}) {
 }
 
 async function findItemsForMarketplaceConfirmation(ids = []) {
-  return resolveMarketplaceQuantities(await items.findByIds(ids));
+  const selected = await items.findByIds(ids);
+  const known = new Map(selected.map(item => [String(item._id), item]));
+  let parents = selected.filter(item => item.replacementOfOrderItemId).map(item => String(item.replacementOfOrderItemId));
+  while (parents.length) {
+    const missing = [...new Set(parents.filter(id => !known.has(id)))];
+    if (!missing.length) break;
+    const found = await items.findByIds(missing);
+    for (const item of found) known.set(String(item._id), item);
+    parents = found.filter(item => item.replacementOfOrderItemId).map(item => String(item.replacementOfOrderItemId));
+  }
+  const roots = selected.map(item => {
+    let root = item;
+    const visited = new Set();
+    while (root?.replacementOfOrderItemId) {
+      if (visited.has(String(root._id))) return null;
+      visited.add(String(root._id));
+      root = known.get(String(root.replacementOfOrderItemId));
+    }
+    return root && String(root.shopId) === String(item.shopId) ? root : null;
+  });
+  const resolved = await resolveMarketplaceQuantities(roots.filter(Boolean));
+  const byId = new Map(resolved.map(item => [String(item._id), item]));
+  return selected.map((item, index) => {
+    if (!item.replacementOfOrderItemId) return byId.get(String(item._id));
+    const root = roots[index] && byId.get(String(roots[index]._id));
+    return { ...item, marketplaceQuantity: root?.marketplaceQuantity ?? null,
+      marketplaceExternalOrderId: root?.externalOrderId || null,
+      marketplaceExternalItemId: root?.externalItemId || null };
+  });
 }
 
 module.exports = { resolveMarketplaceQuantities, findItemsForMarketplaceConfirmation };

@@ -1,12 +1,19 @@
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../../src/config/queue', () => ({
   createQueue: (name) => ({
-    add: async () => ({ id: 'test' }),
+    add: async (_job, data) => {
+      if (name === 'external-order-post-import') mockPostImportJobs.push({ data });
+      return { id: 'test' };
+    },
     addBulk: async (jobs) => { mockJobs.push(...jobs.map((job) => ({ ...job, queue: name }))); },
   }),
   createWorker: (_name, processor) => processor,
 }));
+jest.mock('../../src/shared/utils/distributedLock', () => ({
+  withDistributedLock: (_key, run) => run(),
+}));
 const mockJobs = [];
+const mockPostImportJobs = [];
 const config = require('../../src/config');
 config.redis.enabled = true;
 const fixture = require('./helpers/etsyFlowFixture');
@@ -72,4 +79,68 @@ test('imports Amazon report alongside unchanged orders and schedules finance', a
   } finally {
     financeConfig.durableRecalculationEnabled = originalMode;
   }
+});
+
+
+test('parses a saved Amazon item during address validation and resumes mapping after address review', async () => {
+  jest.restoreAllMocks();
+  mockPostImportJobs.length = 0;
+  const shop = await Shop.create({ name: 'Amazon address review fixture' });
+  const externalOrderId = '113-0000000-0000001';
+  const customization = require('../../src/modules/customization/public');
+  const Payload = require('../../src/modules/customization/models/customizationPayload.model');
+  const mapping = require('../../src/modules/mapping/public');
+  const { processPostImportMappingJob } = require('../../src/modules/integration/externalOrderImport/workers/postImportMapping.worker');
+  const recheck = jest.spyOn(mapping, 'recheckFulfillmentPlan').mockResolvedValue({ status: 'CONFIRMED' });
+  const parse = jest.spyOn(customization, 'parseForOrderItem');
+  let finishAddress;
+  let addressStarted;
+  const started = new Promise((resolve) => { addressStarted = resolve; });
+  const validate = jest.spyOn(orderPublic, 'validateAddress').mockImplementation(async (id) => {
+    addressStarted();
+    await new Promise((resolve) => { finishAddress = resolve; });
+    return Order.findByIdAndUpdate(id, { addressValidationStatus: 'WARNING' }, { returnDocument: 'after' }).lean();
+  });
+  const queued = await importer.prepareQueuedManualExcelOrderReport({
+    buffer: fixture.csvBuffer([{
+      'order-id': externalOrderId, 'order-item-id': '001', sku: 'SYNTHETIC-CUSTOM', 'quantity-purchased': '1',
+      'ship-country': 'US', 'item-extensions-data': 'Personalized fixture',
+    }]),
+    originalFilename: 'amazon-address-review.csv',
+    shopId: String(shop._id), marketplaceCode: 'AMAZON_US', source: 'AMAZON_EXTENSION_REPORT',
+  });
+  await importJobs.processImportJob(queued.jobId, { system: true });
+  const item = await Item.findOne({ shopId: shop._id, externalOrderId }).lean();
+  expect(item.status).toBe('CUSTOMIZATION_PENDING');
+  expect(validate).not.toHaveBeenCalled();
+  expect(mockPostImportJobs).toHaveLength(1);
+  const job = mockPostImportJobs[0];
+  const processing = processPostImportMappingJob(job);
+  const rejected = expect(processing).rejects.toThrow('Shipping address requires review before mapping');
+  try {
+    await started;
+    const deadline = Date.now() + 5000;
+    let parsed;
+    while (Date.now() < deadline) {
+      parsed = await Payload.findOne({ orderItemId: item._id, status: 'PARSED' }).lean();
+      if (parsed) break;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    expect(parsed?.parsedData.amazonCustomization.itemExtensionsData).toBe('Personalized fixture');
+    expect(recheck).not.toHaveBeenCalled();
+  } finally {
+    finishAddress?.();
+    await rejected;
+  }
+
+  expect(await Raw.findOne({ importJobId: queued.jobId }).lean()).toMatchObject({
+    importStatus: 'IMPORTED', postImportStep: 'MAPPING', postImportStatus: 'FAILED',
+    postImportErrorCode: 'ADDRESS_VALIDATION_FAILED',
+  });
+  await Order.updateOne({ _id: item.orderId }, { $set: { addressValidationStatus: 'OVERRIDDEN' } });
+  await processPostImportMappingJob(job);
+  expect(recheck).toHaveBeenCalledTimes(1);
+  expect(parse).toHaveBeenCalledTimes(1);
+  expect(await Order.countDocuments({ shopId: shop._id, externalOrderId })).toBe(1);
+  expect(await Raw.findOne({ importJobId: queued.jobId }).lean()).toMatchObject({ postImportStatus: 'COMPLETED' });
 });
