@@ -20,6 +20,10 @@ function isActive(record) {
   return record && !record.isDeleted && record.status === hrEmployeeStatuses.ACTIVE;
 }
 
+function isWorkingProfile(profile) {
+  return profile && !profile.isDeleted && [hrEmployeeStatuses.ACTIVE, hrEmployeeStatuses.PROBATION].includes(profile.status);
+}
+
 function unresolved(profileId, workDateKey) {
   return { status: 'SCHEDULE_UNRESOLVED', profileId: toId(profileId), workDateKey };
 }
@@ -177,7 +181,7 @@ async function resolveWorkContext({ profileId, workDateKey } = {}, { cache } = {
   if (!profileId || !isValidWorkDateKey(workDateKey)) return unresolved(profileId, workDateKey);
 
   const profile = await cached(cache, `profile:${profileId}`, () => profileRepository.findById(profileId));
-  if (!isActive(profile)) return unresolved(profileId, workDateKey);
+  if (!isWorkingProfile(profile)) return unresolved(profileId, workDateKey);
 
   const assignment = await scheduleRepository.findEffectiveAssignment(profileId, workDateKey);
   if (!isActive(assignment)) return unresolved(profileId, workDateKey);
@@ -217,7 +221,7 @@ async function resolveWorkContexts({ profileId, workDateKeys = [] } = {}) {
   const dateKeys = [...new Set(workDateKeys.filter(isValidWorkDateKey))];
   if (!profileId || !dateKeys.length) return dateKeys.map((workDateKey) => unresolved(profileId, workDateKey));
   const profile = await profileRepository.findById(profileId);
-  if (!isActive(profile)) return dateKeys.map((workDateKey) => unresolved(profileId, workDateKey));
+  if (!isWorkingProfile(profile)) return dateKeys.map((workDateKey) => unresolved(profileId, workDateKey));
 
   const dateFrom = dateKeys[0];
   const dateTo = dateKeys.at(-1);

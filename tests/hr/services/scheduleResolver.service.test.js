@@ -288,3 +288,24 @@ describe('schedule resolver service', () => {
     expect(scheduleRepository.findCalendarOverrides).not.toHaveBeenCalled();
   });
 });
+
+describe('probation employees', () => {
+  beforeEach(() => { jest.clearAllMocks(); activeSchedule(); });
+
+  test('resolves an effective workday for a probation profile', async () => {
+    profileRepository.findById.mockResolvedValue({ id: 'profile-1', status: 'PROBATION', isDeleted: false });
+    await expect(resolveWorkContext({ ...input, workDateKey: '2026-07-17' }))
+      .resolves.toMatchObject({ status: 'WORKING_DAY' });
+  });
+
+  test('resolves a batch of workdays for a probation profile', async () => {
+    profileRepository.findById.mockResolvedValue({ id: 'profile-1', status: 'PROBATION', isDeleted: false });
+    scheduleRepository.listAssignmentsEffectiveForProfiles.mockResolvedValue([{ id: 'assignment-1', shiftId: 'shift-1', workLocationId: 'location-1', status: 'ACTIVE', effectiveFrom: '2026-01-01' }]);
+    scheduleRepository.findShiftsByIds.mockResolvedValue([{ id: 'shift-1', startTime: '08:00', endTime: '17:30', workdays: [5], status: 'ACTIVE' }]);
+    scheduleRepository.findWorkLocationsByIds.mockResolvedValue([{ id: 'location-1', timezone: 'Asia/Ho_Chi_Minh', status: 'ACTIVE' }]);
+    scheduleRepository.findCalendarOverridesForDates.mockResolvedValue([]);
+    calendarPolicyRepository.listHolidayRange.mockResolvedValue([]);
+    await expect(resolveWorkContexts({ profileId: 'profile-1', workDateKeys: ['2026-07-17'] }))
+      .resolves.toEqual([expect.objectContaining({ status: 'WORKING_DAY' })]);
+  });
+});
