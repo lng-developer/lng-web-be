@@ -2157,6 +2157,7 @@ async function updateVendorProduct(productId, patch, authContext) {
     'productTypeGroupId',
     'name',
     'externalProductId',
+    'mangoteeProductionLineId',
     'imageUrl',
     'productUrl',
     'designTemplateUrl',
