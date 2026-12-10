@@ -11,6 +11,7 @@ router.post('/preview', authPublic.authenticate, read, asyncHandler(controller.p
 router.post('/', authPublic.authenticate, write, asyncHandler(controller.createSubmission));
 router.get('/', authPublic.authenticate, read, asyncHandler(controller.listSubmissions));
 router.get('/by-command/:commandId', authPublic.authenticate, read, asyncHandler(controller.getCommandTrackingResult));
+router.patch('/:submissionId/manual-status', authPublic.authenticate, authPublic.authorizeAnyPermission('SHIPMENTS:WRITE'), asyncHandler(controller.updateManualStatus));
 router.get('/:submissionId', authPublic.authenticate, read, asyncHandler(controller.getSubmission));
 
 module.exports = router;

@@ -5,6 +5,7 @@ const AppError = require('../../../../shared/errors/appError');
 const { assertValidObjectId } = require('../../../../shared/utils/objectId');
 const authPublic = require('../../../auth/public');
 const shipmentPublic = require('../../../shipment/public');
+const auditPublic = require('../../../audit/public');
 const orderPublic = require('../../../order/public');
 const repository = require('../repositories/amazonTrackingSubmission.repository');
 const extensionCommandRepository = require('../../extensionCommand/repositories/extensionCommand.repository');
@@ -635,6 +636,25 @@ function canReadSubmission(authContext, scope) {
     .some((permission) => authPublic.canAccessScope(authContext, permission, scope));
 }
 
+async function updateManualStatus(submissionId, { status, expectedStatus }, authContext) {
+  assertValidObjectId(submissionId, 'submissionId');
+  const submission = await repository.findById(submissionId);
+  if (!submission) throw notFound('Submission not found');
+  assertUserShopAccess(authContext, submission.shopId, 'SHIPMENTS:WRITE');
+  if ((submission.manualStatus || null) !== expectedStatus) throw conflict('Batch status changed; refresh and try again');
+  if ((submission.manualStatus || null) === status) return toSubmissionDto(submission);
+  const updated = await repository.updateManualStatus(submissionId, submission.updatedAt, status);
+  if (!updated) throw conflict('Batch changed; refresh and try again');
+  await auditPublic.record({
+    actorType: authContext.accountId ? 'ACCOUNT' : 'SYSTEM', actorAccountId: authContext.accountId || null,
+    action: 'AMAZON_TRACKING_BATCH_MANUAL_STATUS_UPDATED', entityType: 'AMAZON_TRACKING_SUBMISSION',
+    entityId: String(submissionId), scopeType: 'SHOP', scopeId: String(submission.shopId),
+    outcome: 'SUCCEEDED', source: 'HTTP', changes: { manualStatus: { from: submission.manualStatus || null, to: status } },
+    metadata: {}, deduplicationKey: `tracking-manual-status:${crypto.randomUUID()}`,
+  }, {});
+  return toSubmissionDto(updated);
+}
+
 async function listSubmissions(query, authContext) {
   let shopIds;
   if (query.shopId) {
@@ -695,6 +715,7 @@ module.exports = {
   recordAmazonBatch,
   markTerminal,
   listSubmissions,
+  updateManualStatus,
   getSubmission,
   getCommandTrackingResult,
 };
