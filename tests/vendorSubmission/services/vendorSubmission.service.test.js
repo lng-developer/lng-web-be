@@ -937,6 +937,32 @@ describe('vendorSubmission.service', () => {
     }), { persistSource: expect.any(Function) });
   });
 
+  test.each([false, true])('uses the submitted bundle SKU only when cost center identity matches (mismatch=%s)', async (mismatch) => {
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    const siblingId = '660000000000000000120099';
+    const siblingItemId = '660000000000000000120098';
+    const common = { ...submission.payloadSnapshot, fulfillQty: 1, vendorClientOrderId: 'BP-reference' };
+    const siblingSnapshot = { ...common, vendorCostCenter: { id: 'center-2', code: 'NOT-THE-SKU', currency: 'USD' } };
+    const ownerSnapshot = { ...common, vendorCostCenter: { id: 'center-1', sku: 'SKU-1', currency: 'USD' },
+      bundledSubmissionIds: [siblingId, submissionId], bundledItems: [
+        { ...siblingSnapshot, vendorCostCenter: { id: mismatch ? 'other' : 'center-2', sku: 'SKU-2' } },
+        { ...common, vendorCostCenter: { id: 'center-1', sku: 'SKU-1' } },
+      ] };
+    const owner = { ...submission, provider: 'BURGERPRINTS', status: 'SUBMITTED', vendorExternalOrderId: 'BP-1', payloadSnapshot: ownerSnapshot };
+    const sibling = { ...owner, _id: siblingId, orderItemId: siblingItemId, payloadSnapshot: siblingSnapshot };
+    repository.listCostBundle.mockResolvedValue([sibling, owner]);
+    repository.recordVendorCostCheck.mockImplementation(async (id) => id === submissionId ? owner : sibling);
+    const line = (sku, amount) => ({ sku, quantity: 1, currency: 'USD', sub_amount: amount,
+      shipping_fee: '0.00', tax_amount: '0.00', amount });
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: jest.fn().mockResolvedValue({ id: 'BP-1',
+      reference_id: 'BP-reference', currency: 'USD', items: [line('SKU-1', '10.00'), line('SKU-2', '20.00')] }) });
+    const result = await trySyncSubmittedCosts(owner);
+    expect(result).toBe(!mismatch);
+    if (mismatch) expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+    else expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(siblingItemId,
+      expect.objectContaining({ totalAmount: 2000 }), { persistSource: expect.any(Function) });
+  });
+
   test('shares the full retry cadence across bundle members after a partial cost sync', async () => {
     const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
     const siblingId = '660000000000000000120099';
