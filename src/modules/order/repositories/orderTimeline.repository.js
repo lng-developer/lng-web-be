@@ -67,6 +67,15 @@ async function listQuantityUpdates(orderItemIds, { session } = {}) {
   return query.lean();
 }
 
+async function hasShipmentTrackingEvent(orderItemId) {
+  return Boolean(await OrderTimeline.findOne({
+    orderItemId,
+    source: 'SHIPMENT',
+    eventType: 'TRACKING_AVAILABLE',
+    'metadata.trackingNumber': /\S/,
+  }).select('_id').lean());
+}
+
 async function firstTrackingDates(shipments) {
   const expected = new Map(shipments.map(row => [String(row._id), row]));
   const events = await OrderTimeline.find({
@@ -87,6 +96,7 @@ async function firstTrackingDates(shipments) {
 
 module.exports = {
   firstTrackingDates,
+  hasShipmentTrackingEvent,
   listQuantityUpdates,
   create,
   createOnce,

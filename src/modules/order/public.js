@@ -71,6 +71,7 @@ const publicPort = {
   updateItemListingId: orderItemStatusTransitionService.updateItemListingId,
   relinkItemsForCatalogMerge: orderItemRepository.relinkItemsForCatalogMerge,
   firstTrackingDates: orderTimelineRepository.firstTrackingDates,
+  hasShipmentTrackingEvent: orderTimelineRepository.hasShipmentTrackingEvent,
   appendTimeline: orderTimelineService.appendTimeline,
   appendTimelineOnce: orderTimelineService.appendTimelineOnce,
   validateAddress: orderAddressValidationService.validateAddress,
