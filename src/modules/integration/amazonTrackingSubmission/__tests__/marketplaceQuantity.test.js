@@ -143,3 +143,11 @@ test('blocks legacy upload files even when marketplace quantities match', async 
   await expect(service.getLeasedPayload('command', { clientId: 'client', leaseToken: 'lease' }, { tokenType: 'EXTENSION', extensionTokenId: 'token' })).rejects.toThrow(/explicit shipping details/);
   await expect(service.getSubmission('draft', auth)).rejects.toThrow(/explicit shipping details/);
 });
+
+test('replacement tracking uses the original Amazon order and item for any vendor', async () => {
+  items[0] = { ...items[0], replacementOfOrderItemId: 'original', marketplaceExternalOrderId: '113-9411149-2297056', marketplaceExternalItemId: '175559378622321' };
+  shipments[0].externalOrderId = '113-9411149-2297056-R1';
+  shipments[0].provider = 'ANY_VENDOR';
+  const result = await service.previewSubmission({ shopId, shipmentIds: [shipmentIds[0]] }, auth);
+  expect(result.tsv.trim().split('\r\n')[1].split('\t').slice(0, 3)).toEqual(['113-9411149-2297056', '175559378622321', '1']);
+});
