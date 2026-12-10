@@ -61,6 +61,15 @@ async function updateImportResult(rawRecordId, patch) {
   ).lean();
 }
 
+async function markUnchangedOrdersSkipped(jobId, rows) {
+  return ExternalOrderRawRecord.bulkWrite(rows.map(({ rawRecordId, orderId }) => ({
+    updateOne: {
+      filter: { _id: rawRecordId, importJobId: jobId, importStatus: { $in: ['PENDING', 'FAILED'] } },
+      update: { $set: { importStatus: 'SKIPPED', postImportStatus: 'SKIPPED', orderId, errorCode: null, errorMessage: null } },
+    },
+  })), { ordered: false });
+}
+
 async function updatePostImportResult(rawRecordId, patch, { incrementAttempts = false } = {}) {
   const update = { $set: patch };
   if (incrementAttempts) update.$inc = { postImportAttempts: 1 };
@@ -237,6 +246,7 @@ module.exports = {
   findByJobAndRow,
   updateNormalizeResult,
   updateImportResult,
+  markUnchangedOrdersSkipped,
   updatePostImportResult,
   claimPostImportRecords,
   updatePostImportResultForLease,

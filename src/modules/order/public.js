@@ -29,6 +29,8 @@ const publicPort = {
   assertMarketplaceAllowsFulfillment: require('./services/orderFulfillmentGuard.service').assertMarketplaceAllowsFulfillment,
   processListingImage: require('./services/etsyListingImage.service').processListingImage,
   importExternalOrder: orderImportService.importExternalOrder,
+  listUnchangedAmazonImportOrders: orderImportService.listUnchangedAmazonImportOrders,
+  relinkImportedOrderFinance: orderImportService.relinkImportedOrderFinance,
   findById: orderRepository.findById,
   findOrdersByIds: orderRepository.findByIds,
   findAssignedOrderIds: orderRepository.findIdsByAssignedStaff,

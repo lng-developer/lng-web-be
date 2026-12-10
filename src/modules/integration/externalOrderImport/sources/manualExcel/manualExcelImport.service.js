@@ -510,15 +510,37 @@ async function autoEnqueueAmazonListingImages({ dtos, shopId }) {
   }
 }
 
-async function processImportDtos({ dtos, validRows, config, shopId, jobId }) {
+async function processImportDtos({ dtos, validRows, config, shopId, jobId, batchSkip = false }) {
   let importedCount = 0;
   let skippedCount = 0;
   let failedCount = 0;
   let issuesCount = 0;
   let postImportQueuedCount = 0;
 
+  const rowsByOrder = new Map();
+  for (const entry of validRows) {
+    const key = config.getExternalOrderId(entry.row);
+    if (!rowsByOrder.has(key)) rowsByOrder.set(key, []);
+    rowsByOrder.get(key).push(entry);
+  }
+
+  const unchanged = batchSkip && dtos[0]?.source === externalOrderImportSources.AMAZON_EXTENSION_REPORT
+    ? await orderPublic.listUnchangedAmazonImportOrders(dtos)
+    : [];
+  const skippedOrders = new Set(unchanged.map(({ externalOrderId }) => externalOrderId));
+  if (unchanged.length) {
+    const skippedRows = unchanged.flatMap(({ externalOrderId, orderId }) => (
+      (rowsByOrder.get(externalOrderId) || []).map(({ rawRecord }) => ({ rawRecordId: toId(rawRecord), orderId }))
+    ));
+    // Enqueue before marking rows skipped so a failed enqueue remains replayable.
+    await require('../../services/skippedOrderFinanceQueue.service').enqueueSkippedOrderFinance(jobId, unchanged);
+    await rawRecordRepository.markUnchangedOrdersSkipped(jobId, skippedRows);
+    skippedCount += skippedRows.length;
+  }
+
   for (const dto of dtos) {
-    const rowsForOrder = validRows.filter(({ row }) => config.getExternalOrderId(row) === dto.externalOrderId);
+    if (skippedOrders.has(dto.externalOrderId)) continue;
+    const rowsForOrder = rowsByOrder.get(dto.externalOrderId) || [];
 
     try {
       const importDto = await normalizeDtoSkus(dto);
@@ -942,6 +964,7 @@ async function retryManualImportJob(job) {
   const result = await processImportDtos({
     dtos,
     validRows: retryRows,
+    batchSkip: true,
     config,
     shopId: toId(job.shopId),
     jobId,
