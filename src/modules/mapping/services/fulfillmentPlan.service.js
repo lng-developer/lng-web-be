@@ -547,6 +547,16 @@ function normalizeComparableSize(value) {
   return dimension ? `${dimension[1]}X${dimension[2]}` : normalized;
 }
 
+function hasMultipleProductColors(costCenters) {
+  const colors = new Set();
+  for (const cc of costCenters) {
+    const color = normalizeCostCenterValue(cc.standardColor || cc.vendorColor || cc.attributes?.color);
+    if (color) colors.add(color);
+    if (colors.size > 1) return true;
+  }
+  return false;
+}
+
 function scoreCostCenter(costCenter, item, normalizedInputs = [], options = {}) {
   const normalizationRules = options.normalizationRules || [];
   const terms = termsFromItem(item, normalizedInputs, normalizationRules);
@@ -637,16 +647,8 @@ function scoreCostCenter(costCenter, item, normalizedInputs = [], options = {}) 
   }
   const colorAgnostic = !costCenter.standardColor && !costCenter.vendorColor && !attributes.color;
   const productCostCenters = Array.isArray(options.productCostCenters) ? options.productCostCenters : [];
-  const hasMultipleProductColors = (() => {
-    if (!productCostCenters.length) return false;
-    const colors = new Set();
-    for (const cc of productCostCenters) {
-      const colorVal = normalizeCostCenterValue(cc.standardColor || cc.vendorColor || cc.attributes?.color);
-      if (colorVal) colors.add(colorVal);
-    }
-    return colors.size > 1;
-  })();
-  const isEffectivelyColorAgnostic = colorAgnostic || (!terms.color && !hasMultipleProductColors && productCostCenters.length > 0);
+  const isEffectivelyColorAgnostic = colorAgnostic
+    || (!terms.color && !options.hasMultipleProductColors && productCostCenters.length > 0);
   const sizeMatched = (standardSizeMatch && vendorSizeMatch) || standardSizeMatch;
   const isBackVariant = /(_|-|\b)BACK$/i.test(String(costCenter.code || ''))
     || /(_|-|\b)BACK$/i.test(String(costCenter.sku || ''));
@@ -945,11 +947,15 @@ async function searchVendorCandidatesForOrderItem(orderItemId, query = {}, authC
     }
   }
 
+  const productHasMultipleColors = new Map([...productCostCentersMap].map(([id, centers]) => [
+    id, hasMultipleProductColors(centers),
+  ]));
   const rows = (result.items || []).map((row) => {
     const costCenter = row.vendorCostCenter || {};
     const pId = String(row.vendorProduct?._id || row.vendorProduct?.id || costCenter.vendorProductId || '');
     const scored = scoreCostCenter(costCenter, item, scoringInputs, {
       productCostCenters: productCostCentersMap.get(pId) || [],
+      hasMultipleProductColors: productHasMultipleColors.get(pId),
       normalizationRules,
     });
     return {
@@ -1387,6 +1393,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     const availableRows = vendorPublic.isBurgerprintsVendor(vendor)
       ? await vendorPublic.filterAvailableVendorCostCenters(vendor, rows)
       : rows;
+    const multipleColors = hasMultipleProductColors(rows);
     return availableRows.map((row) => ({
       ...row,
       vendorProductId: row.vendorProductId || productId,
@@ -1395,6 +1402,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
       ...(() => {
         const scored = scoreCostCenter(row, effectiveItem, preview.normalizedInputs, {
           productCostCenters: rows,
+          hasMultipleProductColors: multipleColors,
           normalizationRules,
         });
         return {

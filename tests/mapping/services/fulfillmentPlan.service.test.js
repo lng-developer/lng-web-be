@@ -1206,6 +1206,25 @@ describe('fulfillmentPlan.service', () => {
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
+  test.each(['preview', 'search'])('%s scans product colors in linear work', async (mode) => {
+    let colorReads = 0;
+    const centers = Array.from({ length: 200 }, (_, index) => ({
+      ...costCenter, _id: String(index).padStart(24, '0'), sku: `SKU-${index}`,
+      get standardColor() { colorReads += 1; return 'Black'; },
+    }));
+    if (mode === 'preview') {
+      vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValueOnce(centers);
+      await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
+    } else {
+      vendorPublic.searchVendorCostCenters.mockResolvedValueOnce({
+        items: centers.map((vendorCostCenter) => ({ vendor: vendorProduct.vendorId, vendorProduct, vendorCostCenter })),
+        pagination: { total: centers.length, page: 1, limit: 200 },
+      });
+      await service.searchVendorCandidatesForOrderItem(orderItemId, { manualBrowse: true }, { permissions: ['MAPPING:READ'] });
+    }
+    expect(colorReads).toBeLessThan(centers.length * 20);
+  });
+
   test('manual candidate browsing does not inherit normalized size or color', async () => {
     vendorPublic.listVendorProducts.mockResolvedValue({
       items: [vendorProduct, { ...vendorProduct, id: 'product-2', name: 'Product Two' }],
