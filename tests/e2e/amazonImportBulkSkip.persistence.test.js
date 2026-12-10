@@ -41,7 +41,7 @@ test('imports Amazon report alongside unchanged orders and schedules finance', a
   const newRows = Array.from({ length: newCount }, (_, n) => row(oldCount + n, 10000 + n));
   newRows.push(row(oldCount, 20000));
 
-  jest.spyOn(orderPublic, 'validateAddress').mockResolvedValue({ status: 'VALID' });
+  const validateAddress = jest.spyOn(orderPublic, 'validateAddress').mockResolvedValue({ status: 'VALID' });
   const relink = jest.spyOn(finance, 'relinkFinanceRowsForOrderItem');
   const queued = await importer.prepareQueuedManualExcelOrderReport({
     buffer: fixture.csvBuffer([...oldRows, ...newRows]),
@@ -52,7 +52,8 @@ test('imports Amazon report alongside unchanged orders and schedules finance', a
   const created = await Order.find({ externalOrderId: { $in: newRows.map((x) => x['order-id']) } }).sort({ createdAt: 1 }).lean();
   expect(created).toHaveLength(newCount);
   expect(await Raw.countDocuments({ importJobId: queued.jobId, importStatus: 'SKIPPED' })).toBe(oldRows.length);
-  expect(await Raw.countDocuments({ importJobId: queued.jobId, importStatus: 'IMPORTED' })).toBe(newRows.length);
+  expect(await Raw.countDocuments({ importJobId: queued.jobId, importStatus: 'IMPORTED', postImportStep: 'ADDRESS', postImportStatus: 'QUEUED' })).toBe(newRows.length);
+  expect(validateAddress).not.toHaveBeenCalled();
   expect(relink).toHaveBeenCalledTimes(newRows.length);
   expect(mockJobs.map(({ queue, data }) => [queue, data.orderId])).toEqual(existing.map((order) => (
     ['external-order-skipped-finance', String(order._id)]

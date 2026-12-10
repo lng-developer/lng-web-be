@@ -162,9 +162,11 @@ async function syncListingPreviewImage(orderItemId, extractResult) {
   await orderPublic.syncOrderWorkbenchListingImage(listingId, displayImageUrl);
 }
 
-async function processCustomizationAssets(payload = {}, { isFinalAttempt = false } = {}) {
+async function processCustomizationAssets(payload = {}, { isFinalAttempt = false, inline = false } = {}) {
   try {
-    const parsed = await customizationPublic.parseForOrderItem(payload.orderItemId);
+    const existing = inline ? await customizationPublic.getByOrderItem(payload.orderItemId) : null;
+    const parsed = existing?.status === 'PARSED' ? existing : await customizationPublic.parseForOrderItem(payload.orderItemId);
+    if (inline && parsed?.status !== 'PARSED') throw new Error('Customization requires review before mapping');
     const item = parsed?.status === 'PARSED' ? await orderPublic.findItemById(payload.orderItemId) : null;
     // Asset retries must not move an order back from mapping or production.
     if (parsed?.status === 'PARSED' && item?.status === 'CUSTOMIZATION_PENDING') {
@@ -183,31 +185,36 @@ async function processCustomizationAssets(payload = {}, { isFinalAttempt = false
     }
 
     const downloadResult = await customizationPublic.downloadAssetsForOrderItem(payload.orderItemId, {
-      retryFailed: false,
+      retryFailed: inline,
       maxBytes: 50 * 1024 * 1024,
       timeoutMs: 30000,
       idleTimeoutMs: 15000,
       maxRedirects: 3,
     });
 
-    if ((downloadResult.downloadedCount || 0) > 0) {
-      await customizationPublic.inspectDownloadedZipForOrderItem(payload.orderItemId, {
+    if (inline && downloadResult.failedCount) throw new Error('Customization asset download failed');
+    const hasDownloadedZip = inline && downloadResult.assets?.some((asset) => asset.status === 'DOWNLOADED');
+    if ((downloadResult.downloadedCount || 0) > 0 || hasDownloadedZip) {
+      const inspection = await customizationPublic.inspectDownloadedZipForOrderItem(payload.orderItemId, {
         maxEntries: 50,
         maxTotalUncompressedBytes: 100 * 1024 * 1024,
         maxSingleEntryUncompressedBytes: 50 * 1024 * 1024,
       });
+      if (inline && inspection?.zipInspectionStatus === 'FAILED') throw new Error('Customization ZIP inspection failed');
       const extractResult = await customizationPublic.extractZipImagesForOrderItem(payload.orderItemId, {
         maxImages: 10,
         maxSingleImageBytes: 50 * 1024 * 1024,
         maxTotalImageBytes: 100 * 1024 * 1024,
       });
+      if (inline && extractResult?.failedCount) throw new Error('Customization ZIP extraction failed');
       await handleExtractedCustomization(payload, extractResult);
       await syncListingPreviewImage(payload.orderItemId, extractResult);
     }
 
-    await postImportMappingQueue.enqueuePostImportMappingJob(payload);
+    if (!inline) await postImportMappingQueue.enqueuePostImportMappingJob(payload);
     return { skipped: false, downloadedCount: downloadResult.downloadedCount || 0 };
   } catch (error) {
+    if (inline) throw error;
     await updatePayloadRawRecords(payload, {
       postImportErrorCode: error.code || externalOrderImportIssueTypes.CUSTOMIZATION_CREATE_FAILED,
       postImportErrorMessage: getErrorMessage(error),

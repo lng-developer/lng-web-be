@@ -304,7 +304,7 @@ function getDtoItemByExternalItemId(dto, externalItemId) {
   return (dto.items || []).find((item) => String(item.externalItemId) === String(externalItemId));
 }
 
-async function markImportedItemRows({ dto, itemResult, importResult }) {
+async function markImportedItemRows({ dto, itemResult, importResult, deferred }) {
   const dtoItem = getDtoItemByExternalItemId(dto, itemResult.externalItemId);
   const rawRecordIds = dtoItem && dtoItem.rawRecordIds && dtoItem.rawRecordIds.length > 0
     ? dtoItem.rawRecordIds
@@ -316,6 +316,8 @@ async function markImportedItemRows({ dto, itemResult, importResult }) {
       orderId: importResult.orderId,
       orderItemId: itemResult.orderItemId,
       orderImportOutcome: importResult.created ? 'CREATED' : importResult.updated ? 'UPDATED' : null,
+      ...(importResult.terminal ? { postImportStatus: externalOrderPostImportStatuses.SKIPPED }
+        : deferred ? { postImportStep: 'ADDRESS', postImportStatus: externalOrderPostImportStatuses.PENDING } : {}),
     })
   )));
 }
@@ -352,10 +354,10 @@ async function validateImportedAddress({ dto, importResult }) {
   }
 }
 
-async function enqueuePostImportMappingForImportedItems({ dto, importResult }) {
+async function enqueuePostImportMappingForImportedItems({ dto, importResult, deferred }) {
   let queuedCount = 0;
   for (const itemResult of importResult.itemResults || []) {
-    if (itemResult.hasCustomization) continue;
+    if (itemResult.hasCustomization && !deferred) continue;
 
     const dtoItem = getDtoItemByExternalItemId(dto, itemResult.externalItemId);
     const rawRecordIds = dtoItem && dtoItem.rawRecordIds && dtoItem.rawRecordIds.length > 0
@@ -371,7 +373,7 @@ async function enqueuePostImportMappingForImportedItems({ dto, importResult }) {
       externalItemId: itemResult.externalItemId,
       asin: itemResult.asin || null,
       source: 'EXTERNAL_ORDER_IMPORT',
-    });
+    }, ...(deferred ? [{ deferred: true }] : []));
     if (result.queued) queuedCount += 1;
   }
 
@@ -555,15 +557,20 @@ async function processImportDtos({ dtos, validRows, config, shopId, jobId, batch
         });
         continue;
       }
+      const deferred = batchSkip && dto.source === externalOrderImportSources.AMAZON_EXTENSION_REPORT;
       await listingImageQueue.enqueueListingImages(importDto, importResult);
       const itemResults = importResult.itemResults || [];
 
       for (const itemResult of itemResults) {
-        await markImportedItemRows({ dto, itemResult, importResult });
+        await markImportedItemRows({ dto, itemResult, importResult, deferred });
       }
 
       importedCount += rowsForOrder.length;
       if (importResult.terminal) continue;
+      if (deferred) {
+        postImportQueuedCount += await enqueuePostImportMappingForImportedItems({ dto, importResult, deferred: true });
+        continue;
+      }
       const readinessIssueCount = await createCustomizationPayloads({
           dto,
           importResult,

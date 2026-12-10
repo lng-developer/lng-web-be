@@ -157,7 +157,7 @@ async function getImportJobProgress(jobId, authContext) {
   const parsedDone = (rawCounts.normalized || 0) + (rawCounts.normalizeFailed || 0) + (rawCounts.normalizeSkipped || 0) + archivedSkipped;
   const importSkipped = (rawCounts.importSkipped || 0) + archivedSkipped;
   const importDone = postImportTotal + (rawCounts.importFailed || 0) + importSkipped;
-  const mappingDone = (rawCounts.postImportCompleted || 0) + (rawCounts.postImportFailed || 0);
+  const mappingDone = (rawCounts.postImportCompleted || 0) + (rawCounts.postImportFailed || 0) + (rawCounts.importedPostImportSkipped || 0);
 
   return {
     job: (await require('./importJobPresentation.service').enrichJobs([job]))[0],
@@ -426,7 +426,7 @@ async function retryPostImportRawRecords(jobId, rawRecordIds = [], authContext) 
       externalOrderId: record.externalOrderId,
       externalItemId: record.externalItemId,
       source: 'EXTERNAL_ORDER_IMPORT_MANUAL_RETRY',
-    }, { force: true });
+    }, { force: true, ...(record.postImportStep ? { deferred: true } : {}) });
 
     results.push({
       rawRecordId: toId(record),
@@ -496,7 +496,7 @@ async function processImportJob(jobId, authContext = {}) {
         externalOrderId: rawRecord.externalOrderId,
         externalItemId: rawRecord.externalItemId,
         source: 'EXTERNAL_ORDER_IMPORT',
-      });
+      }, ...(rawRecord.postImportStep ? [{ deferred: true, force: true }] : []));
       if (result.queued) requeuedPostImportJobs += 1;
     }
 
