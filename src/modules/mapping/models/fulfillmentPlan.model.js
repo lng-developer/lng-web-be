@@ -144,6 +144,7 @@ const fulfillmentPlanSchema = new mongoose.Schema(
     blockingReasons: { type: [String], default: [] },
     checks: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     snapshot: { type: fulfillmentPlanSnapshotSchema, default: () => ({}) },
+    _packedBson: { type: mongoose.Schema.Types.Mixed },
     resolvedBy: { type: mongoose.Schema.Types.ObjectId, default: null },
     resolvedAt: { type: Date, default: null },
   },

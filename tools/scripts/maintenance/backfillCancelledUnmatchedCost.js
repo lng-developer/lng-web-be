@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const config = require('../../../src/config');
 const OrderItem = require('../../../src/modules/order/models/orderItem.model');
 const Snapshot = require('../../../src/modules/finance/models/financeSnapshot.model');
-const Plan = require('../../../src/modules/mapping/models/fulfillmentPlan.model');
+const planRepository = require('../../../src/modules/mapping/repositories/fulfillmentPlan.repository');
 const Task = require('../../../src/modules/production/models/productionTask.model');
 const Submission = require('../../../src/modules/vendorSubmission/models/vendorSubmission.model');
 const Shipment = require('../../../src/modules/shipment/models/shipment.model');
@@ -23,7 +23,7 @@ async function inspect(itemId, session) {
   const opts = session ? { session } : {};
   const item = await OrderItem.findById(itemId, null, opts).lean();
   const snapshot = unpackBsonFields(await Snapshot.findOne({ orderItemId: itemId }, null, opts).lean());
-  const plan = await Plan.findOne({ orderItemId: itemId }, null, opts).lean();
+  const plan = await planRepository.findByOrderItem(itemId, opts);
   const task = await Task.findOne({ orderItemId: itemId }, { _id: 1 }, opts).lean();
   const submission = await Submission.findOne({ orderItemId: itemId }, { _id: 1 }, opts).lean();
   const shipment = await Shipment.findOne({ orderItemId: itemId }, { _id: 1 }, opts).lean();

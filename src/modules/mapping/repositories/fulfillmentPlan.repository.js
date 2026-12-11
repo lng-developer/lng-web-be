@@ -1,7 +1,43 @@
 const FulfillmentPlan = require('../models/fulfillmentPlan.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination } = require('../../../shared/utils/pagination');
+const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const { fulfillmentPipelineStageBlockers } = require('../constants/fulfillmentPlan.constants');
+
+const { BSON } = mongoose.mongo;
+const centerPath = 'snapshot.vendorCostCenter';
+
+function readPlan(plan) {
+  if (!plan?._packedBson) return plan;
+  const { _packedBson, ...inline } = plan;
+  const { vendorCostCenter } = unpackBsonFields({ _packedBson });
+  return { ...inline, snapshot: { ...inline.snapshot, vendorCostCenter } };
+}
+
+function packCostCenter(vendorCostCenter) {
+  const { _packedBson } = packBsonFields({ vendorCostCenter }, ['vendorCostCenter']);
+  if (_packedBson
+    && BSON.calculateObjectSize({ vendorCostCenter: null, _packedBson }) < BSON.calculateObjectSize({ vendorCostCenter })) {
+    return _packedBson;
+  }
+  return null;
+}
+
+async function planWrite(payload) {
+  const { snapshot } = payload;
+  if (snapshot === undefined) return { $set: payload };
+  if (snapshot?.vendorCostCenter && process.env.FULFILLMENT_PLAN_SNAPSHOT_PACKED_WRITE === 'true') {
+    // Validate and cast the typed snapshot before replacing its cost center with BSON.
+    const candidate = new FulfillmentPlan({ snapshot });
+    await candidate.validate(['snapshot']);
+    const { vendorCostCenter } = candidate.snapshot.toObject();
+    const _packedBson = packCostCenter(vendorCostCenter);
+    if (_packedBson) {
+      return { $set: { ...payload, snapshot: { ...snapshot, vendorCostCenter: null }, _packedBson } };
+    }
+  }
+  return { $set: payload, $unset: { _packedBson: 1 } };
+}
 
 function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
@@ -25,27 +61,29 @@ function buildFilter(query = {}) {
 async function findByOrderItem(orderItemId, { session } = {}) {
   const query = FulfillmentPlan.findOne({ orderItemId });
   if (session) query.session(session);
-  return query.lean();
+  return readPlan(await query.lean());
 }
 
 async function listByOrder(orderId, { session } = {}) {
   const query = FulfillmentPlan.find({ orderId });
   if (session) query.session(session);
-  return query.lean();
+  return (await query.lean()).map(readPlan);
 }
 
 async function updateSnapshot(orderItemId, snapshot, { session } = {}) {
-  return FulfillmentPlan.findOneAndUpdate(
-    { orderItemId }, { $set: { snapshot } },
+  const update = await planWrite({ snapshot });
+  return readPlan(await FulfillmentPlan.findOneAndUpdate(
+    { orderItemId }, update,
     { session, returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean());
 }
 
 async function listByOrderItemIds(orderItemIds = []) {
   if (!orderItemIds.length) return [];
-  return FulfillmentPlan.find({ orderItemId: { $in: orderItemIds } })
-    .select('orderId orderItemId listingId listingVariantId status selectionMode snapshot blockingReasons checks resolvedAt createdAt updatedAt')
+  const plans = await FulfillmentPlan.find({ orderItemId: { $in: orderItemIds } })
+    .select('orderId orderItemId listingId listingVariantId status selectionMode snapshot _packedBson blockingReasons checks resolvedAt createdAt updatedAt')
     .lean();
+  return plans.map(readPlan);
 }
 
 async function listByListingId(listingId) {
@@ -104,16 +142,49 @@ async function listBlockedOrderItemIdsForRuleScope(query = {}) {
 }
 
 async function upsertByOrderItem(orderItemId, payload) {
-  return FulfillmentPlan.findOneAndUpdate(
+  const update = await planWrite(payload);
+  return readPlan(await FulfillmentPlan.findOneAndUpdate(
     { orderItemId },
-    { $set: payload },
+    update,
     {
       upsert: true,
       returnDocument: 'after',
       runValidators: true,
       setDefaultsOnInsert: true,
     },
-  ).lean();
+  ).lean());
+}
+
+async function rewriteSnapshotCostCenters({ mode, dryRun = true, limit = 0 }) {
+  if (!['pack', 'inline'].includes(mode)) throw new Error('Snapshot rewrite mode must be pack or inline');
+  const pack = mode === 'pack';
+  const filter = { _packedBson: { $exists: !pack }, ...(pack && { [centerPath]: { $type: 'object' } }) };
+  const rows = FulfillmentPlan.find(filter).sort({ _id: 1 }).limit(limit).lean().cursor({ batchSize: 50 });
+  const result = { scanned: 0, eligible: 0, written: 0, conflicts: 0, beforeBytes: 0, afterBytes: 0 };
+  for await (const row of rows) {
+    result.scanned += 1;
+    const _packedBson = pack ? packCostCenter(row.snapshot.vendorCostCenter) : null;
+    if (pack && !_packedBson) continue;
+    const next = pack
+      ? { ...row, snapshot: { ...row.snapshot, vendorCostCenter: null }, _packedBson }
+      : readPlan(row);
+    result.eligible += 1;
+    result.beforeBytes += BSON.calculateObjectSize(row);
+    result.afterBytes += BSON.calculateObjectSize(next);
+    if (dryRun) continue;
+
+    const update = pack
+      ? { $set: { [centerPath]: null, _packedBson } }
+      : { $set: { [centerPath]: next.snapshot.vendorCostCenter }, $unset: { _packedBson: 1 } };
+    const originalPath = pack ? centerPath : '_packedBson';
+    const original = pack ? row.snapshot.vendorCostCenter : row._packedBson;
+    const saved = await FulfillmentPlan.collection.updateOne({
+      ...filter, _id: row._id, updatedAt: row.updatedAt ?? null, [originalPath]: { $eq: original },
+    }, update);
+    result.written += saved.modifiedCount;
+    result.conflicts += 1 - saved.modifiedCount;
+  }
+  return result;
 }
 
 function escapeRegex(value) {
@@ -159,7 +230,7 @@ async function listUnmatched(query = {}) {
     },
   ]);
   return {
-    items: result.items || [],
+    items: (result.items || []).map(readPlan),
     pagination: { total: result.total?.[0]?.count || 0, page, limit },
   };
 }
@@ -230,6 +301,7 @@ module.exports = {
   listPsdRefreshTargetsByListingAndProductType,
   listBlockedOrderItemIdsForRuleScope,
   listUnmatched,
+  rewriteSnapshotCostCenters,
   summarize,
   upsertActiveByOrderItem: upsertByOrderItem,
   upsertByOrderItem,
