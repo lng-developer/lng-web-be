@@ -24,6 +24,7 @@ const { enqueueSnapshotRecalculation } = require('./financeSnapshotQueue.service
 const adsUnassignedRowRepository = require('../repositories/adsUnassignedRow.repository');
 const financeAccess = require('./financeAccess.service');
 const adsShopMappingService = require('./adsShopMapping.service');
+const { isDurableReportAsset, ledgerSources, readVerifiedLedgerSource, referenceLedgerRaw } = require('./ledgerSourceEvidence');
 const {
   parseAdsCsv,
   parseDate,
@@ -276,7 +277,7 @@ async function autoConfirmExactOrderRefund(identity, summary, authContext) {
   return refunds.length;
 }
 
-async function processTransactionRow(row, context, summary, authContext) {
+async function processTransactionRow(row, context, summary, authContext, verifiedLedgerSource) {
   try {
     const grossRefundAmount = isRefundRow(row) ? Math.abs(
       (row.productSalesAmount || 0) + (row.shippingCreditsAmount || 0) + (row.otherAmount || 0),
@@ -327,6 +328,7 @@ async function processTransactionRow(row, context, summary, authContext) {
     if (!context.dryRun) {
       await repository.upsertLedgerLine({
         ...payload,
+        rawReference: referenceLedgerRaw(payload.rawReference, verifiedLedgerSource),
         transactionType: row.transactionType || null,
         transactionStatus: row.transactionStatus || null,
         ledgerCategory: 'TRANSACTION',
@@ -391,7 +393,7 @@ async function processTransactionRow(row, context, summary, authContext) {
   }
 }
 
-async function importTransactions(text, rawContext = {}, authContext, onProgress = async () => {}) {
+async function importTransactions(text, rawContext = {}, authContext, onProgress = async () => {}, { verifiedLedgerSource = false } = {}) {
   const context = normalizeContext(rawContext, authContext);
   const parsed = parseTransactionCsv(text);
   const { rows } = parsed;
@@ -400,7 +402,7 @@ async function importTransactions(text, rawContext = {}, authContext, onProgress
   let lastReportedAt = Date.now();
   await onProgress({ processedRows: 0, validRows: 0, skippedRows: 0, errorCount: summary.errors.length });
   for (const row of rows) {
-    await processTransactionRow(row, context, summary, authContext);
+    await processTransactionRow(row, context, summary, authContext, verifiedLedgerSource);
     completed += 1;
     if (completed === 1 || completed === rows.length || completed % 25 === 0 || Date.now() - lastReportedAt >= 10000) {
       await onProgress({ processedRows: completed, validRows: summary.validRows, skippedRows: summary.skippedRows, errorCount: summary.errors.length });
@@ -418,7 +420,7 @@ async function importTransactions(text, rawContext = {}, authContext, onProgress
   return summary;
 }
 
-async function processSettlementRow(row, context, summary) {
+async function processSettlementRow(row, context, summary, verifiedLedgerSource) {
   try {
     summary.validRows += 1;
     if (row.isHeader) {
@@ -447,8 +449,10 @@ async function processSettlementRow(row, context, summary) {
     if (item?._id || item?.id) summary.affectedOrderItemIds.add(String(item._id || item.id));
     if ((row.externalOrderId || row.sku) && !item) summary.unlinkedRows += 1;
     if (!context.dryRun) {
+      const payload = basePayload(context, row, item);
       await repository.upsertLedgerLine({
-        ...basePayload(context, row, item),
+        ...payload,
+        rawReference: referenceLedgerRaw(payload.rawReference, verifiedLedgerSource),
         transactionType: row.transactionType || null,
         transactionStatus: row.transactionStatus || null,
         amountType: row.amountType || null,
@@ -465,7 +469,7 @@ async function processSettlementRow(row, context, summary) {
   }
 }
 
-async function importSettlements(text, rawContext = {}, authContext, onProgress = async () => {}) {
+async function importSettlements(text, rawContext = {}, authContext, onProgress = async () => {}, { verifiedLedgerSource = false } = {}) {
   const context = normalizeContext(rawContext, authContext);
   const parsed = parseSettlementTxt(text);
   const { rows } = parsed;
@@ -475,7 +479,7 @@ async function importSettlements(text, rawContext = {}, authContext, onProgress 
   let lastReportedAt = Date.now();
   await onProgress({ processedRows: 0, validRows: 0, skippedRows: 0, errorCount: summary.errors.length });
   for (const row of rows) {
-    await processSettlementRow(row, context, summary);
+    await processSettlementRow(row, context, summary, verifiedLedgerSource);
     completed += 1;
     if (completed === 1 || completed === rows.length || completed % 25 === 0 || Date.now() - lastReportedAt >= 10000) {
       await onProgress({ processedRows: completed, validRows: summary.validRows, skippedRows: summary.skippedRows, errorCount: summary.errors.length });
@@ -486,7 +490,7 @@ async function importSettlements(text, rawContext = {}, authContext, onProgress 
   return summary;
 }
 
-async function processAdsRow(row, context, summary) {
+async function processAdsRow(row, context, summary, hasStoredReport) {
   try {
     if (!row.reportDate || !row.campaignName) {
       summary.skippedRows += 1;
@@ -502,7 +506,7 @@ async function processAdsRow(row, context, summary) {
         sourceType: financeSourceTypes.IMPORT,
         sourceRef: context.sourceRef,
         importBatchId: context.importBatchId || null,
-        rawReference: { importKey: row.importKey, raw: row.raw },
+        rawReference: { importKey: row.importKey, ...(!hasStoredReport && { raw: row.raw }) },
       });
       summary.upserted.adsRows += 1;
       return saved;
@@ -513,7 +517,7 @@ async function processAdsRow(row, context, summary) {
   }
 }
 
-async function importAds(text, rawContext = {}, authContext) {
+async function importAds(text, rawContext = {}, authContext, _onProgress, { hasStoredReport = false } = {}) {
   const context = normalizeContext(rawContext, authContext);
   const allowedImportKeys = context.allowedAdsImportKeys && new Set(context.allowedAdsImportKeys);
   const parsed = parseAdsCsv(text);
@@ -524,7 +528,7 @@ async function importAds(text, rawContext = {}, authContext) {
   const mappedRows = context.dryRun ? rows : await mapping.normalizeAmazonAdsSellerRows(rows, context);
   const savedById = new Map();
   for (const [index, row] of mappedRows.entries()) {
-    const saved = await processAdsRow(row, context, summary);
+    const saved = await processAdsRow(row, context, summary, hasStoredReport && Boolean(context.importBatchId));
     if (saved?._id) savedById.set(String(saved._id), { saved, original: rows[index] });
   }
 
@@ -703,6 +707,16 @@ function importerFor(sourceType) {
   throw appError('Unsupported finance import source', httpStatus.BAD_REQUEST, errorCodes.VALIDATION_ERROR);
 }
 
+async function hasDurableAdsReport(sourceAssetId) {
+  let asset;
+  try {
+    asset = await mediaPublic.getAsset(sourceAssetId);
+  } catch (_error) {
+    return false;
+  }
+  return isDurableReportAsset(asset);
+}
+
 async function runImportBatch({
   sourceType,
   sourceAssetId,
@@ -716,6 +730,7 @@ async function runImportBatch({
   existingBatch,
   idempotencyKey,
   contentHash,
+  localSourceRead,
 }) {
   const context = normalizeContext(rawContext, authContext);
   let batch = existingBatch;
@@ -744,11 +759,24 @@ async function runImportBatch({
 
   let result;
   try {
+    const hasStoredReport = sourceType === importSourceTypes.ADS && !context.dryRun
+      && await hasDurableAdsReport(sourceAssetId);
+    const canReferenceLedger = process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE === 'true'
+      && !context.dryRun && Object.hasOwn(ledgerSources, sourceType)
+      && (!existingBatch || (existingBatch.contentHash === contentHash
+        && String(existingBatch.sourceAssetId) === String(sourceAssetId)));
+    const verifiedReport = canReferenceLedger
+      ? await readVerifiedLedgerSource({ sourceAssetId, contentHash }, localSourceRead) : null;
+    if (canReferenceLedger && localSourceRead && verifiedReport === null && /^[a-f0-9]{64}$/i.test(contentHash || '')
+        && await contentHashForFile(filePath) !== contentHash.toLowerCase()) {
+      throw appError('Finance import source checksum mismatch', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+    }
     const summary = await importerFor(sourceType)(
-      await fs.promises.readFile(filePath, 'utf8'),
+      verifiedReport ?? await fs.promises.readFile(filePath, 'utf8'),
       { ...context, importBatchId },
       authContext,
       (progress) => repository.updateImportProgress(importBatchId, progress),
+      { hasStoredReport, verifiedLedgerSource: verifiedReport !== null },
     );
     if (sourceType === importSourceTypes.TRANSACTIONS) {
       await scheduleSnapshotRecalculations(importBatchId, context, summary);
@@ -1203,11 +1231,12 @@ async function retryImportBatch(batchId, authContext, httpContext) {
   if (!sourceBatch) {
     throw appError('Finance import batch not found', httpStatus.NOT_FOUND, errorCodes.RESOURCE_NOT_FOUND);
   }
-  return mediaPublic.withAssetLocalReadFile(sourceBatch.sourceAssetId, async ({ localPath }) => runImportBatch({
+  return mediaPublic.withAssetLocalReadFile(sourceBatch.sourceAssetId, async (localSourceRead) => runImportBatch({
     sourceType: sourceBatch.sourceType,
     sourceAssetId: toId(sourceBatch.sourceAssetId),
     originalFilename: sourceBatch.originalFilename,
-    filePath: localPath,
+    filePath: localSourceRead.localPath,
+    localSourceRead,
     rawContext: {
       shopId: sourceBatch.shopId,
       salesChannelCode: sourceBatch.salesChannelCode,
@@ -1218,7 +1247,7 @@ async function retryImportBatch(batchId, authContext, httpContext) {
     authContext,
     httpContext,
     sourceImportBatchId: batchId,
-    contentHash: sourceBatch.contentHash || await contentHashForFile(localPath),
+    contentHash: sourceBatch.contentHash || await contentHashForFile(localSourceRead.localPath),
   }));
 }
 
@@ -1228,11 +1257,12 @@ async function processQueuedImportBatch(batchId) {
   const batch = await repository.claimQueuedImportBatch(batchId);
   if (!batch) return sourceBatch;
   try {
-    return await mediaPublic.withAssetLocalReadFile(sourceBatch.sourceAssetId, async ({ localPath }) => runImportBatch({
+    return await mediaPublic.withAssetLocalReadFile(sourceBatch.sourceAssetId, async (localSourceRead) => runImportBatch({
       sourceType: sourceBatch.sourceType,
       sourceAssetId: toId(sourceBatch.sourceAssetId),
       originalFilename: sourceBatch.originalFilename,
-      filePath: localPath,
+      filePath: localSourceRead.localPath,
+      localSourceRead,
       rawContext: {
         shopId: sourceBatch.shopId,
         salesChannelCode: sourceBatch.salesChannelCode,
@@ -1244,7 +1274,7 @@ async function processQueuedImportBatch(batchId) {
       httpContext: null,
       existingBatch: batch,
       sourceImportBatchId: batchId,
-      contentHash: sourceBatch.contentHash || await contentHashForFile(localPath),
+      contentHash: sourceBatch.contentHash || await contentHashForFile(localSourceRead.localPath),
     }));
   } catch (error) {
     await repository.failImportBatch(batchId, {

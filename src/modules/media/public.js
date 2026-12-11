@@ -13,6 +13,15 @@ const allowedExactMimeTypes = new Set([
   'application/x-photoshop', 'application/octet-stream',
 ]);
 
+function skippedImportArchiveKey(jobId, sha256) {
+  if (!/^[a-f0-9]{24}$/.test(jobId) || !/^[a-f0-9]{64}$/.test(sha256)) {
+    throw new Error('Invalid import archive reference');
+  }
+  const sandbox = ['development', 'test'].includes(process.env.APP_ENV);
+  const database = sandbox ? 'lng_web_be_develop' : 'lng_web_be';
+  return `archives/${database}/externalorderrawrecords/skipped/${jobId}/${sha256}.bson.gz`;
+}
+
 function isAllowedUpload(file = {}) {
   const extension = path.extname(file.originalname || '').toLowerCase();
   const mimeType = String(file.mimetype || '').toLowerCase();
@@ -52,12 +61,14 @@ const publicPort = {
   getPublicAssetUrl: mediaAssetService.getPublicAssetUrl,
   getPublicDownloadUrl: mediaAssetService.getPublicDownloadUrl,
   getStorageProvider: mediaAssetService.getStorageProvider,
+  storeSkippedImportArchive(jobId, sha256, body) {
+    return require('./services/wasabiStorage.service').putObject({
+      key: skippedImportArchiveKey(jobId, sha256), body, contentType: 'application/gzip', contentLength: body.length,
+    });
+  },
   readSkippedImportArchive(jobId, sha256) {
-    if (!/^[a-f0-9]{24}$/.test(jobId) || !/^[a-f0-9]{64}$/.test(sha256)) {
-      throw new Error('Invalid import archive reference');
-    }
     return require('./services/wasabiStorage.service').readObjectRange({
-      key: `archives/lng_web_be/externalorderrawrecords/skipped/${jobId}/${sha256}.bson.gz`,
+      key: skippedImportArchiveKey(jobId, sha256),
       start: 0,
       end: 1024 * 1024 - 1,
     });

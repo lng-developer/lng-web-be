@@ -40,6 +40,26 @@ describe('customizationPayload.repository', () => {
     jest.clearAllMocks();
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
+  test('stores ZIP details compactly and returns the exact manifest for inspection and retry', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, CUSTOMIZATION_PACKED_WRITE: 'true' });
+    const assets = [{
+      assetType: 'SOURCE_ZIP',
+      metadata: { zipInspectionStatus: 'INSPECTED', zipManifest: { entries: [{ filename: 'image.png', note: 'entry '.repeat(100) }] } },
+    }];
+    CustomizationPayload.findByIdAndUpdate.mockImplementation((_id, update) => ({
+      lean: async () => ({ assets: update.$set.assets }),
+    }));
+    const updated = await repository.updateAssets('payload', assets);
+    const stored = CustomizationPayload.findByIdAndUpdate.mock.calls[0][1].$set.assets;
+    expect(stored[0].metadata).not.toHaveProperty('zipManifest');
+    expect(stored[0].metadata.zipInspectionStatus).toBe('INSPECTED');
+    expect(updated.assets).toEqual(assets);
+    mockFindOneChain({ assets: stored });
+    await expect(repository.findByOrderItem('item')).resolves.toEqual({ assets });
+  });
+
   test('list filters by accessible shop ids', async () => {
     mockFindChain([]);
     CustomizationPayload.countDocuments.mockResolvedValue(0);

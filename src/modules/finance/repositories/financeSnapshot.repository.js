@@ -4,6 +4,8 @@ const AdsZeroConfirmation = require('../models/adsZeroConfirmation.model');
 const mongoose = require('mongoose');
 const { isDeepStrictEqual } = require('node:util');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
+const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
+const { BSON } = mongoose.mongo;
 
 const REPORT_TIMEZONE = 'Asia/Ho_Chi_Minh';
 
@@ -70,7 +72,7 @@ function canonicalStages() {
 }
 
 async function findByOrderItem(orderItemId, options) {
-  return FinanceSnapshot.findOne({ orderItemId }, null, options).lean();
+  return unpackBsonFields(await FinanceSnapshot.findOne({ orderItemId }, null, options).lean());
 }
 
 function listCalculationTimes(orderItemIds) {
@@ -78,11 +80,11 @@ function listCalculationTimes(orderItemIds) {
 }
 
 async function listByOrderItemIds(orderItemIds = []) {
-  return FinanceSnapshot.find({ orderItemId: { $in: orderItemIds } }).lean();
+  return (await FinanceSnapshot.find({ orderItemId: { $in: orderItemIds } }).lean()).map(unpackBsonFields);
 }
 
 async function listByOrder(orderId, query = {}) {
-  return FinanceSnapshot.find({ ...buildFilter(query), orderId }).sort({ calculatedAt: -1, _id: -1 }).lean();
+  return (await FinanceSnapshot.find({ ...buildFilter(query), orderId }).sort({ calculatedAt: -1, _id: -1 }).lean()).map(unpackBsonFields);
 }
 
 async function list(query = {}) {
@@ -92,7 +94,7 @@ async function list(query = {}) {
     const grouped = await listOrderProfitability(query);
     const ids = grouped.items.flatMap(row => row.orderItemIds);
     const items = ids.length ? await FinanceSnapshot.find({ $and: [filter, { orderItemId: { $in: ids } }] }).sort({ orderItemId: 1 }).lean() : [];
-    return { items, groupedRows: grouped.items, total: grouped.pagination.total, page, limit };
+    return { items: items.map(unpackBsonFields), groupedRows: grouped.items, total: grouped.pagination.total, page, limit };
   }
   const [items, total] = await Promise.all([
     FinanceSnapshot.find(filter)
@@ -102,7 +104,7 @@ async function list(query = {}) {
       .lean(),
     FinanceSnapshot.countDocuments(filter),
   ]);
-  return toPaginatedResult({ items, total, page, limit });
+  return toPaginatedResult({ items: items.map(unpackBsonFields), total, page, limit });
 }
 
 async function listFilterOptions(query = {}) {
@@ -1074,10 +1076,33 @@ function matchesCalculatedValues(snapshot, { calculatedAt, calculationHistory, .
   return Object.keys(values).every((key) => isDeepStrictEqual(snapshot[key], normalized[key]));
 }
 
+function calculationHistoryFormat(snapshot, pack) {
+  const stored = pack ? packBsonFields(snapshot, ['calculationHistory']) : unpackBsonFields(snapshot);
+  return stored._packedBson
+    ? { $set: { _packedBson: stored._packedBson }, $unset: { calculationHistory: 1 } }
+    : { $set: { calculationHistory: stored.calculationHistory }, $unset: { _packedBson: 1 } };
+}
+
+async function snapshotWrite(payload) {
+  if (payload.calculationHistory === undefined) return { $set: payload };
+  const { calculationHistory, ...fields } = payload;
+  if (process.env.FINANCE_SNAPSHOT_HISTORY_PACKED_WRITE !== 'true') {
+    return { $set: payload, $unset: { _packedBson: 1 } };
+  }
+
+  // Packed BSON bypasses the array's update casting, so cast and validate it here.
+  const candidate = new FinanceSnapshot({ calculationHistory });
+  await candidate.validate(['calculationHistory']);
+  const history = candidate.toObject({ minimize: false }).calculationHistory;
+  const update = calculationHistoryFormat({ calculationHistory: history }, true);
+  return { ...update, $set: { ...fields, ...update.$set } };
+}
+
 async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
-  return FinanceSnapshot.findOneAndUpdate(
+  const update = await snapshotWrite(payload);
+  return unpackBsonFields(await FinanceSnapshot.findOneAndUpdate(
     { orderItemId },
-    { $set: payload },
+    update,
     {
       returnDocument: 'after',
       runValidators: true,
@@ -1085,18 +1110,48 @@ async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
       upsert: true,
       ...(session ? { session } : {}),
     }
-  ).lean();
+  ).lean());
 }
 
 async function updateActualVendorCost(orderItemId, payload, options) {
-  return FinanceSnapshot.findOneAndUpdate(
+  const update = await snapshotWrite(payload);
+  return unpackBsonFields(await FinanceSnapshot.findOneAndUpdate(
     { orderItemId },
-    { $set: payload },
+    update,
     { returnDocument: 'after', runValidators: true, ...options },
-  ).lean();
+  ).lean());
+}
+
+async function rewriteCalculationHistory({ mode, dryRun = true, limit = 0 }) {
+  if (!['pack', 'inline'].includes(mode)) throw new Error('History rewrite mode must be pack or inline');
+  const pack = mode === 'pack';
+  const filter = { _packedBson: { $exists: !pack }, ...(pack && { 'calculationHistory.0': { $exists: true } }) };
+  const rows = FinanceSnapshot.find(filter).sort({ _id: 1 }).limit(limit).lean().cursor({ batchSize: 20 });
+  const result = { scanned: 0, eligible: 0, written: 0, conflicts: 0, beforeBytes: 0, afterBytes: 0 };
+  for await (const row of rows) {
+    result.scanned += 1;
+    const update = calculationHistoryFormat(row, pack);
+    if (pack && !update.$set._packedBson) continue;
+    const originalField = pack ? 'calculationHistory' : '_packedBson';
+    const next = { ...row, ...update.$set };
+    delete next[originalField];
+    result.eligible += 1;
+    result.beforeBytes += BSON.calculateObjectSize(row);
+    result.afterBytes += BSON.calculateObjectSize(next);
+    if (dryRun) continue;
+
+    // Match the exact source history as well as the revision to preserve concurrent recalculations.
+    const saved = await FinanceSnapshot.collection.updateOne({
+      ...filter, _id: row._id, updatedAt: row.updatedAt ?? null, [originalField]: { $eq: row[originalField] },
+    }, update);
+    result.written += saved.modifiedCount;
+    result.conflicts += 1 - saved.modifiedCount;
+  }
+  return result;
 }
 
 module.exports = {
+  rewriteCalculationHistory,
   scanCanonicalScope,
   compareAndSetCanonical,
   buildFilter,
@@ -1125,13 +1180,15 @@ module.exports = {
   updateActualVendorCost,
 };
 
-function scanCanonicalScope({ sellerEmployeeCode, from, until }) {
-  return FinanceSnapshot.find({ sellerEmployeeCode, orderedAt: { $gte: from, $lt: until } }).sort({ _id: 1 }).lean().cursor();
+async function* scanCanonicalScope({ sellerEmployeeCode, from, until }) {
+  const cursor = FinanceSnapshot.find({ sellerEmployeeCode, orderedAt: { $gte: from, $lt: until } }).sort({ _id: 1 }).lean().cursor();
+  for await (const snapshot of cursor) yield unpackBsonFields(snapshot);
 }
 
-function compareAndSetCanonical(id, revision, patch, options = {}) {
+async function compareAndSetCanonical(id, revision, patch, options = {}) {
+  const update = await snapshotWrite(patch);
   return FinanceSnapshot.updateOne({ _id: id, updatedAt: revision ? new Date(revision) : null },
-    { $set: patch }, { ...options, runValidators: true, timestamps: false });
+    update, { ...options, runValidators: true, timestamps: false });
 }
 
 function listConfirmedZeroAdsDays(query = {}) {

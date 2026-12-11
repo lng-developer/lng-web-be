@@ -5,6 +5,7 @@ const shopPublic = require('../../shop/public');
 const orderQueryService = require('./orderQuery.service');
 const repository = require('../repositories/orderWorkbenchProjection.repository');
 const { toMarketplaceItemFields } = require('../dtos/orderItem.dto');
+const { packWorkbenchItem, unpackWorkbenchItem } = require('../utils/workbenchItemStorage');
 
 const ITEM_PATCH_FIELDS = new Set([
   'item.quantity',
@@ -114,10 +115,15 @@ const REDUNDANT_PRODUCTION_FIELDS = new Set([
 ]);
 
 function compactItemFields(fields) {
-  if (!fields.production) return fields;
-  const production = Object.fromEntries(Object.entries(fields.production)
-    .filter(([key]) => !REDUNDANT_PRODUCTION_FIELDS.has(key)));
-  return { ...fields, production };
+  const compact = { ...fields };
+  if (fields.production) {
+    compact.production = Object.fromEntries(Object.entries(fields.production)
+      .filter(([key]) => !REDUNDANT_PRODUCTION_FIELDS.has(key)));
+  }
+  if (process.env.ORDER_WORKBENCH_PACKED_WRITE === 'true') {
+    return packWorkbenchItem(compact);
+  }
+  return compact;
 }
 
 async function upsertOrderWorkbenchRow(row = {}, options = {}) {
@@ -149,7 +155,8 @@ async function rebuildOrderWorkbenchProjection(orderId, authContext = {}, option
   );
   const row = (result.items || []).find((item) => String(item.order?._id || item.order?.id) === String(orderId));
   if (!row) throw notFound('Order workbench source row not found');
-  return upsertOrderWorkbenchRow(row, { source: 'ORDER_WORKBENCH_REBUILD', ...options });
+  const rebuilt = await upsertOrderWorkbenchRow(row, { source: 'ORDER_WORKBENCH_REBUILD', ...options });
+  return Array.isArray(rebuilt?.items) ? { ...rebuilt, items: rebuilt.items.map(unpackWorkbenchItem) } : rebuilt;
 }
 
 async function updateOrderWorkbenchOrder(orderId, patch = {}, options = {}) {
