@@ -1065,6 +1065,50 @@ describe('vendorSubmission.service', () => {
     }
   });
 
+  test('reconciles duplicate SKUs by verified vendor line ID or explicitly pooled shipping', async () => {
+    const { reconcileSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    const second = '660000000000000000120099';
+    const snapshot = { ...submission.payloadSnapshot, fulfillQty: 1, vendorClientOrderId: 'ref',
+      vendorCostCenter: { sku: 'SKU', currency: 'USD' }, bundledSubmissionIds: [submissionId, second] };
+    const first = { ...submission, status: 'SUBMITTED', provider: 'BURGERPRINTS', vendorExternalOrderId: 'bp', payloadSnapshot: snapshot };
+    repository.findById.mockResolvedValue(first);
+    repository.listCostBundle.mockResolvedValue([{ ...first, _id: second, orderItemId: 'other' }, first]);
+    const items = [{ id: 'heavy', amount: '23.54', shipping_fee: '9.54' }, { id: 'light', amount: '17.50', shipping_fee: '3.50' }]
+      .map(line => ({ ...line, sub_amount: '14.00', tax_amount: '0', sku: 'SKU', quantity: 1, currency: 'USD' }));
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: async () => ({ id: 'bp', reference_id: 'ref', currency: 'USD', items }) });
+    const preview = options => reconcileSubmittedCosts(submissionId, { preview: true, ...options });
+    await expect(preview({})).rejects.toThrow('Ambiguous');
+    await expect(preview({ lineIds: { [submissionId]: 'light', [second]: 'light' } })).rejects.toThrow('does not match');
+    expect((await preview({ lineIds: { [submissionId]: 'light', [second]: 'heavy' } })).map(x => x.cost.totalAmount)).toEqual([1750, 2354]);
+    expect((await preview({ shareDuplicateShipping: true })).map(x => x.cost.shippingAmount)).toEqual([652, 652]);
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+  });
+
+  test('legacy MangoTee correction verifies both the paid bundle and the unpaid cancelled receipt', async () => {
+    const { reconcileSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    const row = { ...submission, status: 'SUBMITTED', provider: 'MANGOTEE', vendorExternalOrderId: 'new',
+      payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1, vendorCostCenter: { sku: 'A', currency: 'USD' } },
+      submittedResponse: { data: { id: 'old-id', order_id: 'old', total: 23.2 } },
+      vendorCost: { totalAmount: 2320, currency: 'USD', source: 'MANGOTEE_ORDER_RESPONSE' } };
+    const sibling = { ...row, _id: 'other', orderItemId: 'second', vendorCost: null,
+      payloadSnapshot: { ...row.payloadSnapshot, vendorCostCenter: { sku: 'B', currency: 'USD' } } };
+    repository.findById.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row, sibling]);
+    const previous = { id: 'old-id', order_id: 'old', status: 'cancelled', payment_status: 'paid' };
+    const current = { order_id: 'new', status: 'shipped', payment_status: 'paid', total: 40.4, shipping_fee: 12,
+      subtotal: 28.4, items: [{ sku: 'B', quantity: 1 }, { sku: 'A', quantity: 1 }] };
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: async id => id === 'new' ? current : previous });
+    const run = () => reconcileSubmittedCosts(submissionId, { preview: true, reconcileMango: true });
+    await expect(run()).rejects.toThrow('cancelled and unpaid');
+    previous.payment_status = 'pending';
+    const costs = await run();
+    expect(costs.map(x => x.cost.totalAmount)).toEqual([2020, 2020]);
+    expect(costs[0].cost.allocation.replacesVendorOrderId).toBe('old');
+    current.items[0].sku = 'A';
+    await expect(run()).rejects.toThrow('membership');
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+  });
+
   test('syncs only Merchize fulfillment cost, ignoring the customer invoice', async () => {
     const row = { ...submission, provider: 'MERCHIZE', status: 'SUBMITTED', vendorExternalOrderId: 'receipt',
       vendorOrderCode: 'RB-1', payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1,

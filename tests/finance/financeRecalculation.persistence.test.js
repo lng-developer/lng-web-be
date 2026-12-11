@@ -206,6 +206,10 @@ test('stale vendor events and replacement identities cannot erase an incurred ch
   await service.updateActualVendorCost(item._id, { ...cost, totalAmount: 100, capturedAt: new Date('2026-11-26T10:00:00Z') });
   expect((await Snapshot.findOne({ orderItemId: item._id }).lean()).actualVendorTotalAmount).toBe(1500);
   await expect(service.updateActualVendorCost(item._id, { ...cost, totalAmount: 100, allocation: { vendorOrderId: 'replacement' } })).rejects.toThrow('reconciliation');
+  const nextCost = { ...cost, allocation: { vendorOrderId: 'replacement' } };
+  await expect(service.updateActualVendorCost(item._id, nextCost, { replacesVendorOrderId: 'another', persistSource: async () => true })).rejects.toThrow('reconciliation');
+  await service.updateActualVendorCost(item._id, nextCost, { replacesVendorOrderId: 'remote-1', persistSource: async () => true });
+  expect((await Snapshot.findOne({ orderItemId: item._id }).lean()).actualVendorAllocation.vendorOrderId).toBe('replacement');
 });
 
 test('canonical backfill dry-run is read-only and apply/rollback preserve guarded snapshots', async () => {
