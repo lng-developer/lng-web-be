@@ -121,7 +121,7 @@ describe('orderWorkbenchProjection.repository', () => {
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(),
       limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(result),
     });
-    const keys = page(rows);
+    const keys = page(rows.map(row => ({ ...row, signature: scenario + row._id })));
     const fallback = page(rows.slice(1));
     OrderWorkbenchProjection.find.mockImplementation((filter, fields) => {
       expect(filter.salesChannelCode).toBe('AMAZON');
@@ -181,7 +181,7 @@ describe('orderWorkbenchProjection.repository', () => {
     expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith({
       orderedAt: { $gte: new Date('2026-09-04T12:00:00.000Z') },
       status: { $in: expect.arrayContaining(['IMPORTED', 'PROCESSING']) },
-    });
+    }, expect.any(Object));
     const countCall = OrderWorkbenchProjection.aggregate.mock.calls.find((call) => call[0].some((stage) => stage.$group && stage.$group.NEW_ORDER));
     const group = countCall[0].find((stage) => stage.$group).$group;
     expect(group.NEW_ORDER).toEqual({
@@ -218,7 +218,7 @@ describe('orderWorkbenchProjection.repository', () => {
         { externalOrderId: { $regex: 'nurse', $options: 'i' } },
         { 'items.item.title': { $regex: 'nurse', $options: 'i' } },
       ]),
-    }));
+    }), expect.any(Object));
   });
 
   test('uses source order timestamps for historical filters and sorting', async () => {
@@ -230,7 +230,7 @@ describe('orderWorkbenchProjection.repository', () => {
 
     await repository.findPage({ createdAtFrom: '2026-09-01', sort: '-createdAt' });
 
-    expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith({ sourceCreatedAt: { $gte: new Date('2026-09-01') } });
+    expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith({ sourceCreatedAt: { $gte: new Date('2026-09-01') } }, expect.any(Object));
     expect(chain.sort).toHaveBeenCalledWith({ sourceCreatedAt: -1, _id: 1 });
   });
 
@@ -245,7 +245,7 @@ describe('orderWorkbenchProjection.repository', () => {
     expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith({
       hasCurrentPsd: false,
       status: { $in: expect.arrayContaining(['IMPORTED', 'PROCESSING']) },
-    });
+    }, expect.any(Object));
   });
 
   test('counts all workbench tabs from projection rows without lookups', async () => {
@@ -288,7 +288,7 @@ describe('orderWorkbenchProjection.repository', () => {
     await repository.findPage({ stage: 'TRACKING_PENDING' });
     expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith(expect.objectContaining({
       'items.item.status': 'TRACKING_PENDING',
-    }));
+    }), expect.any(Object));
 
     await repository.findPage({ stage: 'READY_FOR_SCALE' });
     expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith(expect.objectContaining({
@@ -300,7 +300,7 @@ describe('orderWorkbenchProjection.repository', () => {
           ],
         },
       ]),
-    }));
+    }), expect.any(Object));
   });
 
   test('excludes CANCELLED orders from operational tabs (NO_PSD, ADDRESS_ISSUE, PAYMENT_PENDING, item tabs)', async () => {

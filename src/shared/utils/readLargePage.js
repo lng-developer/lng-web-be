@@ -4,7 +4,11 @@ async function readLargePage(limit, readPage, readBatch) {
   const keys = await readPage({ _id: 1, updatedAt: 1, bytes: { $bsonSize: '$$ROOT' } });
   if (!keys.length) return [];
   if (keys.some(key => !(key.updatedAt instanceof Date))) return readPage();
+  const ordered = await hydratePage(keys, readBatch);
+  return ordered || readPage();
+}
 
+async function hydratePage(keys, readBatch) {
   const pageBytes = keys.reduce((total, key) => total + (key.bytes || 0), 0);
   const concurrency = pageBytes >= 384 * 1024 ? 6 : 4;
   const batches = Array.from({ length: Math.min(concurrency, keys.length) }, () => ({ bytes: 0, ids: [] }));
@@ -16,8 +20,9 @@ async function readLargePage(limit, readPage, readBatch) {
   const groups = await Promise.all(batches.map(batch => readBatch(batch.ids)));
   const byId = new Map(groups.flat().map(row => [String(row._id), row]));
   const ordered = keys.map(key => byId.get(String(key._id)));
-  if (ordered.some((row, i) => !row || row.updatedAt?.getTime() !== keys[i].updatedAt?.getTime())) return readPage();
+  if (ordered.some((row, i) => !row || row.updatedAt?.getTime() !== keys[i].updatedAt?.getTime())) return null;
   return ordered;
 }
 
 module.exports = readLargePage;
+module.exports.hydratePage = hydratePage;
