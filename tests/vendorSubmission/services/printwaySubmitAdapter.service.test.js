@@ -104,6 +104,30 @@ describe('printway submit adapter', () => {
     expect(payload).toMatchObject({ firstName: '', lastName: '', shipping_email: '', shipping_phone: '' });
   });
 
+  test('retains the camel-case vendor order ID from the Printway create response', async () => {
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: { pwOrderId: 'PWT-100', orderId: 'AMAZON-ORDER-R3' } }),
+    });
+
+    await expect(adapter.submitPayload(adapter.buildPayload(submission), {
+      credential: { baseUrl: 'https://apis.printway.io/v3', accessToken: 'token' },
+    })).resolves.toMatchObject({ provider: 'PRINTWAY', externalId: 'PWT-100' });
+  });
+
+  test('requires reconciliation when Printway accepts a request without an order ID', async () => {
+    global.fetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, data: {} }),
+    });
+
+    await expect(adapter.submitPayload(adapter.buildPayload(submission), {
+      credential: { baseUrl: 'https://apis.printway.io/v3', accessToken: 'token' },
+    })).rejects.toThrow('Printway order response is missing an order ID');
+  });
+
   test('submits payload with pw-access-token and returns external id', async () => {
     global.fetch.mockResolvedValueOnce({
       ok: true,
