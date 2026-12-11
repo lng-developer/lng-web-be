@@ -438,7 +438,7 @@ async function buildDtoOptions(tasks = [], { includeScores = false, batchOrderCo
     accountIdsToFetch.length ? hrPublic.listEmployeeProfilesByAccountIds(accountIdsToFetch) : [],
     Promise.all(shopIds.map((shopId) => shopPublic.findById(shopId))),
     assetIds.length && typeof mediaPublic.getAssetsByIds === 'function'
-      ? mediaPublic.getAssetsByIds(assetIds)
+      ? mediaPublic.getAssetsByIds(assetIds, { summary: table })
       : [],
     batchOrderContext
       ? productionPublic.listPsdBlockedTasksByListings(listingIds).then((rows) => listingIds.map((listingId) => {
@@ -455,7 +455,7 @@ async function buildDtoOptions(tasks = [], { includeScores = false, batchOrderCo
           productImageUrl: (blockedTasks || []).map((task) => task.productImageUrl).find(Boolean) || null }];
       })),
     includeScores && submissionIds.length ? scoreRepository.findBySubmissionIds(submissionIds) : [],
-    listingIds.length ? catalogPublic.getListingsByIds(listingIds) : [],
+    listingIds.length ? catalogPublic.getListingsByIds(listingIds, { designSummary: table }) : [],
   ]);
 
   const allEmployeeCodes = uniqueIds([
@@ -575,32 +575,11 @@ async function listTasks(query = {}, authContext, { paginate = true, includePrio
     await Promise.all(result.items.map((task) => assertCanReadTask(task, authContext)));
   }
   const includeOrderCount = includePriorityTotals || includeDesignerTotals;
-  const scaleFileSummariesByChannel = {};
-  for (const [salesChannelCode, identifierField] of [['AMAZON', 'asin'], ['ETSY', 'etsyListingId']]) {
-    const externalIds = uniqueIds(result.items.filter((task) => task.taskType === designTaskTypes.PSD_TEMPLATE
-      && task.listingSnapshot?.salesChannelCode === salesChannelCode).map((task) => task.listingSnapshot[identifierField]));
-    if (!externalIds.length) continue;
-    const summaryQuery = { ...scopedQuery };
-    if (!summaryQuery.sellerRequestedByAccountId && !hasFullRead(authContext)
-      && !hasTeamQueueScope(authContext) && hasExplicitPermission(authContext, designPermissions.WORK)) {
-      summaryQuery.assignedDesignerId = authContext.accountId;
-    }
-    const groups = salesChannelCode === 'AMAZON'
-      ? await repository.listAsinGroups({ ...summaryQuery, asins: externalIds }, { paginate: false })
-      : await repository.listListingGroups(summaryQuery, { paginate: false, salesChannelCode, externalIds });
-    if (hasFullRead(authContext) && !scopedQuery.sellerRequestedByAccountId) {
-      groups.items.forEach((group) => group.listings.forEach(({ shopId }) =>
-        assertCanAccessShopAny(shopId, DESIGN_READ_SCOPE_PERMISSIONS, authContext)));
-    }
-    const counts = await summarizeListingFiles(groups.items, scopedQuery, includeOrderCount ? { includeOrderCount } : {});
-    const summaries = scaleFileSummariesByChannel[salesChannelCode] = {};
-    for (const group of groups.items) {
-      const count = counts.get(group._id);
-      const { totalFileCount, scaledFileCount, pendingFileCount } = toAsinSummaryDto(group, count);
-      summaries[group._id] = { totalFileCount, scaledFileCount, pendingFileCount,
-        ...(includeOrderCount ? { orderItemCount: count?.orderItemCount || 0 } : {}) };
-    }
-  }
+  const table = query.view === 'table';
+  const [scaleFileSummariesByChannel, pageDtoOptions] = await Promise.all([
+    listScaleFileSummaries(result.items, scopedQuery, authContext, includeOrderCount),
+    sortByFileCount ? null : buildDtoOptions(result.items, { batchOrderContext: true, table }),
+  ]);
   let items = result.items;
   if (sortByFileCount) {
     const totalFor = (task) => {
@@ -625,13 +604,43 @@ async function listTasks(query = {}, authContext, { paginate = true, includePrio
   const response = toPaginatedResponse({
     ...result,
     items,
-    dtoOptions: { ...(await buildDtoOptions(items, { batchOrderContext: true, table: query.view === 'table' })), scaleFileSummariesByChannel, table: query.view === 'table' },
+    dtoOptions: { ...(pageDtoOptions || await buildDtoOptions(items, { batchOrderContext: true, table })), scaleFileSummariesByChannel, table },
   });
   if (includeOrderCount) response.priorityTotals = await summarizePsdPriorityTotals(items, scopedQuery);
   if (includeDesignerTotals) {
     Object.assign(response, await summarizePsdExportTotals(items, response.items, scopedQuery, response.priorityTotals[0]));
   }
   return response;
+}
+
+async function listScaleFileSummaries(items, scopedQuery, authContext, includeOrderCount) {
+  const scaleFileSummariesByChannel = {};
+  for (const [salesChannelCode, identifierField] of [['AMAZON', 'asin'], ['ETSY', 'etsyListingId']]) {
+    const externalIds = uniqueIds(items.filter((task) => task.taskType === designTaskTypes.PSD_TEMPLATE
+      && task.listingSnapshot?.salesChannelCode === salesChannelCode).map((task) => task.listingSnapshot[identifierField]));
+    if (!externalIds.length) continue;
+    const summaryQuery = { ...scopedQuery };
+    if (!summaryQuery.sellerRequestedByAccountId && !hasFullRead(authContext)
+      && !hasTeamQueueScope(authContext) && hasExplicitPermission(authContext, designPermissions.WORK)) {
+      summaryQuery.assignedDesignerId = authContext.accountId;
+    }
+    const groups = salesChannelCode === 'AMAZON'
+      ? await repository.listAsinGroups({ ...summaryQuery, asins: externalIds }, { paginate: false })
+      : await repository.listListingGroups(summaryQuery, { paginate: false, salesChannelCode, externalIds });
+    if (hasFullRead(authContext) && !scopedQuery.sellerRequestedByAccountId) {
+      groups.items.forEach((group) => group.listings.forEach(({ shopId }) =>
+        assertCanAccessShopAny(shopId, DESIGN_READ_SCOPE_PERMISSIONS, authContext)));
+    }
+    const counts = await summarizeListingFiles(groups.items, scopedQuery, includeOrderCount ? { includeOrderCount } : {});
+    const summaries = scaleFileSummariesByChannel[salesChannelCode] = {};
+    for (const group of groups.items) {
+      const count = counts.get(group._id);
+      const { totalFileCount, scaledFileCount, pendingFileCount } = toAsinSummaryDto(group, count);
+      summaries[group._id] = { totalFileCount, scaledFileCount, pendingFileCount,
+        ...(includeOrderCount ? { orderItemCount: count?.orderItemCount || 0 } : {}) };
+    }
+  }
+  return scaleFileSummariesByChannel;
 }
 
 async function summarizeListingFiles(groups, scopedQuery, options = {}) {

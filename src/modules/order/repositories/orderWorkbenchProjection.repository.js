@@ -1,3 +1,4 @@
+const readLargePage = require('../../../shared/utils/readLargePage');
 const mongoose = require('mongoose');
 const OrderWorkbenchProjection = require('../models/orderWorkbenchProjection.model');
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
@@ -530,28 +531,11 @@ async function setListingVariantPsdById(variantId, psdTemplateAssetId, psdReadin
   );
 }
 
-async function readSortedPage(filter, sortFields, offset, limit) {
-  const readFullPage = () => OrderWorkbenchProjection.find(filter).sort(sortFields).skip(offset).limit(limit).lean();
-  if (limit < 50) return readFullPage();
-
-  // Select the page once. Large BSON responses dominate the indexed query's latency.
-  const keys = await OrderWorkbenchProjection.find(filter, { _id: 1, updatedAt: 1 })
-    .sort(sortFields).skip(offset).limit(limit).lean();
-  if (!keys.length) return [];
-  const batches = [];
-  const batchSize = Math.ceil(keys.length / 4);
-  for (let start = 0; start < keys.length; start += batchSize) {
-    const ids = keys.slice(start, start + batchSize).map(key => key._id);
-    batches.push(OrderWorkbenchProjection.find({ ...filter, _id: { $in: ids } }).lean());
-  }
-  const rows = (await Promise.all(batches)).flat();
-  const byId = new Map(rows.map(row => [String(row._id), row]));
-  const ordered = keys.map(key => byId.get(String(key._id)));
-  // A concurrent edit, deletion or scope change can invalidate the selected page.
-  if (ordered.some((row, index) => !row || row.updatedAt?.getTime() !== keys[index].updatedAt?.getTime())) {
-    return readFullPage();
-  }
-  return ordered;
+function readSortedPage(filter, sortFields, offset, limit) {
+  return readLargePage(limit, fields => {
+    const query = fields ? OrderWorkbenchProjection.find(filter, fields) : OrderWorkbenchProjection.find(filter);
+    return query.sort(sortFields).skip(offset).limit(limit).lean();
+  }, ids => OrderWorkbenchProjection.find({ ...filter, _id: { $in: ids } }).lean());
 }
 
 async function findPage({ page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {

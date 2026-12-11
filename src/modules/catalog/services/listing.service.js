@@ -684,10 +684,10 @@ async function getListingById(listingId) {
   return listingRepository.findById(listingId);
 }
 
-async function getListingsByIds(listingIds = []) {
+async function getListingsByIds(listingIds = [], { designSummary = false } = {}) {
   const uniqueIds = [...new Set((listingIds || []).filter(Boolean).map(String))];
   uniqueIds.forEach((listingId) => assertValidObjectId(listingId, 'listingId'));
-  return listingRepository.findByIds(uniqueIds);
+  return designSummary ? listingRepository.findDesignTaskRefs(uniqueIds) : listingRepository.findByIds(uniqueIds);
 }
 
 async function getListingSummariesByIds(listingIds = []) {

@@ -1,3 +1,4 @@
+const readLargePage = require('../../../shared/utils/readLargePage');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 const Listing = require('../models/listing.model');
@@ -77,6 +78,12 @@ async function findByIds(listingIds = []) {
   return Listing.find({ _id: { $in: listingIds } }).lean();
 }
 
+async function findDesignTaskRefs(listingIds) {
+  if (!listingIds.length) return [];
+  return Listing.find({ _id: { $in: listingIds } })
+    .select('sku title asin etsyListingId productImageUrl imageSync.sourceUrl designType').lean();
+}
+
 async function findByAsins(asins = []) {
   if (!asins.length) return [];
   return Listing.find({ asin: { $in: asins } }).lean();
@@ -143,11 +150,10 @@ async function findUniqueEtsySku({ shopId, salesChannelCode, marketplaceCode, sk
 async function list({ page = 1, limit = 20, ...filters } = {}) {
   const filter = buildFilter(filters);
   const [items, total] = await Promise.all([
-    Listing.find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(getPaginationOffset({ page, limit }))
-      .limit(limit)
-      .lean(),
+    readLargePage(limit, fields => {
+      const query = fields ? Listing.find(filter, fields) : Listing.find(filter);
+      return query.sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean();
+    }, ids => Listing.find({ $and: [filter, { _id: { $in: ids } }] }).lean()),
     Listing.countDocuments(filter),
   ]);
 
@@ -244,6 +250,7 @@ module.exports = {
   create,
   findById,
   findByIds,
+  findDesignTaskRefs,
   findSummariesByIds,
   findByAsin,
   findByAsins,

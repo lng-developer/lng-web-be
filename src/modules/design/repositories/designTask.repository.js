@@ -1,3 +1,4 @@
+const readLargePage = require('../../../shared/utils/readLargePage');
 const DesignTask = require('../models/designTask.model');
 const mongoose = require('mongoose');
 const {
@@ -158,18 +159,23 @@ async function findCancelableAutoRequestedPsdTasksByListing(listingId) {
 async function list(query = {}, { paginate = true } = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const filter = buildFilter(query);
-  const [items, total] = await Promise.all([
-    query.sortBy === 'urgency' ? DesignTask.aggregate([
+  const readPage = fields => query.sortBy === 'urgency' ? DesignTask.aggregate([
       { $match: filter },
       { $set: { queueClosed: { $cond: [{ $in: ['$status', ['APPROVED', 'CANCELLED']] }, 1, 0] }, queuePriority: { $indexOfArray: [['URGENT', 'HIGH', 'NORMAL', 'LOW'], { $ifNull: ['$priority', 'NORMAL'] }] } } },
       { $sort: { queueClosed: 1, queuePriority: 1, createdAt: 1, _id: 1 } },
       ...(paginate ? [{ $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }] : []),
       { $unset: ['queueClosed', 'queuePriority'] },
-    ]) : DesignTask.find(filter)
+      ...(fields ? [{ $project: fields }] : []),
+    ]) : (fields ? DesignTask.find(filter, fields) : DesignTask.find(filter))
       .sort(buildSort(query))
       .skip(paginate ? getPaginationOffset({ page, limit }) : 0)
       .limit(paginate ? limit : 0)
-      .lean(),
+      .lean();
+  const [items, total] = await Promise.all([
+    readLargePage(paginate ? limit : 0, readPage, ids => {
+      const scoped = { $and: [filter, { _id: { $in: ids } }] };
+      return query.sortBy === 'urgency' ? DesignTask.aggregate([{ $match: scoped }]) : DesignTask.find(scoped).lean();
+    }),
     DesignTask.countDocuments(filter),
   ]);
   return toPaginatedResult({

@@ -1,4 +1,5 @@
 const ProductionTask = require('../models/productionTask.model');
+const readLargePage = require('../../../shared/utils/readLargePage');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
@@ -96,6 +97,8 @@ const LIST_SELECT = [
   'createdAt',
   'updatedAt',
 ].join(' ');
+
+const listProjection = Object.fromEntries(LIST_SELECT.split(' ').map(field => [field, 1]));
 
 function addDateRange(filter, field, from, to) {
   if (!from && !to) return;
@@ -476,8 +479,11 @@ async function list(query = {}, { maxLimit = 100 } = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit });
   const [items, total] = await Promise.all([
     query.sort === 'urgency'
-      ? ProductionTask.aggregate([...urgencyPipeline(filter, getPaginationOffset({ page, limit }), limit),
-        { $project: Object.fromEntries(LIST_SELECT.split(' ').map(field => [field, 1])) }])
+      ? readLargePage(limit,
+        (fields = listProjection) => ProductionTask.aggregate([
+          ...urgencyPipeline(filter, getPaginationOffset({ page, limit }), limit), { $project: fields },
+        ]),
+        ids => ProductionTask.aggregate([{ $match: filter }, { $match: { _id: { $in: ids } } }, { $project: listProjection }]))
       : ProductionTask.find(filter)
       .select(LIST_SELECT)
       .sort(parseSort(query.sort))

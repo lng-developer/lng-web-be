@@ -627,9 +627,10 @@ async function withAuthorizedAssetLocalReadFile(assetId, authContext, callback) 
   return withReadAccess(await buildLocalReadAccess(assetId, asset), callback);
 }
 
-async function getAssetsByIds(assetIds = []) {
+async function getAssetsByIds(assetIds = [], { summary = false } = {}) {
   const ids = [...new Set((assetIds || []).filter(Boolean).map(String))];
   if (!ids.length) return [];
+  if (summary) return repository.findSummariesByIds(ids);
   return (await repository.findByIds(ids)).filter((asset) => asset.ownerType !== 'EXTERNAL_ORDER_IMPORT');
 }
 

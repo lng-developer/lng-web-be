@@ -1764,7 +1764,7 @@ describe('designTask.service', () => {
     }));
     expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([accountId]);
     expect(shopPublic.findById).toHaveBeenCalledWith(shopId);
-    expect(mediaPublic.getAssetsByIds).toHaveBeenCalledWith([thumbnailAssetId, assetId]);
+    expect(mediaPublic.getAssetsByIds).toHaveBeenCalledWith([thumbnailAssetId, assetId], { summary: false });
     expect(productionPublic.listPsdBlockedTasksByListings).toHaveBeenCalledWith([listingId]);
     expect(productionPublic.listPsdBlockedTasksByListing).not.toHaveBeenCalled();
     expect(result.items[0]).toMatchObject({
