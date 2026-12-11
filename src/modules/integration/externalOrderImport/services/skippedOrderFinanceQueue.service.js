@@ -20,7 +20,10 @@ async function enqueueSkippedOrderFinance(importJobId, orders) {
 }
 
 function startSkippedOrderFinanceWorker() {
-  return createWorker(QUEUE_NAME, (job) => orderPublic.relinkImportedOrderFinance(job.data.orderId));
+  // Old orders from the same report arrive together. Pace only their reconciliation.
+  return createWorker(QUEUE_NAME, (job) => orderPublic.relinkImportedOrderFinance(job.data.orderId), {
+    limiter: { max: 1, duration: 1000 },
+  });
 }
 
 module.exports = { enqueueSkippedOrderFinance, startSkippedOrderFinanceWorker };

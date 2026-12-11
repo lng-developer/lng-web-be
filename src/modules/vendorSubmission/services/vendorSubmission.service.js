@@ -350,9 +350,9 @@ async function notifyOrderOwnerOfFailure(submission) {
   }
 }
 
-async function loadSubmission(submissionId) {
+async function loadSubmission(submissionId, find = repository.findById) {
   assertValidObjectId(submissionId, 'submissionId');
-  const submission = await repository.findById(submissionId);
+  const submission = await find(submissionId);
   if (!submission) throw notFound('Vendor submission not found');
   return submission;
 }
@@ -499,8 +499,8 @@ async function summarizePerformancePage(query = {}) {
   return repository.summarizePerformancePage(query);
 }
 
-async function getSubmission(submissionId, authContext) {
-  const submission = await loadSubmission(submissionId);
+async function getSubmission(submissionId, authContext, { forTracking = false } = {}) {
+  const submission = await loadSubmission(submissionId, forTracking ? repository.findTrackingContextById : repository.findById);
   await assertCanReadSubmission(submission, authContext);
   return toVendorSubmissionDto(submission, { detail: true });
 }
@@ -744,16 +744,42 @@ async function bundleReadySiblingSubmissions(submission, authContext, provider) 
   return updateReadySnapshot(submission._id || submission.id, payloadSnapshot);
 }
 
+async function dispatchAfterQc(productionTaskId, authContext) {
+  const own = await repository.findQcDispatchState(productionTaskId);
+  const existing = own?.status === vendorSubmissionStatuses.READY
+    ? await repository.findClaimedBundleOwner(own) || own
+    : own;
+  if (existing?.status === vendorSubmissionStatuses.SUBMITTING) {
+    // A lost HTTP reply or a crashed worker may have left a real vendor order.
+    // Only reconciliation may release a claim after dispatch.
+    if (existing.submitClaimedAt && Date.now() - new Date(existing.submitClaimedAt).getTime() < 15 * 60000) {
+      throw conflict('Vendor submission is already being processed');
+    }
+    const parked = await repository.quarantineStaleClaim(existing._id, existing.submitClaimedAt, new Date());
+    if (!parked.modifiedCount) throw conflict('Vendor submission changed during recovery');
+    logger.warn('qc_vendor_dispatch_stale_claim', { productionTaskId, submissionId: existing._id });
+    return;
+  }
+  if (existing?.status === vendorSubmissionStatuses.SUBMITTED) {
+    return submitToVendor(String(existing._id), { dryRun: false }, authContext);
+  }
+  if (existing && existing.status !== vendorSubmissionStatuses.READY) {
+    logger.warn('qc_vendor_dispatch_requires_review', { productionTaskId, submissionId: existing._id, status: existing.status });
+    return;
+  }
+  return createAndSubmitFromProductionTask(productionTaskId, authContext);
+}
+
 async function createAndSubmitFromProductionTask(productionTaskId, authContext) {
   const productionPort = require('../../production/public');
   const task = await productionPort.getTaskById(productionTaskId, { ...(authContext || {}), system: true });
   if (!task) throw notFound('Production task not found');
 
-  const { order, items, tasks, vendorTasks, currentVendor } = await resolveVendorGroupForTask(task, authContext);
-
-  if (currentVendor === 'LNG_GROUP') {
-    return createAndSubmitFulfillmentOrderFromProductionTask(productionTaskId, authContext);
+  if (vendorCode(task) === 'LNG_GROUP') {
+    return submitReadyFulfillmentGroup(task, authContext);
   }
+
+  const { order, items, tasks, vendorTasks, currentVendor } = await resolveVendorGroupForTask(task, authContext);
 
   if (vendorTasks.length > 1) {
     const allReady = vendorTasks.every((t) => (
@@ -773,7 +799,8 @@ async function createAndSubmitFromProductionTask(productionTaskId, authContext) 
     const submissions = await Promise.all(
       vendorTasks.map((t) => createFromProductionTask(String(t._id || t.id), authContext))
     );
-    const primarySubmission = submissions.find((s) => String(s.productionTaskId) === String(productionTaskId)) || submissions[0];
+    // Every sibling must claim the same submission, even when approved on different workers.
+    const primarySubmission = submissions.reduce((a, b) => String(a.productionTaskId) < String(b.productionTaskId) ? a : b);
 
     const readySubmissions = await Promise.all(submissions.map(refreshSubmissionVendorUrls));
     const bundledItems = readySubmissions.map((s) => s.payloadSnapshot);
@@ -940,7 +967,11 @@ async function createAndSubmitFulfillmentOrderFromProductionTask(productionTaskI
   const productionPort = require('../../production/public');
   const task = await productionPort.getTaskById(productionTaskId, { ...(authContext || {}), system: true });
   if (!task || vendorCode(task) !== 'LNG_GROUP') return null;
+  return submitReadyFulfillmentGroup(task, authContext);
+}
 
+async function submitReadyFulfillmentGroup(task, authContext) {
+  const productionPort = require('../../production/public');
   const [order, items, tasks] = await Promise.all([
     orderPublic.findById(task.orderId),
     orderPublic.listItemsByOrder(task.orderId),
@@ -954,19 +985,18 @@ async function createAndSubmitFulfillmentOrderFromProductionTask(productionTaskI
   });
   if (!ready) return { deferred: true };
 
-  const submission = await createFromProductionTask(productionTaskId, authContext);
-  const lngTasks = tasks.filter((t) => vendorCode(t) === 'LNG_GROUP');
-  const lngSubmissions = await Promise.all(
-    lngTasks.map((t) => createFromProductionTask(String(t._id || t.id), authContext).catch(() => null))
+  const lngTasks = activeItems.map(item => taskByItemId.get(String(item._id || item.id)));
+  const validLngSubs = await Promise.all(
+    lngTasks.map(t => createFromProductionTask(String(t._id || t.id), authContext)),
   );
-  const validLngSubs = lngSubmissions.filter(Boolean);
+  const submission = validLngSubs.reduce((a, b) => String(a.productionTaskId) < String(b.productionTaskId) ? a : b);
   const payloadSnapshot = {
     ...(submission.payloadSnapshot || {}),
     fulfillmentOrder: await buildFulfillmentOrder(order, items, tasks),
     bundledSubmissionIds: validLngSubs.map((s) => String(s.id || s._id)),
     bundledTaskIds: lngTasks.map((t) => String(t._id || t.id)),
   };
-  await repository.updateById(submission.id, { payloadSnapshot });
+  await updateReadySnapshot(submission.id, payloadSnapshot);
   return submitToVendor(submission.id, { provider: 'LNG_GROUP', dryRun: false }, authContext);
 }
 
@@ -1439,8 +1469,14 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     };
   }
 
+  const taskIds = [...new Set([
+    submission.productionTaskId,
+    ...(submission.payloadSnapshot?.bundledTaskIds || []),
+    ...(fulfillmentOrder?.items || submission.payloadSnapshot?.fulfillmentOrder?.items || [])
+      .map(item => item.metadata?.productionTaskId),
+  ].filter(Boolean).map(String))];
   let claimed = await repository.claimReadyForSubmit(submissionId, {
-    provider, operationKey, claimedAt: new Date(),
+    provider, operationKey, claimedAt: new Date(), taskIds, version: submission.__v,
   });
   if (!claimed) throw conflict('Vendor submission is already being processed');
 
@@ -1469,8 +1505,15 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     submitResult = await adapter.submitPayload(submitPayload, { credential, idempotencyKey: operationKey });
   } catch (error) {
     const vendorHttpStatus = Number(error?.details?.statusCode);
-    const ambiguousResponse = ['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS'].includes(provider)
-      && (vendorHttpStatus >= 500 || vendorHttpStatus === 408);
+    const qcDispatch = authContext?.source === 'PRODUCTION_QC_DISPATCH';
+    const inconclusiveReceipt = qcDispatch && (vendorHttpStatus === 409 || (vendorHttpStatus >= 200 && vendorHttpStatus < 300));
+    const ambiguousResponse = dispatchStarted && (vendorHttpStatus >= 500 || vendorHttpStatus === 408 || inconclusiveReceipt);
+    if (qcDispatch && !dispatchStarted && (!error.statusCode || error.statusCode >= 500)) {
+      await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
+        status: vendorSubmissionStatuses.READY, submitClaimedAt: null,
+      });
+      throw error;
+    }
     const knownUnsent = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider) && !dispatchStarted;
     if (knownUnsent || (!ambiguousResponse && (error?.details?.response || error?.statusCode === 400))) {
       const failed = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
@@ -1626,6 +1669,7 @@ module.exports = {
   recordVendorOrderCode,
   cancel,
   cancelAfterExternalCancellation,
+  dispatchAfterQc,
   createAndSubmitFromProductionTask,
   createAndSubmitFulfillmentOrderFromProductionTask,
   createFromProductionTask,

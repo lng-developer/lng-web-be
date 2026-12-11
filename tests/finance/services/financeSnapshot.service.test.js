@@ -269,6 +269,12 @@ describe('financeSnapshot.service', () => {
       { requestId: 'req-finance-1', ipAddress: '127.0.0.1', userAgent: 'jest' },
     );
 
+    expect(orderPublic.findItemById).toHaveBeenNthCalledWith(1, orderItemId, { select: 'orderId' });
+    expect(orderPublic.findItemById.mock.calls[1][1].select.split(' ')).toEqual(expect.arrayContaining([
+      'price', 'status', 'externalStatus', 'finance', 'externalData.finance',
+    ]));
+    expect(orderPublic.findById).toHaveBeenCalledTimes(1);
+    expect(orderPublic.findById).toHaveBeenCalledWith(orderId, { select: 'orderedAt' });
     expect(mappingPublic.getFulfillmentPlanForOrderItem).toHaveBeenCalledWith(orderItemId);
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(
       orderItemId,

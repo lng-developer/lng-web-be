@@ -153,7 +153,7 @@ describe('production routes', () => {
     expect(response.body.data).toEqual({ id: taskId, status: 'QC_PENDING' });
     expect(service.getTaskById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       permissions: ['PRODUCTION:READ', 'PRODUCTION:WRITE'],
-    }));
+    }), undefined);
   });
 
   test('GET task queue passes filters to service', async () => {

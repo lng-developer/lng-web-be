@@ -1409,6 +1409,10 @@ describe('fulfillmentPlan.service', () => {
       vendorCostCenterId: costCenterId,
     }, { permissions: ['MAPPING:WRITE'], accountId: '660000000000000000009001' });
 
+    expect(vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds).toHaveBeenCalledWith([vendorProductId]);
+    expect(vendorPublic.listActiveVendorCostCentersByProductIds).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorCostCenters).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith([costCenterId]);
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       status: 'READY',
       selectionMode: 'MANUAL',

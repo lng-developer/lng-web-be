@@ -6,6 +6,25 @@ const production = require('../../../src/modules/production/repositories/product
 const design = require('../../../src/modules/design/repositories/designTask.repository');
 
 let server;
+test('scale file totals retain shop boundaries and the first match for competing legacy listing IDs', async () => {
+  const id = () => new mongoose.Types.ObjectId();
+  const shopA = id(), shopB = id(), first = id(), second = id();
+  const task = { status: 'NEED_SCALE', scaleStatus: 'NEED_SCALE', orderId: id(), orderItemId: id() };
+  await ProductionTask.collection.insertMany([
+    { ...task, shopId: shopA, listingSnapshot: { id: String(second), _id: first } },
+    { ...task, shopId: shopB, listingSnapshot: { _id: String(first) } },
+    { ...task, shopId: id(), listingSnapshot: { id: String(first) } },
+  ]);
+  const rows = await production.summarizeScaleFilesByListings([
+    { asin: 'FIRST', listings: [{ shopId: shopA, listingId: first }] },
+    { asin: 'SECOND', listings: [{ shopId: shopA, listingId: second }, { shopId: shopB, listingId: first }] },
+  ], { includeOrderCount: true });
+  expect(rows.sort((a, b) => a.asin.localeCompare(b.asin))).toEqual(['FIRST', 'SECOND'].map(asin => ({
+    asin, productionTaskCount: 1, totalFileCount: 1, scaledFileCount: 0,
+    orderCount: 1, orderItemCount: 1, pendingOrderItemCount: 1,
+  })));
+  await ProductionTask.collection.deleteMany({ orderItemId: task.orderItemId });
+});
 beforeAll(async () => {
   server = await MongoMemoryServer.create();
   await mongoose.connect(server.getUri(), { autoIndex: false, autoCreate: false });

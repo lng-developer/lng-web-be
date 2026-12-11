@@ -6,6 +6,7 @@ const {
 const { Joi, objectId } = require('./validator.helpers');
 
 const listListingsQuerySchema = Joi.object({
+  view: Joi.string().valid('table'),
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase().valid(...Object.values(salesChannelCodes)),
   marketplaceCode: Joi.string().trim().uppercase().max(40),
@@ -28,6 +29,7 @@ const listListingsQuerySchema = Joi.object({
 });
 
 const exportListingsQuerySchema = listListingsQuerySchema.keys({
+  view: Joi.forbidden(),
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(5000).default(5000),
 });

@@ -235,6 +235,11 @@ const productionTaskSchema = new mongoose.Schema(
       index: true,
     },
     csNote: { type: String, trim: true, default: null },
+    qcDispatch: {
+      dueAt: Date,
+      claimId: String,
+      attempts: Number,
+    },
     qcBy: { type: mongoose.Schema.Types.ObjectId, default: null },
     qcAt: { type: Date, default: null },
     readyAt: { type: Date, default: null },
@@ -248,5 +253,6 @@ productionTaskSchema.index({ shopId: 1, status: 1, updatedAt: -1 });
 productionTaskSchema.index({ status: 1, updatedAt: -1 });
 productionTaskSchema.index({ qcStatus: 1, updatedAt: -1 });
 productionTaskSchema.index({ updatedAt: -1 });
+productionTaskSchema.index({ 'qcDispatch.dueAt': 1 }, { sparse: true });
 
 module.exports = mongoose.model('ProductionTask', productionTaskSchema);

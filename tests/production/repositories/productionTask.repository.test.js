@@ -49,6 +49,21 @@ describe('productionTask.repository', () => {
     return chain;
   }
 
+  test('reads the urgency table page once with a narrow projection and the scoped count', async () => {
+    ProductionTask.aggregate.mockResolvedValueOnce([]);
+    await repository.list({ projection: 'table', sort: 'urgency', limit: 100, shopId: 'shop-a' });
+    expect(ProductionTask.aggregate).toHaveBeenCalledTimes(1);
+    const pipeline = ProductionTask.aggregate.mock.calls[0][0];
+    expect(pipeline[0].$match).toEqual({ shopId: 'shop-a' });
+    expect(ProductionTask.countDocuments).toHaveBeenCalledWith(pipeline[0].$match);
+    const projection = pipeline[1].$project;
+    expect(projection).toMatchObject({ 'orderItemSnapshot.externalOrderId': 1, assignedDesignUserId: 1 });
+    expect(Object.keys(projection).join(' ')).not.toMatch(/customization|fileChecks|templateSnapshot|vendor/i);
+    const chain = mockFind();
+    await repository.list({ projection: 'table' });
+    expect(chain.select).toHaveBeenCalledWith(projection);
+  });
+
   test('type filter is shared by pagination, totals and export; PNG includes its full lifecycle', async () => {
     mockFind();
     ProductionTask.aggregate.mockResolvedValue([]);
