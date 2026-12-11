@@ -3,6 +3,8 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 const Workbench = require('../../src/modules/order/models/orderWorkbenchProjection.model');
 const workbench = require('../../src/modules/order/repositories/orderWorkbenchProjection.repository');
 const { toOrderWorkbenchRow } = require('../../src/modules/order/dtos/orderWorkbenchProjection.dto');
+const { toOrderWorkbenchDto } = require('../../src/modules/order/dtos/order.dto');
+const projectionService = require('../../src/modules/order/services/orderWorkbenchProjection.service');
 const Submission = require('../../src/modules/vendorSubmission/models/vendorSubmission.model');
 const submissions = require('../../src/modules/vendorSubmission/repositories/vendorSubmission.repository');
 const Customization = require('../../src/modules/customization/models/customizationPayload.model');
@@ -30,6 +32,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   delete process.env.MEDIA_ASSET_DERIVED_PATH_WRITE;
+  delete process.env.ORDER_WORKBENCH_COMPACT_WRITE;
   jest.restoreAllMocks();
 });
 
@@ -77,6 +80,82 @@ test('Workbench conversion preserves legacy details, query fields, DTOs, and con
   await expect(workbench.rewriteProjectionStorage(apply('pack'))).resolves.toMatchObject({ written: 0 });
   await expect(workbench.rewriteProjectionStorage(apply('inline'))).resolves.toMatchObject({ written: 1 });
   expect(await find()).toEqual(changed);
+});
+
+test('compacts workbench snapshots while preserving list data and independent updates', async () => {
+  await Workbench.deleteMany({});
+  const orderId = id();
+  const orderItemId = id();
+  const listingId = id();
+  const vendorId = String(id());
+  const stored = await Workbench.create({
+    orderId, shopId: id(), externalOrderId: 'WB-COMPACT', order: { id: String(orderId), shippingAddress: {} },
+    items: [{
+      orderItemId,
+      item: { id: String(orderItemId), listingId, sku: 'WB-01', status: 'NEED_PRODUCTION', price: { itemPriceAmount: 3100, extra: details } },
+      listing: { id: String(listingId), defaultPsdTemplateAssetId: 'psd-1' },
+      production: {
+        productionStatus: 'NEED_SCALE', scaleStatus: 'NEED_SCALE', assignedDesignUserId: 'employee-1',
+        orderItem: details, scaledOutputs: [{ slotKey: 'FRONT', outputAssetId: 'file-1' }],
+        scaleContext: { use: { scaleSlots: details } },
+      },
+      fulfillmentPlan: {
+        listing: { metadata: details }, status: 'READY', vendor: { id: vendorId },
+        vendorProduct: { id: 'shirt', name: 'Shirt' }, vendorCostCenter: { id: 'white', vendorColor: 'White' },
+        costEstimate: { totalAmount: 930, currency: 'USD', lines: [{ code: 'BASE_COST', amount: 800 }, ...details] },
+      },
+      customization: { status: 'PARSED', required: true, unusedSnapshot: details },
+      tracking: { status: 'PENDING', history: details },
+    }],
+  });
+  const raw = () => Workbench.collection.findOne({ _id: stored._id });
+  const page = () => workbench.findPage({ stage: 'IN_SCALE', vendorId, search: 'WB-01' });
+  const dto = (result) => toOrderWorkbenchDto({ ...result, items: result.items.map(toOrderWorkbenchRow) });
+  const old = await raw();
+  const before = dto(await page());
+  expect(before.items).toHaveLength(1);
+  const counts = await workbench.countByTabs({ vendorId });
+  const dry = await workbench.rewriteProjectionStorage({ mode: 'compact' });
+  expect(dry).toMatchObject({ eligible: 1, written: 0 });
+  expect(dry.afterBytes).toBeLessThan(dry.beforeBytes);
+  expect(await raw()).toEqual(old);
+
+  const updateOne = Workbench.collection.updateOne.bind(Workbench.collection);
+  jest.spyOn(Workbench.collection, 'updateOne').mockImplementationOnce(async (filter, update) => {
+    await updateOne({ _id: stored._id }, { $set: { 'items.0.item.csNote': 'concurrent note' } });
+    return updateOne(filter, update);
+  });
+  await expect(workbench.rewriteProjectionStorage(apply('compact'))).resolves.toMatchObject({ written: 0, conflicts: 1 });
+  const beforeMigration = dto(await page());
+  await expect(workbench.rewriteProjectionStorage(apply('compact'))).resolves.toMatchObject({ written: 1, conflicts: 0 });
+  expect(dto(await page())).toEqual(beforeMigration);
+  expect(await workbench.countByTabs({ vendorId })).toEqual(counts);
+  const packed = (await raw()).items[0];
+  expect(packed.production.assignedDesignUserId).toBe('employee-1');
+  expect(packed.fulfillmentPlan.vendorCostCenter).toEqual(old.items[0].fulfillmentPlan.vendorCostCenter);
+  expect(packed.fulfillmentPlan).not.toHaveProperty('listing');
+  expect(packed.item.price).toEqual({ itemPriceAmount: 3100 });
+  expect(packed.tracking).toMatchObject({ status: 'PENDING', _packedBson: expect.anything() });
+  await expect(workbench.rewriteProjectionStorage(apply('compact'))).resolves.toMatchObject({ written: 0, conflicts: 0 });
+
+  process.env.ORDER_WORKBENCH_COMPACT_WRITE = 'true';
+  await Promise.all([
+    projectionService.updateOrderWorkbenchItem(orderId, orderItemId, { 'item.quantity': 3 }),
+    projectionService.updateOrderWorkbenchItem(orderId, orderItemId, { tracking: { status: 'PENDING', trackingNumber: 'WB-TRACK', history: details } }),
+    projectionService.updateOrderWorkbenchItem(orderId, orderItemId, { fulfillmentPlan: old.items[0].fulfillmentPlan }),
+    projectionService.updateOrderWorkbenchItem(orderId, orderItemId, { production: old.items[0].production }),
+    projectionService.syncOrderWorkbenchListingPsd(listingId, 'psd-2'),
+  ]);
+  const after = dto(await page());
+  expect(after.items[0].items[0]).toMatchObject({
+    item: { quantity: 3, csNote: 'concurrent note' },
+    tracking: { trackingNumber: 'WB-TRACK', history: details },
+    pricing: { totalCostAmount: 930 },
+    psd: { listingPsd: { psdTemplate: { downloadUrl: '/api/media/assets/psd-2/download' } } },
+  });
+  delete process.env.ORDER_WORKBENCH_COMPACT_WRITE;
+  await expect(workbench.rewriteProjectionStorage(apply('inline'))).resolves.toMatchObject({ written: 1 });
+  expect(dto(await page())).toEqual(after);
 });
 
 test('customization and vendor conversions preserve manifests, retry snapshots, and historical costs', async () => {

@@ -5,7 +5,7 @@ const { trackingSlaPageStages } = require('./orderSortStages');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { mapPackedRecords } = require('../../../shared/utils/packedBson');
 const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFields');
-const { detailFields, packWorkbenchItem, unpackWorkbenchItem } = require('../utils/workbenchItemStorage');
+const { detailFields, packedGroups, packWorkbenchItem, unpackWorkbenchItem, compactWorkbenchItem, compactWritesEnabled } = require('../utils/workbenchItemStorage');
 const {
   activeOrderStatuses, addressValidationStatuses, caseStatuses, costCenterStatuses, orderItemStatuses, orderListTabs, orderStatuses, paymentStatuses,
 } = require('../constants/orderStatuses');
@@ -587,16 +587,22 @@ async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, 
 }
 
 function rewriteProjectionStorage({ mode, ...options }) {
-  const pack = mode === 'pack';
-  const paths = Object.entries(detailFields).flatMap(([group, fields]) =>
-    (pack ? fields : ['_packedBson']).map((field) => ({ [`items.${group}.${field}`]: { $exists: true } })));
+  if (mode === 'inline' && options.dryRun === false && compactWritesEnabled()) {
+    throw new Error('Disable compact Workbench writes before restoring inline storage');
+  }
+  const compact = mode === 'compact';
+  const paths = mode === 'pack'
+    ? Object.entries(detailFields).flatMap(([group, fields]) =>
+      fields.map(field => ({ [`items.${group}.${field}`]: { $exists: true } })))
+    : packedGroups.map(group => ({ [`items.${group}._packedBson`]: { $exists: true } }));
+  const transformItem = compact ? compactWorkbenchItem : mode === 'pack' ? packWorkbenchItem : unpackWorkbenchItem;
   return rewriteStoredFields(OrderWorkbenchProjection.collection, {
     ...options,
-    mode,
-    filter: { $or: paths },
+    mode: compact ? 'pack' : mode,
+    filter: compact ? { 'items.0': { $exists: true } } : { $or: paths },
     fields: ['items'],
     transform(row) {
-      const items = mapPackedRecords(row.items, pack ? packWorkbenchItem : unpackWorkbenchItem);
+      const items = mapPackedRecords(row.items, transformItem);
       return items === row.items ? row : { ...row, items };
     },
   });
