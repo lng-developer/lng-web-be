@@ -669,6 +669,55 @@ describe('vendor.service', () => {
     expect(integrationRepository.findByVendorId).not.toHaveBeenCalled();
   });
 
+  test('legacy MangoTee models resolve exact SKUs across catalog products and variation pages', async () => {
+    const vendor = { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({
+      _id: productId, vendorId: vendor, code: 'PRODUCT_5000', externalProductId: '5000', status: 'ACTIVE',
+    });
+    costCenterRepository.listOptionsByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'UNGT5N00L' },
+      { _id: 'tik', sku: 'TIK-SKU' },
+      { _id: 'ambiguous', sku: 'DUPLICATE' },
+    ]);
+    const config = { vendorId, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(vendorId, { ...config, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...encrypted, ...config, status: 'CONNECTED' });
+    const fetchCatalog = jest.fn().mockResolvedValue({ items: [
+      { id: 'canonical', name: 'Unisex T-shirt | Gildan 5000' },
+      { id: 'other-line', name: 'T-shirt Gildan 5000' },
+      { id: 'child-model', name: 'Youth T-shirt | Gildan 5000B' },
+    ] });
+    const variations = {
+      canonical: {
+        1: [{ sku: 'DUPLICATE', production_line: 'US1' }],
+        2: [{ sku: 'ungt5n00l', production_line: 'US1' }],
+      },
+      'other-line': { 1: [
+        { sku: 'TIK-SKU', production_line: 'TIKTOK' },
+        { sku: 'DUPLICATE', production_line: 'TIKTOK' },
+      ] },
+    };
+    const fetchVariations = jest.fn(async ({ productId: externalId, page }) => ({
+      items: variations[externalId]?.[page] || [],
+      pagination: { pages: externalId === 'canonical' ? 2 : 1 },
+    }));
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchCatalog, fetchVariations });
+
+    const results = await Promise.all([service.getVendorProductOptions(productId), service.getVendorProductOptions(productId)]);
+    for (const { allCandidates } of results) {
+      expect(allCandidates.map(({ sku, productionLine }) => [sku, productionLine])).toEqual([
+        ['UNGT5N00L', 'US1'], ['TIK-SKU', 'TIKTOK'], ['DUPLICATE', undefined],
+      ]);
+    }
+    expect(fetchCatalog).toHaveBeenCalledTimes(1);
+    expect(fetchCatalog).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ name: '5000' }) }));
+    expect(fetchVariations.mock.calls.map(([r]) => [r.productId, r.page])).toEqual([
+      ['canonical', 1], ['other-line', 1], ['canonical', 2],
+    ]);
+  });
+
   test('product options prefer standard dimensions and filter vendor color fallbacks consistently', async () => {
     costCenterRepository.listOptionsByProduct.mockResolvedValue([
       { _id: costCenterId, standardSize: 'M', vendorSize: 'Medium', standardColor: 'Black', vendorColor: 'BK' },

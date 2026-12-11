@@ -24,7 +24,7 @@ async function fetchMangoteeProductionLines({ credential } = {}) {
   };
 }
 
-async function fetchMangoteeCatalog({ credential, query = {} } = {}) {
+async function fetchMangoteeCatalog({ credential, query = {}, signal } = {}) {
   const baseUrl = String(credential?.baseUrl || 'https://v3.mangoteeprints.com/api/public/v1').replace(/\/+$/, '');
   const apiKey = credential?.accessToken || credential?.apiKey;
   if (!baseUrl || !apiKey) throw new Error('MANGOTEE catalog credentials are not configured');
@@ -40,6 +40,7 @@ async function fetchMangoteeCatalog({ credential, query = {} } = {}) {
   }
 
   const response = await fetch(url, {
+    signal,
     headers: { Accept: 'application/json', 'X-API-Key': apiKey },
   });
   const body = await response.json().catch(() => ({}));

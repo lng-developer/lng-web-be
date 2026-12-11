@@ -37,6 +37,7 @@ describe('MangoTee submit adapter', () => {
         print_files: [{ key: 'front', url: 'https://cdn.example/front.png' }],
       }],
     });
+    expect(payload).not.toHaveProperty('preferred_carrier');
     expect(() => adapter.validatePayload(payload)).not.toThrow();
   });
 
