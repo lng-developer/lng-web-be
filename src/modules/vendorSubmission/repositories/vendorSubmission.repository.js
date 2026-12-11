@@ -566,18 +566,26 @@ async function recordVendorCostCheck(submissionId, { provider, vendorExternalOrd
   ).lean());
 }
 
-async function saveSubmittedVendorCost({ submissionId, orderItemId, provider, vendorExternalOrderId, vendorCost }, session) {
+async function saveSubmittedVendorCost({ submissionId, orderItemId, provider, vendorExternalOrderId, vendorCost, previousCost, cancelledVendorOrderId }, session) {
+  if (cancelledVendorOrderId) {
+    const prior = await VendorSubmission.findOne({ orderItemId, provider, vendorExternalOrderId: cancelledVendorOrderId,
+      status: vendorSubmissionStatuses.CANCELLED }).select('_id').session(session).lean();
+    if (!prior || cancelledVendorOrderId === vendorExternalOrderId) return false;
+  }
   const result = await VendorSubmission.updateOne({
     _id: submissionId,
     orderItemId,
     status: vendorSubmissionStatuses.SUBMITTED,
     provider,
     vendorExternalOrderId,
-    $or: [{ 'vendorCost.totalAmount': null }, {
+    ...(previousCost ? {
+      'vendorCost.totalAmount': previousCost.totalAmount, 'vendorCost.capturedAt': previousCost.capturedAt,
+      'vendorCost.source': previousCost.source, 'vendorCost.currency': previousCost.currency,
+    } : { $or: [{ 'vendorCost.totalAmount': null }, {
       'vendorCost.totalAmount': vendorCost.totalAmount,
       'vendorCost.source': vendorCost.source,
       'vendorCost.capturedAt': vendorCost.capturedAt ?? null,
-    }],
+    }] }),
   }, { $set: { vendorCost }, $inc: { __v: 1 } }, { session, runValidators: true });
   return result.matchedCount === 1;
 }
