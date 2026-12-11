@@ -142,12 +142,18 @@ async function filterUnchangedAmazonImports(candidates) {
   if (!orderIdsWithAsins.length) return unchangedStatus;
 
   const items = await orderItemRepository.listImportAsinsByOrderIds([...new Set(orderIdsWithAsins)]);
-  const savedAsins = new Map(items.map((item) => [
-    `${item.orderId}:${item.externalItemId}`, normalizeAmazonAsin(item.asin),
-  ]));
+  const savedItems = new Map(items.map((item) => [`${item.orderId}:${item.externalItemId}`, item]));
+  const listingIds = [...new Set(items.filter((item) => item.listingId).map((item) => String(item.listingId)))];
+  const listings = listingIds.length ? await catalogPublic.getListingSummariesByIds(listingIds) : [];
+  const listingAsins = new Map(listings.map((listing) => [String(getEntityId(listing)), normalizeAmazonAsin(listing.asin)]));
   return unchangedStatus.filter(({ dto, order }) => dto.items.every((item) => {
     const asin = normalizeAmazonAsin(item.asin);
-    return !asin || savedAsins.get(`${getEntityId(order)}:${normalizeTrimmed(item.externalItemId)}`) === asin;
+    if (!asin) return true;
+    const saved = savedItems.get(`${getEntityId(order)}:${normalizeTrimmed(item.externalItemId)}`);
+    if (normalizeAmazonAsin(saved?.asin) !== asin) return false;
+    // Listing creation can fail after the item ASIN has been saved.
+    const hasListingIdentity = normalizeTrimmed(item.title) && normalizeTrimmed(item.sku);
+    return !hasListingIdentity || listingAsins.get(String(saved.listingId)) === asin;
   }));
 }
 

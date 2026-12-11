@@ -136,6 +136,25 @@ test('lists a queued import job for an authorized manager before any extension h
   expect((await sync.listJobs({ shopId: String(shopId) }, { permissions: [] })).items).toEqual([]);
 });
 
+test.each([
+  { type: 'IMPORT_NEW_ORDERS', status: 'QUEUED' },
+  { type: 'UPLOAD_TRACKING', status: 'WAITING_AMAZON' },
+])('dispatches automatic image sync to an idle extension when the freshest is busy with $status $type', async (busyCommand) => {
+  const row = await listing({ asin: 'B000000001' });
+  const idle = await Agent.create({
+    shopId, extensionTokenId: tokenId, clientId: 'idle', label: 'Idle',
+    listingImageSync: true, lastSeenAt: new Date(Date.now() - 1000),
+  });
+  await Command.create({
+    shopId, agentId: agent._id, activeOrderKey: String(agent._id), ...busyCommand,
+  });
+
+  const job = await sync.enqueueImportedOrderImages({ shopId: String(shopId), asins: [row.asin] });
+
+  expect(job).toMatchObject({ status: 'RUNNING', agentId: String(idle._id) });
+  expect(await Command.countDocuments({ imageSyncJobId: job.id, agentId: idle._id })).toBe(1);
+});
+
 test('moves an unclaimed automatic batch to another same-shop extension if its agent goes offline', async () => {
   const row = await listing({ asin: 'B000000001' });
   const job = await sync.enqueueImportedOrderImages({ shopId: String(shopId), asins: [row.asin] });

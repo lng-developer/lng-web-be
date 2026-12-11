@@ -186,12 +186,15 @@ function upsertOrderSchedule({
   ).lean();
 }
 
-function hasActiveImportCommand(agentId) {
-  return ExtensionCommand.exists({
+function hasActiveImportCommand(agentId, { includeAgentLock = false } = {}) {
+  const activeCommand = {
     agentId,
     type: { $in: Object.values(extensionCommandTypes).filter((type) => type !== extensionCommandTypes.TEST_CONNECTION) },
     status: { $in: [extensionCommandStatuses.QUEUED, extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING] },
-  });
+  };
+  return ExtensionCommand.exists(includeAgentLock
+    ? { $or: [activeCommand, { activeOrderKey: String(agentId) }] }
+    : activeCommand);
 }
 
 function listDueFinanceSchedules(now) {

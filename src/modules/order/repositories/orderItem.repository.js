@@ -135,7 +135,7 @@ async function findByExternalIdentity({ orderId, externalItemId }) {
 
 async function listImportAsinsByOrderIds(orderIds) {
   return OrderItem.find({ orderId: { $in: orderIds } })
-    .select('orderId externalItemId asin -_id')
+    .select('orderId externalItemId asin listingId -_id')
     .lean();
 }
 

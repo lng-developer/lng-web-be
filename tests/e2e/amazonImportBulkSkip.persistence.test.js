@@ -194,3 +194,59 @@ test('queues Main Listing sync for a customization ASIN even when mapping requir
     jest.restoreAllMocks();
   }
 });
+
+test.each([false, true])('reimporting a corrected Amazon ASIN with the same SKU links and queues the corrected listing (retry=%s)', async (retry) => {
+  const shop = await Shop.create({ name: `Amazon corrected ASIN fixture ${retry}` });
+  const Listing = require('../../src/modules/catalog/models/listing.model');
+  const ImageJob = require('../../src/modules/integration/listingImageSync/models/listingImageSyncJob.model');
+  const sku = 'SYNTHETIC-CORRECTED-ASIN';
+  const previousAsin = retry ? 'B0ASIN0003' : 'B0ASIN0001';
+  const correctedAsin = retry ? 'B0ASIN0004' : 'B0ASIN0002';
+  const correctedOrderId = retry ? '113-0000000-0000005' : '113-0000000-0000003';
+  const unchangedOrderId = retry ? '113-0000000-0000006' : '113-0000000-0000004';
+  const row = (orderId, asin) => ({
+    'order-id': orderId, 'order-item-id': '003', 'quantity-purchased': '1',
+    sku, asin, 'product-name': 'Synthetic corrected ASIN product',
+  });
+  const importRows = async (rows) => {
+    const queued = await importer.prepareQueuedManualExcelOrderReport({
+      buffer: fixture.csvBuffer(rows), originalFilename: 'amazon-corrected-asin.csv',
+      shopId: String(shop._id), marketplaceCode: 'US', source: 'AMAZON_EXTENSION_REPORT',
+    });
+    return importJobs.processImportJob(queued.jobId, { system: true });
+  };
+  await importRows([row(correctedOrderId, previousAsin), row(unchangedOrderId, previousAsin)]);
+  const previousItem = await Item.findOne({ shopId: shop._id, externalOrderId: correctedOrderId }).lean();
+  const previousListing = await Listing.findById(previousItem.listingId).lean();
+  expect(previousListing).toMatchObject({ asin: previousAsin, sku });
+
+  if (retry) {
+    const catalog = require('../../src/modules/catalog/public');
+    const failFirstLookup = jest.spyOn(catalog, 'findOrCreateDraftListingForOrderItem')
+      .mockRejectedValueOnce(new Error('Temporary Catalog failure'));
+    try {
+      const failed = await importRows([row(correctedOrderId, correctedAsin)]);
+      expect(failed.status).toBe('PARTIAL_FAILED');
+      expect(await Item.findById(previousItem._id).lean()).toMatchObject({
+        asin: correctedAsin, listingId: previousListing._id,
+      });
+    } finally {
+      failFirstLookup.mockRestore();
+    }
+  }
+  await importRows([row(correctedOrderId, correctedAsin)]);
+  await importRows([row(correctedOrderId, correctedAsin)]);
+
+  const item = await Item.findById(previousItem._id).lean();
+  expect(item.asin).toBe(correctedAsin);
+  expect(String(item.listingId)).not.toBe(String(previousListing._id));
+  expect(await Listing.findById(item.listingId).lean()).toMatchObject({ asin: correctedAsin, sku });
+  expect(await Listing.findById(previousListing._id).lean()).toMatchObject({ asin: previousAsin, sku });
+  expect(await Item.findOne({ shopId: shop._id, externalOrderId: unchangedOrderId }).lean())
+    .toMatchObject({ asin: previousAsin, listingId: previousListing._id });
+  expect(await Item.countDocuments({ shopId: shop._id, externalOrderId: correctedOrderId })).toBe(1);
+  expect(await Listing.countDocuments({ shopId: shop._id, sku })).toBe(2);
+  const jobs = await ImageJob.find({ shopId: shop._id }).lean();
+  expect(jobs.flatMap((job) => job.items).filter(({ asin }) => asin === correctedAsin))
+    .toEqual([expect.objectContaining({ listingId: item.listingId, status: 'PENDING' })]);
+});

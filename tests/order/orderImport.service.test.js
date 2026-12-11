@@ -10,6 +10,7 @@ jest.mock('../../src/modules/hr/public', () => ({
 
 jest.mock('../../src/modules/catalog/public', () => ({
   findOrCreateDraftListingForOrderItem: jest.fn(),
+  getListingSummariesByIds: jest.fn().mockResolvedValue([]),
 }));
 
 jest.mock('../../src/modules/order/repositories/order.repository', () => ({
@@ -120,24 +121,31 @@ describe('orderImportService', () => {
       externalOrderIds: [dto.externalOrderId, 'changed', 'other-shop', 'new'],
     });
     expect(orderItemRepository.listImportAsinsByOrderIds).not.toHaveBeenCalled();
+    expect(catalogPublic.getListingSummariesByIds).not.toHaveBeenCalled();
   });
 
-  test('batch skip requires a matching saved ASIN for each reported item with a valid ASIN', async () => {
+  test('batch skip requires a matching saved and linked ASIN for each reported item with listing data', async () => {
     const dto = {
       ...oneItemDto,
       externalStatus: 'UNSHIPPED',
-      items: [{ ...oneItemDto.items[0], externalItemId: ' line-1 ', asin: ' b0h7qzqx6h ' }],
+      items: [{ ...oneItemDto.items[0], externalItemId: ' line-1 ', asin: ' b0h7qzqx6h ', title: 'Test listing' }],
     };
-    const externalOrderIds = ['same', 'changed-asin', 'missing-asin', 'different-line'];
+    const externalOrderIds = ['same', 'changed-asin', 'missing-asin', 'different-line', 'wrong-listing', 'missing-listing'];
     const candidates = externalOrderIds.map((externalOrderId) => ({ ...dto, externalOrderId }));
     orderRepository.listImportIdentities.mockResolvedValue(externalOrderIds.map((externalOrderId) => ({
       _id: externalOrderId, shopId: dto.shopId, externalOrderId, externalStatus: dto.externalStatus,
     })));
     orderItemRepository.listImportAsinsByOrderIds.mockResolvedValue([
-      { orderId: 'same', externalItemId: 'line-1', asin: 'B0H7QZQX6H' },
+      { orderId: 'same', externalItemId: 'line-1', asin: 'B0H7QZQX6H', listingId: 'correct-listing' },
       { orderId: 'changed-asin', externalItemId: 'line-1', asin: 'B0H7QZQX6J' },
       { orderId: 'missing-asin', externalItemId: 'line-1', asin: null },
       { orderId: 'different-line', externalItemId: 'line-2', asin: 'B0H7QZQX6H' },
+      { orderId: 'wrong-listing', externalItemId: 'line-1', asin: 'B0H7QZQX6H', listingId: 'wrong-listing' },
+      { orderId: 'missing-listing', externalItemId: 'line-1', asin: 'B0H7QZQX6H' },
+    ]);
+    catalogPublic.getListingSummariesByIds.mockResolvedValueOnce([
+      { _id: 'correct-listing', asin: 'B0H7QZQX6H' },
+      { _id: 'wrong-listing', asin: 'B0H7QZQX6J' },
     ]);
 
     await expect(orderImportService.listUnchangedAmazonImportOrders(candidates)).resolves.toEqual([
@@ -145,6 +153,7 @@ describe('orderImportService', () => {
     ]);
     expect(orderItemRepository.listImportAsinsByOrderIds).toHaveBeenCalledTimes(1);
     expect(orderItemRepository.listImportAsinsByOrderIds).toHaveBeenCalledWith(externalOrderIds);
+    expect(catalogPublic.getListingSummariesByIds).toHaveBeenCalledTimes(1);
   });
 
   test('reconciles Etsy state after rebuilding projection and returns terminal result to import pipeline', async () => {

@@ -89,7 +89,7 @@ async function findSummariesByIds(listingIds = []) {
     .lean();
 }
 
-async function findBySku({ shopId, salesChannelCode, marketplaceCode, sku, includeInactive = false } = {}) {
+async function findBySku({ shopId, salesChannelCode, marketplaceCode, sku, includeInactive = false, withoutAsin = false } = {}) {
   const filter = {
     shopId,
     salesChannelCode,
@@ -97,12 +97,21 @@ async function findBySku({ shopId, salesChannelCode, marketplaceCode, sku, inclu
     sku,
   };
 
+  if (withoutAsin) filter.asin = { $in: [null, ''] };
   if (!includeInactive) {
     filter.status = recordStatuses.ACTIVE;
     filter.qcStatus = listingQcStatuses.APPROVED;
   }
 
   return Listing.findOne(filter).lean();
+}
+
+function claimAsin(listingId, asin) {
+  return Listing.findOneAndUpdate(
+    { _id: listingId, asin: { $in: [null, ''] } },
+    { $set: { asin } },
+    { returnDocument: 'after', runValidators: true },
+  ).lean();
 }
 
 async function findByAsin({ salesChannelCode, marketplaceCode, asin, includeInactive = false } = {}) {
@@ -226,6 +235,7 @@ function findAssetReference(assetId, listingIds) {
 }
 
 module.exports = {
+  claimAsin,
   findAssetReference,
   findIdsBySellerCode,
   findImageSyncCandidates,

@@ -132,17 +132,28 @@ async function dispatchJob(jobId, now = new Date()) {
     const pending = job.items.filter((item) => item.status === 'PENDING');
     if (!pending.length) { await repository.finishJob(job._id); return; }
     if (job.autoAssign && !job.batchCommandId) {
-      agent = (await commands.listAgents({ shopIds: [job.shopId], onlineSince: new Date(now.getTime() - ONLINE_MS) }))
-        .find((candidate) => canDispatchTo(candidate, job.shopId, now));
+      const candidates = await commands.listAgents({
+        shopIds: [job.shopId], onlineSince: new Date(now.getTime() - ONLINE_MS),
+      });
+      agent = null;
+      for (const candidate of candidates) {
+        if (!canDispatchTo(candidate, job.shopId, now) || await commands.hasActiveImportCommand(candidate._id, { includeAgentLock: true })) continue;
+        agent = candidate;
+        break;
+      }
+      if (!agent) return;
+    } else if (!canDispatchTo(agent, job.shopId, now) || await commands.hasActiveImportCommand(agent._id, { includeAgentLock: true })) {
+      return;
     }
-    if (!canDispatchTo(agent, job.shopId, now)) return;
-    if (await commands.hasActiveImportCommand(agent._id)) return;
     if (!job.batchCommandId) job = await repository.reserveBatch(job, token, pending.slice(0, 25).map((item) => item._id), agent._id);
     if (!job) return;
     try {
       await commands.createCommand({ _id: job.batchCommandId, type: 'SYNC_LISTING_IMAGES', shopId: job.shopId, agentId: job.agentId,
         imageSyncJobId: job._id, imageSyncItemIds: job.items.filter((item) => String(item.commandId) === String(job.batchCommandId)).map((item) => item._id), activeOrderKey: String(job.agentId) });
-    } catch (error) { if (error.code !== 11000) throw error; }
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      if (!await commands.findCommandById(job.batchCommandId)) await repository.clearBatch(job, token);
+    }
   } finally { await repository.releaseDispatch(jobId, token); }
 }
 async function dispatch(now = new Date()) {
