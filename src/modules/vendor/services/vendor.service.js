@@ -5,6 +5,7 @@ const auditPublic = require('../../audit/public');
 const crypto = require('crypto');
 const logger = require('../../../shared/utils/logger');
 const errorCodes = require('../../../shared/constants/errorCodes');
+const { printMethodValues } = require('../../../shared/constants/printMethods');
 const {
   recordStatuses,
   vendorIntegrationModes,
@@ -992,9 +993,8 @@ async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, a
 
       const baseCostAmount = Number(variant.price || product.base_price || 0);
 
-      const printMethod = Array.isArray(variant.attributes?.print_areas)
-        ? variant.attributes.print_areas.join(', ')
-        : (typeof variant.attributes?.print_areas === 'string' ? variant.attributes.print_areas : '');
+      const technology = normalizeCode(variantAttrs.print_tech || product.attributes?.print_technology);
+      const printMethod = printMethodValues.includes(technology) ? technology : undefined;
 
       let domesticEconomyAmount = '4.75';
       let domesticAdditionalAmount = '2.40';
@@ -1017,6 +1017,7 @@ async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, a
       flatRows.push({
         code: productCode,
         name: productName,
+        externalProductId: productId,
         size,
         color,
         sku: variantSku,

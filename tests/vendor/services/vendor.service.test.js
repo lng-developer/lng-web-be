@@ -82,6 +82,7 @@ const catalogPublic = require('../../../src/modules/catalog/public');
 const vendorRepository = require('../../../src/modules/vendor/repositories/vendor.repository');
 const productRepository = require('../../../src/modules/vendor/repositories/vendorProduct.repository');
 const costCenterRepository = require('../../../src/modules/vendor/repositories/vendorCostCenter.repository');
+const VendorCostCenter = require('../../../src/modules/vendor/models/vendorCostCenter.model');
 const integrationRepository = require('../../../src/modules/vendor/repositories/vendorIntegrationConfig.repository');
 const integrationAdapterRegistry = require('../../../src/modules/vendor/services/vendorIntegrationAdapterRegistry.service');
 const migrationReviewRepository = require('../../../src/modules/vendor/repositories/vendorMigrationReview.repository');
@@ -637,6 +638,66 @@ describe('vendor.service', () => {
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]).toMatchObject({ id: 'other', size: 'L', color: 'Red' });
     expect(result.allCandidates[0]).toMatchObject({ size: 'M', color: 'Black' });
+  });
+
+  test.each([
+    ['UV', null],
+    ['DTF', 'DTF'],
+  ])('imports MangoTee variants with %s technology and links the existing product', async (technology, printMethod) => {
+    const externalProductId = '8c14c598-5c90-42d0-ba1b-316e3aeb9e65';
+    const sku = `PROD-${externalProductId}`;
+    const product = { _id: productId, vendorId, code: sku.toUpperCase(), name: 'Acrylic Keychain' };
+    vendorRepository.findById.mockResolvedValue({ _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' });
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (config) => config);
+    await service.updateVendorIntegrationConfig(vendorId, {
+      providerKey: 'MANGOTEE',
+      authType: 'API_KEY',
+      accessToken: 'test-token',
+      baseUrl: 'https://v3.mangoteeprints.com/api/public/v1',
+    });
+    integrationRepository.findByVendorId.mockResolvedValue({
+      ...integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0],
+      status: 'CONNECTED',
+    });
+
+    const attributes = { print_areas: ['front'], print_tech: null };
+    const fetchVariations = jest.fn().mockResolvedValue({
+      items: [{ sku: 'AK002', size: '2 INCHES', price: '2.20', attributes }],
+    });
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchVariations });
+    productRepository.findByCode.mockResolvedValue(product);
+    productRepository.update.mockImplementationOnce(async (id, patch) => ({ ...product, ...patch }));
+    costCenterRepository.findByProductAndCode.mockResolvedValue(null);
+    costCenterRepository.create.mockImplementationOnce(async (payload) => {
+      const center = new VendorCostCenter(payload);
+      await center.validate();
+      return center.toObject();
+    });
+
+    const input = {
+      vendorId,
+      products: [{ id: externalProductId, sku, name: product.name, attributes: { print_technology: technology } }],
+    };
+    const result = await service.importMangoteeCatalogProducts(input);
+
+    expect(result).toMatchObject({ createdProducts: 0, createdCostCenters: 1, failed: [] });
+    expect(productRepository.update).toHaveBeenCalledWith(productId, expect.objectContaining({ externalProductId }));
+    expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+      vendorProductId: productId,
+      sku: 'AK002',
+      baseCostAmount: 220,
+      printMethod,
+      attributes,
+    }));
+
+    productRepository.findByCode.mockResolvedValue(await productRepository.update.mock.results[0].value);
+    costCenterRepository.findByProductAndCode.mockResolvedValue(await costCenterRepository.create.mock.results[0].value);
+    await expect(service.importMangoteeCatalogProducts(input)).resolves.toMatchObject({
+      createdProducts: 0,
+      createdCostCenters: 0,
+      failed: [],
+    });
+    expect(costCenterRepository.create).toHaveBeenCalledTimes(1);
   });
 
   test('updateVendorIntegrationConfig stores encrypted secrets and returns masked DTO', async () => {
