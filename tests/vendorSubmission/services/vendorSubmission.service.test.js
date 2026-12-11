@@ -1163,7 +1163,7 @@ describe('vendorSubmission.service', () => {
     [false, 'US1', 'TIKTOK', 'US', 'standard', 'auto'],
     [true, 'TIKTOK', 'TIKTOK', 'CA', 'standard', undefined],
     [true, 'US1', 'US1', 'US', 'express', undefined],
-    [true, 'US1', null, 'US', 'standard', undefined],
+    [true, 'US1', null, 'US', 'standard', 'unresolved'],
   ])('MangoTee uses variant lines for carrier eligibility (dryRun: %s, lines %s/%s, %s %s)', async (dryRun, firstLine, secondLine, countryCode, method, carrier) => {
     const mangoAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/mangotee.adapter');
     const snapshot = {
@@ -1193,7 +1193,13 @@ describe('vendorSubmission.service', () => {
     }) };
     submitRegistry.getAdapter.mockReturnValue(adapter);
 
-    const result = await service.submitToVendor(submissionId, { dryRun }, { system: true });
+    const submitted = service.submitToVendor(submissionId, { dryRun }, { system: true });
+    if (carrier === 'unresolved') {
+      await expect(submitted).rejects.toMatchObject({ code: 'VALIDATION_ERROR', details: { skus: ['CTS-AC-0008'] } });
+      expect(adapter.submitPayload).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await submitted;
     const payload = dryRun ? result.payload : adapter.submitPayload.mock.calls[0][0];
 
     expect(payload.items.map((item) => item.sku)).toEqual(['ACSO2MT4', 'CTS-AC-0008']);
@@ -1207,6 +1213,25 @@ describe('vendorSubmission.service', () => {
     expect(vendorPublic.getVendorProductionLines).not.toHaveBeenCalled();
     if (dryRun) expect(adapter.submitPayload).not.toHaveBeenCalled();
     else expect(result).toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'MANGO-1' });
+  });
+
+  test.each(['US1', 'TIKTOK'])('preserves an explicit USPS carrier for a confirmed %s SKU', async (productionLine) => {
+    const mangoAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/mangotee.adapter');
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot: {
+      ...submission.payloadSnapshot,
+      orderSnapshot: { shippingAddress: {
+        name: 'Jane Buyer', addressLine1: '123 Main', city: 'Boise', stateOrProvince: 'ID',
+        postalCode: '83701', countryCode: 'US',
+      } },
+      preferredCarrier: 'usps',
+      vendorCostCenter: { sku: 'CONFIRMED-SKU' },
+    } });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorPublic.getVendorProductOptions.mockResolvedValueOnce({ allCandidates: [{ sku: 'CONFIRMED-SKU', productionLine }] });
+    submitRegistry.getAdapter.mockReturnValue(mangoAdapter);
+
+    const result = await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+    expect(result.payload).toMatchObject({ preferred_carrier: 'usps' });
   });
 
   test('never sends if the allocated client ID cannot be persisted', async () => {

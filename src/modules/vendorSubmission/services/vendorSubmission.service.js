@@ -1312,8 +1312,7 @@ async function mangoteePreferredCarrier(payload, snapshot = {}) {
   const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
   const productId = (item) => String(item.vendorProduct?.id || item.vendorProduct?._id || '');
   const sku = (value) => String(value || '').trim().toUpperCase();
-  const productIds = [...new Set(items.map(productId))];
-  if (productIds.includes('')) return null;
+  const productIds = [...new Set(items.map(productId).filter(Boolean))];
 
   const candidatesByProduct = new Map(await Promise.all(productIds.map(async (id) => {
     try {
@@ -1324,12 +1323,18 @@ async function mangoteePreferredCarrier(payload, snapshot = {}) {
       return [id, []];
     }
   })));
-  const supportsCarrier = items.every((item) => {
+  const variants = items.map((item) => {
     const selectedSku = sku(item.vendorCostCenter?.sku);
-    if (!selectedSku) return false;
-    const variant = candidatesByProduct.get(productId(item)).find((row) => sku(row.sku) === selectedSku);
-    return ['US1', 'TIKTOK'].includes(String(variant?.productionLine || '').trim().toUpperCase());
+    const candidate = candidatesByProduct.get(productId(item))?.find((row) => selectedSku && sku(row.sku) === selectedSku);
+    return { sku: selectedSku, productionLine: String(candidate?.productionLine || '').trim().toUpperCase() };
   });
+  const unresolved = variants.filter((variant) => !variant.productionLine);
+  if (unresolved.length) {
+    throw validationError('MangoTee production line could not be verified for the selected SKU. Refresh the vendor catalog and retry.', {
+      skus: unresolved.map((variant) => variant.sku).filter(Boolean),
+    });
+  }
+  const supportsCarrier = variants.every((variant) => ['US1', 'TIKTOK'].includes(variant.productionLine));
   return supportsCarrier ? String(snapshot.preferredCarrier || '').trim() || 'auto' : null;
 }
 
