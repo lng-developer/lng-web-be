@@ -52,6 +52,7 @@ function getAmazonTrackingOutcomes(submission) {
   const lines = report.split(/\r?\n/).map(line => line.split('\t').map(field => field.trim()));
   const processed = readCount(lines, 'number of records processed');
   const confirmed = readCount(lines, 'number of records successful');
+  const hasCompleteReportCounts = processed === submission.rowCount && confirmed != null && confirmed <= processed;
   const importedCount = confirmed ?? result.importedCount ?? 0;
   const failedCount = processed != null && confirmed != null && processed >= confirmed
     ? processed - confirmed : result.failedCount ?? 0;
@@ -94,7 +95,7 @@ function getAmazonTrackingOutcomes(submission) {
     status: list.some(issue => issue.severity === 'ERROR') ? 'FAILED'
       : confirmedRemainder ? 'CONFIRMED' : terminal ? 'UNREPORTED' : 'PENDING',
   }));
-  return { importedCount, failedCount, issues, rows, outcomes };
+  return { importedCount, failedCount, issues, rows, outcomes, hasCompleteReportCounts };
 }
 
 function getShipmentOutcomes(submission, rows, outcomes) {

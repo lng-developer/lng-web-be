@@ -599,27 +599,52 @@ async function markTerminal(commandId, submissionId, body, authContext) {
   }
 
   if (!terminalStatuses.includes(submission.status)) {
+    const statuses = amazonTrackingSubmissionStatuses;
     const diagnostics = body.result?.diagnostics || [];
     const processingReport = body.result?.processingReport
-      || diagnostics.find(message => /Number of records (processed|successful)|original-record-number\t/i.test(message))
+      || diagnostics.find(message => /Number of records (?:processed|successful)\t|original-record-number\t/i.test(message))
       || null;
-    const hasReportedCounts = processingReport || diagnostics.some(message => /records that were activated:\s*\d+/i.test(message));
-    const parsed = getAmazonTrackingOutcomes({
+    const history = diagnostics.join('\n');
+    const activated = history.match(/records that were activated:\s*(\d+)/i)?.[1];
+    const errors = history.match(/records with errors:\s*(\d+)/i)?.[1];
+    const rejectedStatus = /\bstatus\s*:\s*(?:FAILED|CANCELLED|ERROR)\b/i.test(history)
+      || history.split(/[\r\n\t]+/).some(field => /^(?:\d{6,} +)?(?:FAILED|CANCELLED|ERROR)$/i.test(field.trim()));
+    const failedBeforeUpload = submission.status === statuses.PENDING && !submission.submittedAt && !submission.amazonBatchId
+      && activated == null && errors == null;
+    const batchRejected = body.status === statuses.FAILED && !processingReport && (
+      failedBeforeUpload || (rejectedStatus && Number(activated ?? 0) === 0)
+    );
+    const { importedCount, failedCount, rows, outcomes, hasCompleteReportCounts } = getAmazonTrackingOutcomes({
       ...submission,
       status: body.status,
       result: {
-        importedCount: hasReportedCounts ? body.result?.importedCount ?? 0 : 0,
-        failedCount: body.result?.failedCount ?? (body.status === 'FAILED' && !submission.submittedAt ? submission.rowCount : 0),
+        importedCount: batchRejected ? 0 : Number(activated ?? 0),
+        failedCount: batchRejected ? submission.rowCount : Number(errors ?? 0),
         processingReport,
         diagnostics,
       },
     });
-    const { importedCount, failedCount } = parsed;
-    const statuses = amazonTrackingSubmissionStatuses;
-    let status = statuses.FAILED;
-    if (importedCount === submission.rowCount && failedCount === 0) status = statuses.SUCCEEDED;
-    else if (importedCount > 0) status = statuses.PARTIAL_FAILED;
-    else if (body.status === 'SUCCEEDED' && failedCount === 0) status = statuses.SUCCEEDED;
+    const allConfirmed = importedCount === submission.rowCount && failedCount === 0;
+    const allFailed = importedCount === 0 && failedCount === submission.rowCount;
+    const completeReport = hasCompleteReportCounts && rows.length === submission.rowCount
+      && outcomes.filter(outcome => outcome.status === 'CONFIRMED').length === importedCount
+      && outcomes.filter(outcome => outcome.status === 'FAILED').length === failedCount;
+    const completeHistory = batchRejected || (allConfirmed && body.status === statuses.SUCCEEDED)
+      || (allFailed && activated != null && errors != null);
+    if (!(processingReport ? completeReport : completeHistory)) {
+      if (command.status !== extensionCommandStatuses.WAITING_AMAZON) {
+        const parked = await extensionCommandRepository.updateClaimed({
+          commandId,
+          agentId: agent._id,
+          leaseTokenHash: command.leaseTokenHash,
+          statuses: [extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING],
+          patch: { status: extensionCommandStatuses.WAITING_AMAZON, leaseExpiresAt: null },
+        });
+        if (!parked) throw conflict('Tracking command changed; retry the result callback');
+      }
+      throw conflict('Amazon tracking results are incomplete; retry the result callback');
+    }
+    const status = allConfirmed ? statuses.SUCCEEDED : allFailed ? statuses.FAILED : statuses.PARTIAL_FAILED;
     const errorMessage = status === statuses.SUCCEEDED ? null
       : processingReport ? `Amazon processing report: ${importedCount} successful, ${failedCount} failed of ${submission.rowCount} submitted rows.`
         : (diagnostics[0] || 'Amazon tracking upload failed').slice(0, 1000);
@@ -639,7 +664,7 @@ async function markTerminal(commandId, submissionId, body, authContext) {
     && submission.status === amazonTrackingSubmissionStatuses.SUCCEEDED) {
     confirmed.push(...submission.shipmentIds.filter(id => !confirmed.includes(id)));
   }
-  if (!submission.submittedAt && !submission.amazonBatchId && !submission.result?.processingReport
+  if (!submission.result?.processingReport && importedCount === 0 && failedCount === submission.rowCount
     && submission.status === amazonTrackingSubmissionStatuses.FAILED) {
     failed.push(...submission.shipmentIds.filter(id => !failed.includes(id)));
   }

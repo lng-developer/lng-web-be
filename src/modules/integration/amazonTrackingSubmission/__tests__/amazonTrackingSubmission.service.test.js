@@ -682,7 +682,10 @@ describe('AmazonTrackingSubmission Service', () => {
           label: 'label-1',
           leaseToken,
           status: 'SUCCEEDED',
-          result: { importedCount: 1, failedCount: 0, diagnostics: ['Number of records that were activated: 1'] },
+          result: {
+            importedCount: 1, failedCount: 0,
+            diagnostics: ['Status: Done Number of records processed from this upload: 1 Number of records that were activated: 1 Number of records with errors: 0'],
+          },
         },
         authExtension
       );
@@ -754,7 +757,7 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledTimes(2);
     });
 
-    it('does not update shipments whose outcomes are absent from an incomplete report', async () => {
+    it('waits for complete processing results before finalizing shipments', async () => {
       const report = [
         '\tNumber of records processed\t\t2',
         '\tNumber of records successful\t\t1',
@@ -762,7 +765,7 @@ describe('AmazonTrackingSubmission Service', () => {
         '2\torder-b\titem-b\t18028\tError\tTracking update rejected',
       ].join('\n');
       const snapshot = {
-        _id: submissionId, commandId, status: 'SUBMITTED', amazonBatchId: '123', rowCount: 3,
+        _id: submissionId, commandId, status: 'WAITING_AMAZON', amazonBatchId: '123', rowCount: 3,
         shipmentIds: [shipmentId1, shipmentId2, 'third-shipment'],
         rows: [
           { shipmentId: shipmentId1, externalOrderId: 'order-a', externalItemId: 'item-a', trackingNumber: 'track-a' },
@@ -770,37 +773,105 @@ describe('AmazonTrackingSubmission Service', () => {
           { shipmentId: 'third-shipment', externalOrderId: 'order-c', externalItemId: 'item-c', trackingNumber: 'track-c' },
         ],
       };
+      extensionCommandRepository.findCommandById.mockResolvedValue({ agentId, leaseTokenHash, status: 'WAITING_AMAZON' });
       repository.findById.mockResolvedValue(snapshot);
-      repository.updateById.mockImplementationOnce(async (_id, patch) => ({ ...snapshot, ...patch }));
-      extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId });
+      repository.updateById.mockImplementation(async (_id, patch) => ({ ...snapshot, ...patch }));
+      extensionCommandRepository.updateClaimed.mockResolvedValue({ _id: commandId, status: 'PARTIAL_FAILED' });
+      const callback = { clientId: 'client-1', leaseToken, status: 'FAILED' };
+
+      await expect(service.markTerminal(commandId, submissionId, {
+        ...callback, result: { processingReport: report },
+      }, authExtension)).rejects.toMatchObject({ statusCode: 409 });
+      const completeReport = report.replace('processed\t\t2', 'processed\t\t3').replace('successful\t\t1', 'successful\t\t2');
+      await expect(service.markTerminal(commandId, submissionId, {
+        ...callback, result: { processingReport: completeReport.split('\n').slice(0, -1).join('\n') },
+      }, authExtension)).rejects.toMatchObject({ statusCode: 409 });
+      const contradictoryReport = [
+        completeReport,
+        '1\torder-a\titem-a\t18028\tError\tTracking update rejected',
+        '3\torder-c\titem-c\t18028\tError\tTracking update rejected',
+      ].join('\n');
+      await expect(service.markTerminal(commandId, submissionId, {
+        ...callback, result: { processingReport: contradictoryReport },
+      }, authExtension)).rejects.toMatchObject({ statusCode: 409 });
+      expect(repository.updateById).not.toHaveBeenCalled();
+      expect(extensionCommandRepository.updateClaimed).not.toHaveBeenCalled();
+      expect(shipmentPublic.updateMarketplaceConfirmation).not.toHaveBeenCalled();
 
       const result = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'FAILED', result: { processingReport: report },
+        ...callback, result: { processingReport: completeReport },
       }, authExtension);
 
-      expect(result).toMatchObject({ status: 'PARTIAL_FAILED', result: { importedCount: 1, failedCount: 1 } });
-      expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({ status: 'PARTIAL_FAILED', result: { importedCount: 2, failedCount: 1 } });
+      expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledWith(
+        [shipmentId1, 'third-shipment'], expect.objectContaining({ status: 'CONFIRMED', expectedSubmissionId: submissionId }),
+      );
       expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledWith(
         [shipmentId2], { status: 'FAILED', expectedSubmissionId: submissionId },
       );
     });
 
-    it('does not confirm a one-row batch from a reportless legacy DONE result', async () => {
+    it.each([0, 1])('keeps reportless DONE retryable with an unsupported imported count of %i', async (importedCount) => {
       const snapshot = {
         _id: submissionId, commandId, status: 'SUBMITTED', amazonBatchId: '123', rowCount: 1,
         shipmentIds: [shipmentId1],
         rows: [{ shipmentId: shipmentId1, externalOrderId: 'order-a' }],
       };
       repository.findById.mockResolvedValue(snapshot);
+      extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId, status: 'WAITING_AMAZON' });
+
+      await expect(service.markTerminal(commandId, submissionId, {
+        clientId: 'client-1', leaseToken, status: 'SUCCEEDED', result: { importedCount, failedCount: 0 },
+      }, authExtension)).rejects.toMatchObject({ statusCode: 409 });
+
+      expect(repository.updateById).not.toHaveBeenCalled();
+      expect(extensionCommandRepository.updateClaimed).toHaveBeenCalledWith(expect.objectContaining({
+        commandId,
+        patch: { status: 'WAITING_AMAZON', leaseExpiresAt: null },
+      }));
+      expect(shipmentPublic.updateMarketplaceConfirmation).not.toHaveBeenCalled();
+    });
+
+    it('waits for row evidence when a DONE history row links to an error report', async () => {
+      const snapshot = {
+        _id: submissionId, commandId, status: 'WAITING_AMAZON', submittedAt: new Date(), amazonBatchId: '123456789',
+        rowCount: 2, shipmentIds: [shipmentId1, shipmentId2],
+      };
+      extensionCommandRepository.findCommandById.mockResolvedValue({ agentId, leaseTokenHash, status: 'WAITING_AMAZON' });
+      repository.findById.mockResolvedValue(snapshot);
+      repository.updateById.mockImplementation(async (_id, patch) => ({ ...snapshot, ...patch }));
+      extensionCommandRepository.updateClaimed.mockResolvedValue({ _id: commandId, status: 'FAILED' });
+
+      await expect(service.markTerminal(commandId, submissionId, {
+        clientId: 'client-1', leaseToken, status: 'FAILED', result: {
+          importedCount: 0, failedCount: 2, diagnostics: ['123456789 DONE View Error Report Number of records with errors: 2'],
+        },
+      }, authExtension)).rejects.toMatchObject({ statusCode: 409 });
+      expect(repository.updateById).not.toHaveBeenCalled();
+      expect(shipmentPublic.updateMarketplaceConfirmation).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      '123456789 CANCELLED',
+      '123456789\tDec 11, 2026\tCANCELLED',
+    ])('fails every shipment when Amazon explicitly rejects the full feed (%s)', async (statusRow) => {
+      const snapshot = {
+        _id: submissionId, commandId, status: 'SUBMITTED', submittedAt: new Date(), amazonBatchId: '123456789',
+        rowCount: 2, shipmentIds: [shipmentId1, shipmentId2],
+      };
+      repository.findById.mockResolvedValue(snapshot);
       repository.updateById.mockImplementationOnce(async (_id, patch) => ({ ...snapshot, ...patch }));
-      extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId });
+      extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId, status: 'FAILED' });
 
       const result = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'SUCCEEDED', result: { importedCount: 1, failedCount: 0 },
+        clientId: 'client-1', leaseToken, status: 'FAILED',
+        result: { importedCount: 0, failedCount: 1, diagnostics: [statusRow] },
       }, authExtension);
 
-      expect(result.result).toMatchObject({ importedCount: 0, failedCount: 0 });
-      expect(shipmentPublic.updateMarketplaceConfirmation).not.toHaveBeenCalled();
+      expect(result).toMatchObject({ status: 'FAILED', result: { importedCount: 0, failedCount: 2 } });
+      expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledWith(
+        [shipmentId1, shipmentId2], { status: 'FAILED', expectedSubmissionId: submissionId },
+      );
     });
 
     it('marks terminal FAILED when Amazon rejects feed', async () => {
