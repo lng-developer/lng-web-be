@@ -171,3 +171,26 @@ test('counts one pending minimum for NEED_SCALE tasks without output checks, wit
   ] }));
   expect(await summarize()).toEqual([{ asin: 'MISSING-SLOTS', productionTaskCount: 4, totalFileCount: 3, scaledFileCount: 1 }]);
 });
+
+test.each(['urgency', 'createdAt'])('workbench %s projects the visible assets without reviving removed submissions', async (sortBy) => {
+  const shopId = id();
+  const assetId = id();
+  const visible = { version: 2, status: 'APPROVED', assetIds: [assetId], approvedAssetId: assetId, note: 'visible' };
+  const removed = { version: 3, status: 'REMOVED', assetIds: [id()] };
+  const base = { shopId, updatedAt: new Date(), taskType: 'PSD_TEMPLATE', status: 'APPROVED', brief: 'detail only',
+    referenceAssetIds: [assetId, id()], submittedAssetIds: [assetId], note: 'legacy' };
+  await DesignTask.collection.insertMany([
+    { ...base, createdAt: new Date(1), submissions: [visible, removed, { ...visible, version: 1 }] },
+    { ...base, createdAt: new Date(2), submissions: [removed] },
+    { ...base, createdAt: new Date(3) },
+  ]);
+  const query = { view: 'workbench', shopId: String(shopId), sortBy, sortOrder: 'asc', limit: 100 };
+  const { items, total } = await design.list(query);
+  expect(total).toBe(3);
+  expect(items[0].submissions).toEqual([visible]);
+  expect(items[0].referenceAssetIds).toEqual([assetId]);
+  expect(items[0]).not.toHaveProperty('brief');
+  expect(items[1].submissions).toEqual([]);
+  expect(items[1]).not.toHaveProperty('submittedAssetIds');
+  expect(items[2]).toMatchObject({ note: 'legacy', submittedAssetIds: [assetId] });
+});

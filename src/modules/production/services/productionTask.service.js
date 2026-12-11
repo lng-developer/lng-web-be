@@ -37,6 +37,7 @@ const {
   toQcTaskSummaryDto,
   toProductionTaskDto,
   toProductionTaskSummaryDto,
+  toProductionTaskTableDto,
 } = require('../dtos/productionTask.dto');
 
 const SHOP_SCOPE_TYPE = 'shop';
@@ -2035,7 +2036,7 @@ async function recheckPsdBlockedTasksByListing(listingId, authContext = {}) {
   };
 }
 
-async function getTaskById(taskId, authContext) {
+async function getTaskById(taskId, authContext, projection) {
   const task = await loadTask(taskId);
   const scopedQuery = await readScopeForTask(task, authContext);
   const canReadCompletedTask = !scopedQuery?.sellerOrderItemIds && hasAnyGlobalPermission(authContext, [
@@ -2046,6 +2047,10 @@ async function getTaskById(taskId, authContext) {
     productionTaskStatuses.SENT_TO_VENDOR,
   ].includes(task.status);
   if ((!scopedQuery || !taskMatchesScopedReadQuery(task, scopedQuery)) && !canReadCompletedTask) throw forbidden();
+  if (projection) {
+    const [summary] = await taskListDtos([task], authContext, { isQcView: projection === 'qc-summary' });
+    return summary;
+  }
   const [enrichedTask] = await attachEtsyListingIds(await attachVendorSubmissions(await attachProductionUsers(await attachShops([
     ...(await attachOrderSnapshots([
       await attachCustomizationSnapshot(task, authContext),
@@ -2208,7 +2213,9 @@ async function currentScaleDifficultyLevel(task = {}) {
 }
 
 async function listTasks(query = {}, authContext, options) {
-  return listTasksWithFilters(await resolveListFilters(query), authContext, options);
+  const filters = await resolveListFilters(query);
+  if (query.projection === 'table') filters.projection = 'table';
+  return listTasksWithFilters(filters, authContext, options);
 }
 
 async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = false, ...pagination } = {}) {
@@ -2218,7 +2225,25 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
   if (!scopedQuery) return emptyTaskList(normalizedQuery);
   const result = pagination.maxLimit ? await repository.list(scopedQuery, pagination) : await repository.list(scopedQuery);
   if (forCsv) assertReportSize(result.total);
-  const baseItems = await attachEtsyListingIds(await attachOrderSnapshots(await attachCustomizationSnapshots(result.items, authContext)));
+  const table = normalizedQuery.projection === 'table' && !forCsv;
+  const response = {
+    items: await taskListDtos(result.items, authContext, { table, isQcView, forCsv }),
+    total: result.total,
+    page: result.page,
+    limit: result.limit,
+  };
+  warnIfProductionQueueSlow(startedAt, {
+    route: 'GET /api/production/tasks',
+    resultCount: response.items.length,
+    filters: scopedQuery,
+  });
+  return response;
+}
+
+async function taskListDtos(rows, authContext, { table, isQcView, forCsv }) {
+  const baseItems = table
+    ? await attachOrderSnapshots(rows)
+    : await attachEtsyListingIds(await attachOrderSnapshots(await attachCustomizationSnapshots(rows, authContext)));
   const [
     shopItems,
     userItems,
@@ -2228,7 +2253,7 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
     attachShops(baseItems),
     attachProductionUsers(baseItems),
     attachListingVariantScaleDifficulties(baseItems),
-    isQcView ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
+    isQcView || table ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
   ]);
   const items = baseItems.map((item, index) => ({
     ...item,
@@ -2241,21 +2266,11 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
     listingSnapshot: difficultyItems[index]?.listingSnapshot || item.listingSnapshot,
     ...(isQcView ? {} : { vendorSubmission: vendorItems[index]?.vendorSubmission || null }),
   }));
-  const response = {
-    items: (await attachVendorFacilities(items)).map((item) => {
-      if (forCsv) return { ...toProductionTaskSummaryDto(item), orderId: toId(item.orderId) };
-      return isQcView ? toQcTaskSummaryDto(item) : toProductionTaskSummaryDto(item);
-    }),
-    total: result.total,
-    page: result.page,
-    limit: result.limit,
-  };
-  warnIfProductionQueueSlow(startedAt, {
-    route: 'GET /api/production/tasks',
-    resultCount: response.items.length,
-    filters: scopedQuery,
+  if (table) return items.map(item => toProductionTaskTableDto(item, isQcView));
+  return (await attachVendorFacilities(items)).map((item) => {
+    if (forCsv) return { ...toProductionTaskSummaryDto(item), orderId: toId(item.orderId) };
+    return isQcView ? toQcTaskSummaryDto(item) : toProductionTaskSummaryDto(item);
   });
-  return response;
 }
 
 async function summarizeTasks(query = {}, authContext) {

@@ -410,7 +410,7 @@ function parseEmployeeCodeFromSku(sku) {
   return match ? match[1].toUpperCase() : null;
 }
 
-async function buildDtoOptions(tasks = [], { includeScores = false, batchOrderContext = false, table = false } = {}) {
+async function buildDtoOptions(tasks = [], { includeScores = false, batchOrderContext = false, table = false, workbench = false } = {}) {
   const assignedDesignerIds = uniqueIds(tasks.map((task) => task.assignedDesignerId));
   const requestedByAccountIds = uniqueIds(tasks.map((task) => task.requestedByAccountId));
   const accountIdsToFetch = uniqueIds([...assignedDesignerIds, ...requestedByAccountIds]);
@@ -436,7 +436,7 @@ async function buildDtoOptions(tasks = [], { includeScores = false, batchOrderCo
 
   const [profiles, shops, assets, orderContexts, scores, listings] = await Promise.all([
     accountIdsToFetch.length ? hrPublic.listEmployeeProfilesByAccountIds(accountIdsToFetch) : [],
-    Promise.all(shopIds.map((shopId) => shopPublic.findById(shopId))),
+    workbench ? shopPublic.findByIds(shopIds) : Promise.all(shopIds.map((shopId) => shopPublic.findById(shopId))),
     assetIds.length && typeof mediaPublic.getAssetsByIds === 'function'
       ? mediaPublic.getAssetsByIds(assetIds, { summary: table })
       : [],
@@ -575,10 +575,11 @@ async function listTasks(query = {}, authContext, { paginate = true, includePrio
     await Promise.all(result.items.map((task) => assertCanReadTask(task, authContext)));
   }
   const includeOrderCount = includePriorityTotals || includeDesignerTotals;
-  const table = query.view === 'table';
+  const workbench = query.view === 'workbench';
+  const table = workbench || query.view === 'table';
   const [scaleFileSummariesByChannel, pageDtoOptions] = await Promise.all([
     listScaleFileSummaries(result.items, scopedQuery, authContext, includeOrderCount),
-    sortByFileCount ? null : buildDtoOptions(result.items, { batchOrderContext: true, table }),
+    sortByFileCount ? null : buildDtoOptions(result.items, { batchOrderContext: true, table, workbench }),
   ]);
   let items = result.items;
   if (sortByFileCount) {
@@ -604,7 +605,7 @@ async function listTasks(query = {}, authContext, { paginate = true, includePrio
   const response = toPaginatedResponse({
     ...result,
     items,
-    dtoOptions: { ...(pageDtoOptions || await buildDtoOptions(items, { batchOrderContext: true, table })), scaleFileSummariesByChannel, table },
+    dtoOptions: { ...(pageDtoOptions || await buildDtoOptions(items, { batchOrderContext: true, table, workbench })), scaleFileSummariesByChannel, table, workbench },
   });
   if (includeOrderCount) response.priorityTotals = await summarizePsdPriorityTotals(items, scopedQuery);
   if (includeDesignerTotals) {

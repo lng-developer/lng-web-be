@@ -36,6 +36,7 @@ const {
 } = require('../dtos/orderCase.dto');
 const {
   listOrdersQuerySchema,
+  listWorkbenchQuerySchema,
   exportOrdersQuerySchema,
   orderIdParamSchema,
   listOrderItemsQuerySchema,
@@ -95,13 +96,13 @@ async function listOrders(req, res) {
 }
 
 async function listOrderWorkbench(req, res) {
-  const query = assertValid(listOrdersQuerySchema, req.query);
+  const query = assertValid(listWorkbenchQuerySchema, req.query);
   const result = await orderQueryService.listOrderWorkbench(query, req.auth, {
     rid: req.id || null,
     authTimings: req.authTimings || {},
   });
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderWorkbenchDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderWorkbenchDto(result, query.view) });
 }
 
 async function rebuildOrderWorkbenchProjection(req, res) {

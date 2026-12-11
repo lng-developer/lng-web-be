@@ -100,6 +100,13 @@ const LIST_SELECT = [
 
 const listProjection = Object.fromEntries(LIST_SELECT.split(' ').map(field => [field, 1]));
 
+const tableProjection = Object.fromEntries([
+  '_id', 'orderId', 'orderSnapshot.orderedAt', 'orderSnapshot.shipByDate',
+  'orderItemSnapshot.externalOrderId', 'orderItemSnapshot.salesChannelCode', 'orderItemSnapshot.sku',
+  'shopId', 'status', 'qcStatus', 'designType', 'assignedDesignUserId', 'listingVariantId',
+  'listingSnapshot.scaleDifficulty.level', 'createdAt', 'updatedAt',
+].map(field => [field, 1]));
+
 function addDateRange(filter, field, from, to) {
   if (!from && !to) return;
   filter[field] = {};
@@ -458,9 +465,10 @@ function mapCountRows(rows = []) {
   }, {});
 }
 
-function urgencyPipeline(filter, skip, limit) {
+function urgencyPipeline(filter, skip, limit, projection) {
   return [
     { $match: filter },
+    ...(projection ? [{ $project: projection }] : []),
     { $set: {
       queueClosed: { $cond: [{ $in: ['$status', ['SENT_TO_VENDOR', 'CANCELLED']] }, 1, 0] },
       queueDeadline: { $ifNull: ['$orderSnapshot.shipByDate', new Date('9999-12-31T00:00:00Z')] },
@@ -477,23 +485,23 @@ async function list(query = {}, { maxLimit = 100 } = {}) {
   const filter = buildFilter(query);
 
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit });
-  const [items, total] = await Promise.all([
-    query.sort === 'urgency'
-      ? readLargePage(limit,
-        (fields = listProjection) => ProductionTask.aggregate([
-          ...urgencyPipeline(filter, getPaginationOffset({ page, limit }), limit), { $project: fields },
-        ]),
-        ids => ProductionTask.aggregate([{ $match: filter }, { $match: { _id: { $in: ids } } }, { $project: listProjection }]))
-      : ProductionTask.find(filter)
-      .select(LIST_SELECT)
-      .sort(parseSort(query.sort))
-      .skip(getPaginationOffset({ page, limit }))
-      .limit(limit)
-      .lean(),
-    ProductionTask.countDocuments(filter),
-  ]);
+  const table = query.projection === 'table';
+  const skip = getPaginationOffset({ page, limit });
+  function readPage() {
+    if (query.sort !== 'urgency') {
+      return ProductionTask.find(filter).select(table ? tableProjection : LIST_SELECT)
+        .sort(parseSort(query.sort)).skip(skip).limit(limit).lean();
+    }
+    if (table) return ProductionTask.aggregate(urgencyPipeline(filter, skip, limit, tableProjection));
+    return readLargePage(limit,
+      (fields = listProjection) => ProductionTask.aggregate([
+        ...urgencyPipeline(filter, skip, limit), { $project: fields },
+      ]),
+      ids => ProductionTask.aggregate([{ $match: filter }, { $match: { _id: { $in: ids } } }, { $project: listProjection }]));
+  }
+  const [items, total] = await Promise.all([readPage(), ProductionTask.countDocuments(filter)]);
 
-  return toPaginatedResult({ items: items.map(readTask), total, page, limit });
+  return toPaginatedResult({ items: table ? items : items.map(readTask), total, page, limit });
 }
 
 async function summarize(query = {}) {

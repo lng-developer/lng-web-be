@@ -531,26 +531,49 @@ async function setListingVariantPsdById(variantId, psdTemplateAssetId, psdReadin
   );
 }
 
-function readSortedPage(filter, sortFields, offset, limit) {
-  return readLargePage(limit, fields => {
-    const query = fields ? OrderWorkbenchProjection.find(filter, fields) : OrderWorkbenchProjection.find(filter);
-    return query.sort(sortFields).skip(offset).limit(limit).lean();
-  }, ids => OrderWorkbenchProjection.find({ ...filter, _id: { $in: ids } }).lean());
+// Packed legacy groups must be decoded to reproduce the workflow stage and cost.
+const tableFields = Object.fromEntries([
+  'shop', 'case.title', 'order._id', 'order.id', 'order.externalOrderId', 'order.createdAt', 'order.orderedAt',
+  'order.shipByDate', 'order.status', 'order.buyer.name', 'order.currency', 'order.shopId',
+  'order.addressValidationStatus', 'order.shippingService.name', 'order.shippingService.level', 'order.caseStatus',
+  'items.item._id', 'items.item.id', 'items.item.status', 'items.item.sku', 'items.item.price',
+  'items.item.customizationRawSummary.hasCustomization', 'items.customization.required',
+  'items.customization.status', 'items.customization._packedBson', 'items.fulfillmentPlan.status',
+  'items.fulfillmentPlan.vendorProduct.id', 'items.fulfillmentPlan.vendorProduct._id',
+  'items.fulfillmentPlan.vendorCostCenter.id', 'items.fulfillmentPlan.vendorCostCenter._id',
+  'items.fulfillmentPlan.costEstimate', 'items.fulfillmentPlan.checks.internalTemplate.ok',
+  'items.fulfillmentPlan._packedBson', 'items.listing.psdReadiness.effectivePsdAssetId',
+  'items.listing.psdTemplateAssetId', 'items.listing.defaultPsdTemplateAssetId',
+  'items.production.status', 'items.production.productionStatus', 'items.production.qcStatus',
+  'items.production.assignedDesignUserId', 'items.production.scaleStatus', 'items.production.blockers',
+  'items.production.fileChecks.slotKey', 'items.production.fileChecks.inputAssetId', 'items.production._packedBson',
+  'items.tracking.status', 'items.tracking._packedBson', 'updatedAt',
+].map(path => [path, 1]));
+
+function readSortedPage(filter, sortFields, offset, limit, projection) {
+  const find = (criteria, fields = projection) => fields
+    ? OrderWorkbenchProjection.find(criteria, fields)
+    : OrderWorkbenchProjection.find(criteria);
+  return readLargePage(limit,
+    fields => find(filter, fields).sort(sortFields).skip(offset).limit(limit).lean(),
+    ids => find({ ...filter, _id: { $in: ids } }).lean());
 }
 
-async function findPage({ page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
+async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
   const filter = applyTabFilter(buildSummaryFilter(query), tab);
   applyStageFilter(filter, stage || itemStatus);
   appendSearchFilters(filter, { search, employeeCode, vendorId });
   const sortFields = parseSort(sort);
   const offset = getPaginationOffset({ page, limit });
+  const projection = view === 'table' ? tableFields : undefined;
   const [items, total, itemsCountAgg] = await Promise.all([
     sortFields.shipByDate
       ? OrderWorkbenchProjection.aggregate([
         { $match: filter },
         ...trackingSlaPageStages({ direction: sortFields.shipByDate, itemStatusPath: '$items.item.status', offset, limit }),
+        ...(projection ? [{ $project: projection }] : []),
       ])
-      : readSortedPage(filter, sortFields, offset, limit),
+      : readSortedPage(filter, sortFields, offset, limit, projection),
     OrderWorkbenchProjection.countDocuments(filter),
     OrderWorkbenchProjection.aggregate([
       { $match: filter },

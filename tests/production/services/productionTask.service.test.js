@@ -2513,6 +2513,17 @@ describe('productionTask.service', () => {
     });
   });
 
+  test.each([['summary', 'SCALE'], ['qc-summary', 'QC']])('loads the identical inline %s as the existing list', async (projection, view) => {
+    const task = { _id: taskId, shopId, orderItemId, orderSnapshot: order, orderItemSnapshot: item,
+      customizationSnapshot: { customerInputs: { texts: ['abc'] } }, status: 'QC_PENDING', qcStatus: 'PENDING',
+      fileChecks: [{ slotKey: 'FRONT', required: true, scaleStatus: 'NOT_REQUIRED' }] };
+    const auth = { permissions: ['PRODUCTION:READ'] };
+    repository.findById.mockResolvedValueOnce(task);
+    repository.list.mockResolvedValueOnce({ items: [task], total: 1, page: 1, limit: 50 });
+    const list = await service.listTasks({ view }, auth);
+    await expect(service.getTaskById(taskId, auth, projection)).resolves.toEqual(list.items[0]);
+  });
+
   test('summarizes task queue with the same normalized filters', async () => {
     repository.summarize.mockResolvedValueOnce({
       total: 7,
@@ -2717,6 +2728,23 @@ describe('productionTask.service', () => {
 
     expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId, secondShopId]);
     expect(shopPublic.findById).not.toHaveBeenCalled();
+  });
+
+  test('table projection preserves row identity and skips detail enrichment', async () => {
+    repository.list.mockResolvedValueOnce({
+      items: [{ _id: taskId, orderItemId, shopId, orderSnapshot: order, orderItemSnapshot: item,
+        status: 'NEED_SCALE', qcStatus: 'NOT_READY', listingSnapshot: { scaleDifficulty: { level: 'HARD' } } }],
+      total: 1, page: 1, limit: 50,
+    });
+    const result = await service.listTasks({ projection: 'table' }, { permissions: ['PRODUCTION:READ'] });
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ projection: 'table' }));
+    expect(result.items[0]).toMatchObject({ id: taskId, detailProjection: 'summary', status: 'NEED_SCALE',
+      shopId, orderItem: { externalOrderId: item.externalOrderId },
+      scaleContext: { use: { listing: { scaleDifficulty: { level: 'HARD' } } } } });
+    expect(result.items[0]).not.toHaveProperty('customization');
+    expect(result.items[0]).not.toHaveProperty('qcPreviewFileChecks');
+    expect(customizationPublic.listOrderItemCustomizationViews).not.toHaveBeenCalled();
+    expect(vendorSubmissionPublic.listLatestByProductionTaskIds).not.toHaveBeenCalled();
   });
 
   test('batch loads missing order snapshots for production task list rows', async () => {

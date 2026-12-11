@@ -8,6 +8,8 @@ const {
   salesChannelCodes,
 } = require('../constants/catalog.constants');
 
+const tableFields = 'shopId salesChannelCode marketplaceCode sku asin etsyListingId title previewImageUrl productImageUrl defaultPsdTemplateAssetId designType baseCostAmount currency status updatedAt';
+
 function buildFilter({
   shopId,
   shopIds,
@@ -73,9 +75,9 @@ async function findIdsBySellerCode(employeeCode) {
   return Listing.distinct('_id', { sku: { $regex: `^${escaped}-`, $options: 'i' } });
 }
 
-async function findByIds(listingIds = []) {
+async function findByIds(listingIds = [], view) {
   if (!listingIds.length) return [];
-  return Listing.find({ _id: { $in: listingIds } }).lean();
+  return Listing.find({ _id: { $in: listingIds } }, view === 'table' ? tableFields : undefined).lean();
 }
 
 async function findDesignTaskRefs(listingIds) {
@@ -84,9 +86,9 @@ async function findDesignTaskRefs(listingIds) {
     .select('sku title asin etsyListingId productImageUrl imageSync.sourceUrl designType').lean();
 }
 
-async function findByAsins(asins = []) {
+async function findByAsins(asins = [], view) {
   if (!asins.length) return [];
-  return Listing.find({ asin: { $in: asins } }).lean();
+  return Listing.find({ asin: { $in: asins } }, view === 'table' ? tableFields : undefined).lean();
 }
 
 async function findSummariesByIds(listingIds = []) {
@@ -147,13 +149,15 @@ async function findUniqueEtsySku({ shopId, salesChannelCode, marketplaceCode, sk
   return !listing.etsyListingId || listing.etsyListingId === etsyListingId ? listing : null;
 }
 
-async function list({ page = 1, limit = 20, ...filters } = {}) {
+async function list({ page = 1, limit = 20, view, ...filters } = {}) {
   const filter = buildFilter(filters);
+  const projection = view === 'table' ? tableFields : undefined;
+  const readPage = (fields = projection) => {
+    const query = fields ? Listing.find(filter, fields) : Listing.find(filter);
+    return query.sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean();
+  };
   const [items, total] = await Promise.all([
-    readLargePage(limit, fields => {
-      const query = fields ? Listing.find(filter, fields) : Listing.find(filter);
-      return query.sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean();
-    }, ids => Listing.find({ $and: [filter, { _id: { $in: ids } }] }).lean()),
+    readLargePage(limit, readPage, ids => Listing.find({ $and: [filter, { _id: { $in: ids } }] }, projection).lean()),
     Listing.countDocuments(filter),
   ]);
 
