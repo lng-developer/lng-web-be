@@ -228,6 +228,7 @@ describe('order fulfillment E2E contract', () => {
     delete vendorPublic.selectCostRate;
     if (!packedPlanDatabase) return;
     delete process.env.FULFILLMENT_PLAN_SNAPSHOT_PACKED_WRITE;
+    delete process.env.PRODUCTION_TASK_CUSTOMIZATION_PACKED_WRITE;
     await mongoose.disconnect();
     await packedPlanDatabase.stop();
     packedPlanDatabase = undefined;
@@ -677,6 +678,24 @@ describe('order fulfillment E2E contract', () => {
     });
     expect(item.status).toBe('NEED_PRODUCTION');
 
+    if (format === 'packed') {
+      process.env.PRODUCTION_TASK_CUSTOMIZATION_PACKED_WRITE = 'true';
+      const productionRepository = jest.requireActual('../../src/modules/production/repositories/productionTask.repository');
+      await productionRepository.upsertByOrderItem(orderItemId, productionTask);
+      const storedTask = await mongoose.connection.db.collection('productiontasks')
+        .findOne({ orderItemId: new mongoose.Types.ObjectId(orderItemId) });
+      expect(storedTask.customizationSnapshot.customerInputs._packedBson).toBeDefined();
+      productionTaskRepository.findById.mockImplementation(productionRepository.findById);
+      productionTaskRepository.findByOrderItem.mockImplementation((id) => productionRepository.findByOrderItem(id));
+      // Use real MongoDB updates while the service's transaction is stubbed by this contract test.
+      productionTaskRepository.updateById.mockImplementation((id, patch) => productionRepository.updateById(id, patch));
+      productionTaskRepository.updateByIdIf.mockImplementation((id, filter, patch) =>
+        productionRepository.updateByIdIf(id, filter, patch));
+      productionTaskRepository.updateFileCheckOutputIfMutable.mockImplementation((id, slot, expected, patch, options) =>
+        productionRepository.updateFileCheckOutputIfMutable(id, slot, expected, patch,
+          { assignedDesignUserId: options?.assignedDesignUserId }));
+    }
+
     await productionService.assignCsTask(productionTaskId, {
       csAssigneeId: scaleWorkerId,
     }, {
@@ -712,6 +731,7 @@ describe('order fulfillment E2E contract', () => {
     expect(readyTask).toMatchObject({
       status: 'READY_TO_SEND_VENDOR',
       qcStatus: 'PASSED',
+      customization: { customerInputs: customizationView.customerInputs },
     });
     expect(item.status).toBe('READY_TO_SEND_VENDOR');
 
@@ -739,7 +759,7 @@ describe('order fulfillment E2E contract', () => {
       expect.objectContaining({ status: 'READY', actorId: accountId }),
       expect.objectContaining({ status: 'SUBMITTED', actorId: accountId }),
     ]));
-    expect(productionTask.status).toBe('SENT_TO_VENDOR');
+    expect((await productionTaskRepository.findById(productionTaskId)).status).toBe('SENT_TO_VENDOR');
     expect(item.status).toBe('SENT_TO_VENDOR');
 
     const pendingShipment = await shipmentService.createFromVendorSubmission(vendorSubmissionId, authContext);
