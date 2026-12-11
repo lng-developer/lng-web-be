@@ -14,8 +14,14 @@ const variables = [
 ];
 
 const bodyByRoute = {
+  'PUT /api/finance/monthly-revenue-targets/:month': { targetAmount: 5000000 },
   'PATCH /api/work-scores/:scoreId/override': { points: 8, scoreLevel: 'STANDARD', reason: 'Corrected after manual review.', expectedVersion: 0 },
   'PATCH /api/work-scores/:scoreId/void': { reason: 'Source task was cancelled.', expectedVersion: 0 },
+};
+
+const descriptionByRoute = {
+  'GET /api/finance/monthly-revenue-targets/:month': 'Requires global REPORTS:READ. The response includes canEdit for global ADMIN or SUPER_ADMIN roles. Target amounts are USD cents.',
+  'PUT /api/finance/monthly-revenue-targets/:month': 'Requires global REPORTS:READ and a global ADMIN or SUPER_ADMIN role. Send a positive integer in USD cents.',
 };
 
 const queryByRoute = {
@@ -41,7 +47,7 @@ function requestFor(route) {
   const queryObject = queryByRoute[routeId(route)] || reportQuery(route.path);
   const query = Object.entries(queryObject).map(([key, value]) => ({ key, value }));
   const request = {
-    description: route.authenticated ? `Bearer token required.${route.permissions.length ? ` Permissions (${route.authorizationMode}): ${route.permissions.join(', ')}.` : ''}` : 'Public endpoint.',
+    description: descriptionByRoute[routeId(route)] ?? (route.authenticated ? `Bearer token required.${route.permissions.length ? ` Permissions (${route.authorizationMode}): ${route.permissions.join(', ')}.` : ''}` : 'Public endpoint.'),
     method: route.method, header: [],
     url: { raw: `${oid('baseUrl')}${rendered}${query.length ? `?${query.map(({ key, value }) => `${key}=${value}`).join('&')}` : ''}`, host: [oid('baseUrl')], path: rendered.split('/').filter(Boolean), ...(query.length && { query }), ...(params.length && { variable: params.map((key) => ({ key, value: oid(key) })) }) },
   };
@@ -65,12 +71,13 @@ function requestFor(route) {
 function folder(routePath) { return (routePath.split('/')[3] || 'health').split('-').map((word) => word[0].toUpperCase() + word.slice(1)).join(' '); }
 function buildCollection(moduleName) {
   const groups = new Map();
+  const collectionVariables = moduleName === 'finance' ? [...variables, ['month', '2026-12']] : variables;
   for (const route of buildRouteInventory().filter(({ module }) => module === moduleName)) {
     const name = folder(route.path);
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push({ name: routeId(route), request: requestFor(route) });
   }
-  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete reporting and operational insight API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: variables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete reporting and operational insight API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
 }
 
 function main() {

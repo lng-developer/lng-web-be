@@ -15,6 +15,12 @@ Authorization: Bearer <accessToken>
 - Import batch and imported-source-data routes require `FINANCE:READ`; reprocessing a batch requires `FINANCE:WRITE`.
 - Shop-scoped access is enforced from the snapshot or loaded order item `shopId`.
 
+## Monthly revenue targets
+
+`GET /api/finance/monthly-revenue-targets/:month` returns the shared USD revenue target for a calendar month (`YYYY-MM`, Asia/Ho_Chi_Minh). The response data is `{ month, targetAmount, canEdit }`. The amount is an integer in USD cents or `null` when the month has no target. Reading requires global `REPORTS:READ` access. The response sets `canEdit` for users with a global `ADMIN` or `SUPER_ADMIN` role.
+
+`PUT /api/finance/monthly-revenue-targets/:month` creates or replaces that month's target and returns the saved value. Send `{ "targetAmount": 5000000 }` to set a target of USD 50,000. Updating requires global `REPORTS:READ` and a global `ADMIN` or `SUPER_ADMIN` role.
+
 ## Workflow
 
 1. Mapping resolves a fulfillment plan with `costEstimate`.
