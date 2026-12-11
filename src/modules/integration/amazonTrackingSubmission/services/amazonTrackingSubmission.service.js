@@ -12,7 +12,7 @@ const extensionCommandRepository = require('../../extensionCommand/repositories/
 const { extensionCommandTypes, extensionCommandStatuses } = require('../../extensionCommand/constants/extensionCommand.constants');
 const { amazonTrackingSubmissionStatuses } = require('../constants/amazonTrackingSubmission.constants');
 const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto, toCommandTrackingResultDto } = require('../dtos/amazonTrackingSubmission.dto');
-const { getAmazonTrackingOutcomes } = require('./amazonTrackingReport');
+const { getAmazonTrackingOutcomes, getShipmentOutcomes, terminalStatuses } = require('./amazonTrackingReport');
 
 const forbidden = () => new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
 const notFound = (message) => new AppError(message, httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
@@ -588,46 +588,113 @@ async function recordAmazonBatch(commandId, submissionId, body, authContext) {
 
 async function markTerminal(commandId, submissionId, body, authContext) {
   const agent = await assertExtensionAgent(authContext, body.clientId);
-  await validateCommandLease(commandId, agent._id, body.leaseToken);
-  const submission = await repository.findById(submissionId);
-  if (!submission) throw notFound('Submission not found');
+  const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
+  let submission = await repository.findById(submissionId);
+  if (!submission || String(submission.commandId) !== String(commandId)) throw notFound('Submission not found for command');
+  if (terminalStatuses.includes(command.status) && terminalStatuses.includes(submission.status)) {
+    return toSubmissionDto(submission);
+  }
+  if (command.status !== extensionCommandStatuses.WAITING_AMAZON && !(command.leaseExpiresAt > new Date())) {
+    throw conflict('Tracking command lease expired');
+  }
 
-  const now = new Date();
-  const isSuccess = body.status === 'SUCCEEDED';
-  const finalStatus = isSuccess ? amazonTrackingSubmissionStatuses.SUCCEEDED : amazonTrackingSubmissionStatuses.FAILED;
+  if (!terminalStatuses.includes(submission.status)) {
+    const statuses = amazonTrackingSubmissionStatuses;
+    const diagnostics = body.result?.diagnostics || [];
+    const processingReport = body.result?.processingReport
+      || diagnostics.find(message => /Number of records (?:processed|successful)\t|original-record-number\t/i.test(message))
+      || null;
+    const history = diagnostics.join('\n');
+    const activated = history.match(/records that were activated:\s*(\d+)/i)?.[1];
+    const errors = history.match(/records with errors:\s*(\d+)/i)?.[1];
+    const rejectedStatus = /\bstatus\s*:\s*(?:FAILED|CANCELLED|ERROR)\b/i.test(history)
+      || history.split(/[\r\n\t]+/).some(field => /^(?:\d{6,} +)?(?:FAILED|CANCELLED|ERROR)$/i.test(field.trim()));
+    const failedBeforeUpload = submission.status === statuses.PENDING && !submission.submittedAt && !submission.amazonBatchId
+      && activated == null && errors == null;
+    const batchRejected = body.status === statuses.FAILED && !processingReport && (
+      failedBeforeUpload || (rejectedStatus && Number(activated ?? 0) === 0)
+    );
+    const { importedCount, failedCount, rows, outcomes, hasCompleteReportCounts } = getAmazonTrackingOutcomes({
+      ...submission,
+      status: body.status,
+      result: {
+        importedCount: batchRejected ? 0 : Number(activated ?? 0),
+        failedCount: batchRejected ? submission.rowCount : Number(errors ?? 0),
+        processingReport,
+        diagnostics,
+      },
+    });
+    const allConfirmed = importedCount === submission.rowCount && failedCount === 0;
+    const allFailed = importedCount === 0 && failedCount === submission.rowCount;
+    const completeReport = hasCompleteReportCounts && rows.length === submission.rowCount
+      && outcomes.filter(outcome => outcome.status === 'CONFIRMED').length === importedCount
+      && outcomes.filter(outcome => outcome.status === 'FAILED').length === failedCount;
+    const completeHistory = batchRejected || (allConfirmed && body.status === statuses.SUCCEEDED)
+      || (allFailed && activated != null && errors != null);
+    if (!(processingReport ? completeReport : completeHistory)) {
+      if (command.status !== extensionCommandStatuses.WAITING_AMAZON) {
+        const parked = await extensionCommandRepository.updateClaimed({
+          commandId,
+          agentId: agent._id,
+          leaseTokenHash: command.leaseTokenHash,
+          statuses: [extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING],
+          patch: { status: extensionCommandStatuses.WAITING_AMAZON, leaseExpiresAt: null },
+        });
+        if (!parked) throw conflict('Tracking command changed; retry the result callback');
+      }
+      throw conflict('Amazon tracking results are incomplete; retry the result callback');
+    }
+    const status = allConfirmed ? statuses.SUCCEEDED : allFailed ? statuses.FAILED : statuses.PARTIAL_FAILED;
+    const errorMessage = status === statuses.SUCCEEDED ? null
+      : processingReport ? `Amazon processing report: ${importedCount} successful, ${failedCount} failed of ${submission.rowCount} submitted rows.`
+        : (diagnostics[0] || 'Amazon tracking upload failed').slice(0, 1000);
+    const updated = await repository.updateById(submissionId, {
+      status,
+      completedAt: new Date(),
+      result: { importedCount, failedCount, diagnostics, processingReport },
+      errorMessage,
+    }, { expectedStatus: submission.status });
+    submission = updated || await repository.findById(submissionId);
+    if (!submission || !terminalStatuses.includes(submission.status)) throw conflict('Tracking submission changed; retry the result callback');
+  }
 
-  const updated = await repository.updateById(submissionId, {
-    status: finalStatus,
-    completedAt: now,
-    result: body.result || { importedCount: isSuccess ? submission.rowCount : 0, failedCount: isSuccess ? 0 : submission.rowCount },
-    errorMessage: isSuccess ? null : (body.result?.diagnostics?.[0] || 'Amazon tracking upload failed'),
+  const { importedCount, failedCount, rows, outcomes } = getAmazonTrackingOutcomes(submission);
+  const { confirmed, failed } = getShipmentOutcomes(submission, rows, outcomes);
+  if (!submission.result?.processingReport && importedCount === submission.rowCount && failedCount === 0
+    && submission.status === amazonTrackingSubmissionStatuses.SUCCEEDED) {
+    confirmed.push(...submission.shipmentIds.filter(id => !confirmed.includes(id)));
+  }
+  if (!submission.result?.processingReport && importedCount === 0 && failedCount === submission.rowCount
+    && submission.status === amazonTrackingSubmissionStatuses.FAILED) {
+    failed.push(...submission.shipmentIds.filter(id => !failed.includes(id)));
+  }
+  const expectedSubmissionId = submission._id;
+  if (confirmed.length) await shipmentPublic.updateMarketplaceConfirmation(confirmed, {
+    status: 'CONFIRMED', confirmedAt: submission.completedAt, expectedSubmissionId,
   });
+  if (failed.length) await shipmentPublic.updateMarketplaceConfirmation(failed, { status: 'FAILED', expectedSubmissionId });
 
-  // Update command status and release activeOrderKey
-  await extensionCommandRepository.updateClaimed({
+  // Close the command last so retries can finish any pending shipment updates.
+  const completed = await extensionCommandRepository.updateClaimed({
     commandId,
     agentId: agent._id,
     leaseTokenHash: hashString(body.leaseToken),
     statuses: [extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING, extensionCommandStatuses.WAITING_AMAZON],
     patch: {
-      status: isSuccess ? extensionCommandStatuses.SUCCEEDED : extensionCommandStatuses.FAILED,
-      completedAt: now,
+      status: submission.status,
+      completedAt: submission.completedAt,
       leaseExpiresAt: null,
-      result: {
-        importedCount: isSuccess ? submission.rowCount : 0,
-        failedCount: isSuccess ? 0 : submission.rowCount,
-      },
+      result: { importedCount, failedCount },
+      errorMessage: submission.errorMessage,
     },
     unset: { activeOrderKey: 1 },
   });
 
-  // Update shipments
-  await shipmentPublic.updateMarketplaceConfirmation(submission.shipmentIds, {
-    status: isSuccess ? 'CONFIRMED' : 'FAILED',
-    confirmedAt: isSuccess ? now : undefined,
-  });
-
-  return toSubmissionDto(updated);
+  if (!completed) {
+    const latest = await extensionCommandRepository.findCommandById(commandId);
+    if (latest?.status !== submission.status) throw conflict('Tracking command could not be completed');
+  }
+  return toSubmissionDto(submission);
 }
 
 function canReadSubmission(authContext, scope) {
@@ -690,15 +757,16 @@ async function getCommandTrackingResult(commandId, authContext) {
 
 async function failSubmissionByCommandId(commandId, errorMessage) {
   const submission = await repository.findByCommandId(commandId);
-  if (!submission) return;
-  await repository.updateById(submission._id, {
+  if (submission?.status !== amazonTrackingSubmissionStatuses.PENDING) return;
+  const failed = await repository.updateById(submission._id, {
     status: amazonTrackingSubmissionStatuses.FAILED,
     completedAt: new Date(),
-    errorMessage: errorMessage || 'Amazon tracking upload failed',
-  });
-  if (submission.shipmentIds && submission.shipmentIds.length) {
+    errorMessage: (errorMessage || 'Amazon tracking upload failed').slice(0, 1000),
+  }, { expectedStatus: amazonTrackingSubmissionStatuses.PENDING });
+  if (failed && submission.shipmentIds?.length) {
     await shipmentPublic.updateMarketplaceConfirmation(submission.shipmentIds, {
       status: 'FAILED',
+      expectedSubmissionId: submission._id,
     });
   }
 }
