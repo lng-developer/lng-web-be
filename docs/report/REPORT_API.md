@@ -101,6 +101,8 @@ Returns `{ items, pagination, summaryByCurrency }`. Each item includes `orderId`
 
 Returns profitability grouped by seller and currency, including attributed team/department, operating cost, and net profit.
 
+Pass `includeSellerAvatars=true` to include `sellerAvatarUrl` from the seller's employee profile. The field is `null` when no avatar is available. Protected avatar URLs use the existing HR avatar access rules.
+
 ## GET /api/reports/finance/seller-daily
 
 Returns one P&L row per calculation date, seller, and currency. It includes revenue, base and additional fulfillment cost, marketplace fee, refund, discount, tax, operating cost, seller-attributed ad spend, and net profit. Rows with missing fulfillment cost keep `totalCostAmount` and `additionalFulfillmentCostAmount` as `null`, and retain `partialGrossProfitAmount` and `partialNetProfitAmount` for their costed items. These subtotals allocate the seller-day operating cost and ad spend by the costed items' share of seller-day revenue; `costedItemCount` declares that coverage.

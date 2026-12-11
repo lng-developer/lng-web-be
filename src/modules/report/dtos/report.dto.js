@@ -124,6 +124,7 @@ function toFinanceBySellerDto(row = {}) {
     sellerEmployeeCode: row.sellerEmployeeCode || null,
     sellerAccountId: toId(row.sellerAccountId),
     sellerName: row.sellerName || null,
+    ...(row.sellerAvatarUrl !== undefined && { sellerAvatarUrl: row.sellerAvatarUrl }),
     itemCount: numberValue(row.itemCount),
     revenueAmount: numberValue(row.revenueAmount),
     baseCostAmount: numberValue(row.baseCostAmount),

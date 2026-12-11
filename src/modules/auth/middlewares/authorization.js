@@ -41,6 +41,11 @@ function isSuperAdmin(authContext) {
   return (authContext?.roles || []).some((role) => normalizePermission(role) === roleCodes.SUPER_ADMIN);
 }
 
+function isGlobalAdmin(authContext) {
+  return isSuperAdmin(authContext)
+    || (authContext?.roles || []).some((role) => normalizePermission(role) === roleCodes.ADMIN);
+}
+
 function normalizeScope(scope = {}) {
   return {
     scopeType: scope.scopeType,
@@ -217,6 +222,7 @@ module.exports = {
   canAccessScope,
   isScopeActive,
   isSuperAdmin,
+  isGlobalAdmin,
   authorizeAnyPermission,
   authorizeAnyGlobalPermission,
   authorizeRoles,

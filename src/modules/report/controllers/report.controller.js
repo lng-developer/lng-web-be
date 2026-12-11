@@ -3,6 +3,7 @@ const service = require('../services/report.service');
 const {
   productSalesQuerySchema,
   baseReportQuerySchema,
+  financeBySellerQuerySchema,
   financeOrderProfitabilityQuerySchema,
   financeReportQuerySchema,
   vendorPerformanceQuerySchema,
@@ -84,7 +85,7 @@ async function getFinanceOrderProfitability(req, res) {
 }
 
 async function getFinanceBySeller(req, res) {
-  const query = assertValid(financeReportQuerySchema, req.query);
+  const query = assertValid(financeBySellerQuerySchema, req.query);
   res.status(httpStatus.OK).json({ success: true, data: await service.getFinanceBySeller(query, auditAuth(req)) });
 }
 

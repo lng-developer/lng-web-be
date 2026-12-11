@@ -314,6 +314,10 @@
       "value": ""
     },
     {
+      "key": "month",
+      "value": "2026-12"
+    },
+    {
       "key": "profileId",
       "value": "64b000000000000000000001"
     },
@@ -6584,6 +6588,97 @@
                       "type": "text"
                     }
                   ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Monthly Revenue Targets",
+          "item": [
+            {
+              "name": "GET /api/finance/monthly-revenue-targets/:month",
+              "request": {
+                "description": "Requires global REPORTS:READ. The response includes canEdit for global ADMIN or SUPER_ADMIN roles. Target amounts are USD cents.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/finance/monthly-revenue-targets/{{month}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "finance",
+                    "monthly-revenue-targets",
+                    "{{month}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "month",
+                      "value": "{{month}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "PUT /api/finance/monthly-revenue-targets/:month",
+              "request": {
+                "description": "Requires global REPORTS:READ and a global ADMIN or SUPER_ADMIN role. Send a positive integer in USD cents.",
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/finance/monthly-revenue-targets/{{month}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "finance",
+                    "monthly-revenue-targets",
+                    "{{month}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "month",
+                      "value": "{{month}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"targetAmount\": 5000000\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             }

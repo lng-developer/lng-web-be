@@ -1,6 +1,6 @@
 # Backend endpoint index
 
-Total: **533 endpoints** across **24 modules**.
+Total: **544 endpoints** across **24 modules**.
 
 | Module | Endpoints | Postman collection |
 | --- | ---: | --- |
@@ -11,10 +11,10 @@ Total: **533 endpoints** across **24 modules**.
 | customer | 8 | `postman/customer.postman_collection.json` |
 | customization | 13 | `postman/customization.postman_collection.json` |
 | design | 33 | `postman/design.postman_collection.json` |
-| finance | 28 | `postman/finance.postman_collection.json` |
+| finance | 30 | `postman/finance.postman_collection.json` |
 | fulfillment | 1 | `postman/fulfillment.postman_collection.json` |
 | hr | 102 | `postman/hr.postman_collection.json` |
-| integration | 16 | `postman/integration.postman_collection.json` |
+| integration | 24 | `postman/integration.postman_collection.json` |
 | mapping | 46 | `postman/mapping.postman_collection.json` |
 | media | 11 | `postman/media.postman_collection.json` |
 | notification | 4 | `postman/notification.postman_collection.json` |
@@ -22,7 +22,7 @@ Total: **533 endpoints** across **24 modules**.
 | organization | 13 | `postman/organization.postman_collection.json` |
 | production | 31 | `postman/production.postman_collection.json` |
 | report | 18 | `postman/report.postman_collection.json` |
-| shipment | 19 | `postman/shipment.postman_collection.json` |
+| shipment | 20 | `postman/shipment.postman_collection.json` |
 | shop | 5 | `postman/shop.postman_collection.json` |
 | system | 3 | `postman/system.postman_collection.json` |
 | vendor | 39 | `postman/vendor.postman_collection.json` |
