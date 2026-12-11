@@ -866,6 +866,42 @@ describe('financeImport.service', () => {
     }
   });
 
+  test.each(['matching', 'changed', 'unavailable'])('references ledger raw only after read-back of the %s report', async (source) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'finance-ledger-evidence-'));
+    const filePath = path.join(directory, 'transactions.csv');
+    const remotePath = path.join(directory, 'stored.csv');
+    const report = 'date/time,type,order id,sku,total,selling fees\n2026-11-29,Order,114-1,SKU,12.34,-1.25';
+    fs.writeFileSync(filePath, report);
+    fs.writeFileSync(remotePath, source === 'changed' ? report.replace('12.34', '32.34') : report);
+    const previous = process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE;
+    process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE = 'true';
+    mediaPublic.withAssetLocalReadFile.mockImplementation(async (id, callback) => {
+      if (source === 'unavailable') throw new Error('Source file unavailable');
+      return callback({ mediaAsset: { _id: id, provider: 'wasabi', uploadStatus: 'READY' }, localPath: remotePath });
+    });
+    try {
+      await service.importTransactionsFromFile(filePath, { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+      expect(repository.upsertLedgerLine).toHaveBeenCalledWith(expect.objectContaining({ amount: 1234, currency: 'USD',
+        importBatchId: '660000000000000000140011' }));
+      const ledger = repository.upsertLedgerLine.mock.calls[0][0];
+      const fee = repository.upsertFeeLine.mock.calls[0][0];
+      expect(ledger.rawReference).toMatchObject({ importKey: 'transaction:2', dedupKey: expect.any(String) });
+      if (source === 'matching') {
+        expect(ledger.rawReference).toHaveProperty('sourceRowHash', expect.stringMatching(/^[\w-]{43}$/));
+        expect(ledger.rawReference).not.toHaveProperty('raw');
+      } else {
+        expect(ledger.rawReference).toHaveProperty('raw.total', '12.34');
+        expect(ledger.rawReference).not.toHaveProperty('sourceRowHash');
+      }
+      expect(fee.rawReference).toHaveProperty('raw.total', '12.34');
+      expect(fee.totalFeeAmount).toBe(125);
+    } finally {
+      if (previous === undefined) delete process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE;
+      else process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE = previous;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test.each([
     [{ provider: 'wasabi', uploadStatus: 'READY' }, false],
     [{ provider: 'cloudinary', uploadStatus: 'READY' }, false],

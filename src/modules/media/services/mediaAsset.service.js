@@ -180,7 +180,7 @@ async function uploadToWasabi({ stream, originalFilename, mimeType, maxBytes, ow
   }
 }
 
-function downloadHttpsToFile(url, filePath, maxBytes = DEFAULT_MAX_BYTES) {
+function downloadHttpsToFile(url, filePath, maxBytes = DEFAULT_MAX_BYTES, signal) {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url);
 
@@ -189,21 +189,27 @@ function downloadHttpsToFile(url, filePath, maxBytes = DEFAULT_MAX_BYTES) {
       return;
     }
 
-    const request = https.get(url, (response) => {
+    let streaming = false;
+    const onResponse = (response) => {
       if (response.statusCode < 200 || response.statusCode >= 300) {
         reject(serviceError(`Cloudinary asset download failed with HTTP ${response.statusCode}`, 'MEDIA_CLOUDINARY_DOWNLOAD_FAILED'));
         response.resume();
         return;
       }
 
+      streaming = true;
       pipeline(
         response,
         createHashAndLimitTransform(maxBytes),
         fs.createWriteStream(filePath, { flags: 'wx' }),
+        { signal },
       ).then(resolve).catch(reject);
-    });
+    };
+    const request = signal ? https.get(url, { signal }, onResponse) : https.get(url, onResponse);
 
-    request.on('error', reject);
+    request.on('error', (error) => {
+      if (!streaming) reject(error);
+    });
   });
 }
 
@@ -384,7 +390,7 @@ async function discardUnattachedAsset(assetId, expectedMetadata, reason) {
   return asset;
 }
 
-async function buildLocalReadAccess(assetId, existingAsset = null) {
+async function buildLocalReadAccess(assetId, existingAsset = null, signal) {
   const mediaAsset = existingAsset || await repository.findById(assetId);
 
   if (!mediaAsset) {
@@ -393,12 +399,17 @@ async function buildLocalReadAccess(assetId, existingAsset = null) {
 
   const root = getStorageRoot();
 
-  async function materializeRemoteReadAccess() {
+  async function materializeRemoteReadAccess(url = mediaAsset.secureUrl || mediaAsset.relativeStoragePath) {
     const tmpDir = path.join(root, 'tmp');
     await fs.promises.mkdir(tmpDir, { recursive: true });
     const localPath = path.join(tmpDir, `${crypto.randomUUID()}.read`);
     ensureInsideRoot(root, localPath);
-    await downloadHttpsToFile(mediaAsset.secureUrl || mediaAsset.relativeStoragePath, localPath, mediaAsset.size || DEFAULT_MAX_BYTES);
+    try {
+      await downloadHttpsToFile(url, localPath, mediaAsset.size || DEFAULT_MAX_BYTES, signal);
+    } catch (error) {
+      await removeIfExists(localPath).catch(() => {});
+      throw error;
+    }
 
     return {
       mediaAsset,
@@ -412,21 +423,12 @@ async function buildLocalReadAccess(assetId, existingAsset = null) {
   }
 
   if (mediaAsset.provider === 'wasabi') {
-    const tmpDir = path.join(root, 'tmp');
-    await fs.promises.mkdir(tmpDir, { recursive: true });
-    const localPath = path.join(tmpDir, `${crypto.randomUUID()}.read`);
-    ensureInsideRoot(root, localPath);
     const presigned = await wasabi.presignDownload({
       key: mediaAsset.providerAssetId,
       filename: mediaAsset.originalFilename || 'asset.bin',
       expiresIn: 300,
     });
-    await downloadHttpsToFile(presigned, localPath, mediaAsset.size || DEFAULT_MAX_BYTES);
-    return {
-      mediaAsset,
-      localPath,
-      cleanup: async () => removeIfExists(localPath),
-    };
+    return materializeRemoteReadAccess(presigned);
   }
 
   const localPath = path.resolve(root, mediaAsset.relativeStoragePath || '');
@@ -467,12 +469,12 @@ async function withReadAccess(readAccess, callback) {
   }
 }
 
-async function withAssetLocalReadFile(assetId, callback) {
+async function withAssetLocalReadFile(assetId, callback, { signal } = {}) {
   if (typeof callback !== 'function') {
     throw serviceError('callback is required', 'MEDIA_ASSET_READ_CALLBACK_REQUIRED');
   }
 
-  return withReadAccess(await buildLocalReadAccess(assetId), callback);
+  return withReadAccess(await buildLocalReadAccess(assetId, null, signal), callback);
 }
 
 function toId(value) {
