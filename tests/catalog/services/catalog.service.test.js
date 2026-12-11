@@ -13,6 +13,7 @@ jest.mock('../../../src/modules/catalog/repositories/listing.repository', () => 
   fillEtsyListingImage: jest.fn(),
   create: jest.fn(),
   findByAsin: jest.fn(),
+  claimAsin: jest.fn(),
   findByEtsyListingId: jest.fn(),
   findUniqueEtsySku: jest.fn(),
   findById: jest.fn(),
@@ -1472,7 +1473,7 @@ describe('catalog.service', () => {
     const existing = listingFixture({ asin: null });
     listingRepository.findByAsin.mockResolvedValue(null);
     listingRepository.findBySku.mockResolvedValue(existing);
-    listingRepository.update.mockResolvedValue({ ...existing, asin: 'B0TESTASIN' });
+    listingRepository.claimAsin.mockResolvedValue({ ...existing, asin: 'B0TESTASIN' });
 
     const result = await service.findOrCreateDraftListingForOrderItem({
       shopId,
@@ -1484,7 +1485,7 @@ describe('catalog.service', () => {
     }, { system: true });
 
     expect(listingRepository.create).not.toHaveBeenCalled();
-    expect(listingRepository.update).toHaveBeenCalledWith(listingId, { asin: 'B0TESTASIN' });
+    expect(listingRepository.claimAsin).toHaveBeenCalledWith(listingId, 'B0TESTASIN');
     expect(result).toMatchObject({ _id: listingId, asin: 'B0TESTASIN' });
   });
 

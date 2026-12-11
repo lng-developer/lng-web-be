@@ -3,6 +3,7 @@ const errorCodes = require('../../../../shared/constants/errorCodes');
 const orderPublic = require('../../../order/public');
 const catalogPublic = require('../../../catalog/public');
 const customizationPublic = require('../../../customization/public');
+const listingImageSync = require('../../listingImageSync/public');
 const rawRecordRepository = require('../repositories/externalOrderRawRecord.repository');
 const issueRepository = require('../repositories/externalOrderImportIssue.repository');
 const postImportMappingQueue = require('./postImportMappingQueue.service');
@@ -103,44 +104,45 @@ async function updatePayloadRawRecords(payload, patch) {
 }
 
 async function handleExtractedCustomization(payload, extractResult) {
+  const mismatch = getCustomizationMismatch(payload, extractResult);
+  if (mismatch?.canonicalExternalItemId) {
+    await orderPublic.updateItemExternalItemId(payload.orderItemId, mismatch.canonicalExternalItemId);
+    payload.externalItemId = mismatch.canonicalExternalItemId;
+  } else if (mismatch) {
+    if (mismatch.details.payloadId) {
+      await customizationPublic.markNeedsReview(mismatch.details.payloadId, mismatch.message);
+    }
+    await issueRepository.create({
+      source: externalOrderImportSources.MANUAL_EXCEL,
+      severity: externalOrderImportIssueSeverities.ERROR,
+      importJobId: payload.importJobId,
+      rawRecordId: payload.rawRecordId,
+      externalOrderId: payload.externalOrderId,
+      externalItemId: payload.externalItemId,
+      issueType: externalOrderImportIssueTypes.CUSTOMIZATION_MISMATCH,
+      errorCode: externalOrderImportIssueTypes.CUSTOMIZATION_MISMATCH,
+      errorMessage: mismatch.message,
+      details: mismatch.details,
+    });
+    return false;
+  }
   const customizationAsin = getCustomizationAsin(extractResult);
   if (customizationAsin && !payload.asin && typeof orderPublic.updateItemAsin === 'function') {
     await orderPublic.updateItemAsin(payload.orderItemId, customizationAsin);
     payload.asin = customizationAsin;
   }
 
-  const mismatch = getCustomizationMismatch(payload, extractResult);
-  if (!mismatch) return;
-
-  if (mismatch.canonicalExternalItemId) {
-    await orderPublic.updateItemExternalItemId(payload.orderItemId, mismatch.canonicalExternalItemId);
-    payload.externalItemId = mismatch.canonicalExternalItemId;
-    return;
-  }
-
-  if (mismatch.details.payloadId) {
-    await customizationPublic.markNeedsReview(mismatch.details.payloadId, mismatch.message);
-  }
-  await issueRepository.create({
-    source: externalOrderImportSources.MANUAL_EXCEL,
-    severity: externalOrderImportIssueSeverities.ERROR,
-    importJobId: payload.importJobId,
-    rawRecordId: payload.rawRecordId,
-    externalOrderId: payload.externalOrderId,
-    externalItemId: payload.externalItemId,
-    issueType: externalOrderImportIssueTypes.CUSTOMIZATION_MISMATCH,
-    errorCode: externalOrderImportIssueTypes.CUSTOMIZATION_MISMATCH,
-    errorMessage: mismatch.message,
-    details: mismatch.details,
-  });
+  return true;
 }
 
-async function syncListingPreviewImage(orderItemId, extractResult) {
+async function syncCustomizationListing(orderItemId, extractResult, resumingExtraction) {
   const productImageUrl = getCustomerInputs(extractResult)?.listingPreviewImageUrl;
-  if (!productImageUrl) return;
-
   const item = await orderPublic.findItemById(orderItemId);
   if (!item?.shopId || !item.salesChannelCode || !item.marketplaceCode || !item.sku || !item.title) return;
+  const asin = String(item.asin || '').trim().toUpperCase();
+  const syncMainImage = item.salesChannelCode === 'AMAZON' && item.marketplaceCode === 'US'
+    && /^[A-Z0-9]{10}$/.test(asin) && item.quantity > 0;
+  if (!syncMainImage && !productImageUrl) return;
 
   const listing = await catalogPublic.findOrCreateDraftListingForOrderItem({
     shopId: item.shopId,
@@ -155,16 +157,21 @@ async function syncListingPreviewImage(orderItemId, extractResult) {
   const listingId = listing?._id || listing?.id;
   if (!listingId) return;
 
-  if (String(item.listingId || '') !== String(listingId)) {
-    await orderPublic.updateItemListingId(orderItemId, listingId);
+  if (resumingExtraction || String(item.listingId || '') !== String(listingId)) {
+    if (!await orderPublic.updateItemListingId(orderItemId, listingId)) return;
   }
-  const displayImageUrl = catalogPublic.resolveListingDisplayImage(listing) || productImageUrl;
-  await orderPublic.syncOrderWorkbenchListingImage(listingId, displayImageUrl);
+  if (syncMainImage) {
+    await listingImageSync.enqueueSoldListingImage({ shopId: item.shopId, listingId, asin });
+  }
+  if (productImageUrl) {
+    const displayImageUrl = catalogPublic.resolveListingDisplayImage(listing) || productImageUrl;
+    await orderPublic.syncOrderWorkbenchListingImage(listingId, displayImageUrl);
+  }
 }
 
 async function processCustomizationAssets(payload = {}, { isFinalAttempt = false, inline = false } = {}) {
   try {
-    const existing = inline ? await customizationPublic.getByOrderItem(payload.orderItemId) : null;
+    const existing = await customizationPublic.getByOrderItem(payload.orderItemId);
     const parsed = existing?.status === 'PARSED' ? existing : await customizationPublic.parseForOrderItem(payload.orderItemId);
     if (inline && parsed?.status !== 'PARSED') throw new Error('Customization requires review before mapping');
     const item = parsed?.status === 'PARSED' ? await orderPublic.findItemById(payload.orderItemId) : null;
@@ -193,22 +200,34 @@ async function processCustomizationAssets(payload = {}, { isFinalAttempt = false
     });
 
     if (inline && downloadResult.failedCount) throw new Error('Customization asset download failed');
-    const hasDownloadedZip = inline && downloadResult.assets?.some((asset) => asset.status === 'DOWNLOADED');
-    if ((downloadResult.downloadedCount || 0) > 0 || hasDownloadedZip) {
-      const inspection = await customizationPublic.inspectDownloadedZipForOrderItem(payload.orderItemId, {
-        maxEntries: 50,
-        maxTotalUncompressedBytes: 100 * 1024 * 1024,
-        maxSingleEntryUncompressedBytes: 50 * 1024 * 1024,
-      });
-      if (inline && inspection?.zipInspectionStatus === 'FAILED') throw new Error('Customization ZIP inspection failed');
-      const extractResult = await customizationPublic.extractZipImagesForOrderItem(payload.orderItemId, {
-        maxImages: 10,
-        maxSingleImageBytes: 50 * 1024 * 1024,
-        maxTotalImageBytes: 100 * 1024 * 1024,
-      });
+    const downloadedZip = downloadResult.assets?.find((asset) => (
+      asset.type === 'CUSTOMIZED_URL' && asset.status === 'DOWNLOADED' && (asset.assetId || asset.sourceUrl)
+    ));
+    const hasInlineDownload = inline && downloadResult.assets?.some((asset) => asset.status === 'DOWNLOADED');
+    if ((downloadResult.downloadedCount || 0) > 0 || downloadedZip || hasInlineDownload) {
+      const extractionStatus = downloadedZip?.metadata?.zipImageExtractionStatus;
+      const resumingExtraction = !inline && Boolean(downloadResult.payload)
+        && ['EXTRACTED', 'PARTIAL_FAILED'].includes(extractionStatus);
+      let extractResult;
+      if (resumingExtraction) {
+        extractResult = { payloadId: downloadResult.payloadId, payload: downloadResult.payload };
+      } else {
+        const inspection = await customizationPublic.inspectDownloadedZipForOrderItem(payload.orderItemId, {
+          maxEntries: 50,
+          maxTotalUncompressedBytes: 100 * 1024 * 1024,
+          maxSingleEntryUncompressedBytes: 50 * 1024 * 1024,
+        });
+        if (inline && inspection?.zipInspectionStatus === 'FAILED') throw new Error('Customization ZIP inspection failed');
+        extractResult = await customizationPublic.extractZipImagesForOrderItem(payload.orderItemId, {
+          maxImages: 10,
+          maxSingleImageBytes: 50 * 1024 * 1024,
+          maxTotalImageBytes: 100 * 1024 * 1024,
+        });
+      }
+      if (await handleExtractedCustomization(payload, extractResult)) {
+        await syncCustomizationListing(payload.orderItemId, extractResult, resumingExtraction);
+      }
       if (inline && extractResult?.failedCount) throw new Error('Customization ZIP extraction failed');
-      await handleExtractedCustomization(payload, extractResult);
-      await syncListingPreviewImage(payload.orderItemId, extractResult);
     }
 
     if (!inline) await postImportMappingQueue.enqueuePostImportMappingJob(payload);

@@ -144,3 +144,109 @@ test('parses a saved Amazon item during address validation and resumes mapping a
   expect(await Order.countDocuments({ shopId: shop._id, externalOrderId })).toBe(1);
   expect(await Raw.findOne({ importJobId: queued.jobId }).lean()).toMatchObject({ postImportStatus: 'COMPLETED' });
 });
+
+test('queues Main Listing sync for a customization ASIN even when mapping requires review', async () => {
+  jest.restoreAllMocks();
+  mockPostImportJobs.length = 0;
+  const shop = await Shop.create({ name: 'Amazon customization image sync fixture' });
+  const customization = require('../../src/modules/customization/public');
+  const mapping = require('../../src/modules/mapping/public');
+  const ImageJob = require('../../src/modules/integration/listingImageSync/models/listingImageSyncJob.model');
+  const { processPostImportMappingJob } = require('../../src/modules/integration/externalOrderImport/workers/postImportMapping.worker');
+  const asin = 'B0MAIN0001';
+  const preview = 'https://m.media-amazon.com/images/I/listing-preview.png';
+  jest.spyOn(orderPublic, 'validateAddress').mockImplementation((id) => (
+    Order.findByIdAndUpdate(id, { addressValidationStatus: 'OVERRIDDEN' }, { returnDocument: 'after' }).lean()
+  ));
+  jest.spyOn(customization, 'downloadAssetsForOrderItem').mockResolvedValue({ downloadedCount: 1 });
+  jest.spyOn(customization, 'inspectDownloadedZipForOrderItem').mockResolvedValue({ zipInspectionStatus: 'INSPECTED' });
+  jest.spyOn(customization, 'extractZipImagesForOrderItem').mockResolvedValue({
+    payload: { parsedData: { amazonCustomization: { customerInputs: {
+      asin, listingPreviewImageUrl: preview,
+    } } } },
+  });
+  jest.spyOn(mapping, 'recheckFulfillmentPlan').mockResolvedValue({ status: 'BLOCKED', blockingReasons: ['SKU_REVIEW'] });
+
+  try {
+    const queued = await importer.prepareQueuedManualExcelOrderReport({
+      buffer: fixture.csvBuffer([{
+        'order-id': '113-0000000-0000002', 'order-item-id': '002', 'quantity-purchased': '1',
+        sku: 'SYNTHETIC-MAIN-IMAGE', 'product-name': 'Synthetic personalized product',
+        'ship-country': 'US', 'item-extensions-data': 'Personalized fixture',
+      }]),
+      originalFilename: 'amazon-customization-image-sync.csv',
+      shopId: String(shop._id), marketplaceCode: 'US', source: 'AMAZON_EXTENSION_REPORT',
+    });
+    await importJobs.processImportJob(queued.jobId, { system: true });
+    expect(await ImageJob.countDocuments({ shopId: shop._id })).toBe(0);
+
+    await processPostImportMappingJob(mockPostImportJobs[0]);
+
+    const raw = await Raw.findOne({ importJobId: queued.jobId }).lean();
+    expect(raw).toMatchObject({ asin: null, postImportStatus: 'FAILED', postImportErrorCode: 'MAPPING_REVIEW_REQUIRED' });
+    const item = await Item.findById(raw.orderItemId).lean();
+    expect(item.asin).toBe(asin);
+    expect(await ImageJob.findOne({ shopId: shop._id }).lean()).toMatchObject({
+      status: 'QUEUED',
+      items: [{ asin, listingId: item.listingId, status: 'PENDING' }],
+    });
+  } finally {
+    jest.restoreAllMocks();
+  }
+});
+
+test.each([false, true])('reimporting a corrected Amazon ASIN with the same SKU links and queues the corrected listing (retry=%s)', async (retry) => {
+  const shop = await Shop.create({ name: `Amazon corrected ASIN fixture ${retry}` });
+  const Listing = require('../../src/modules/catalog/models/listing.model');
+  const ImageJob = require('../../src/modules/integration/listingImageSync/models/listingImageSyncJob.model');
+  const sku = 'SYNTHETIC-CORRECTED-ASIN';
+  const previousAsin = retry ? 'B0ASIN0003' : 'B0ASIN0001';
+  const correctedAsin = retry ? 'B0ASIN0004' : 'B0ASIN0002';
+  const correctedOrderId = retry ? '113-0000000-0000005' : '113-0000000-0000003';
+  const unchangedOrderId = retry ? '113-0000000-0000006' : '113-0000000-0000004';
+  const row = (orderId, asin) => ({
+    'order-id': orderId, 'order-item-id': '003', 'quantity-purchased': '1',
+    sku, asin, 'product-name': 'Synthetic corrected ASIN product',
+  });
+  const importRows = async (rows) => {
+    const queued = await importer.prepareQueuedManualExcelOrderReport({
+      buffer: fixture.csvBuffer(rows), originalFilename: 'amazon-corrected-asin.csv',
+      shopId: String(shop._id), marketplaceCode: 'US', source: 'AMAZON_EXTENSION_REPORT',
+    });
+    return importJobs.processImportJob(queued.jobId, { system: true });
+  };
+  await importRows([row(correctedOrderId, previousAsin), row(unchangedOrderId, previousAsin)]);
+  const previousItem = await Item.findOne({ shopId: shop._id, externalOrderId: correctedOrderId }).lean();
+  const previousListing = await Listing.findById(previousItem.listingId).lean();
+  expect(previousListing).toMatchObject({ asin: previousAsin, sku });
+
+  if (retry) {
+    const catalog = require('../../src/modules/catalog/public');
+    const failFirstLookup = jest.spyOn(catalog, 'findOrCreateDraftListingForOrderItem')
+      .mockRejectedValueOnce(new Error('Temporary Catalog failure'));
+    try {
+      const failed = await importRows([row(correctedOrderId, correctedAsin)]);
+      expect(failed.status).toBe('PARTIAL_FAILED');
+      expect(await Item.findById(previousItem._id).lean()).toMatchObject({
+        asin: correctedAsin, listingId: previousListing._id,
+      });
+    } finally {
+      failFirstLookup.mockRestore();
+    }
+  }
+  await importRows([row(correctedOrderId, correctedAsin)]);
+  await importRows([row(correctedOrderId, correctedAsin)]);
+
+  const item = await Item.findById(previousItem._id).lean();
+  expect(item.asin).toBe(correctedAsin);
+  expect(String(item.listingId)).not.toBe(String(previousListing._id));
+  expect(await Listing.findById(item.listingId).lean()).toMatchObject({ asin: correctedAsin, sku });
+  expect(await Listing.findById(previousListing._id).lean()).toMatchObject({ asin: previousAsin, sku });
+  expect(await Item.findOne({ shopId: shop._id, externalOrderId: unchangedOrderId }).lean())
+    .toMatchObject({ asin: previousAsin, listingId: previousListing._id });
+  expect(await Item.countDocuments({ shopId: shop._id, externalOrderId: correctedOrderId })).toBe(1);
+  expect(await Listing.countDocuments({ shopId: shop._id, sku })).toBe(2);
+  const jobs = await ImageJob.find({ shopId: shop._id }).lean();
+  expect(jobs.flatMap((job) => job.items).filter(({ asin }) => asin === correctedAsin))
+    .toEqual([expect.objectContaining({ listingId: item.listingId, status: 'PENDING' })]);
+});

@@ -1011,6 +1011,7 @@ async function findOrCreateDraftListingForOrderItem(payload = {}, authContext = 
   const marketplaceCode = normalizeUpper(payload.marketplaceCode);
   const marketplaceIdentity = { salesChannelCode, marketplaceCode };
   const asin = normalizeUpper(payload.asin);
+  const exactAmazonIdentity = salesChannelCode === salesChannelCodes.AMAZON && /^[A-Z0-9]{10}$/.test(asin);
   const sku = normalizeUpper(payload.sku) || asin || (salesChannelCode === 'ETSY' ? normalizeText(payload.etsyListingId || payload.externalListingId) : null);
   const title = normalizeText(payload.title);
   const productImageUrl = normalizeUrl(payload.productImageUrl);
@@ -1023,15 +1024,19 @@ async function findOrCreateDraftListingForOrderItem(payload = {}, authContext = 
   await shopPublic.assertShopIsActive(shopId);
 
   const base = { shopId, salesChannelCode, marketplaceCode };
-  const existing = salesChannelCode === 'ETSY' ? await findEtsyListingIdentity(payload) : (asin && await listingRepository.findByAsin({ ...marketplaceIdentity, asin, includeInactive: true }))
-    || await listingRepository.findBySku({ ...base, sku, includeInactive: true });
-  if (existing) {
+  const findByAsin = () => listingRepository.findByAsin({ ...marketplaceIdentity, asin, includeInactive: true });
+  const findExisting = async () => salesChannelCode === 'ETSY'
+    ? findEtsyListingIdentity(payload)
+    : (asin && await findByAsin()) || await listingRepository.findBySku({
+      ...base, sku, includeInactive: true, withoutAsin: exactAmazonIdentity,
+    });
+  const enrich = async (existing) => {
     if (salesChannelCode === 'ETSY') {
       if (productImageUrl && !existing.productImageUrl) return await fillEtsyListingImage({ ...base, etsyListingId: existing.etsyListingId, productImageUrl }) || existing;
       return existing;
     }
     return enrichExistingListing(existing, { asin, sku: normalizeUpper(payload.sku), productImageUrl });
-  }
+  };
 
   const createPayload = {
     shopId,
@@ -1056,18 +1061,18 @@ async function findOrCreateDraftListingForOrderItem(payload = {}, authContext = 
   };
 
   try {
+    const existing = await findExisting();
+    if (existing) {
+      const listing = exactAmazonIdentity && !existing.asin
+        ? await listingRepository.claimAsin(existing._id || existing.id, asin)
+        : existing;
+      if (listing) return enrich(listing);
+    }
     return await listingRepository.create(createPayload);
   } catch (error) {
     if (error && error.code === 11000) {
-      const raced = salesChannelCode === 'ETSY' ? await findEtsyListingIdentity(payload) : (asin && await listingRepository.findByAsin({ ...marketplaceIdentity, asin, includeInactive: true }))
-        || await listingRepository.findBySku({ ...base, sku, includeInactive: true });
-      if (raced) {
-        if (salesChannelCode === 'ETSY') {
-          if (productImageUrl && !raced.productImageUrl) return await fillEtsyListingImage({ ...base, etsyListingId: raced.etsyListingId, productImageUrl }) || raced;
-          return raced;
-        }
-        return enrichExistingListing(raced, { asin, sku: normalizeUpper(payload.sku), productImageUrl });
-      }
+      const raced = exactAmazonIdentity ? await findByAsin() : await findExisting();
+      if (raced) return enrich(raced);
     }
     throw error;
   }
