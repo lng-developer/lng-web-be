@@ -1,18 +1,26 @@
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
-const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
+const { mapPackedRecords, packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
+const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFields');
 const CustomizationPayload = require('../models/customizationPayload.model');
 const mongoose = require('mongoose');
 
+const packedAssetFields = ['zipManifest', 'extractedImages'];
+
 function mapAssetMetadata(payload, transform) {
-  if (!Array.isArray(payload?.assets)) return payload;
-  return { ...payload, assets: payload.assets.map((asset) => (asset?.metadata
-    ? { ...asset, metadata: transform(asset.metadata) }
-    : asset)) };
+  const assets = mapPackedRecords(payload?.assets, (asset) => {
+    const metadata = transform(asset?.metadata);
+    return metadata === asset?.metadata ? asset : { ...asset, metadata };
+  });
+  return assets === payload?.assets ? payload : { ...payload, assets };
+}
+
+function packAssetMetadata(metadata) {
+  return packBsonFields(metadata, packedAssetFields);
 }
 
 function packPayloadAssets(payload) {
   if (process.env.CUSTOMIZATION_PACKED_WRITE !== 'true') return payload;
-  return mapAssetMetadata(payload, (metadata) => packBsonFields(metadata, ['zipManifest', 'extractedImages']));
+  return mapAssetMetadata(payload, packAssetMetadata);
 }
 
 function readPayloadAssets(payload) {
@@ -187,7 +195,21 @@ async function summarizeOperational(query = {}) {
   return summary || { pending: 0, needsReview: 0, failed: 0, oldestBlockedAt: null };
 }
 
+function rewritePayloadStorage({ mode, ...options }) {
+  const pack = mode === 'pack';
+  return rewriteStoredFields(CustomizationPayload.collection, {
+    ...options,
+    mode,
+    filter: { $or: (pack ? packedAssetFields : ['_packedBson']).map((field) => ({
+      [`assets.metadata.${field}`]: { $exists: true },
+    })) },
+    fields: ['assets'],
+    transform: pack ? (row) => mapAssetMetadata(row, packAssetMetadata) : readPayloadAssets,
+  });
+}
+
 module.exports = {
+  rewritePayloadStorage,
   updateEtsyRevision,
   create,
   findById,

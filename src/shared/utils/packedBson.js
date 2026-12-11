@@ -26,4 +26,10 @@ function unpackBsonFields(document) {
   return { ...details, ...inline };
 }
 
-module.exports = { packBsonFields, unpackBsonFields };
+function mapPackedRecords(records, transform) {
+  if (!Array.isArray(records)) return records;
+  const mapped = records.map(transform);
+  return mapped.some((record, index) => record !== records[index]) ? mapped : records;
+}
+
+module.exports = { mapPackedRecords, packBsonFields, unpackBsonFields };

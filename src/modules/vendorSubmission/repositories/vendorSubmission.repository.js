@@ -1,15 +1,21 @@
 const VendorSubmission = require('../models/vendorSubmission.model');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
+const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFields');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex } = require('../../../shared/utils/search');
 const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.constants');
 
 const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP', 'BURGERPRINTS'];
+const packedSnapshotFields = ['fulfillmentOrder', 'fileChecks', 'vendorCostCenter'];
+
+function packSnapshot(record) {
+  const payloadSnapshot = packBsonFields(record.payloadSnapshot, packedSnapshotFields);
+  return payloadSnapshot === record.payloadSnapshot ? record : { ...record, payloadSnapshot };
+}
 
 function packSubmissionSnapshot(record) {
-  if (process.env.VENDOR_SUBMISSION_PACKED_WRITE !== 'true' || !record.payloadSnapshot) return record;
-  return { ...record, payloadSnapshot: packBsonFields(record.payloadSnapshot, ['fulfillmentOrder', 'fileChecks', 'vendorCostCenter']) };
+  return process.env.VENDOR_SUBMISSION_PACKED_WRITE === 'true' ? packSnapshot(record) : record;
 }
 
 function readSubmissionSnapshot(record) {
@@ -537,7 +543,22 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
   ).lean());
 }
 
+function rewritePayloadStorage({ mode, ...options }) {
+  const pack = mode === 'pack';
+  return rewriteStoredFields(VendorSubmission.collection, {
+    ...options,
+    mode,
+    filter: pack ? {
+      'payloadSnapshot._packedBson': { $exists: false },
+      $or: packedSnapshotFields.map((field) => ({ [`payloadSnapshot.${field}`]: { $exists: true } })),
+    } : { 'payloadSnapshot._packedBson': { $exists: true } },
+    fields: ['payloadSnapshot'],
+    transform: pack ? packSnapshot : readSubmissionSnapshot,
+  });
+}
+
 module.exports = {
+  rewritePayloadStorage,
   fulfillmentCollection: VendorSubmission.collection.name,
   findFulfillmentRecords,
   findCancelledFulfillmentRecords,

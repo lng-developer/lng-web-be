@@ -1,12 +1,11 @@
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
-const { packBsonFields } = require('../../../shared/utils/packedBson');
 const shopPublic = require('../../shop/public');
 const orderQueryService = require('./orderQuery.service');
 const repository = require('../repositories/orderWorkbenchProjection.repository');
 const { toMarketplaceItemFields } = require('../dtos/orderItem.dto');
-const { unpackWorkbenchItem } = require('../dtos/orderWorkbenchProjection.dto');
+const { packWorkbenchItem, unpackWorkbenchItem } = require('../utils/workbenchItemStorage');
 
 const ITEM_PATCH_FIELDS = new Set([
   'item.quantity',
@@ -115,12 +114,6 @@ const REDUNDANT_PRODUCTION_FIELDS = new Set([
   'mainListingImageUrl', 'productImageUrl', 'amazonCustomizationPreviewUrl',
 ]);
 
-const WORKBENCH_DETAIL_FIELDS = {
-  production: ['scaleContext', 'qcPreviewFileChecks'],
-  fulfillmentPlan: ['costEstimate'],
-  customization: ['customerInputs', 'imageAssets'],
-};
-
 function compactItemFields(fields) {
   const compact = { ...fields };
   if (fields.production) {
@@ -128,10 +121,7 @@ function compactItemFields(fields) {
       .filter(([key]) => !REDUNDANT_PRODUCTION_FIELDS.has(key)));
   }
   if (process.env.ORDER_WORKBENCH_PACKED_WRITE === 'true') {
-    // Fields used in MongoDB filters stay inline.
-    for (const [field, details] of Object.entries(WORKBENCH_DETAIL_FIELDS)) {
-      if (Object.hasOwn(compact, field)) compact[field] = packBsonFields(compact[field], details);
-    }
+    return packWorkbenchItem(compact);
   }
   return compact;
 }
