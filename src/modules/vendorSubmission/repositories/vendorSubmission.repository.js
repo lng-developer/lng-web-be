@@ -102,6 +102,27 @@ async function findById(submissionId) {
   return readSubmissionSnapshot(await VendorSubmission.findById(submissionId).lean());
 }
 
+// Polling needs vendor identity and BurgerPrints item allocation, not artwork or response history.
+const trackingFields = {
+  shopId: 1, orderId: 1, orderItemId: 1, status: 1, provider: 1,
+  vendorExternalOrderId: 1, vendorOrderCode: 1,
+  'payloadSnapshot.vendorProduct.vendor': 1,
+  'payloadSnapshot.orderItem.externalOrderId': 1, 'payloadSnapshot.orderItem.quantity': 1,
+  'payloadSnapshot.orderSnapshot.externalOrderId': 1, 'payloadSnapshot.orderItemSnapshot.externalOrderId': 1,
+  'payloadSnapshot.externalOrderId': 1, 'payloadSnapshot.merchizeExternalOrderId': 1,
+  'payloadSnapshot.vendorClientOrderId': 1, 'payloadSnapshot.bundledSubmissionIds': 1,
+  'payloadSnapshot.fulfillQty': 1, 'payloadSnapshot.vendorCostCenter.sku': 1,
+  // Older rows can have the SKU inside the packed cost center and the provider only in the snapshot.
+  'payloadSnapshot._packedBson': { $cond: [
+    { $in: ['$provider', AUTOMATED_TRACKING_PROVIDERS.filter(provider => provider !== 'BURGERPRINTS')] },
+    '$$REMOVE', '$payloadSnapshot._packedBson',
+  ] },
+};
+
+async function findTrackingContextById(submissionId) {
+  return readSubmissionSnapshot(await VendorSubmission.findById(submissionId, trackingFields).lean());
+}
+
 async function listTrackingSiblingIds({ shopId, orderId, provider, vendorExternalOrderId }) {
   if (!shopId || !orderId || !provider || !vendorExternalOrderId) return [];
   const rows = await VendorSubmission.find({
@@ -255,16 +276,15 @@ async function listSubmittedForTracking(query = {}) {
     {
       $lookup: {
         from: 'shipments',
-        let: { vendorSubmissionId: '$_id' },
-        pipeline: [
-          { $match: { $expr: { $eq: ['$vendorSubmissionId', '$$vendorSubmissionId'] } } },
-          { $sort: { updatedAt: -1, _id: -1 } },
-          { $limit: 1 },
-          { $project: { lastCheckedAt: 1, status: 1, trackingNumber: 1, carrier: 1, shippedAt: 1, reportedShippedAt: 1, marketplaceConfirmationStatus: 1 } },
-        ],
+        localField: '_id',
+        foreignField: 'vendorSubmissionId',
         as: 'trackingShipment',
       },
     },
+    // A submission can have cancelled shipment history. Evaluate only the most recent record.
+    { $set: { trackingShipment: { $slice: [
+      { $sortArray: { input: '$trackingShipment', sortBy: { updatedAt: -1, _id: -1 } } }, 1,
+    ] } } },
     { $unwind: { path: '$trackingShipment', preserveNullAndEmptyArrays: true } },
     {
       $match: {
@@ -563,6 +583,7 @@ module.exports = {
   findFulfillmentRecords,
   findCancelledFulfillmentRecords,
   listTrackingSiblingIds,
+  findTrackingContextById,
   listCostBundle,
   listPendingVendorCosts,
   recordVendorCostCheck,

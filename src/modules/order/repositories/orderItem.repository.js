@@ -64,8 +64,9 @@ async function create(payload) {
   return orderItem.toObject();
 }
 
-async function findById(orderItemId, { session } = {}) {
+async function findById(orderItemId, { session, select } = {}) {
   const query = OrderItem.findById(orderItemId);
+  if (select) query.select(select);
   if (session) query.session(session);
   return query.lean();
 }
@@ -119,6 +120,19 @@ async function hasSellerSku(orderId, employeeCode) {
   return Boolean(await OrderItem.findOne({ orderId: toObjectId(orderId),
     sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' },
   }).select('_id').lean());
+}
+
+async function findFullyFulfilledOrderIds(orderIds) {
+  if (!orderIds.length) return [];
+  const rows = await OrderItem.aggregate([
+    { $match: { orderId: { $in: orderIds.map(toObjectId) } } },
+    { $group: { _id: '$orderId', allFulfilled: { $min: { $or: [
+      { $eq: ['$fulfillmentStatus', 'FULFILLED'] }, { $eq: ['$status', 'SHIPPED'] },
+    ] } } } },
+    { $match: { allFulfilled: true } },
+    { $project: { _id: 1 } },
+  ]);
+  return rows.map((row) => String(row._id));
 }
 
 async function findListingIdsByOrderIds(orderIds = []) {
@@ -285,8 +299,9 @@ async function listByOrder(orderId, { page = 1, limit = 20, status, employeeCode
   return toPaginatedResult({ items, total, page, limit });
 }
 
-async function listAllByOrder(orderId, { session } = {}) {
+async function listAllByOrder(orderId, { session, select } = {}) {
   const query = OrderItem.find({ orderId }).sort({ createdAt: 1, _id: 1 });
+  if (select) query.select(select);
   if (session) query.session(session);
   return query.lean();
 }
@@ -544,6 +559,7 @@ module.exports = {
   findByIds,
   findIds,
   pageIds,
+  findFullyFulfilledOrderIds,
   findListingIdsByOrderIds,
   findDistinctAsins,
   findDistinctAsinsByListingId,

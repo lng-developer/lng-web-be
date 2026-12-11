@@ -350,9 +350,9 @@ async function notifyOrderOwnerOfFailure(submission) {
   }
 }
 
-async function loadSubmission(submissionId) {
+async function loadSubmission(submissionId, find = repository.findById) {
   assertValidObjectId(submissionId, 'submissionId');
-  const submission = await repository.findById(submissionId);
+  const submission = await find(submissionId);
   if (!submission) throw notFound('Vendor submission not found');
   return submission;
 }
@@ -499,8 +499,8 @@ async function summarizePerformancePage(query = {}) {
   return repository.summarizePerformancePage(query);
 }
 
-async function getSubmission(submissionId, authContext) {
-  const submission = await loadSubmission(submissionId);
+async function getSubmission(submissionId, authContext, { forTracking = false } = {}) {
+  const submission = await loadSubmission(submissionId, forTracking ? repository.findTrackingContextById : repository.findById);
   await assertCanReadSubmission(submission, authContext);
   return toVendorSubmissionDto(submission, { detail: true });
 }
