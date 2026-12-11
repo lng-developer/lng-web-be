@@ -53,6 +53,7 @@ jest.mock('../../../src/modules/finance/services/financeSnapshotQueue.service', 
 
 jest.mock('../../../src/modules/media/public', () => ({
   discardUnattachedAsset: jest.fn(),
+  getAsset: jest.fn(),
   storeAsset: jest.fn(),
   withAssetLocalReadFile: jest.fn(),
 }));
@@ -860,6 +861,29 @@ describe('financeImport.service', () => {
         metadata: expect.objectContaining({ preview: true, acceptedRows: 1, rejectedRows: 0 }),
       }), {});
       expect(repository.upsertAdsSpend).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    [{ provider: 'wasabi', uploadStatus: 'READY' }, false],
+    [{ provider: 'cloudinary', uploadStatus: 'READY' }, false],
+    [{ provider: 'wasabi', uploadStatus: 'READY', metadata: { expiresAt: '2027-01-01' } }, true],
+    [null, true],
+  ])('keeps raw Ads evidence inline only when the uploaded report is not durable (%j)', async (asset, keepsRaw) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'finance-ads-evidence-'));
+    const filePath = path.join(directory, 'ads.csv');
+    fs.writeFileSync(filePath, 'Date,Campaign Name,Currency,Spend\n"Apr 15, 2026",Campaign,USD,3.93');
+    mediaPublic.getAsset.mockResolvedValue(asset);
+    try {
+      await service.importAdsFromFile(filePath, { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+      expect(repository.createImportBatch).toHaveBeenCalledWith(expect.objectContaining({ sourceAssetId: '660000000000000000140010' }));
+      expect(repository.upsertAdsSpend).toHaveBeenCalledWith(expect.objectContaining({
+        importBatchId: '660000000000000000140011', spendAmount: 393,
+        rawReference: expect.objectContaining({ importKey: expect.any(String) }),
+      }));
+      expect(Object.hasOwn(repository.upsertAdsSpend.mock.calls[0][0].rawReference, 'raw')).toBe(keepsRaw);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

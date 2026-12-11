@@ -486,7 +486,7 @@ async function importSettlements(text, rawContext = {}, authContext, onProgress 
   return summary;
 }
 
-async function processAdsRow(row, context, summary) {
+async function processAdsRow(row, context, summary, hasStoredReport) {
   try {
     if (!row.reportDate || !row.campaignName) {
       summary.skippedRows += 1;
@@ -502,7 +502,7 @@ async function processAdsRow(row, context, summary) {
         sourceType: financeSourceTypes.IMPORT,
         sourceRef: context.sourceRef,
         importBatchId: context.importBatchId || null,
-        rawReference: { importKey: row.importKey, raw: row.raw },
+        rawReference: { importKey: row.importKey, ...(!hasStoredReport && { raw: row.raw }) },
       });
       summary.upserted.adsRows += 1;
       return saved;
@@ -513,7 +513,7 @@ async function processAdsRow(row, context, summary) {
   }
 }
 
-async function importAds(text, rawContext = {}, authContext) {
+async function importAds(text, rawContext = {}, authContext, _onProgress, { hasStoredReport = false } = {}) {
   const context = normalizeContext(rawContext, authContext);
   const allowedImportKeys = context.allowedAdsImportKeys && new Set(context.allowedAdsImportKeys);
   const parsed = parseAdsCsv(text);
@@ -524,7 +524,7 @@ async function importAds(text, rawContext = {}, authContext) {
   const mappedRows = context.dryRun ? rows : await mapping.normalizeAmazonAdsSellerRows(rows, context);
   const savedById = new Map();
   for (const [index, row] of mappedRows.entries()) {
-    const saved = await processAdsRow(row, context, summary);
+    const saved = await processAdsRow(row, context, summary, hasStoredReport && Boolean(context.importBatchId));
     if (saved?._id) savedById.set(String(saved._id), { saved, original: rows[index] });
   }
 
@@ -703,6 +703,17 @@ function importerFor(sourceType) {
   throw appError('Unsupported finance import source', httpStatus.BAD_REQUEST, errorCodes.VALIDATION_ERROR);
 }
 
+async function hasDurableAdsReport(sourceAssetId) {
+  let asset;
+  try {
+    asset = await mediaPublic.getAsset(sourceAssetId);
+  } catch (_error) {
+    return false;
+  }
+  return asset?.uploadStatus === 'READY' && ['wasabi', 'cloudinary'].includes(asset.provider)
+    && !asset.discardedAt && !asset.metadata?.expiresAt;
+}
+
 async function runImportBatch({
   sourceType,
   sourceAssetId,
@@ -744,11 +755,14 @@ async function runImportBatch({
 
   let result;
   try {
+    const hasStoredReport = sourceType === importSourceTypes.ADS && !context.dryRun
+      && await hasDurableAdsReport(sourceAssetId);
     const summary = await importerFor(sourceType)(
       await fs.promises.readFile(filePath, 'utf8'),
       { ...context, importBatchId },
       authContext,
       (progress) => repository.updateImportProgress(importBatchId, progress),
+      { hasStoredReport },
     );
     if (sourceType === importSourceTypes.TRANSACTIONS) {
       await scheduleSnapshotRecalculations(importBatchId, context, summary);
