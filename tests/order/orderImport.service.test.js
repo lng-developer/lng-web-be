@@ -24,6 +24,7 @@ jest.mock('../../src/modules/order/repositories/orderItem.repository', () => ({
   create: jest.fn(),
   findByExternalIdentity: jest.fn(),
   listAllByOrder: jest.fn(),
+  listImportAsinsByOrderIds: jest.fn(),
   updateFromExternalImport: jest.fn(),
   updateListingId: jest.fn(),
 }));
@@ -118,6 +119,32 @@ describe('orderImportService', () => {
       salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US',
       externalOrderIds: [dto.externalOrderId, 'changed', 'other-shop', 'new'],
     });
+    expect(orderItemRepository.listImportAsinsByOrderIds).not.toHaveBeenCalled();
+  });
+
+  test('batch skip requires a matching saved ASIN for each reported item with a valid ASIN', async () => {
+    const dto = {
+      ...oneItemDto,
+      externalStatus: 'UNSHIPPED',
+      items: [{ ...oneItemDto.items[0], externalItemId: ' line-1 ', asin: ' b0h7qzqx6h ' }],
+    };
+    const externalOrderIds = ['same', 'changed-asin', 'missing-asin', 'different-line'];
+    const candidates = externalOrderIds.map((externalOrderId) => ({ ...dto, externalOrderId }));
+    orderRepository.listImportIdentities.mockResolvedValue(externalOrderIds.map((externalOrderId) => ({
+      _id: externalOrderId, shopId: dto.shopId, externalOrderId, externalStatus: dto.externalStatus,
+    })));
+    orderItemRepository.listImportAsinsByOrderIds.mockResolvedValue([
+      { orderId: 'same', externalItemId: 'line-1', asin: 'B0H7QZQX6H' },
+      { orderId: 'changed-asin', externalItemId: 'line-1', asin: 'B0H7QZQX6J' },
+      { orderId: 'missing-asin', externalItemId: 'line-1', asin: null },
+      { orderId: 'different-line', externalItemId: 'line-2', asin: 'B0H7QZQX6H' },
+    ]);
+
+    await expect(orderImportService.listUnchangedAmazonImportOrders(candidates)).resolves.toEqual([
+      { externalOrderId: 'same', orderId: 'same' },
+    ]);
+    expect(orderItemRepository.listImportAsinsByOrderIds).toHaveBeenCalledTimes(1);
+    expect(orderItemRepository.listImportAsinsByOrderIds).toHaveBeenCalledWith(externalOrderIds);
   });
 
   test('reconciles Etsy state after rebuilding projection and returns terminal result to import pipeline', async () => {
@@ -412,9 +439,50 @@ describe('orderImportService', () => {
     expect(result).toMatchObject({ orderId: 'order-1', created: false, updated: false, skipped: true, itemResults: [] });
     expect(orderRepository.updateFromExternalImport).not.toHaveBeenCalled();
     expect(orderItemRepository.findByExternalIdentity).not.toHaveBeenCalled();
+    expect(orderItemRepository.listImportAsinsByOrderIds).not.toHaveBeenCalled();
     expect(orderTimelineService.appendTimeline).not.toHaveBeenCalled();
     expect(orderReadinessService.updateCostCenterStatusForOrder).not.toHaveBeenCalled();
     expect(orderReadinessService.updatePsdStatusForOrder).not.toHaveBeenCalled();
+  });
+
+  test.each([null, 'B0H7QZQX6J'])('reimports an unchanged-status Amazon order when the saved ASIN is %s', async (previousAsin) => {
+    const order = { _id: 'order-1', shopId: 'shop-1', externalStatus: 'UNSHIPPED' };
+    const item = { _id: 'item-1', orderId: 'order-1', externalItemId: 'line-1', asin: previousAsin };
+    orderRepository.findByExternalIdentity.mockResolvedValue(order);
+    orderRepository.updateFromExternalImport.mockResolvedValue(order);
+    orderItemRepository.findByExternalIdentity.mockResolvedValue(item);
+    orderItemRepository.listImportAsinsByOrderIds.mockResolvedValue([item]);
+    orderItemRepository.updateFromExternalImport.mockResolvedValue({ ...item, asin: 'B0H7QZQX6H' });
+
+    const result = await orderImportService.importExternalOrder({
+      ...oneItemDto,
+      externalStatus: 'UNSHIPPED',
+      items: [{ ...oneItemDto.items[0], asin: 'B0H7QZQX6H' }],
+    });
+
+    expect(result).toMatchObject({ updated: true, itemResults: [{ orderItemId: 'item-1', updated: true }] });
+    expect(orderItemRepository.updateFromExternalImport).toHaveBeenCalledWith(
+      'item-1', expect.objectContaining({ set: expect.objectContaining({ asin: 'B0H7QZQX6H' }) }),
+    );
+  });
+
+  test('preserves the saved ASIN when a status update has a blank Amazon report ASIN', async () => {
+    const order = { _id: 'order-1', shopId: 'shop-1', externalStatus: 'UNSHIPPED' };
+    const item = { _id: 'item-1', orderId: 'order-1', externalItemId: 'line-1', asin: 'B0H7QZQX6H' };
+    orderRepository.findByExternalIdentity.mockResolvedValue(order);
+    orderRepository.updateFromExternalImport.mockResolvedValue({ ...order, externalStatus: 'SHIPPED' });
+    orderItemRepository.findByExternalIdentity.mockResolvedValue(item);
+    orderItemRepository.updateFromExternalImport.mockResolvedValue(item);
+
+    await orderImportService.importExternalOrder({
+      ...oneItemDto,
+      externalStatus: 'SHIPPED',
+      items: [{ ...oneItemDto.items[0], asin: null }],
+    });
+
+    const [, update] = orderItemRepository.updateFromExternalImport.mock.calls[0];
+    expect(update.set).not.toHaveProperty('asin');
+    expect(orderItemRepository.listImportAsinsByOrderIds).not.toHaveBeenCalled();
   });
 
   test('relinks finance rows when an existing Amazon extension order is skipped', async () => {

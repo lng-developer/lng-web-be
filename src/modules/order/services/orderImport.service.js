@@ -21,6 +21,7 @@ const {
   getEntityId,
   getImportSources,
   hasCustomization,
+  normalizeAmazonAsin,
   normalizeTrimmed,
   listEmployeeCodesFromItems,
   parseEmployeeCodeFromSku,
@@ -131,10 +132,23 @@ function assertOrderOwnedByShop(order, requestedShopId, identity) {
   });
 }
 
-function shouldSkipExistingOrder(dto, existingOrder) {
-  if (dto.source !== externalOrderSources.AMAZON_EXTENSION_REPORT) return false;
-  if (dto.externalStatus && existingOrder?.externalStatus !== dto.externalStatus) return false;
-  return true;
+async function filterUnchangedAmazonImports(candidates) {
+  const unchangedStatus = candidates.filter(({ dto, order }) =>
+    dto.source === externalOrderSources.AMAZON_EXTENSION_REPORT
+    && (!dto.externalStatus || order.externalStatus === dto.externalStatus));
+  const orderIdsWithAsins = unchangedStatus
+    .filter(({ dto }) => dto.items.some((item) => normalizeAmazonAsin(item.asin)))
+    .map(({ order }) => getEntityId(order));
+  if (!orderIdsWithAsins.length) return unchangedStatus;
+
+  const items = await orderItemRepository.listImportAsinsByOrderIds([...new Set(orderIdsWithAsins)]);
+  const savedAsins = new Map(items.map((item) => [
+    `${item.orderId}:${item.externalItemId}`, normalizeAmazonAsin(item.asin),
+  ]));
+  return unchangedStatus.filter(({ dto, order }) => dto.items.every((item) => {
+    const asin = normalizeAmazonAsin(item.asin);
+    return !asin || savedAsins.get(`${getEntityId(order)}:${normalizeTrimmed(item.externalItemId)}`) === asin;
+  }));
 }
 
 async function listUnchangedAmazonImportOrders(dtos) {
@@ -160,12 +174,12 @@ async function listUnchangedAmazonImportOrders(dtos) {
     externalOrderIds: eligible.map((dto) => buildExternalIdentity(dto).externalOrderId),
   });
   const byExternalId = new Map(existing.map((order) => [order.externalOrderId, order]));
-  return eligible.flatMap((dto) => {
+  const candidates = eligible.flatMap((dto) => {
     const order = byExternalId.get(buildExternalIdentity(dto).externalOrderId);
-    return order && String(order.shopId) === String(dto.shopId) && shouldSkipExistingOrder(dto, order)
-      ? [{ externalOrderId: dto.externalOrderId, orderId: getEntityId(order) }]
-      : [];
+    return order && String(order.shopId) === String(dto.shopId) ? [{ dto, order }] : [];
   });
+  const unchanged = await filterUnchangedAmazonImports(candidates);
+  return unchanged.map(({ dto, order }) => ({ externalOrderId: dto.externalOrderId, orderId: getEntityId(order) }));
 }
 
 async function relinkImportedOrderFinance(orderId) {
@@ -192,7 +206,7 @@ async function relinkExistingOrderFinance({ orderId, dto, identity, requireSnaps
 }
 
 async function upsertOrder(dto, identity, now) {
-  const existingOrder = await orderRepository.findByExternalIdentity(identity);
+  let existingOrder = await orderRepository.findByExternalIdentity(identity);
 
   if (!existingOrder) {
     try {
@@ -203,29 +217,19 @@ async function upsertOrder(dto, identity, now) {
         throw error;
       }
 
-      const recoveredOrder = await orderRepository.findByExternalIdentity(identity);
+      existingOrder = await orderRepository.findByExternalIdentity(identity);
 
-      if (!recoveredOrder) {
+      if (!existingOrder) {
         throw conflictError('Duplicate order detected but existing order could not be loaded', {
           identity,
         });
       }
-
-      assertOrderOwnedByShop(recoveredOrder, dto.shopId, identity);
-      if (shouldSkipExistingOrder(dto, recoveredOrder)) {
-        return { order: recoveredOrder, created: false, updated: false, skipped: true };
-      }
-      const order = await orderRepository.updateFromExternalImport(
-        getEntityId(recoveredOrder),
-        buildOrderUpdatePayload(dto, now),
-      );
-
-      return { order, created: false, updated: true };
     }
   }
 
   assertOrderOwnedByShop(existingOrder, dto.shopId, identity);
-  if (shouldSkipExistingOrder(dto, existingOrder)) {
+  const unchanged = await filterUnchangedAmazonImports([{ dto, order: existingOrder }]);
+  if (unchanged.length) {
     return { order: existingOrder, created: false, updated: false, skipped: true };
   }
   const order = await orderRepository.updateFromExternalImport(
@@ -319,12 +323,14 @@ async function ensureImportedListing({ item, orderItem, dto, identity, orderId }
   if (!['AMAZON', 'ETSY'].includes(salesChannelCode)) return orderItem;
   const etsyListingId = salesChannelCode === 'ETSY'
     ? normalizeTrimmed(item.externalListingId || orderItem.externalListingId) : null;
-  const asin = (normalizeTrimmed(item.asin) || '').toUpperCase();
+  const asin = salesChannelCode === 'AMAZON'
+    ? normalizeAmazonAsin(item.asin)
+    : (normalizeTrimmed(item.asin) || '').toUpperCase();
   const sku = (normalizeTrimmed(item.externalData?.originalSku || item.externalData?.skuNormalization?.originalSku
     || orderItem.externalData?.originalSku || item.sku || orderItem.sku) || '').toUpperCase();
   const title = normalizeTrimmed(item.title || orderItem.title) || '';
   if (!title) return orderItem;
-  if (salesChannelCode === 'AMAZON' && (!/^[A-Z0-9]{10}$/.test(asin) || !sku)) return orderItem;
+  if (salesChannelCode === 'AMAZON' && (!asin || !sku)) return orderItem;
   if (salesChannelCode === 'ETSY' && !etsyListingId && !sku) return orderItem;
 
   const listing = await catalogPublic.findOrCreateDraftListingForOrderItem({
