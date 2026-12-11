@@ -4365,11 +4365,10 @@ describe('productionTask.service', () => {
       eventType: 'PRODUCTION_QC_PASSED',
       source: 'PRODUCTION',
     }), { session: mockSession });
-    expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      permissions: ['PRODUCTION:WRITE'],
-      system: true,
-      source: 'PRODUCTION',
-    }));
+    expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).not.toHaveBeenCalled();
+    expect(repository.updateByIdIf).toHaveBeenCalledWith(taskId, expect.anything(), expect.objectContaining({
+      qcDispatch: { dueAt: expect.any(Date), attempts: 0 },
+    }), { session: mockSession });
   });
 
   test('QC pass does not require an output for the PSD template input', async () => {

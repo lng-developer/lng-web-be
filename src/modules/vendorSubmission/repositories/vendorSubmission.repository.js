@@ -187,6 +187,32 @@ function listPendingVendorCosts(limit, now, legacyCheckedBefore) {
   ]);
 }
 
+function quarantineStaleClaim(id, claimedAt, now) {
+  const reason = 'Worker stopped before the vendor outcome was recorded';
+  return VendorSubmission.updateOne({ _id: id, status: 'SUBMITTING', submitClaimedAt: claimedAt || null }, {
+    $set: { status: 'NEEDS_REVIEW', failedAt: now, failureReason: reason },
+    $push: { statusHistory: { status: 'NEEDS_REVIEW', at: now, reason } },
+    $inc: { __v: 1 },
+  });
+}
+
+function findQcDispatchState(productionTaskId) {
+  return VendorSubmission.findOne({ productionTaskId, status: { $ne: 'CANCELLED' } })
+    .select('_id orderId productionTaskId status submitClaimedAt').lean();
+}
+
+function findClaimedBundleOwner(submission) {
+  return VendorSubmission.findOne({
+    orderId: submission.orderId,
+    $or: [
+      { dispatchTaskIds: String(submission.productionTaskId) },
+      { 'payloadSnapshot.bundledSubmissionIds': String(submission._id) },
+    ],
+    submitClaimedAt: { $type: 'date' },
+    status: { $in: ['SUBMITTING', 'SUBMITTED', 'FAILED', 'NEEDS_REVIEW'] },
+  }).select('_id status submitClaimedAt').lean();
+}
+
 async function findActiveByProductionTask(productionTaskId) {
   return readSubmissionSnapshot(await VendorSubmission.findOne({
     productionTaskId,
@@ -485,20 +511,36 @@ async function updateById(submissionId, patch) {
   ).lean());
 }
 
-async function claimReadyForSubmit(submissionId, { provider, operationKey, claimedAt }) {
-  return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate(
-    { _id: submissionId, status: vendorSubmissionStatuses.READY },
-    {
-      $set: {
-        status: vendorSubmissionStatuses.SUBMITTING,
-        provider,
-        submitOperationKey: operationKey,
-        submitClaimedAt: claimedAt,
+let dispatchIndex;
+function ensureDispatchIndex() {
+  if (!dispatchIndex) {
+    const [keys, options] = VendorSubmission.schema.indexes().find(([key]) => key.dispatchTaskIds);
+    dispatchIndex = VendorSubmission.collection.createIndex(keys, options).catch(error => {
+      dispatchIndex = null;
+      throw error;
+    });
+  }
+  return dispatchIndex;
+}
+
+async function claimReadyForSubmit(submissionId, { provider, operationKey, claimedAt, taskIds, version }) {
+  await ensureDispatchIndex();
+  try {
+    return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate(
+      { _id: submissionId, status: vendorSubmissionStatuses.READY, __v: version ?? { $exists: false } },
+      {
+        $set: {
+          status: vendorSubmissionStatuses.SUBMITTING, provider,
+          submitOperationKey: operationKey, submitClaimedAt: claimedAt, dispatchTaskIds: taskIds,
+        },
+        $inc: { __v: 1, submitAttemptCount: 1 },
       },
-      $inc: { __v: 1, submitAttemptCount: 1 },
-    },
-    { returnDocument: 'after', runValidators: true },
-  ).lean());
+      { returnDocument: 'after', runValidators: true },
+    ).lean());
+  } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.dispatchTaskIds) return null;
+    throw error;
+  }
 }
 
 async function transitionStatus(submissionId, fromStatuses, patch, session) {
@@ -594,6 +636,9 @@ module.exports = {
   claimReadyForSubmit,
   create,
   findActiveByProductionTask,
+  findClaimedBundleOwner,
+  findQcDispatchState,
+  quarantineStaleClaim,
   findById,
   findByOrderItemId,
   findByProviderExternalOrderId,

@@ -37,7 +37,9 @@ async function startSchedulers(registerStop) {
     [hrPublic.startMonthlyLeaveAccrualScheduler, hrPublic.stopMonthlyLeaveAccrualScheduler],
   ];
   if (config.outboundEnabled) {
+    const qcDispatch = require('../modules/production/services/qcDispatchScheduler.service');
     schedulers.push(
+      [qcDispatch.startQcDispatchScheduler, qcDispatch.stopQcDispatchScheduler],
       [startVendorTrackingRecheckScheduler, stopVendorTrackingRecheckScheduler],
       [startVendorSubmissionRecoveryScheduler, stopVendorSubmissionRecoveryScheduler],
       [startExtensionOrderScheduleScheduler, stopExtensionOrderScheduleScheduler],

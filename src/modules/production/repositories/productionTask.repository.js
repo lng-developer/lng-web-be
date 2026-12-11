@@ -1005,7 +1005,30 @@ async function syncListingDisplayImage(listingId, productImageUrl) {
   );
 }
 
+// Production disables autoIndex. Build only the sparse pending-job index.
+async function ensureQcDispatchIndex() {
+  await ProductionTask.collection.createIndex({ 'qcDispatch.dueAt': 1 }, { sparse: true });
+}
+
+async function claimQcDispatch(now, leaseUntil, claimId) {
+  return ProductionTask.findOneAndUpdate({ 'qcDispatch.dueAt': { $lte: now } }, {
+    $set: { 'qcDispatch.dueAt': leaseUntil, 'qcDispatch.claimId': claimId },
+    $inc: { 'qcDispatch.attempts': 1 },
+  }, { sort: { 'qcDispatch.dueAt': 1 }, returnDocument: 'after', timestamps: false })
+    .select('_id status qcStatus qcBy qcDispatch').lean();
+}
+
+function finishQcDispatch(taskId, claimId, retryAt) {
+  const update = retryAt
+    ? { $set: { 'qcDispatch.dueAt': retryAt }, $unset: { 'qcDispatch.claimId': 1 } }
+    : { $unset: { qcDispatch: 1 } };
+  return ProductionTask.updateOne({ _id: taskId, 'qcDispatch.claimId': claimId }, update, { timestamps: false });
+}
+
 module.exports = {
+  ensureQcDispatchIndex,
+  claimQcDispatch,
+  finishQcDispatch,
   syncListingDisplayImage,
   summarizeScaleFilesByListings,
   findSellerTaskReferencingAsset,

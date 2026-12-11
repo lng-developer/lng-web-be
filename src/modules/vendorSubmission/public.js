@@ -23,6 +23,7 @@ const publicPort = {
   guardSubmittedTrackingWrite: repository.guardSubmittedTrackingWrite,
   cancel: service.cancel,
   cancelAfterExternalCancellation: service.cancelAfterExternalCancellation,
+  dispatchAfterQc: service.dispatchAfterQc,
   createAndSubmitFromProductionTask: service.createAndSubmitFromProductionTask,
   createAndSubmitFulfillmentOrderFromProductionTask: service.createAndSubmitFulfillmentOrderFromProductionTask,
   createFromProductionTask: service.createFromProductionTask,

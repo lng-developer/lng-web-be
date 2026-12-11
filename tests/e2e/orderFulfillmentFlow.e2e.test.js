@@ -731,7 +731,7 @@ describe('order fulfillment E2E contract', () => {
     expect(item.status).toBe('IN_PRODUCTION');
 
     const readyTask = await productionService.submitQc(productionTaskId, { decision: 'PASSED' }, qcAuthContext);
-    expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).toHaveBeenCalledWith(productionTaskId, expect.objectContaining({ system: true }));
+    expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).not.toHaveBeenCalled();
     expect(readyTask).toMatchObject({
       status: 'READY_TO_SEND_VENDOR',
       qcStatus: 'PASSED',

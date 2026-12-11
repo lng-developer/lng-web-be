@@ -1260,8 +1260,14 @@ async function commitProductionMutation({
   return withProductionOperation(async (session) => {
     const updated = await repository.updateByIdIf(toId(task), filter, patch, { session });
     if (!updated) throw conflict('Production task changed concurrently');
-    if (targetItemStatus) await transitionOrderItemStatus(task.orderItemId, targetItemStatus, session);
-    await appendTaskTimeline(updated, eventType, authContext, session);
+    const transitionedItem = targetItemStatus
+      ? await transitionOrderItemStatus(task.orderItemId, targetItemStatus, session)
+      : null;
+    if (transitionedItem?.orderId && transitionedItem.shopId) {
+      await appendProductionTimeline({ item: transitionedItem, eventType, authContext, session });
+    } else {
+      await appendTaskTimeline(updated, eventType, authContext, session);
+    }
     await recordProductionOperation({ action, task: updated, authContext, changes, metadata, session });
     return updated;
   });
@@ -2986,6 +2992,10 @@ async function submitQc(taskId, payload = {}, authContext) {
     throw conflict('QC decision must be PASSED or REJECTED', { field: 'decision' });
   }
 
+  if (task.qcStatus === productionQcStatuses.PASSED
+    && [productionTaskStatuses.READY_TO_SEND_VENDOR, productionTaskStatuses.SENT_TO_VENDOR].includes(task.status)) {
+    return toProductionTaskDto(task);
+  }
   const requiredChecks = reviewableChecks.filter(requiresScaledOutput);
   if (requiredChecks.some((check) => !check.outputAssetId)) {
     throw conflict('Scaled output is required before QC pass', {
@@ -3014,6 +3024,7 @@ async function submitQc(taskId, payload = {}, authContext) {
       status: productionTaskStatuses.READY_TO_SEND_VENDOR,
       scaleStatus: productionScaleStatuses.SCALED,
       qcStatus: productionQcStatuses.PASSED,
+      qcDispatch: { dueAt: now, attempts: 0 },
       blockers: [],
       qcBy: authContext?.accountId || null,
       qcAt: now,
@@ -3059,8 +3070,6 @@ async function submitQc(taskId, payload = {}, authContext) {
     scoreWarning = { code: 'SCORE_CREATION_FAILED' };
   }
   timing.mark('score');
-  await triggerVendorSubmissionForReadyTask(taskId, authContext);
-  timing.mark('vendorSubmission');
   timing.finish({ taskId, decision });
   const dto = toProductionTaskDto(updated);
   if (scoreWarning) dto.warnings = [scoreWarning];
