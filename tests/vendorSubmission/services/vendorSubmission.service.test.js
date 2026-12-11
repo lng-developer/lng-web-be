@@ -23,6 +23,7 @@ jest.mock('../../../src/modules/media/public', () => ({
 jest.mock('../../../src/modules/vendor/public', () => ({
   listActiveVendorCostCentersByIds: jest.fn(),
   getVendorProductById: jest.fn(),
+  getVendorProductOptions: jest.fn(),
   getVendorProductionLines: jest.fn(),
   getBurgerprintsShipping: jest.fn(),
   resolveBurgerprintsCatalogSkus: jest.fn(),
@@ -1155,14 +1156,23 @@ describe('vendorSubmission.service', () => {
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
-  test.each([true, false])('MangoTee uses the mapped SKU for each item without resolving an order line (dryRun: %s)', async (dryRun) => {
+  test.each([
+    [true, 'ORM1', 'ALPHA', 'US', 'standard', undefined],
+    [false, 'ORM1', 'ALPHA', 'US', 'standard', undefined],
+    [true, 'US1', 'TIKTOK', 'US', 'standard', 'auto'],
+    [false, 'US1', 'TIKTOK', 'US', 'standard', 'auto'],
+    [true, 'TIKTOK', 'TIKTOK', 'CA', 'standard', undefined],
+    [true, 'US1', 'US1', 'US', 'express', undefined],
+    [true, 'US1', null, 'US', 'standard', undefined],
+  ])('MangoTee uses variant lines for carrier eligibility (dryRun: %s, lines %s/%s, %s %s)', async (dryRun, firstLine, secondLine, countryCode, method, carrier) => {
     const mangoAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/mangotee.adapter');
     const snapshot = {
       ...submission.payloadSnapshot,
       orderSnapshot: { shippingAddress: {
         name: 'Jane Buyer', addressLine1: '123 Main', city: 'Boise', stateOrProvince: 'ID',
-        postalCode: '83701', countryCode: 'US',
+        postalCode: '83701', countryCode,
       } },
+      shippingMethod: method,
       mangoteeProductionLineId: 'STALE-LINE',
       vendorCostCenter: { sku: 'ACSO2MT4' },
     };
@@ -1173,8 +1183,10 @@ describe('vendorSubmission.service', () => {
     repository.findById.mockResolvedValue(bundled);
     repository.claimReadyForSubmit.mockResolvedValue({ ...bundled, status: 'SUBMITTING' });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
-    vendorPublic.getVendorProductById.mockImplementation(async (id) => ({
-      mangoteeProductionLineId: id === vendorProductId ? 'ORM1' : 'ALPHA',
+    vendorPublic.getVendorProductOptions.mockImplementation(async (id) => ({
+      allCandidates: id === vendorProductId
+        ? [{ sku: 'ACSO2MT4', productionLine: firstLine }]
+        : [{ sku: 'CTS-AC-0008', productionLine: secondLine }],
     }));
     const adapter = { ...mangoAdapter, submitPayload: jest.fn().mockResolvedValue({
       externalId: 'MANGO-1', response: { status: true },
@@ -1186,6 +1198,11 @@ describe('vendorSubmission.service', () => {
 
     expect(payload.items.map((item) => item.sku)).toEqual(['ACSO2MT4', 'CTS-AC-0008']);
     expect(payload).not.toHaveProperty('production_line_id');
+    if (carrier) expect(payload.preferred_carrier).toBe(carrier);
+    else expect(payload).not.toHaveProperty('preferred_carrier');
+    if (countryCode !== 'US' || method !== 'standard') {
+      expect(vendorPublic.getVendorProductOptions).not.toHaveBeenCalled();
+    }
     expect(vendorPublic.getVendorProductById).not.toHaveBeenCalled();
     expect(vendorPublic.getVendorProductionLines).not.toHaveBeenCalled();
     if (dryRun) expect(adapter.submitPayload).not.toHaveBeenCalled();
