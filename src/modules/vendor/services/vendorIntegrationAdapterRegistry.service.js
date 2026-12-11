@@ -61,7 +61,7 @@ async function fetchMangoteeCatalog({ credential, query = {} } = {}) {
   };
 }
 
-async function fetchMangoteeVariations({ credential, productId, productName, page = 1, limit = 200 } = {}) {
+async function fetchMangoteeVariations({ credential, productId, productName, page = 1, limit = 200, signal } = {}) {
   const baseUrl = String(credential?.baseUrl || 'https://v3.mangoteeprints.com/api/public/v1').replace(/\/+$/, '');
   const apiKey = credential?.accessToken || credential?.apiKey;
   const targetId = productId || productName;
@@ -73,7 +73,7 @@ async function fetchMangoteeVariations({ credential, productId, productName, pag
     productsUrl.searchParams.set('page', '1');
     productsUrl.searchParams.set('limit', '50');
     productsUrl.searchParams.set('name', String(productName).trim());
-    const productsResponse = await fetch(productsUrl, { headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
+    const productsResponse = await fetch(productsUrl, { signal, headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
     const productsBody = await productsResponse.json().catch(() => ({}));
     const pData = productsBody.data || productsBody || {};
     const productList = Array.isArray(pData.items) ? pData.items : Array.isArray(pData) ? pData : [];
@@ -85,7 +85,7 @@ async function fetchMangoteeVariations({ credential, productId, productName, pag
   const url = new URL(`${baseUrl}/products/${encodeURIComponent(resolvedProductId)}/variations`);
   url.searchParams.set('page', String(page));
   url.searchParams.set('limit', String(limit));
-  const response = await fetch(url, { headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
+  const response = await fetch(url, { signal, headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.status === false) throw new Error('MANGOTEE variations request failed');
   const vData = body.data || body || {};

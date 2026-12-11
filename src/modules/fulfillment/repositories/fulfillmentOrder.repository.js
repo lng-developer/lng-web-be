@@ -31,7 +31,7 @@ function sourceStages(source, identity, query) {
     ? [query.shopId].filter((id) => !validShopIds || validShopIds.includes(id))
     : validShopIds;
   const linkedItem = { $arrayElemAt: ['$linkedItems', 0] };
-  return [
+  const scopedRecords = [
     ...(selectedShopIds ? [{ $match: { shopId: { $in: selectedShopIds.flatMap((id) => [id, id.toUpperCase(), new mongoose.Types.ObjectId(id)]) } } }] : []),
     { $project: {
       kind: { $literal: source.kind },
@@ -51,11 +51,12 @@ function sourceStages(source, identity, query) {
       ...(query.provider && { provider: { $toUpper: nonemptyString('$provider') } }),
     } },
     { $match: { shopId: { $ne: null } } },
-    // Only legacy records missing an order ID and personal-seller scopes need an item lookup.
-    { $set: { itemLookupId: sellerFilter ? '$orderItemId' : { $cond: [{ $eq: ['$orderId', null] }, '$orderItemId', null] } } },
+  ];
+  const linkOrderItem = [
+    ...(sellerFilter ? [{ $set: { itemLookupId: '$orderItemId' } }] : []),
     { $lookup: {
       from: identity.orderItemCollection,
-      localField: 'itemLookupId',
+      localField: sellerFilter ? 'itemLookupId' : 'orderItemId',
       foreignField: '_id',
       let: { shopId: '$shopId' },
       pipeline: [
@@ -71,6 +72,17 @@ function sourceStages(source, identity, query) {
     ] } } }] : []),
     { $set: { orderId: { $ifNull: ['$orderId', '$linkedItem.orderId', null] } } },
     { $match: { orderId: { $ne: null } } },
+  ];
+  if (sellerFilter) return [...scopedRecords, ...linkOrderItem];
+
+  // A correlated lookup runs for every input row, even if its lookup key is null.
+  return [
+    ...scopedRecords,
+    { $match: { orderId: { $ne: null } } },
+    { $unionWith: {
+      coll: source.collection,
+      pipeline: [...scopedRecords, { $match: { orderId: null } }, ...linkOrderItem],
+    } },
   ];
 }
 

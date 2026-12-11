@@ -93,23 +93,35 @@ function toVendorSubmissionDto(submission, { detail = false } = {}) {
   return dto;
 }
 
+function publicFailureDetail(value, { field, sku } = {}) {
+  if (typeof value !== 'string') return null;
+  const message = value.replace(/https?:\/\/\S+/gi, '[URL]')
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]').trim().slice(0, 300);
+  if (!message) return null;
+  const safeSku = typeof sku === 'string' && /^[\w.-]{1,100}$/.test(sku.trim()) ? sku.trim() : null;
+  const safeField = typeof field === 'string' && /^[a-z_][\w.[\]-]{0,99}$/i.test(field) ? field : null;
+  return { sku: safeSku, message, ...(safeField ? { field: safeField } : {}) };
+}
+
 function toFulfillmentSubmissionDto(submission) {
   const dto = toVendorSubmissionDto(submission);
-  const errors = submission?.submittedResponse?.errors;
-  if (submission?.provider !== 'BURGERPRINTS'
-      || ![vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW].includes(dto.status)
-      || !Array.isArray(errors)) return dto;
+  const response = submission?.submittedResponse;
+  if (!response || ![vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW].includes(dto.status)) return dto;
 
-  const failureDetails = errors.flatMap((entry) => {
-    if (typeof entry?.error !== 'string') return [];
-    const message = entry.error.replace(/https?:\/\/\S+/gi, '[URL]')
-      .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, '[email]').trim().slice(0, 300);
-    if (!message) return [];
-    const sku = typeof entry.catalog_sku === 'string' ? entry.catalog_sku.trim() : '';
-    return [{ sku: /^[\w.-]{1,100}$/.test(sku) ? sku : null, message }];
-  });
+  let failureDetails = [];
+  if (submission.provider === 'BURGERPRINTS' && Array.isArray(response.errors)) {
+    failureDetails = response.errors.slice(0, 10)
+      .map((entry) => publicFailureDetail(entry?.error, { sku: entry?.catalog_sku })).filter(Boolean);
+  } else if (submission.provider === 'MANGOTEE' && Array.isArray(response.data?.errors)) {
+    failureDetails = response.data.errors.slice(0, 10)
+      .map((entry) => publicFailureDetail(entry?.message, { field: entry?.field })).filter(Boolean);
+  }
 
-  return { ...dto, failureDetails };
+  if (!failureDetails.length && ['MANGOTEE', 'PRINTWAY'].includes(submission.provider)) {
+    const detail = publicFailureDetail(response.message);
+    if (detail) failureDetails.push(detail);
+  }
+  return failureDetails.length ? { ...dto, failureDetails } : dto;
 }
 
 function toPayloadPreviewDto(snapshot = {}) {
