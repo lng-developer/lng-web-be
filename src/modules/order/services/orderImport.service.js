@@ -189,13 +189,13 @@ async function listUnchangedAmazonImportOrders(dtos) {
 }
 
 async function relinkImportedOrderFinance(orderId) {
-  const order = await orderRepository.findById(orderId);
+  const order = await orderRepository.findById(orderId, { select: 'shopId salesChannelCode marketplaceCode externalOrderId' });
   if (!order) return;
   await relinkExistingOrderFinance({ orderId, dto: order, identity: order, requireSnapshotRequest: true });
 }
 
 async function relinkExistingOrderFinance({ orderId, dto, identity, requireSnapshotRequest = false }) {
-  const items = await orderItemRepository.listAllByOrder(orderId);
+  const items = await orderItemRepository.listAllByOrder(orderId, { select: 'externalItemId sku' });
   if (!items.length) return;
 
   const financePublic = require('../../finance/public');

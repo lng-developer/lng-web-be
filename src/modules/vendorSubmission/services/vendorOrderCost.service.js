@@ -30,7 +30,7 @@ function lineKey(sku, quantity) {
   return JSON.stringify([sku.trim().toUpperCase(), quantity]);
 }
 
-function buildBurgerprintsCosts(detail, members, externalId, reference, capturedAt) {
+function buildBurgerprintsCosts(detail, members, externalId, reference, capturedAt, { lineIds, shareDuplicateShipping } = {}) {
   const currency = detail.currency;
   if (detail.id !== externalId || detail.reference_id !== reference || !/^[A-Z]{3}$/.test(currency ?? '')
     || !Array.isArray(detail.items) || detail.items.length !== members.length) {
@@ -57,9 +57,11 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
     }
     const cost = { vendorBaseCostAmount, baseCostAmount: vendorBaseCostAmount, shippingAmount, taxAmount,
       additionalFeesAmount, totalAmount, currency, source: 'BURGERPRINTS_ORDER_DETAIL', capturedAt };
-    const key = lineKey(item.sku, Number(item.quantity));
+    const skuKey = lineKey(item.sku, Number(item.quantity));
+    if (lineIds && !item.id) throw new Error('Missing vendor line ID');
+    const key = lineIds ? JSON.stringify([skuKey, item.id]) : skuKey;
     const matching = lines.get(key) || [];
-    if (matching.length && !isDeepStrictEqual(matching[0], cost)) throw new Error('Ambiguous BurgerPrints item prices');
+    if (lineIds && matching.length) throw new Error('Duplicate vendor line ID');
     matching.push(cost);
     lines.set(key, matching);
   }
@@ -67,6 +69,15 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
   const orderItemIds = members.map((row) => String(row.orderItemId)).sort();
   if (new Set(orderItemIds).size !== members.length) throw new Error('Ambiguous BurgerPrints order membership');
   const allocation = { vendorOrderId: externalId, currency, basis: 'VENDOR_ITEM_DETAIL', orderItemIds };
+  const sharedShipping = new Map();
+  for (const [key, group] of lines) {
+    if (group.every(cost => isDeepStrictEqual(cost, group[0]))) continue;
+    if (!shareDuplicateShipping || !group.every(cost => cost.vendorBaseCostAmount === group[0].vendorBaseCostAmount
+      && cost.taxAmount === group[0].taxAmount && cost.additionalFeesAmount === group[0].additionalFeesAmount)) {
+      throw new Error('Ambiguous BurgerPrints item prices');
+    }
+    sharedShipping.set(key, group.reduce((sum, cost) => sum + cost.shippingAmount, 0));
+  }
   const memberIds = new Set(members.map(submissionId));
   const bundle = members.map((row) => row.payloadSnapshot).find((snapshot) => {
     const ids = snapshot?.bundledSubmissionIds;
@@ -74,7 +85,7 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
       && ids.length === members.length && snapshot.bundledItems.length === ids.length
       && new Set(ids.map(String)).size === members.length && ids.every((id) => memberIds.has(String(id)));
   });
-  return members.map((row) => {
+  return [...members].sort((a, b) => submissionId(a).localeCompare(submissionId(b))).map((row) => {
     const snapshot = row.payloadSnapshot;
     const item = snapshot.orderItemSnapshot || snapshot.orderItem;
     const expectedCurrency = item?.price?.currency || item?.currency || snapshot.vendorCostCenter?.currency;
@@ -91,9 +102,18 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
       }
     }
     const key = lineKey(sku, Number(snapshot.fulfillQty ?? item?.quantity));
-    const cost = lines.get(key)?.pop();
+    const vendorLineId = lineIds?.[submissionId(row)];
+    const group = lines.get(lineIds ? JSON.stringify([key, vendorLineId]) : key);
+    const cost = group?.pop();
     if (!cost) throw new Error('BurgerPrints item does not match submission');
-    return { row, cost: { ...cost, allocation } };
+    if (sharedShipping.has(key)) {
+      const remaining = sharedShipping.get(key);
+      const shippingAmount = Math.ceil(remaining / (group.length + 1));
+      sharedShipping.set(key, remaining - shippingAmount);
+      return { row, cost: { ...cost, shippingAmount, totalAmount: cost.totalAmount - cost.shippingAmount + shippingAmount,
+        allocation: { ...allocation, basis: 'EQUAL_SHIPPING_WITHIN_SKU_QUANTITY', sku, quantity: Number(snapshot.fulfillQty ?? item?.quantity) } } };
+    }
+    return { row, cost: { ...cost, allocation: vendorLineId ? { ...allocation, vendorLineId } : allocation } };
   });
 }
 
@@ -137,7 +157,7 @@ function vendorIdFor(snapshot) {
   return String(vendor?.id || vendor?._id || '');
 }
 
-async function syncSubmittedCosts(submission, members) {
+async function syncSubmittedCosts(submission, members, options = {}) {
   const { provider, vendorExternalOrderId: externalId, payloadSnapshot: snapshot } = submission;
   const reference = snapshot?.vendorClientOrderId;
   const vendorId = vendorIdFor(snapshot);
@@ -146,37 +166,69 @@ async function syncSubmittedCosts(submission, members) {
     const expectedIds = new Set([submissionId(row), ...(row.payloadSnapshot?.bundledSubmissionIds || []).map(String)]);
     return expectedIds.size === members.length && [...expectedIds].every((id) => memberIds.has(id));
   });
-  if (!vendorId || !owner || !memberIds.has(submissionId(submission)) || members.some((row) => (
+  const legacyMango = options.reconcileMango && provider === 'MANGOTEE' && !owner;
+  if (!vendorId || (!owner && !legacyMango) || !memberIds.has(submissionId(submission)) || members.some((row) => (
     row.status !== vendorSubmissionStatuses.SUBMITTED || vendorIdFor(row.payloadSnapshot) !== vendorId
     || (provider !== 'MANGOTEE' && row.payloadSnapshot?.vendorClientOrderId !== reference)
   ))) throw new Error('Vendor cost bundle needs reconciliation');
 
   const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
   const detail = await adapter.getAdapter(provider).fetchOrderDetail(externalId, {
-    credential, reference, vendorOrderCode: submission.vendorOrderCode || owner.vendorOrderCode,
+    credential, reference, vendorOrderCode: submission.vendorOrderCode || owner?.vendorOrderCode,
   });
   const now = new Date();
-  const costs = provider === 'BURGERPRINTS' ? buildBurgerprintsCosts(detail, members, externalId, reference, now)
+  if (legacyMango) {
+    const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku, Number(snap.fulfillQty))).sort();
+    const actual = detail.items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
+    if (!isDeepStrictEqual(actual, expected) || detail.payment_status !== 'paid') throw new Error('Unverified MangoTee replacement membership');
+  }
+  const costs = provider === 'BURGERPRINTS' ? buildBurgerprintsCosts(detail, members, externalId, reference, now, options)
     : buildOrderTotalCost(detail, submission, members, now);
   const fields = ['totalAmount', 'vendorBaseCostAmount', 'shippingAmount', 'taxAmount', 'currency'];
-  if (costs.some(({ row, cost }) => row.vendorCost?.totalAmount != null
-    && fields.some((key) => (row.vendorCost[key] ?? null) !== (cost[key] ?? null)))) {
-    throw new Error('Vendor detail conflicts with a previously synced item cost');
+  for (const entry of costs) {
+    const { row, cost } = entry;
+    if (options.cancelledVendorOrderId) cost.allocation = { ...cost.allocation, replacesVendorOrderId: options.cancelledVendorOrderId };
+    if (row.vendorCost?.totalAmount == null || fields.every(key => (row.vendorCost[key] ?? null) === (cost[key] ?? null))) continue;
+    const previous = row.submittedResponse?.data;
+    if (!legacyMango || row.vendorCost.source !== 'MANGOTEE_ORDER_RESPONSE' || !previous?.order_id
+      || previous.order_id === externalId || money(previous.total) !== row.vendorCost.totalAmount) {
+      throw new Error('Vendor detail conflicts with a previously synced item cost');
+    }
+    const cancelled = await adapter.getAdapter(provider).fetchOrderDetail(previous.order_id, { credential });
+    if (cancelled.order_id !== previous.order_id || cancelled.id !== previous.id
+      || !/^cancelled$/i.test(cancelled.status) || cancelled.payment_status !== 'pending') {
+      throw new Error('Original MangoTee charge is not confirmed cancelled and unpaid');
+    }
+    entry.previousCost = row.vendorCost;
+    cost.allocation = { ...cost.allocation, replacesVendorOrderId: previous.order_id, previousTotalAmount: row.vendorCost.totalAmount };
   }
-  for (const { row, cost } of costs) {
-    if (row.vendorCost?.totalAmount != null) continue;
-    await persistSubmittedVendorCost({
+  if (options.preview) return costs;
+  for (const { row, cost, previousCost } of costs) {
+    if (row.vendorCost?.totalAmount != null && !previousCost) continue;
+    const saved = await persistSubmittedVendorCost({
       submissionId: submissionId(row),
       orderItemId: String(row.orderItemId),
       provider,
       vendorExternalOrderId: externalId,
       vendorCost: cost,
+      ...(previousCost && { previousCost }),
+      ...(options.cancelledVendorOrderId && { cancelledVendorOrderId: options.cancelledVendorOrderId }),
     });
+    if (saved === null) throw new Error('Submission changed during cost reconciliation');
   }
+  return costs;
+}
+
+async function reconcileSubmittedCosts(id, options = {}) {
+  const submission = await repository.findById(id);
+  if (!submission || !canCheckCost(submission)) throw new Error('Submission is not eligible for vendor cost reconciliation');
+  return syncSubmittedCosts(submission, await repository.listCostBundle(submission), options);
 }
 
 function persistSubmittedVendorCost(source) {
   return financePublic.updateActualVendorCost(source.orderItemId, source.vendorCost, {
+    ...(source.cancelledVendorOrderId && { replacesVendorOrderId: source.cancelledVendorOrderId }),
+    ...(source.previousCost && { previousCost: source.previousCost }),
     persistSource: (session) => repository.saveSubmittedVendorCost(source, session),
   });
 }
@@ -209,7 +261,7 @@ async function trySyncSubmittedCosts(submission) {
     return true;
   } catch (error) {
     logger.warn('vendor_order_cost_sync_failed', { provider: submission.provider, submissionId: submissionId(submission),
-      error: error.message });
+      error });
     return false;
   }
 }
@@ -220,4 +272,4 @@ async function retryPendingCosts() {
   for (const row of rows) await trySyncSubmittedCosts(row);
 }
 
-module.exports = { persistSubmittedVendorCost, trySyncSubmittedCosts, retryPendingCosts };
+module.exports = { persistSubmittedVendorCost, reconcileSubmittedCosts, trySyncSubmittedCosts, retryPendingCosts };

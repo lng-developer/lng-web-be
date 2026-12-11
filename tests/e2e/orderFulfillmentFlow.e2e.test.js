@@ -77,8 +77,9 @@ jest.mock('../../src/modules/vendor/public', () => ({
   listVendorCostCenterFacilitiesByIds: jest.fn().mockResolvedValue([]),
   getVendorById: jest.fn(),
   getVendorProductById: jest.fn(),
-  listActiveVendorCostCenters: jest.fn(),
+  listActiveVendorCostCentersByIds: jest.fn(),
   listActiveVendorCostCentersByProductIds: jest.fn(),
+  listActiveVendorCostCenterMatchProbesByProductIds: jest.fn(),
   listActiveVendorProductsByProductTypeGroup: jest.fn(),
   isBurgerprintsVendor: jest.fn().mockReturnValue(false),
 }));
@@ -115,6 +116,7 @@ jest.mock('../../src/modules/production/public', () => ({
 
 jest.mock('../../src/modules/vendorSubmission/public', () => ({
   cancel: jest.fn(),
+  createAndSubmitFromProductionTask: jest.fn(),
   createFromProductionTask: jest.fn(),
   getById: jest.fn(),
   getByOrderItemId: jest.fn(),
@@ -466,8 +468,9 @@ describe('order fulfillment E2E contract', () => {
     vendorPublic.getVendorById.mockResolvedValue(vendor);
     vendorPublic.getVendorProductById.mockResolvedValue(vendorProduct);
     vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValue([vendorProduct]);
-    vendorPublic.listActiveVendorCostCenters.mockResolvedValue([vendorCostCenter]);
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([vendorCostCenter]);
     vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValue([vendorCostCenter]);
+    vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds.mockResolvedValue([vendorCostCenter]);
     mediaPublic.assertMediaAssetExists.mockResolvedValue(true);
     shopPublic.findById.mockResolvedValue({ _id: shopId, code: 'SHOP-TEST', name: 'Test Shop' });
 
@@ -640,7 +643,7 @@ describe('order fulfillment E2E contract', () => {
     const selectedRate = version === 1 ? firstRate : secondRate;
     order.orderedAt = selectedRate.effectiveFrom;
     vendorPublic.selectCostRate = jest.requireActual('../../src/modules/vendor/services/vendor.service').selectCostRate;
-    vendorPublic.listActiveVendorCostCenters.mockResolvedValue([{
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([{
       ...vendorCostCenter, costRateHistory: [firstRate, secondRate],
     }]);
     const plan = await mappingService.selectFulfillmentPlan(orderItemId, {
@@ -728,6 +731,7 @@ describe('order fulfillment E2E contract', () => {
     expect(item.status).toBe('IN_PRODUCTION');
 
     const readyTask = await productionService.submitQc(productionTaskId, { decision: 'PASSED' }, qcAuthContext);
+    expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).not.toHaveBeenCalled();
     expect(readyTask).toMatchObject({
       status: 'READY_TO_SEND_VENDOR',
       qcStatus: 'PASSED',

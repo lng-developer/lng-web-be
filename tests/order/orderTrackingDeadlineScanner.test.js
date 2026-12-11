@@ -1,10 +1,12 @@
 const orderTrackingDeadlineScanner = require('../../src/modules/order/services/orderTrackingDeadlineScanner.service');
 const orderRepository = require('../../src/modules/order/repositories/order.repository');
+const orderItemRepository = require('../../src/modules/order/repositories/orderItem.repository');
 const notificationPublic = require('../../src/modules/notification/public');
 const organizationPublic = require('../../src/modules/organization/public');
 
 jest.mock('../../src/modules/order/repositories/order.repository');
 jest.mock('../../src/modules/notification/public');
+jest.mock('../../src/modules/order/repositories/orderItem.repository');
 jest.mock('../../src/modules/organization/public');
 
 describe('OrderTrackingDeadlineScanner', () => {
@@ -12,6 +14,7 @@ describe('OrderTrackingDeadlineScanner', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    orderItemRepository.findFullyFulfilledOrderIds.mockResolvedValue([]);
   });
 
   it('scans candidate orders and sends 48h alert to sellers only', async () => {
@@ -134,11 +137,42 @@ describe('OrderTrackingDeadlineScanner', () => {
     };
 
     orderRepository.findTrackingDeadlineCandidates.mockResolvedValue([fulfilledOrder]);
+    orderItemRepository.findFullyFulfilledOrderIds.mockResolvedValue([fulfilledOrder._id]);
 
     const result = await orderTrackingDeadlineScanner.scanOrderTrackingDeadlines({ now: baseTime });
 
     expect(result.scanned).toBe(1);
     expect(result.notified).toBe(0);
     expect(notificationPublic.notify).not.toHaveBeenCalled();
+  });
+
+  it('skips confirmed deliveries and item reads but picks up new leaders, stages, staff and UTC days', async () => {
+    const order = { _id: 'order-transition', shipByDate: new Date('2026-11-18T13:00:00Z'), assignedStaffIds: ['s1'] };
+    orderRepository.findTrackingDeadlineCandidates.mockResolvedValue([order]);
+    organizationPublic.listLeadersForAccountIds.mockResolvedValue(['leader']);
+    notificationPublic.notify.mockResolvedValue({ delivered: true });
+    const scan = now => orderTrackingDeadlineScanner.scanOrderTrackingDeadlines({ now });
+    await expect(scan(baseTime)).resolves.toMatchObject({ notified: 1, due48h: 1 });
+    orderItemRepository.findFullyFulfilledOrderIds.mockClear();
+    await expect(scan(baseTime)).resolves.toMatchObject({ notified: 0, alreadyDelivered: 1 });
+    expect(orderItemRepository.findFullyFulfilledOrderIds).not.toHaveBeenCalled();
+    await expect(scan('2026-11-17T13:00:00Z')).resolves.toMatchObject({ notified: 2, due24h: 1 });
+    organizationPublic.listLeadersForAccountIds.mockResolvedValue(['leader', 'new-leader']);
+    order.assignedStaffIds.push('s2');
+    await expect(scan('2026-11-17T13:15:00Z')).resolves.toMatchObject({ notified: 2, alreadyDelivered: 2 });
+    await expect(scan('2026-11-18T00:00:00Z')).resolves.toMatchObject({ notified: 4 });
+  });
+
+  it('shares successful leader lookups for equal staff groups only within the scan and retries failed deliveries', async () => {
+    const order = { _id: 'retry-order', shipByDate: baseTime, assignedStaffIds: ['a', 'b'] };
+    orderRepository.findTrackingDeadlineCandidates.mockResolvedValue([order, { ...order, _id: 'second-order', assignedStaffIds: ['b', 'a'] }]);
+    organizationPublic.listLeadersForAccountIds.mockResolvedValue(['lead']);
+    notificationPublic.notify.mockResolvedValue({ delivered: true }).mockResolvedValueOnce({ delivered: false });
+    const scan = () => orderTrackingDeadlineScanner.scanOrderTrackingDeadlines({ now: baseTime });
+    await expect(scan()).resolves.toMatchObject({ notified: 5 });
+    expect(organizationPublic.listLeadersForAccountIds).toHaveBeenCalledTimes(1);
+    await expect(scan()).resolves.toMatchObject({ notified: 1, alreadyDelivered: 5 });
+    expect(organizationPublic.listLeadersForAccountIds).toHaveBeenCalledTimes(2);
+    expect(orderItemRepository.findFullyFulfilledOrderIds).toHaveBeenLastCalledWith(['retry-order']);
   });
 });

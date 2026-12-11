@@ -531,8 +531,9 @@ async function create(payload) {
   return order.toObject();
 }
 
-async function findById(orderId, { session } = {}) {
+async function findById(orderId, { session, select } = {}) {
   const query = Order.findById(orderId);
+  if (select) query.select(select);
   if (session) query.session(session);
   return query.lean();
 }
@@ -1197,35 +1198,11 @@ async function findIdsByBuyerSearch(q) {
 }
 
 async function findTrackingDeadlineCandidates({ cutoffDate }) {
-  return Order.aggregate([
-    {
-      $match: {
-        status: { $nin: [orderStatuses.SHIPPED, orderStatuses.CANCELLED] },
-        shipByDate: { $lte: cutoffDate, $ne: null },
-      },
-    },
-    {
-      $lookup: {
-        from: 'orderitems',
-        localField: '_id',
-        foreignField: 'orderId',
-        as: 'orderItems',
-      },
-    },
-    {
-      $project: {
-        _id: 1,
-        shopId: 1,
-        externalOrderId: 1,
-        status: 1,
-        shipByDate: 1,
-        assignedStaffIds: 1,
-        'orderItems._id': 1,
-        'orderItems.status': 1,
-        'orderItems.fulfillmentStatus': 1,
-      },
-    },
-  ]);
+  return Order.find({
+    status: { $nin: [orderStatuses.SHIPPED, orderStatuses.CANCELLED] },
+    shipByDate: { $lte: cutoffDate, $ne: null },
+    'assignedStaffIds.0': { $exists: true },
+  }).select('_id externalOrderId shipByDate assignedStaffIds').lean();
 }
 
 module.exports = {

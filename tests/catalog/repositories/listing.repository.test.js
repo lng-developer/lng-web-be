@@ -44,6 +44,34 @@ describe('listing.repository', () => {
     jest.clearAllMocks();
   });
 
+  test('table view preserves order and projection on large page batches and concurrent-update fallback', async () => {
+    const query = chain();
+    const updatedAt = new Date();
+    const keys = [{ _id: 'a', updatedAt, bytes: 50 }, { _id: 'b', updatedAt, bytes: 100 }];
+    query.lean
+      .mockResolvedValueOnce(keys)
+      .mockResolvedValueOnce([{ _id: 'b', updatedAt: new Date(updatedAt.getTime() + 1000) }])
+      .mockResolvedValueOnce([{ _id: 'a', updatedAt }])
+      .mockResolvedValueOnce([{ _id: 'a', updatedAt }, { _id: 'b', updatedAt }]);
+    Listing.find.mockReturnValue(query);
+    Listing.countDocuments.mockResolvedValue(120);
+    const result = await repository.list({ shopId: 'shop', page: 2, limit: 100, view: 'table' });
+    expect(Listing.find).toHaveBeenCalledTimes(4);
+    const filter = { shopId: 'shop' };
+    expect(Listing.find.mock.calls[0]).toEqual([filter, { _id: 1, updatedAt: 1, bytes: { $bsonSize: '$$ROOT' } }]);
+    const [, projection] = Listing.find.mock.calls[3];
+    expect(Listing.find.mock.calls.slice(1)).toEqual([
+      [{ $and: [filter, { _id: { $in: ['b'] } }] }, projection],
+      [{ $and: [filter, { _id: { $in: ['a'] } }] }, projection],
+      [filter, projection],
+    ]);
+    expect(result.items.map(item => item._id)).toEqual(['a', 'b']);
+    expect(projection.split(' ')).toEqual(expect.arrayContaining(['shopId', 'sku', 'title', 'productImageUrl', 'previewImageUrl', 'updatedAt']));
+    expect(projection).not.toMatch(/imageSync|rejectionReason|createdAt/);
+    expect(query.skip).toHaveBeenCalledWith(100);
+    expect(result.total).toBe(120);
+  });
+
   test('list builds supported filters', async () => {
     const query = chain();
     Listing.find.mockReturnValue(query);
@@ -71,7 +99,7 @@ describe('listing.repository', () => {
       status: 'ACTIVE',
       qcStatus: 'APPROVED',
       defaultPsdTemplateAssetId: null,
-    }));
+    }), expect.stringContaining('seller qcStatus createdAt'));
     expect(Listing.find.mock.calls[0][0].asin).toEqual(expect.any(RegExp));
     expect(Listing.find.mock.calls[0][0].etsyListingId).toEqual(expect.any(RegExp));
     expect(Listing.find.mock.calls[0][0].sku).toEqual(expect.any(RegExp));

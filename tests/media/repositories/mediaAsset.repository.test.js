@@ -8,6 +8,13 @@ jest.mock('../../../src/modules/media/models/mediaAsset.model', () => ({
 }));
 
 describe('mediaAsset repository list', () => {
+  test('design summaries exclude private import archives and select only DTO fields', async () => {
+    const select = jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+    MediaAsset.find.mockReturnValue({ select });
+    await repository.findSummariesByIds(['asset']);
+    expect(MediaAsset.find).toHaveBeenCalledWith({ _id: { $in: ['asset'] }, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } });
+    expect(select).toHaveBeenCalledWith('originalFilename mimeType size createdAt');
+  });
   test('claims only verified print-ready assets owned by this uploader and task', async () => {
     MediaAsset.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
     const session = {};

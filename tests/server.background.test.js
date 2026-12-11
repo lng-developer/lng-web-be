@@ -24,7 +24,7 @@ test('disabled background starts no scheduler', async () => {
 test('blocked outbound starts only internal schedulers', async () => {
   const started = await start(true, false);
   expect(started).toEqual(expect.arrayContaining(['startMongoIndexUsageSnapshotScheduler', 'startMonthlyLeaveAccrualScheduler']));
-  for (const name of ['startVendorTrackingRecheckScheduler', 'startVendorSubmissionRecoveryScheduler',
+  for (const name of ['startQcDispatchScheduler', 'startVendorTrackingRecheckScheduler', 'startVendorSubmissionRecoveryScheduler',
     'startExtensionOrderScheduleScheduler', 'startAmazonAdsEmailImportScheduler',
     'startTeamsSubscriptionScheduler', 'startTeamsOutboundOutboxScheduler', 'startSqlAttendanceScheduler']) {
     expect(started).not.toContain(name);
@@ -33,6 +33,6 @@ test('blocked outbound starts only internal schedulers', async () => {
 
 test('live mode retains external schedulers', async () => {
   expect(await start(true, true)).toEqual(expect.arrayContaining([
-    'startVendorTrackingRecheckScheduler', 'startExtensionOrderScheduleScheduler', 'startTeamsSubscriptionScheduler',
+    'startQcDispatchScheduler', 'startVendorTrackingRecheckScheduler', 'startExtensionOrderScheduleScheduler', 'startTeamsSubscriptionScheduler',
   ]));
 });

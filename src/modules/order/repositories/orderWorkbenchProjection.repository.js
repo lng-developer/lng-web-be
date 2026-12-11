@@ -1,3 +1,4 @@
+const { hydratePage } = require('../../../shared/utils/readLargePage');
 const mongoose = require('mongoose');
 const OrderWorkbenchProjection = require('../models/orderWorkbenchProjection.model');
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
@@ -530,19 +531,79 @@ async function setListingVariantPsdById(variantId, psdTemplateAssetId, psdReadin
   );
 }
 
-async function findPage({ page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
+// Packed legacy groups must be decoded to reproduce the workflow stage and cost.
+const tableFields = Object.fromEntries([
+  'shop', 'case.title', 'order._id', 'order.id', 'order.externalOrderId', 'order.createdAt', 'order.orderedAt',
+  'order.shipByDate', 'order.status', 'order.buyer.name', 'order.currency', 'order.shopId',
+  'order.addressValidationStatus', 'order.shippingService.name', 'order.shippingService.level', 'order.caseStatus',
+  'items.item._id', 'items.item.id', 'items.item.status', 'items.item.sku', 'items.item.price',
+  'items.item.customizationRawSummary.hasCustomization', 'items.customization.required',
+  'items.customization.status', 'items.customization._packedBson', 'items.fulfillmentPlan.status',
+  'items.fulfillmentPlan.vendorProduct.id', 'items.fulfillmentPlan.vendorProduct._id',
+  'items.fulfillmentPlan.vendorCostCenter.id', 'items.fulfillmentPlan.vendorCostCenter._id',
+  'items.fulfillmentPlan.costEstimate', 'items.fulfillmentPlan.checks.internalTemplate.ok',
+  'items.fulfillmentPlan._packedBson', 'items.listing.psdReadiness.effectivePsdAssetId',
+  'items.listing.psdTemplateAssetId', 'items.listing.defaultPsdTemplateAssetId',
+  'items.production.status', 'items.production.productionStatus', 'items.production.qcStatus',
+  'items.production.assignedDesignUserId', 'items.production.scaleStatus', 'items.production.blockers',
+  'items.production.fileChecks.slotKey', 'items.production.fileChecks.inputAssetId', 'items.production._packedBson',
+  'items.tracking.status', 'items.tracking._packedBson', 'updatedAt',
+].map(path => [path, 1]));
+
+async function readSortedPage(filter, sortFields, offset, limit, projection) {
+  const find = (criteria, fields = projection) => fields
+    ? OrderWorkbenchProjection.find(criteria, fields)
+    : OrderWorkbenchProjection.find(criteria);
+  const page = fields => find(filter, fields).sort(sortFields).skip(offset).limit(limit).lean();
+  if (process.env.MONGO_PAGE_READ_STRATEGY === 'direct' || limit < 10 || limit > 100) return page();
+  const { BSON } = mongoose.mongo;
+  const signature = { $toString: { $toHashedIndexKey: '$$ROOT' } };
+  const keys = await page({ _id: 1, updatedAt: 1, bytes: { $bsonSize: '$$ROOT' }, signature });
+  if (!keys.length) return [];
+  if (keys.some(key => !(key.updatedAt instanceof Date))) return page();
+  const version = JSON.stringify([Boolean(projection), ...keys.map(row => [String(row._id), row.updatedAt.getTime(), row.signature])]);
+  const previous = pageCache.get(version);
+  if (previous) return BSON.deserialize(previous.data).items;
+
+  // Match the versions actually selected, even if a write races the hydration query.
+  const items = await hydratePage(keys, ids => find({
+    ...filter, _id: { $in: ids }, $expr: { $in: [signature, keys.map(key => key.signature)] },
+  }).lean());
+  if (!items) return page();
+  if (!pageCache.has(version) && BSON.calculateObjectSize({ items }) <= pageCacheBudget / 4) {
+    const data = BSON.serialize({ items });
+    const size = data.length + Buffer.byteLength(version);
+    while (pageCacheBytes + size > pageCacheBudget) removeCachedPage(pageCache.keys().next().value);
+    pageCache.set(version, { data, size });
+    pageCacheBytes += size;
+  }
+  return items;
+}
+
+// Keep authorized page membership and ordering live. Bound memory per API process.
+const pageCache = new Map();
+const pageCacheBudget = 8 * 1024 * 1024;
+let pageCacheBytes = 0;
+function removeCachedPage(key) {
+  pageCacheBytes -= pageCache.get(key).size;
+  pageCache.delete(key);
+}
+
+async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
   const filter = applyTabFilter(buildSummaryFilter(query), tab);
   applyStageFilter(filter, stage || itemStatus);
   appendSearchFilters(filter, { search, employeeCode, vendorId });
   const sortFields = parseSort(sort);
   const offset = getPaginationOffset({ page, limit });
+  const projection = view === 'table' ? tableFields : undefined;
   const [items, total, itemsCountAgg] = await Promise.all([
     sortFields.shipByDate
       ? OrderWorkbenchProjection.aggregate([
         { $match: filter },
         ...trackingSlaPageStages({ direction: sortFields.shipByDate, itemStatusPath: '$items.item.status', offset, limit }),
+        ...(projection ? [{ $project: projection }] : []),
       ])
-      : OrderWorkbenchProjection.find(filter).sort(sortFields).skip(offset).limit(limit).lean(),
+      : readSortedPage(filter, sortFields, offset, limit, projection),
     OrderWorkbenchProjection.countDocuments(filter),
     OrderWorkbenchProjection.aggregate([
       { $match: filter },

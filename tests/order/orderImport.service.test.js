@@ -504,6 +504,7 @@ describe('orderImportService', () => {
 
     await orderImportService.importExternalOrder(oneItemDto);
 
+    expect(orderItemRepository.listAllByOrder).toHaveBeenCalledWith('order-1', { select: 'externalItemId sku' });
     expect(financePublic.reconcileSkippedOrderItemFinance).toHaveBeenCalledWith(expect.objectContaining({
       orderId: 'order-1',
       orderItemId: 'item-1',

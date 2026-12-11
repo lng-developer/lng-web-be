@@ -339,12 +339,19 @@ function calculateOrderPnl(snapshot = {}) {
   };
 }
 
-async function loadOrderItem(orderItemId) {
+const snapshotItemFields = 'orderId orderedAt shopId salesChannelCode marketplaceCode sku price status externalStatus finance externalData.finance';
+
+async function loadOrderItem(orderItemId, select) {
   assertValidObjectId(orderItemId, 'orderItemId');
-  const item = await orderPublic.findItemById(orderItemId);
+  const item = await orderPublic.findItemById(orderItemId, { select });
   if (!item) throw notFound('Order item not found');
+  return item;
+}
+
+async function loadSnapshotItem(orderItemId) {
+  const item = await loadOrderItem(orderItemId, snapshotItemFields);
   if (item.orderedAt) return item;
-  const order = await orderPublic.findById(item.orderId);
+  const order = await orderPublic.findById(item.orderId, { select: 'orderedAt' });
   return { ...item, orderedAt: order?.orderedAt || null };
 }
 
@@ -792,7 +799,7 @@ async function summarizeByTeam(query = {}) {
 }
 
 async function buildSnapshotPayload(orderItemId, authContext, session) {
-  const item = await loadOrderItem(orderItemId);
+  const item = await loadSnapshotItem(orderItemId);
   const [existingSnapshot, sellerDimensions] = await Promise.all([
     session ? repository.findByOrderItem(orderItemId, { session }) : repository.findByOrderItem(orderItemId),
     resolveSellerDimensions(item),
@@ -928,7 +935,7 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
     }
     return result;
   };
-  const item = await loadOrderItem(orderItemId);
+  const item = await loadOrderItem(orderItemId, 'orderId');
   return withOrderGuard(item.orderId, work);
 }
 
@@ -943,25 +950,37 @@ async function recordFailedRequest(orderItemId, version, error) {
   });
 }
 
-async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource } = {}) {
+async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost } = {}) {
+  if ((replacesVendorOrderId || previousCost) && typeof persistSource !== 'function') {
+    throw appError('Cost reconciliation requires a guarded submission write', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+  }
   const item = await orderPublic.findItemById(orderItemId);
   if (!item) return null;
   return withOrderGuard(item.orderId, async (session) => {
     if (persistSource && !await persistSource(session)) return null;
-    return applyActualVendorCost(orderItemId, vendorCost, { session });
+    return applyActualVendorCost(orderItemId, vendorCost, { session }, { replacesVendorOrderId, previousCost });
   });
 }
 
-async function applyActualVendorCost(orderItemId, vendorCost, options) {
+async function applyActualVendorCost(orderItemId, vendorCost, options, { replacesVendorOrderId, previousCost }) {
   let existingSnapshot = await repository.findByOrderItem(orderItemId, options);
   if (!existingSnapshot) {
     const { payload } = await buildSnapshotPayload(orderItemId, { system: true });
     existingSnapshot = await repository.upsertByOrderItem(orderItemId, payload, options);
   }
+  if (previousCost && (existingSnapshot.actualVendorTotalAmount !== previousCost.totalAmount
+    || existingSnapshot.actualVendorCurrency !== previousCost.currency
+    || existingSnapshot.actualVendorSource !== previousCost.source)) {
+    throw appError('Previous finance charge changed during reconciliation', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+  }
   if (vendorCost.capturedAt && existingSnapshot.actualVendorCapturedAt
-    && new Date(vendorCost.capturedAt) < new Date(existingSnapshot.actualVendorCapturedAt)) return toFinanceSnapshotDto(existingSnapshot);
+    && new Date(vendorCost.capturedAt) < new Date(existingSnapshot.actualVendorCapturedAt)) {
+    if (replacesVendorOrderId || previousCost) throw appError('Newer finance charge exists', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+    return toFinanceSnapshotDto(existingSnapshot);
+  }
   if (existingSnapshot.actualVendorAllocation?.vendorOrderId && vendorCost.allocation?.vendorOrderId
-    && existingSnapshot.actualVendorAllocation.vendorOrderId !== vendorCost.allocation.vendorOrderId) {
+    && existingSnapshot.actualVendorAllocation.vendorOrderId !== vendorCost.allocation.vendorOrderId
+    && existingSnapshot.actualVendorAllocation.vendorOrderId !== replacesVendorOrderId) {
     throw appError('Replacement vendor charge needs reconciliation', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
   }
   const actualCost = vendorCostFields(vendorCost);
