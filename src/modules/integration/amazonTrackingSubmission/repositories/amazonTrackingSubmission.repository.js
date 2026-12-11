@@ -18,9 +18,9 @@ async function findByCommandId(commandId) {
   return AmazonTrackingSubmission.findOne({ commandId }).lean();
 }
 
-async function updateById(id, patch) {
-  return AmazonTrackingSubmission.findByIdAndUpdate(
-    id,
+async function updateById(id, patch, { expectedStatus } = {}) {
+  return AmazonTrackingSubmission.findOneAndUpdate(
+    { _id: id, ...(expectedStatus && { status: expectedStatus }) },
     { $set: patch },
     { returnDocument: 'after', runValidators: true },
   ).lean();
