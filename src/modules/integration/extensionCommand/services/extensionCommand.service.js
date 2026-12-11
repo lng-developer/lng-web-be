@@ -249,6 +249,7 @@ async function completeCommand(commandId, input, auth) {
         fixedTimes: financeSchedule.fixedTimes,
         timezone: financeSchedule.timezone,
         now,
+        bufferSeconds: isTransaction ? 0 : undefined,
       });
     }
     await repository.markFinanceScheduleCompleted({
