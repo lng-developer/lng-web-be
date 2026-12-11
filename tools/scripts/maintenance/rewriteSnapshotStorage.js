@@ -23,8 +23,9 @@ async function main(args) {
   const mode = options.get('mode') || 'pack';
   const limit = Number(options.get('limit') ?? 0);
   const target = options.get('apply');
-  if (!Object.hasOwn(targets, collection) || !['pack', 'inline'].includes(mode) || !Number.isSafeInteger(limit) || limit < 0) {
-    throw new Error(`Expected --collection=${Object.keys(targets).join('|')} [--mode=pack|inline] [--limit=N] [--apply=database]`);
+  const supportedModes = collection === 'orderworkbenchprojections' ? ['pack', 'inline', 'compact'] : ['pack', 'inline'];
+  if (!Object.hasOwn(targets, collection) || !supportedModes.includes(mode) || !Number.isSafeInteger(limit) || limit < 0) {
+    throw new Error(`Expected --collection=${Object.keys(targets).join('|')} [--mode=pack|inline|compact] [--limit=N] [--apply=database]. Compact is only for Workbench.`);
   }
   const [rewrite, writerFlag] = targets[collection];
   if (target && mode === 'inline' && process.env[writerFlag] === 'true') {

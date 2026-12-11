@@ -5,7 +5,7 @@ const shopPublic = require('../../shop/public');
 const orderQueryService = require('./orderQuery.service');
 const repository = require('../repositories/orderWorkbenchProjection.repository');
 const { toMarketplaceItemFields } = require('../dtos/orderItem.dto');
-const { packWorkbenchItem, unpackWorkbenchItem } = require('../utils/workbenchItemStorage');
+const { packWorkbenchItem, unpackWorkbenchItem, compactWorkbenchItem, compactWritesEnabled } = require('../utils/workbenchItemStorage');
 
 const ITEM_PATCH_FIELDS = new Set([
   'item.quantity',
@@ -103,6 +103,7 @@ function buildBaseProjection(order, items = []) {
 
 async function upsertOrderWorkbenchBase(order, items = [], options = {}) {
   const projection = buildBaseProjection(order, items);
+  if (compactWritesEnabled()) projection.items = projection.items.map(compactWorkbenchItem);
   const shop = await shopPublic.findById(order.shopId);
   projection.shop = shop ? { id: String(shop._id || shop.id), name: shop.name || null } : null;
   return repository.createBase(projection, options);
@@ -114,12 +115,13 @@ const REDUNDANT_PRODUCTION_FIELDS = new Set([
   'mainListingImageUrl', 'productImageUrl', 'amazonCustomizationPreviewUrl',
 ]);
 
-function compactItemFields(fields) {
+function compactItemFields(fields, compactStorage = compactWritesEnabled()) {
   const compact = { ...fields };
   if (fields.production) {
     compact.production = Object.fromEntries(Object.entries(fields.production)
       .filter(([key]) => !REDUNDANT_PRODUCTION_FIELDS.has(key)));
   }
+  if (compactStorage) return compactWorkbenchItem(compact);
   if (process.env.ORDER_WORKBENCH_PACKED_WRITE === 'true') {
     return packWorkbenchItem(compact);
   }
@@ -156,7 +158,26 @@ async function rebuildOrderWorkbenchProjection(orderId, authContext = {}, option
   const row = (result.items || []).find((item) => String(item.order?._id || item.order?.id) === String(orderId));
   if (!row) throw notFound('Order workbench source row not found');
   const rebuilt = await upsertOrderWorkbenchRow(row, { source: 'ORDER_WORKBENCH_REBUILD', ...options });
-  return Array.isArray(rebuilt?.items) ? { ...rebuilt, items: rebuilt.items.map(unpackWorkbenchItem) } : rebuilt;
+  if (!Array.isArray(rebuilt?.items)) return rebuilt;
+  if (!compactWritesEnabled()) return { ...rebuilt, items: rebuilt.items.map(unpackWorkbenchItem) };
+
+  // The rebuild response includes source details beyond the Workbench list DTO.
+  const sourceItems = new Map((row.items || []).map(entry => [String(entry.item?._id || entry.item?.id), entry]));
+  return {
+    ...rebuilt,
+    items: rebuilt.items.map((stored) => {
+      const item = unpackWorkbenchItem(stored);
+      const source = sourceItems.get(String(item.orderItemId));
+      if (!source) return item;
+      const details = {};
+      for (const key of ['production', 'customization', 'fulfillmentPlan']) {
+        if (Object.hasOwn(source, key)) details[key] = source[key];
+      }
+      const restored = { ...item, ...unpackWorkbenchItem(compactItemFields(details, false)) };
+      if (Object.hasOwn(source.item, 'price')) restored.item = { ...item.item, price: source.item.price };
+      return restored;
+    }),
+  };
 }
 
 async function updateOrderWorkbenchOrder(orderId, patch = {}, options = {}) {
