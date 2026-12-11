@@ -555,7 +555,7 @@ async function readSortedPage(filter, sortFields, offset, limit, projection) {
     ? OrderWorkbenchProjection.find(criteria, fields)
     : OrderWorkbenchProjection.find(criteria);
   const page = fields => find(filter, fields).sort(sortFields).skip(offset).limit(limit).lean();
-  if (limit < 10 || limit > 100) return page();
+  if (process.env.MONGO_PAGE_READ_STRATEGY === 'direct' || limit < 10 || limit > 100) return page();
   const { BSON } = mongoose.mongo;
   const signature = { $toString: { $toHashedIndexKey: '$$ROOT' } };
   const keys = await page({ _id: 1, updatedAt: 1, bytes: { $bsonSize: '$$ROOT' }, signature });

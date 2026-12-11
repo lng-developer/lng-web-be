@@ -99,7 +99,7 @@ describe('listing.repository', () => {
       status: 'ACTIVE',
       qcStatus: 'APPROVED',
       defaultPsdTemplateAssetId: null,
-    }));
+    }), expect.stringContaining('seller qcStatus createdAt'));
     expect(Listing.find.mock.calls[0][0].asin).toEqual(expect.any(RegExp));
     expect(Listing.find.mock.calls[0][0].etsyListingId).toEqual(expect.any(RegExp));
     expect(Listing.find.mock.calls[0][0].sku).toEqual(expect.any(RegExp));

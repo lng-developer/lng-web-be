@@ -71,9 +71,10 @@ async function findById(orderItemId, { session, select } = {}) {
   return query.lean();
 }
 
-async function findItemListingRefs(listingIds = []) {
-  if (!listingIds.length) return [];
-  return OrderItem.find({ listingId: { $in: listingIds.map(toObjectId) } })
+async function findItemListingRefs(listingIds = [], itemIds) {
+  if (!listingIds.length || itemIds?.length === 0) return [];
+  return OrderItem.find({ listingId: { $in: listingIds.map(toObjectId) },
+    ...(itemIds ? { _id: { $in: itemIds.map(toObjectId) } } : {}) })
     .select('_id listingId').lean();
 }
 

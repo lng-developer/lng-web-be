@@ -116,6 +116,7 @@ jest.mock('../../../src/modules/production/repositories/productionTask.repositor
   listPsdBlockedByExternalOrderId: jest.fn(),
   listPsdBlockedByListingId: jest.fn(),
   listPsdBlockedByListingIds: jest.fn(),
+  samplePsdBlockedTasks: jest.fn(),
   listPsdBlockedByOrderItemIds: jest.fn(),
   listSummariesByOrderItemIds: jest.fn(),
   listQcPassedForWorkScore: jest.fn(),
@@ -5385,10 +5386,11 @@ describe('productionTask.service', () => {
 describe('batched PSD listing context', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  test('50 listings still use only three bulk reads and deduplicate matching tasks', async () => {
+  test('a full blocker probe falls back to scoped bulk reads and deduplicates matching tasks', async () => {
     const ids = Array.from({ length: 50 }, (_, index) => (index + 1).toString(16).padStart(24, '0'));
     const tasks = ids.map((listingId) => ({ _id: listingId, orderItemId: listingId,
       listingSnapshot: { id: listingId }, orderItemSnapshot: { externalOrderId: listingId } }));
+    repository.samplePsdBlockedTasks.mockResolvedValue(Array(65).fill({}));
     orderPublic.findItemListingRefs.mockResolvedValue(ids.map((id) => ({ _id: id, listingId: id })));
     repository.listPsdBlockedByListingIds.mockResolvedValue(tasks);
     repository.listPsdBlockedByOrderItemIds.mockResolvedValue(tasks);
@@ -5412,6 +5414,19 @@ describe('batched PSD listing context', () => {
     expect(repository.listPsdBlockedByListingIds).toHaveBeenCalledWith([a, b]);
     expect(repository.listPsdBlockedByOrderItemIds).toHaveBeenCalledWith([itemId]);
   });
+  test('a sparse blocker queue checks only matching item IDs and hides tasks outside the page', async () => {
+    const ids = Array.from({ length: 10 }, (_, i) => (i + 1).toString(16).padStart(24, '0'));
+    const outside = 'aa'.repeat(12);
+    repository.samplePsdBlockedTasks.mockResolvedValue([{ _id: 'one', listingSnapshot: { id: ids[0] }, orderItemId: '1' },
+      { _id: 'two', listingSnapshot: { id: outside }, orderItemId: '2' }]);
+    orderPublic.findItemListingRefs.mockResolvedValue([{ _id: '1', listingId: ids[1] }]);
+    const rows = await service.listPsdBlockedTasksByListings(ids);
+    expect(rows.map(row => [row.id, row.listingId])).toEqual([['one', ids[0]], ['one', ids[1]]]);
+    expect(orderPublic.findItemListingRefs).toHaveBeenCalledWith(ids, ['1', '2']);
+    expect(repository.listPsdBlockedByListingIds).not.toHaveBeenCalled();
+    expect(repository.listPsdBlockedByOrderItemIds).not.toHaveBeenCalled();
+  });
+
   test('empty input performs no work', async () => {
     repository.listPsdBlockedByListingIds.mockClear();
     expect(await service.listPsdBlockedTasksByListings([])).toEqual([]);

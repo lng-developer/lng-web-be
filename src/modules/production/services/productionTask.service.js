@@ -1820,11 +1820,15 @@ async function listPsdBlockedTasksByListings(listingIds = []) {
   const ids = [...new Set(listingIds.map(String))];
   ids.forEach((id) => assertValidObjectId(id, 'listingId'));
   if (!ids.length) return [];
-  const [snapshotTasks, itemRefs] = await Promise.all([
-    repository.listPsdBlockedByListingIds(ids), orderPublic.findItemListingRefs(ids),
-  ]);
+  // If the blocked queue is small, resolve only its order items. Cap the probe on larger queues.
+  const cap = 64;
+  const sample = ids.length >= 10 ? await repository.samplePsdBlockedTasks(cap + 1) : null;
+  const blocked = sample && sample.length <= cap ? sample : null;
+  const [snapshotTasks, itemRefs] = blocked ? [
+    blocked, await orderPublic.findItemListingRefs(ids, blocked.map(task => task.orderItemId).filter(Boolean)),
+  ] : await Promise.all([repository.listPsdBlockedByListingIds(ids), orderPublic.findItemListingRefs(ids)]);
   const itemListing = new Map(itemRefs.map((item) => [String(item._id), String(item.listingId)]));
-  const itemTasks = await repository.listPsdBlockedByOrderItemIds(itemRefs.map((item) => item._id));
+  const itemTasks = blocked || await repository.listPsdBlockedByOrderItemIds(itemRefs.map((item) => item._id));
   const rows = new Map();
   const add = (task, listingId) => {
     rows.set(`${listingId}:${toId(task)}`, { id: toId(task), orderItemId: toId(task.orderItemId),

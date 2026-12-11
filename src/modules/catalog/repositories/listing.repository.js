@@ -82,8 +82,20 @@ async function findByIds(listingIds = [], view) {
 
 async function findDesignTaskRefs(listingIds) {
   if (!listingIds.length) return [];
-  return Listing.find({ _id: { $in: listingIds } })
-    .select('sku title asin etsyListingId productImageUrl imageSync.sourceUrl designType').lean();
+  const ids = listingIds;
+  const fields = {
+    sku: 1, title: 1, asin: 1, etsyListingId: 1, productImageUrl: 1, designType: 1,
+    'imageSync.sourceUrl': { $cond: [
+      { $eq: ['$imageSync.sourceUrl', '$productImageUrl'] }, '$$REMOVE', '$imageSync.sourceUrl',
+    ] },
+  };
+  // Design maps these references by ID. Its fallback image only uses a distinct source URL.
+  const batchSize = Math.max(16, Math.ceil(ids.length / 4));
+  const reads = [];
+  for (let i = 0; i < ids.length; i += batchSize) {
+    reads.push(Listing.find({ _id: { $in: ids.slice(i, i + batchSize) } }, fields).lean());
+  }
+  return (await Promise.all(reads)).flat();
 }
 
 async function findByAsins(asins = [], view) {
@@ -151,11 +163,9 @@ async function findUniqueEtsySku({ shopId, salesChannelCode, marketplaceCode, sk
 
 async function list({ page = 1, limit = 20, view, ...filters } = {}) {
   const filter = buildFilter(filters);
-  const projection = view === 'table' ? tableFields : undefined;
-  const readPage = (fields = projection) => {
-    const query = fields ? Listing.find(filter, fields) : Listing.find(filter);
-    return query.sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean();
-  };
+  const projection = view === 'table' ? tableFields : tableFields + ' shop seller qcStatus createdAt';
+  const readPage = (fields = projection) => Listing.find(filter, fields)
+    .sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean();
   const [items, total] = await Promise.all([
     readLargePage(limit, readPage, ids => Listing.find({ $and: [filter, { _id: { $in: ids } }] }, projection).lean()),
     Listing.countDocuments(filter),

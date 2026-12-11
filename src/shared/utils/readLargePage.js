@@ -1,6 +1,6 @@
 // Keep the database's page ordering while overlapping the transfer of large BSON rows.
 async function readLargePage(limit, readPage, readBatch) {
-  if (limit < 50 || limit > 100) return readPage();
+  if (process.env.MONGO_PAGE_READ_STRATEGY === 'direct' || limit < 50 || limit > 100) return readPage();
   const keys = await readPage({ _id: 1, updatedAt: 1, bytes: { $bsonSize: '$$ROOT' } });
   if (!keys.length) return [];
   if (keys.some(key => !(key.updatedAt instanceof Date))) return readPage();
