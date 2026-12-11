@@ -112,7 +112,7 @@ function selectCostRate(costCenter = {}, orderedAt) {
   const matches = rates.filter((rate) => new Date(rate.effectiveFrom) <= date
     && (!rate.effectiveTo || date <= new Date(rate.effectiveTo)));
   if (matches.length !== 1) throw validationError(matches.length ? 'COST_RATE_AMBIGUOUS' : 'COST_RATE_NOT_FOUND');
-  return matches[0];
+  return { ...matches[0], shippingRates: matches[0].shippingRates };
 }
 
 function normalizeString(value) {
@@ -2500,7 +2500,7 @@ async function updateVendorCostCenter(productId, costCenterId, patch, authContex
       const latestCostRate = costRateHistory.at(-1);
       Object.assign(updatePatch, pickCostRateFields(latestCostRate), { costRateHistory });
     }
-    const costCenter = patch.costRate && Number.isInteger(existing.__v)
+    const costCenter = patch.costRate
       ? await costCenterRepository.updateIfVersion(costCenterId, existing.__v, updatePatch)
       : await costCenterRepository.update(costCenterId, updatePatch);
     if (!costCenter && patch.costRate) throw conflict('Vendor cost center changed. Reload before adding a cost rate');
