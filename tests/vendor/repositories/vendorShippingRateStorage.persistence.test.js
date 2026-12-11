@@ -20,6 +20,7 @@ let mongo;
 let vendor;
 let product;
 const originalWrites = process.env.VENDOR_SHARED_SHIPPING_RATE_WRITES;
+const originalPackedWrites = process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE;
 
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
@@ -35,6 +36,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   process.env.VENDOR_SHARED_SHIPPING_RATE_WRITES = 'true';
+  delete process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE;
   await VendorCostCenter.deleteMany({});
   await mongoose.connection.db.collection('vendorshippingratetables').deleteMany({});
 });
@@ -42,6 +44,8 @@ beforeEach(async () => {
 afterEach(() => {
   if (originalWrites === undefined) delete process.env.VENDOR_SHARED_SHIPPING_RATE_WRITES;
   else process.env.VENDOR_SHARED_SHIPPING_RATE_WRITES = originalWrites;
+  if (originalPackedWrites === undefined) delete process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE;
+  else process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE = originalPackedWrites;
 });
 
 function createLegacy(code, fields = {}) {
@@ -147,4 +151,66 @@ test('keeps writes inline until all deployed readers can resolve shared tables',
   expect(raw.costRateHistory[0].shippingRates).toEqual(oldRates);
   expect(raw.shippingRateTableId).toBeUndefined();
   expect(await mongoose.connection.db.collection('vendorshippingratetables').countDocuments()).toBe(0);
+});
+
+test('rewrites and restores legacy history with shipping references and date-based fees intact', async () => {
+  const legacy = await repository.create({
+    vendorId: vendor._id, vendorProductId: product._id, code: 'LEGACY', name: 'Legacy',
+    shippingRates: newRates, costRateHistory: history,
+  });
+  const raw = () => VendorCostCenter.collection.findOne({ _id: legacy._id });
+  const before = await raw();
+  const dry = await repository.rewriteCostRateHistory();
+  expect(dry).toMatchObject({ eligible: 1, written: 0, conflicts: 0 });
+  expect(dry.afterBytes).toBeLessThan(dry.beforeBytes);
+  expect(await raw()).toEqual(before);
+  expect(await repository.rewriteCostRateHistory({ apply: true })).toMatchObject({ written: 1, conflicts: 0 });
+  const packed = await raw();
+  expect(packed._packedBson).toBeDefined();
+  expect(packed.costRateHistory).toBeUndefined();
+  expect(packed.updatedAt).toEqual(before.updatedAt);
+  expect(packed.__v).toBe(before.__v);
+  expect((await repository.findById(legacy._id)).costRateHistory).toEqual(legacy.costRateHistory);
+  expect((await repository.listOptionsByProduct(product._id))[0].costRateHistory).toEqual(legacy.costRateHistory);
+  expect((await repository.search({ q: 'LEGACY' })).items[0].vendorCostCenter.costRateHistory).toEqual(legacy.costRateHistory);
+  expect(getBurgerprintsShipping(order, selectCostRate(await repository.findById(legacy._id), earlier)).economyAmount).toBe(450);
+  expect(await repository.rewriteCostRateHistory({ apply: true })).toMatchObject({ written: 0, conflicts: 0 });
+  await expect(repository.migrateShippingRateTables(undefined, { restoreInline: true }))
+    .rejects.toThrow('Restore inline cost rate history');
+  expect(await repository.rewriteCostRateHistory({ apply: true, restoreInline: true }))
+    .toMatchObject({ written: 1, conflicts: 0 });
+  expect(await raw()).toEqual(before);
+});
+
+test('packs validated writes and switches to inline safely with the flag disabled', async () => {
+  process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE = 'true';
+  const fields = { vendorId: vendor._id, vendorProductId: product._id, shippingRates: oldRates, costRateHistory: history };
+  const row = await repository.create({ ...fields, code: 'PACK', name: 'Packed' });
+  const [clone] = await repository.createMany([{ ...fields, code: 'CLONE', name: 'Clone' }]);
+  const raw = (center = row) => VendorCostCenter.collection.findOne({ _id: center._id });
+  expect((await raw())._packedBson).toBeDefined();
+  expect((await raw()).costRateHistory).toBeUndefined();
+  expect((await raw(clone))._packedBson).toBeDefined();
+  expect(clone.costRateHistory).toEqual(row.costRateHistory);
+
+  const updated = await repository.updateIfVersion(row._id, row.__v, { costRateHistory: [history[0]] });
+  expect(updated.costRateHistory[0].effectiveFrom).toEqual(earlier);
+  expect((await raw()).costRateHistory).toBeUndefined();
+  await expect(repository.updateIfVersion(row._id, updated.__v, {
+    costRateHistory: [{ version: 1, effectiveFrom: earlier, baseCostAmount: -1 }],
+  })).rejects.toThrow('baseCostAmount');
+
+  expect(await repository.bulkAppendBurgerprintsShipping([{
+    id: row._id, version: updated.__v, costRateHistory: history, shippingRates: newRates,
+  }])).toBe(1);
+  expect((await repository.findById(row._id)).costRateHistory).toEqual(row.costRateHistory);
+  const packed = await raw();
+  await repository.update(row._id, { name: 'Renamed' });
+  expect((await raw())._packedBson).toEqual(packed._packedBson);
+
+  delete process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE;
+  await repository.update(row._id, { costRateHistory: history });
+  const restored = await raw();
+  expect(restored._packedBson).toBeUndefined();
+  expect(restored.costRateHistory).toHaveLength(2);
 });

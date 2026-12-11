@@ -1,26 +1,51 @@
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
+const { BSON } = require('mongoose').mongo;
 const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
+const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const { recordStatuses } = require('../constants/vendor.constants');
 const VendorCostCenter = require('../models/vendorCostCenter.model');
 const VendorProduct = require('../models/vendorProduct.model');
 const Vendor = require('../models/vendor.model');
 const shippingRateTables = require('./vendorShippingRateTable.repository');
 
+function hydrateCostCenters(rows) {
+  return shippingRateTables.hydrate(rows.map(unpackBsonFields));
+}
+
 async function hydrateOne(row) {
-  return row ? (await shippingRateTables.hydrate([row]))[0] : row;
+  return row ? (await hydrateCostCenters([row]))[0] : row;
+}
+
+function packHistory(row) {
+  return packBsonFields(row, ['costRateHistory']);
+}
+
+async function prepareWrites(rows) {
+  const compacted = await shippingRateTables.compact(rows);
+  if (process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE !== 'true') return compacted;
+  return Promise.all(compacted.map(async (row) => {
+    if (!row.costRateHistory?.length) return row;
+    // Packed BSON bypasses update casting and validators on the array.
+    const candidate = new VendorCostCenter({ costRateHistory: row.costRateHistory });
+    await candidate.validate(['costRateHistory']);
+    return packHistory({ ...row, costRateHistory: candidate.toObject({ minimize: false }).costRateHistory });
+  }));
 }
 
 function versionFilter(version) {
   return version ?? { $exists: false };
 }
 
-function compactedUpdate(patch) {
-  const unset = patch.shippingRateTableId
-    ? { shippingRates: 1 }
-    : Object.hasOwn(patch, 'shippingRates') ? { shippingRateTableId: 1 } : null;
+function compactedUpdate(patch, { restoreShippingInline = false } = {}) {
+  const unset = {};
+  if (restoreShippingInline) unset.shippingRateTableId = 1;
+  else if (patch.shippingRateTableId) unset.shippingRates = 1;
+  else if (Object.hasOwn(patch, 'shippingRates')) unset.shippingRateTableId = 1;
+  if (patch._packedBson) unset.costRateHistory = 1;
+  else if (patch.costRateHistory !== undefined) unset._packedBson = 1;
   return {
     $set: patch,
-    ...(unset ? { $unset: unset } : {}),
+    ...(Object.keys(unset).length ? { $unset: unset } : {}),
     $inc: { __v: 1 },
   };
 }
@@ -68,16 +93,16 @@ function buildFilter({
 }
 
 async function create(payload) {
-  const [stored] = await shippingRateTables.compact([payload]);
+  const [stored] = await prepareWrites([payload]);
   const costCenter = await VendorCostCenter.create(stored);
   return hydrateOne(costCenter.toObject());
 }
 
 async function createMany(payloads = []) {
   if (!payloads.length) return [];
-  const stored = await shippingRateTables.compact(payloads);
+  const stored = await prepareWrites(payloads);
   const costCenters = await VendorCostCenter.insertMany(stored, { ordered: true });
-  return shippingRateTables.hydrate(costCenters.map((costCenter) => costCenter.toObject()));
+  return hydrateCostCenters(costCenters.map((costCenter) => costCenter.toObject()));
 }
 
 async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
@@ -95,7 +120,7 @@ async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
 async function bulkAppendBurgerprintsShipping(rows) {
   let updated = 0;
   for (let i = 0; i < rows.length; i += 500) {
-    const batch = await shippingRateTables.compact(rows.slice(i, i + 500));
+    const batch = await prepareWrites(rows.slice(i, i + 500));
     const operations = batch.map(({ id, version, ...patch }) => ({
       updateOne: {
         filter: { _id: id, __v: versionFilter(version) },
@@ -154,11 +179,11 @@ async function list({ page = 1, limit = 20, ...filters } = {}) {
     VendorCostCenter.countDocuments(filter),
   ]);
 
-  return toPaginatedResult({ items: await shippingRateTables.hydrate(items), total, page, limit });
+  return toPaginatedResult({ items: await hydrateCostCenters(items), total, page, limit });
 }
 
 function cursorAllForExport() {
-  return VendorCostCenter.find({}).sort({ vendorProductId: 1, _id: 1 }).lean().cursor();
+  return VendorCostCenter.find({}).sort({ vendorProductId: 1, _id: 1 }).lean().cursor().map(unpackBsonFields);
 }
 
 async function listActiveByProduct(vendorProductId) {
@@ -166,12 +191,12 @@ async function listActiveByProduct(vendorProductId) {
     vendorProductId,
     status: recordStatuses.ACTIVE,
   }).sort({ code: 1, _id: 1 }).lean();
-  return shippingRateTables.hydrate(rows);
+  return hydrateCostCenters(rows);
 }
 
 async function listByProduct(vendorProductId) {
   const rows = await VendorCostCenter.find({ vendorProductId }).sort({ code: 1, _id: 1 }).lean();
-  return shippingRateTables.hydrate(rows);
+  return hydrateCostCenters(rows);
 }
 
 async function listActiveByProducts(vendorProductIds = []) {
@@ -180,7 +205,7 @@ async function listActiveByProducts(vendorProductIds = []) {
     vendorProductId: { $in: vendorProductIds },
     status: recordStatuses.ACTIVE,
   }).sort({ vendorProductId: 1, code: 1, _id: 1 }).lean();
-  return shippingRateTables.hydrate(rows);
+  return hydrateCostCenters(rows);
 }
 
 async function listActiveMatchProbesByProducts(vendorProductIds = []) {
@@ -204,7 +229,7 @@ async function listActiveByIds(costCenterIds = []) {
     _id: { $in: costCenterIds },
     status: recordStatuses.ACTIVE,
   }).lean();
-  return shippingRateTables.hydrate(rows);
+  return hydrateCostCenters(rows);
 }
 
 async function listOptionsByProduct(vendorProductId) {
@@ -212,10 +237,10 @@ async function listOptionsByProduct(vendorProductId) {
     vendorProductId,
     status: recordStatuses.ACTIVE,
   })
-    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod metadata.burgerprints domesticShipping shippingRates shippingRateTableId costRateHistory')
+    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod metadata.burgerprints domesticShipping shippingRates shippingRateTableId costRateHistory _packedBson')
     .sort({ code: 1, _id: 1 })
     .lean();
-  return shippingRateTables.hydrate(rows);
+  return hydrateCostCenters(rows);
 }
 
 function maybeObjectId(value) {
@@ -287,7 +312,7 @@ async function searchScopedProducts({ vendorId, vendorProductId, productTypeGrou
     VendorCostCenter.countDocuments(match),
   ]);
   const productById = new Map(activeProducts.map((product) => [String(product._id), product]));
-  const hydrated = await shippingRateTables.hydrate(costCenters);
+  const hydrated = await hydrateCostCenters(costCenters);
   return toPaginatedResult({
     items: hydrated.map((vendorCostCenter) => {
       const vendorProduct = productById.get(String(vendorCostCenter.vendorProductId));
@@ -420,7 +445,7 @@ async function search({
   const result = await VendorCostCenter.aggregate(pipeline);
   const [{ items = [], total = [] } = {}] = result;
   const selected = includeTotal ? items : result;
-  const hydrated = await shippingRateTables.hydrate(selected.map((item) => item.vendorCostCenter));
+  const hydrated = await hydrateCostCenters(selected.map((item) => item.vendorCostCenter));
   return toPaginatedResult({
     items: selected.map((item, index) => ({ ...item, vendorCostCenter: hydrated[index] })),
     total: includeTotal ? total[0]?.count || 0 : null,
@@ -434,7 +459,7 @@ async function countByProduct(vendorProductId) {
 }
 
 async function update(costCenterId, patch) {
-  const [stored] = await shippingRateTables.compact([patch]);
+  const [stored] = await prepareWrites([patch]);
   return hydrateOne(await VendorCostCenter.findByIdAndUpdate(
     costCenterId,
     compactedUpdate(stored),
@@ -443,7 +468,7 @@ async function update(costCenterId, patch) {
 }
 
 async function updateIfVersion(costCenterId, version, patch) {
-  const [stored] = await shippingRateTables.compact([patch]);
+  const [stored] = await prepareWrites([patch]);
   return hydrateOne(await VendorCostCenter.findOneAndUpdate(
     { _id: costCenterId, __v: versionFilter(version) },
     compactedUpdate(stored),
@@ -454,8 +479,12 @@ async function updateIfVersion(costCenterId, version, patch) {
 async function migrateShippingRateTables(vendorIds, { apply = false, restoreInline = false } = {}) {
   const field = restoreInline ? 'shippingRateTableId' : 'shippingRates';
   const type = restoreInline ? 'string' : 'array';
+  const scope = !restoreInline || vendorIds ? { vendorId: { $in: vendorIds || [] } } : {};
+  if (await VendorCostCenter.exists({ ...scope, _packedBson: { $exists: true } })) {
+    throw new Error('Restore inline cost rate history before migrating shipping rate tables');
+  }
   const query = {
-    ...(!restoreInline || vendorIds ? { vendorId: { $in: vendorIds || [] } } : {}),
+    ...scope,
     $or: [{ [field]: { $type: type } }, { [`costRateHistory.${field}`]: { $type: type } }],
   };
   const batchSize = 250;
@@ -486,10 +515,9 @@ async function migrateShippingRateTables(vendorIds, { apply = false, restoreInli
         ...(shippingRateTableId ? { shippingRateTableId } : {}),
         ...(shippingRates !== undefined && !shippingRateTableId ? { shippingRates } : {}),
       };
-      const update = compactedUpdate(patch);
-      if (restoreInline) update.$unset = { shippingRateTableId: 1 };
+      const update = compactedUpdate(patch, { restoreShippingInline: restoreInline });
       return {
-        updateOne: { filter: { _id, __v: versionFilter(__v) }, update, timestamps: false },
+        updateOne: { filter: { _id, __v: versionFilter(__v), _packedBson: { $exists: false } }, update, timestamps: false },
       };
     });
     const result = await VendorCostCenter.bulkWrite(operations, { ordered: false, writeConcern: { w: 'majority' } });
@@ -504,6 +532,49 @@ async function migrateShippingRateTables(vendorIds, { apply = false, restoreInli
   }
 
   return { ...totals, ...(restoreInline ? {} : { uniqueTables: tableIds.size }) };
+}
+
+async function rewriteCostRateHistory({ apply = false, restoreInline = false } = {}) {
+  if (apply && restoreInline && process.env.VENDOR_COST_RATE_HISTORY_PACKED_WRITE === 'true') {
+    throw new Error('Disable packed cost rate history writes before restoring inline history');
+  }
+  const filter = restoreInline
+    ? { _packedBson: { $type: 'binData' } }
+    : { 'costRateHistory.0': { $exists: true }, _packedBson: { $exists: false } };
+  const originalField = restoreInline ? '_packedBson' : 'costRateHistory';
+  const storedField = restoreInline ? 'costRateHistory' : '_packedBson';
+  const rows = VendorCostCenter.find(filter).sort({ _id: 1 }).lean().cursor({ batchSize: 250 });
+  const totals = { scanned: 0, eligible: 0, written: 0, conflicts: 0, beforeBytes: 0, afterBytes: 0 };
+  try {
+    await rows.eachAsync(async (batch) => {
+      const operations = [];
+      for (const row of batch) {
+        totals.scanned += 1;
+        const stored = restoreInline ? unpackBsonFields(row) : packHistory(row);
+        if (stored === row) continue;
+        totals.eligible += 1;
+        totals.beforeBytes += BSON.serialize(row).length;
+        totals.afterBytes += BSON.serialize(stored).length;
+        if (!apply) continue;
+        operations.push({ updateOne: {
+          filter: {
+            ...filter, _id: row._id, __v: versionFilter(row.__v), updatedAt: row.updatedAt ?? null,
+            [originalField]: { $eq: row[originalField] },
+          },
+          update: { $set: { [storedField]: stored[storedField] }, $unset: { [originalField]: 1 } },
+        } });
+      }
+      if (!operations.length) return;
+      const result = await VendorCostCenter.collection.bulkWrite(operations, {
+        ordered: false, writeConcern: { w: 'majority' },
+      });
+      totals.written += result.modifiedCount;
+      totals.conflicts += operations.length - result.matchedCount;
+    }, { batchSize: 250 });
+  } finally {
+    await rows.close();
+  }
+  return totals;
 }
 
 async function deleteByProduct(vendorProductId) {
@@ -534,6 +605,7 @@ module.exports = {
   update,
   updateIfVersion,
   migrateShippingRateTables,
+  rewriteCostRateHistory,
   deleteByProduct,
   buildFilter,
 };
