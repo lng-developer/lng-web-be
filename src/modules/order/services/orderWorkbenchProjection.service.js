@@ -1,10 +1,12 @@
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
+const { packBsonFields } = require('../../../shared/utils/packedBson');
 const shopPublic = require('../../shop/public');
 const orderQueryService = require('./orderQuery.service');
 const repository = require('../repositories/orderWorkbenchProjection.repository');
 const { toMarketplaceItemFields } = require('../dtos/orderItem.dto');
+const { unpackWorkbenchItem } = require('../dtos/orderWorkbenchProjection.dto');
 
 const ITEM_PATCH_FIELDS = new Set([
   'item.quantity',
@@ -113,11 +115,25 @@ const REDUNDANT_PRODUCTION_FIELDS = new Set([
   'mainListingImageUrl', 'productImageUrl', 'amazonCustomizationPreviewUrl',
 ]);
 
+const WORKBENCH_DETAIL_FIELDS = {
+  production: ['scaleContext', 'qcPreviewFileChecks'],
+  fulfillmentPlan: ['costEstimate'],
+  customization: ['customerInputs', 'imageAssets'],
+};
+
 function compactItemFields(fields) {
-  if (!fields.production) return fields;
-  const production = Object.fromEntries(Object.entries(fields.production)
-    .filter(([key]) => !REDUNDANT_PRODUCTION_FIELDS.has(key)));
-  return { ...fields, production };
+  const compact = { ...fields };
+  if (fields.production) {
+    compact.production = Object.fromEntries(Object.entries(fields.production)
+      .filter(([key]) => !REDUNDANT_PRODUCTION_FIELDS.has(key)));
+  }
+  if (process.env.ORDER_WORKBENCH_PACKED_WRITE === 'true') {
+    // Fields used in MongoDB filters stay inline.
+    for (const [field, details] of Object.entries(WORKBENCH_DETAIL_FIELDS)) {
+      if (Object.hasOwn(compact, field)) compact[field] = packBsonFields(compact[field], details);
+    }
+  }
+  return compact;
 }
 
 async function upsertOrderWorkbenchRow(row = {}, options = {}) {
@@ -149,7 +165,8 @@ async function rebuildOrderWorkbenchProjection(orderId, authContext = {}, option
   );
   const row = (result.items || []).find((item) => String(item.order?._id || item.order?.id) === String(orderId));
   if (!row) throw notFound('Order workbench source row not found');
-  return upsertOrderWorkbenchRow(row, { source: 'ORDER_WORKBENCH_REBUILD', ...options });
+  const rebuilt = await upsertOrderWorkbenchRow(row, { source: 'ORDER_WORKBENCH_REBUILD', ...options });
+  return Array.isArray(rebuilt?.items) ? { ...rebuilt, items: rebuilt.items.map(unpackWorkbenchItem) } : rebuilt;
 }
 
 async function updateOrderWorkbenchOrder(orderId, patch = {}, options = {}) {

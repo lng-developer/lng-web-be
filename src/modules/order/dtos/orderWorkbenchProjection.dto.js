@@ -1,3 +1,5 @@
+const { unpackBsonFields } = require('../../../shared/utils/packedBson');
+
 function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
 }
@@ -55,12 +57,21 @@ function toWorkbenchScaledOutputs(production = null) {
   return [];
 }
 
+function unpackWorkbenchItem(item) {
+  const result = { ...item };
+  for (const group of ['production', 'fulfillmentPlan', 'customization']) {
+    if (Object.hasOwn(result, group)) result[group] = unpackBsonFields(result[group]);
+  }
+  return result;
+}
+
 function toOrderWorkbenchRow(projection = {}) {
   return {
     order: projection.order || {},
     shop: projection.shop || null,
     case: projection.case || null,
-    items: (projection.items || []).map(({ orderItemId, ...item }) => {
+    items: (projection.items || []).map(({ orderItemId, ...stored }) => {
+      const item = unpackWorkbenchItem(stored);
       const scaledOutputs = toWorkbenchScaledOutputs(item.production);
       const production = item.production ? {
         ...item.production,
@@ -76,4 +87,4 @@ function toOrderWorkbenchRow(projection = {}) {
   };
 }
 
-module.exports = { toOrderWorkbenchRow };
+module.exports = { toOrderWorkbenchRow, unpackWorkbenchItem };

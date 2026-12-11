@@ -1,6 +1,23 @@
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
+const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const CustomizationPayload = require('../models/customizationPayload.model');
 const mongoose = require('mongoose');
+
+function mapAssetMetadata(payload, transform) {
+  if (!Array.isArray(payload?.assets)) return payload;
+  return { ...payload, assets: payload.assets.map((asset) => (asset?.metadata
+    ? { ...asset, metadata: transform(asset.metadata) }
+    : asset)) };
+}
+
+function packPayloadAssets(payload) {
+  if (process.env.CUSTOMIZATION_PACKED_WRITE !== 'true') return payload;
+  return mapAssetMetadata(payload, (metadata) => packBsonFields(metadata, ['zipManifest', 'extractedImages']));
+}
+
+function readPayloadAssets(payload) {
+  return mapAssetMetadata(payload, unpackBsonFields);
+}
 
 function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
@@ -18,18 +35,18 @@ function buildFilter({ shopId, shopIds, orderItemId, status } = {}) {
 }
 
 async function create(payload) {
-  const document = await CustomizationPayload.create(payload);
-  return document.toObject();
+  const document = await CustomizationPayload.create(packPayloadAssets(payload));
+  return readPayloadAssets(document.toObject());
 }
 
 async function findById(payloadId) {
-  return CustomizationPayload.findById(payloadId).lean();
+  return readPayloadAssets(await CustomizationPayload.findById(payloadId).lean());
 }
 
 async function findByOrderItem(orderItemId) {
-  return CustomizationPayload.findOne({ orderItemId })
+  return readPayloadAssets(await CustomizationPayload.findOne({ orderItemId })
     .sort({ createdAt: -1, _id: -1 })
-    .lean();
+    .lean());
 }
 
 async function findLatestByOrderItems(orderItemIds = []) {
@@ -44,61 +61,62 @@ async function findLatestByOrderItems(orderItemIds = []) {
     if (seen.has(orderItemId)) return false;
     seen.add(orderItemId);
     return true;
-  });
+  }).map(readPayloadAssets);
 }
 
 async function findByOrderItemAndHash(orderItemId, rawCustomizationHash) {
-  return CustomizationPayload.findOne({ orderItemId, rawCustomizationHash })
+  return readPayloadAssets(await CustomizationPayload.findOne({ orderItemId, rawCustomizationHash })
     .sort({ createdAt: -1, _id: -1 })
-    .lean();
+    .lean());
 }
 
 async function updateEtsyRevision(payloadId, version, patch) {
-  return CustomizationPayload.findOneAndUpdate({ _id: payloadId, __v: version }, { $set: patch, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true }).lean();
+  return readPayloadAssets(await CustomizationPayload.findOneAndUpdate({ _id: payloadId, __v: version },
+    { $set: packPayloadAssets(patch), $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true }).lean());
 }
 
 async function updateStatus(payloadId, status, patch = {}) {
-  return CustomizationPayload.findByIdAndUpdate(
+  return readPayloadAssets(await CustomizationPayload.findByIdAndUpdate(
     payloadId,
-    { $set: { status, ...patch } },
+    { $set: packPayloadAssets({ status, ...patch }) },
     { returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean());
 }
 
 async function updateParsedData(payloadId, parsedData, patch = {}) {
-  return CustomizationPayload.findByIdAndUpdate(
+  return readPayloadAssets(await CustomizationPayload.findByIdAndUpdate(
     payloadId,
-    { $set: { parsedData, ...patch } },
+    { $set: packPayloadAssets({ parsedData, ...patch }) },
     { returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean());
 }
 
 async function updateParsedDataIfUnchanged(payloadId, updatedAt, parsedData, patch = {}) {
-  return CustomizationPayload.findOneAndUpdate(
-    { _id: payloadId, updatedAt }, { $set: { parsedData, ...patch } }, { returnDocument: 'after', runValidators: true },
-  ).lean();
+  return readPayloadAssets(await CustomizationPayload.findOneAndUpdate(
+    { _id: payloadId, updatedAt }, { $set: packPayloadAssets({ parsedData, ...patch }) }, { returnDocument: 'after', runValidators: true },
+  ).lean());
 }
 
 async function updateAssetsIfUnchanged(payloadId, updatedAt, assets) {
-  return CustomizationPayload.findOneAndUpdate(
-    { _id: payloadId, updatedAt }, { $set: { assets } }, { returnDocument: 'after', runValidators: true },
-  ).lean();
+  return readPayloadAssets(await CustomizationPayload.findOneAndUpdate(
+    { _id: payloadId, updatedAt }, { $set: packPayloadAssets({ assets }) }, { returnDocument: 'after', runValidators: true },
+  ).lean());
 }
 
 async function updateAssets(payloadId, assets) {
-  return CustomizationPayload.findByIdAndUpdate(
+  return readPayloadAssets(await CustomizationPayload.findByIdAndUpdate(
     payloadId,
-    { $set: { assets } },
+    { $set: packPayloadAssets({ assets }) },
     { returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean());
 }
 
 async function incrementRetry(payloadId, patch = {}) {
-  return CustomizationPayload.findByIdAndUpdate(
+  return readPayloadAssets(await CustomizationPayload.findByIdAndUpdate(
     payloadId,
-    { $inc: { retryCount: 1 }, $set: patch },
+    { $inc: { retryCount: 1 }, $set: packPayloadAssets(patch) },
     { returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean());
 }
 
 async function list({ page = 1, limit = 20, ...filters } = {}) {
@@ -112,7 +130,7 @@ async function list({ page = 1, limit = 20, ...filters } = {}) {
     CustomizationPayload.countDocuments(filter),
   ]);
 
-  return toPaginatedResult({ items, total, page, limit });
+  return toPaginatedResult({ items: items.map(readPayloadAssets), total, page, limit });
 }
 
 function operationalMatch({ shopId, shopIds, orderItemIds, source, errorCode, dateFrom, dateTo } = {}) {
@@ -151,7 +169,7 @@ async function listOperational({ page = 1, limit = 20, ...query } = {}) {
       total: [{ $count: 'count' }],
     } },
   ]);
-  return toPaginatedResult({ items: result.items || [], total: result.total?.[0]?.count || 0, page, limit });
+  return toPaginatedResult({ items: (result.items || []).map(readPayloadAssets), total: result.total?.[0]?.count || 0, page, limit });
 }
 
 async function summarizeOperational(query = {}) {
