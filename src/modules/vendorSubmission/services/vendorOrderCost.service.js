@@ -67,12 +67,30 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
   const orderItemIds = members.map((row) => String(row.orderItemId)).sort();
   if (new Set(orderItemIds).size !== members.length) throw new Error('Ambiguous BurgerPrints order membership');
   const allocation = { vendorOrderId: externalId, currency, basis: 'VENDOR_ITEM_DETAIL', orderItemIds };
+  const memberIds = new Set(members.map(submissionId));
+  const bundle = members.map((row) => row.payloadSnapshot).find((snapshot) => {
+    const ids = snapshot?.bundledSubmissionIds;
+    return Array.isArray(ids) && Array.isArray(snapshot.bundledItems)
+      && ids.length === members.length && snapshot.bundledItems.length === ids.length
+      && new Set(ids.map(String)).size === members.length && ids.every((id) => memberIds.has(String(id)));
+  });
   return members.map((row) => {
     const snapshot = row.payloadSnapshot;
     const item = snapshot.orderItemSnapshot || snapshot.orderItem;
     const expectedCurrency = item?.price?.currency || item?.currency || snapshot.vendorCostCenter?.currency;
     if (expectedCurrency && expectedCurrency !== currency) throw new Error('BurgerPrints order currency mismatch');
-    const key = lineKey(snapshot.vendorCostCenter?.sku, Number(snapshot.fulfillQty ?? item?.quantity));
+    let sku = snapshot.vendorCostCenter?.sku;
+    if (!sku && bundle) {
+      const bundled = bundle.bundledItems[bundle.bundledSubmissionIds.map(String).indexOf(submissionId(row))];
+      const centerId = snapshot.vendorCostCenter?.id || snapshot.vendorCostCenter?._id;
+      const bundledCenterId = bundled?.vendorCostCenter?.id || bundled?.vendorCostCenter?._id;
+      const quantity = Number(snapshot.fulfillQty ?? item?.quantity);
+      const bundledQuantity = Number(bundled?.fulfillQty ?? bundled?.orderItemSnapshot?.quantity ?? bundled?.orderItem?.quantity);
+      if (centerId && bundledCenterId && String(centerId) === String(bundledCenterId) && quantity === bundledQuantity) {
+        sku = bundled.vendorCostCenter.sku;
+      }
+    }
+    const key = lineKey(sku, Number(snapshot.fulfillQty ?? item?.quantity));
     const cost = lines.get(key)?.pop();
     if (!cost) throw new Error('BurgerPrints item does not match submission');
     return { row, cost: { ...cost, allocation } };
