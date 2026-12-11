@@ -7,6 +7,7 @@ const itemSchema = new mongoose.Schema({
   commandId: { type: mongoose.Schema.Types.ObjectId, default: null },
   errorCode: String,
   errorMessage: { type: String, maxlength: 300 },
+  startedAt: Date,
   completedAt: Date,
   resultToken: String,
   resultUntil: Date,

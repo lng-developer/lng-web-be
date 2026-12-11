@@ -7,11 +7,12 @@ const result = lease.keys({
   errorCode: Joi.string().pattern(/^[A-Z0-9_]+$/).max(100),
   errorMessage: Joi.string().max(1000),
 }).xor('sourceUrl', 'errorCode');
+const pagination = Joi.object({ page: Joi.number().integer().min(1).default(1), limit: Joi.number().integer().min(1).max(100).default(20) });
 module.exports = {
-  lease, result,
+  lease, result, pagination,
   pause: lease.keys({ errorMessage: Joi.string().max(1000) }),
   create: Joi.object({ shopId: id.required(), agentId: id.required(), asins: Joi.array().items(Joi.string().pattern(/^[A-Z0-9]{10}$/)).min(1).max(100).unique() }),
   schedule: Joi.object({ enabled: Joi.boolean().required() }),
-  list: Joi.object({ shopId: id, page: Joi.number().integer().min(1).default(1), limit: Joi.number().integer().min(1).max(100).default(20) }),
+  list: pagination.keys({ shopId: id }),
   params: Joi.object({ agentId: id, jobId: id, commandId: id, itemId: id }),
 };

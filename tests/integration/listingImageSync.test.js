@@ -508,3 +508,95 @@ test('preview override survives Amazon sync and clearing it restores the latest 
   expect((await ProductionTask.findOne().lean()).listingSnapshot.productImageUrl).toBe(synced.productImageUrl);
   expect((await OrderWorkbenchProjection.findOne().lean()).items[0].listing.productImageUrl).toBe(synced.productImageUrl);
 });
+
+test('job detail paginates actual item progress ahead of unstarted rows and retains the result timestamps', async () => {
+  const waiting = await listing({ asin: 'B000000001' });
+  const row = await listing({ asin: 'B000000002' });
+  const another = await listing({ asin: 'B000000003' });
+  const job = await request();
+  const batch = await claim();
+  const item = batch.batch.items.find((candidate) => candidate.asin === row.asin);
+  const start = () => sync.startItem(batch.commandId, item.id, batch.lease, extAuth);
+  const detail = (page) => sync.getJob(job.id, { page, limit: 1 }, admin);
+
+  expect(batch.batch.itemProgress).toBe(true);
+  expect((await detail(1)).items[0]).toMatchObject({ status: 'PENDING', startedAt: null });
+  expect(await Promise.all([start(), start()])).toEqual([{ status: 'IN_PROGRESS' }, { status: 'IN_PROGRESS' }]);
+  const first = await detail(1);
+  expect(first).toMatchObject({ job: { id: job.id, processed: 0 }, total: 3, page: 1, limit: 1 });
+  expect(first.items).toEqual([{
+    ...item, status: 'IN_PROGRESS', startedAt: expect.any(Date), completedAt: null, errorCode: null, errorMessage: null,
+  }]);
+  expect((await detail(2)).items[0]).toMatchObject({ status: 'PENDING', startedAt: null });
+  expect((await sync.getCommandItems(batch.commandId, batch.lease, extAuth)).items).toContainEqual(item);
+
+  await start();
+  expect((await detail(1)).items[0].startedAt).toEqual(first.items[0].startedAt);
+  const otherItem = batch.batch.items.find((candidate) => candidate.asin === another.asin);
+  await expect(sync.startItem(batch.commandId, otherItem.id, batch.lease, extAuth)).resolves.toEqual({ status: 'IN_PROGRESS' });
+  const parallel = await sync.getJob(job.id, { page: 1, limit: 20 }, admin);
+  expect(parallel.items).toEqual([
+    expect.objectContaining({ id: item.id, status: 'IN_PROGRESS' }),
+    expect.objectContaining({ id: otherItem.id, status: 'IN_PROGRESS' }),
+    expect.objectContaining({ asin: waiting.asin, status: 'PENDING', startedAt: null }),
+  ]);
+
+  await acknowledge(batch, item, { errorCode: 'MISSING_IMAGE', errorMessage: 'Missing image' }, null);
+  const finished = await sync.getJob(job.id, { page: 1, limit: 20 }, admin);
+  expect(finished.items.find((candidate) => candidate.id === item.id)).toMatchObject({
+    status: 'FAILED', startedAt: first.items[0].startedAt, completedAt: expect.any(Date), errorCode: 'MISSING_IMAGE', errorMessage: 'Missing image',
+  });
+
+  await sync.changeJob(job.id, 'pause', admin);
+  await sync.changeJob(job.id, 'retry', admin);
+  const retry = await sync.getJob(job.id, { page: 1, limit: 20 }, admin);
+  expect(retry.items.find((candidate) => candidate.id === item.id)).toMatchObject({
+    status: 'PENDING', startedAt: null, completedAt: null, errorCode: null, errorMessage: null,
+  });
+});
+
+test('item progress requires a matching live batch and a running job', async () => {
+  await listing();
+  await listing();
+  const job = await request();
+  const batch = await claim();
+  const [first, second] = batch.batch.items;
+  const start = (itemId, lease = batch.lease) => sync.startItem(batch.commandId, itemId, lease, extAuth);
+  const detail = () => sync.getJob(job.id, { page: 1, limit: 20 }, admin);
+
+  await expect(start(first.id, { ...batch.lease, leaseToken: 'wrong-lease' })).rejects.toMatchObject({ statusCode: 409 });
+  await expect(start(String(oid()))).rejects.toMatchObject({ statusCode: 409 });
+  expect((await detail()).items.every((item) => !item.startedAt)).toBe(true);
+  await start(first.id);
+  const command = await Command.findById(batch.commandId).lean();
+  await Command.updateOne({ _id: batch.commandId }, { $set: { leaseExpiresAt: new Date(0) } });
+  expect((await detail()).items.map((item) => item.status)).toEqual(['PENDING', 'PENDING']);
+  await Command.updateOne({ _id: batch.commandId }, { $set: { leaseExpiresAt: command.leaseExpiresAt } });
+
+  await sync.changeJob(job.id, 'pause', admin);
+  await expect(start(second.id)).rejects.toMatchObject({ statusCode: 409 });
+  expect((await detail()).items.map((item) => item.status)).toEqual(['PENDING', 'PENDING']);
+  const paused = await mongoose.model('ListingImageSyncJob').findById(job.id).lean();
+  expect(paused.items.find((item) => String(item._id) === second.id).startedAt).toBeUndefined();
+  await Command.updateOne({ _id: batch.commandId }, { $set: { leaseExpiresAt: new Date(0) } });
+  await expect(start(second.id)).rejects.toMatchObject({ statusCode: 409 });
+
+  await sync.changeJob(job.id, 'resume', admin);
+  const reassigned = await claim();
+  expect(String(reassigned.commandId)).not.toBe(String(batch.commandId));
+  expect((await detail()).items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: first.id, status: 'PENDING', startedAt: null }),
+    expect.objectContaining({ id: second.id, status: 'PENDING', startedAt: null }),
+  ]));
+});
+
+test('job detail requires a user with Catalog read or write for its shop', async () => {
+  await listing();
+  const job = await request();
+  const detail = (auth) => sync.getJob(job.id, { page: 1, limit: 20 }, auth);
+  const scoped = (scopeId, permission) => ({ scopes: [{ scopeType: 'shop', scopeId: String(scopeId), permissions: [permission] }] });
+  await expect(detail(scoped(shopId, 'CATALOG:READ'))).resolves.toMatchObject({ job: { id: job.id } });
+  await expect(detail(scoped(shopId, 'CATALOG:WRITE'))).resolves.toMatchObject({ job: { id: job.id } });
+  await expect(detail(scoped(oid(), 'CATALOG:READ'))).rejects.toMatchObject({ statusCode: 403 });
+  await expect(detail({ ...scoped(shopId, 'CATALOG:READ'), tokenType: 'EXTENSION' })).rejects.toMatchObject({ statusCode: 403 });
+});

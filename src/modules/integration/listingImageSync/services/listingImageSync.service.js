@@ -9,7 +9,7 @@ const media = require('../../../media/public');
 
 const commands = require('../../extensionCommand/repositories/extensionCommand.repository');
 const repository = require('../repositories/listingImageSync.repository');
-const { jobDto, scheduleDto, itemDto } = require('../dtos/listingImageSync.dto');
+const { jobDto, scheduleDto, itemDto, itemProgressDto } = require('../dtos/listingImageSync.dto');
 const ONLINE_MS = 90000;
 const MAX_JOB_ITEMS = 10000;
 
@@ -26,6 +26,7 @@ function isOldCloudImage(url) {
   } catch { return false; }
 }
 const allowed = (auth, shopId, permission) => auth?.tokenType !== 'EXTENSION' && authPublic.canAccessScope(auth, permission, scope(shopId));
+const canRead = (auth, shopId) => allowed(auth, shopId, 'CATALOG:READ') || allowed(auth, shopId, 'CATALOG:WRITE');
 function assertWrite(auth, shopId) { if (!allowed(auth, shopId, 'CATALOG:WRITE')) throw forbidden(); }
 function assertSupported(agent, now) {
   if (!agent?.listingImageSync || agent.provider === 'ETSY') throw conflict('AGENT_UNSUPPORTED');
@@ -33,14 +34,37 @@ function assertSupported(agent, now) {
 }
 async function visibleShopIds(auth) {
   if (auth?.tokenType === 'EXTENSION') throw forbidden();
-  return [...new Set((await commands.listAgents({})).filter((agent) => allowed(auth, agent.shopId, 'CATALOG:READ') || allowed(auth, agent.shopId, 'CATALOG:WRITE')).map((agent) => String(agent.shopId)))];
+  return [...new Set((await commands.listAgents({})).filter((agent) => canRead(auth, agent.shopId)).map((agent) => String(agent.shopId)))];
 }
 async function listJobs(input, auth) {
   if (auth?.tokenType === 'EXTENSION') throw forbidden();
   const shops = input.shopId ? [input.shopId] : await repository.listJobShopIds();
-  const shopIds = shops.filter((shopId) => allowed(auth, shopId, 'CATALOG:READ') || allowed(auth, shopId, 'CATALOG:WRITE')).map(String);
+  const shopIds = shops.filter((shopId) => canRead(auth, shopId)).map(String);
   const result = await repository.listJobs({ ...input, shopIds });
   return { ...result, items: result.items.map(jobDto) };
+}
+async function getJob(jobId, { page = 1, limit = 20 }, auth) {
+  if (auth?.tokenType === 'EXTENSION') throw forbidden();
+  const job = await repository.findJob(jobId);
+  if (!job) throw notFound();
+  if (!canRead(auth, job.shopId)) throw forbidden();
+
+  const command = job.status === 'RUNNING' && job.batchCommandId && await commands.findCommandById(job.batchCommandId);
+  const activeIds = isRunningImageCommand(command)
+    && String(command.imageSyncJobId) === String(job._id)
+    && String(command.shopId) === String(job.shopId)
+    && String(command.agentId) === String(job.agentId)
+    ? new Set((command.imageSyncItemIds || []).map(String)) : new Set();
+  const isInProgress = (item) => item.status === 'PENDING' && item.startedAt
+    && String(item.commandId) === String(job.batchCommandId) && activeIds.has(String(item._id));
+  const ordered = activeIds.size
+    ? [...job.items.filter(isInProgress), ...job.items.filter((item) => !isInProgress(item))]
+    : job.items;
+  const offset = (page - 1) * limit;
+  return {
+    job: jobDto(job), items: ordered.slice(offset, offset + limit).map((item) => itemProgressDto(item, isInProgress(item))),
+    total: job.items.length, page, limit,
+  };
 }
 async function listSchedules(auth) { return { items: (await repository.listSchedules(await visibleShopIds(auth))).map(scheduleDto) }; }
 async function upsertSchedule(agentId, { enabled }, auth) {
@@ -175,14 +199,21 @@ async function changeJob(jobId, action, auth) {
   if (action !== 'pause') await dispatchJob(jobId);
   return jobDto(await repository.findJob(jobId));
 }
-async function ownedCommand(commandId, input, auth) {
+function isRunningImageCommand(command) {
+  return command?.type === 'SYNC_LISTING_IMAGES' && command.status === 'RUNNING' && command.leaseTokenHash
+    && command.leaseExpiresAt && new Date(command.leaseExpiresAt) > new Date();
+}
+async function ownedRunningCommand(commandId, input, auth) {
   if (auth?.tokenType !== 'EXTENSION' || !auth.extensionTokenId) throw forbidden();
   const agent = await commands.findAgentForToken(auth.extensionTokenId, input.clientId);
   if (!agent || !authPublic.canAccessScope(auth, 'ORDERS:WRITE', scope(agent.shopId))) throw forbidden();
   const command = await commands.findCommandById(commandId);
-  if (!command || command.type !== 'SYNC_LISTING_IMAGES' || String(command.agentId) !== String(agent._id) || String(command.shopId) !== String(agent.shopId)
-    || command.status !== 'RUNNING' || !command.leaseExpiresAt || new Date(command.leaseExpiresAt) <= new Date()
+  if (!isRunningImageCommand(command) || String(command.agentId) !== String(agent._id) || String(command.shopId) !== String(agent.shopId)
     || command.leaseTokenHash !== hashString(input.leaseToken)) throw conflict('Command lease expired or does not own this batch');
+  return command;
+}
+async function ownedCommand(commandId, input, auth) {
+  const command = await ownedRunningCommand(commandId, input, auth);
   const job = await repository.findJob(command.imageSyncJobId);
   if (!job || String(job.shopId) !== String(command.shopId) || String(job.agentId) !== String(command.agentId)) throw conflict('Command job ownership mismatch');
   return { command, job };
@@ -190,7 +221,15 @@ async function ownedCommand(commandId, input, auth) {
 async function getCommandItems(commandId, input, auth) {
   const { command, job } = await ownedCommand(commandId, input, auth);
   const ids = new Set((command.imageSyncItemIds || []).map(String));
-  return { jobId: String(job._id), status: job.status, items: job.status === 'PAUSED' ? [] : job.items.filter((item) => ids.has(String(item._id)) && String(item.commandId) === String(commandId) && item.status === 'PENDING').map(itemDto) };
+  return { jobId: String(job._id), status: job.status, itemProgress: true, items: job.status === 'PAUSED' ? [] : job.items.filter((item) => ids.has(String(item._id)) && String(item.commandId) === String(commandId) && item.status === 'PENDING').map(itemDto) };
+}
+async function startItem(commandId, itemId, input, auth) {
+  const command = await ownedRunningCommand(commandId, input, auth);
+  if (!(command.imageSyncItemIds || []).some((id) => String(id) === String(itemId))
+    || !await repository.markItemStarted(command, itemId)) {
+    throw conflict('Item is no longer pending in a running image sync batch');
+  }
+  return { status: 'IN_PROGRESS' };
 }
 async function pauseCommand(commandId, input, auth) {
   const { job } = await ownedCommand(commandId, input, auth);
@@ -245,4 +284,4 @@ async function processImage({ commandId, item, input, file, auth, job }) {
   if (updated) await catalog.syncListingDisplayImage(updated);
   return { status: updated ? status : 'SKIPPED' };
 }
-module.exports = { createJob, enqueueImportedOrderImages, enqueueSoldListingImage, listJobs, listSchedules, upsertSchedule, changeJob, dispatch, dispatchJob, getCommandItems, recordResult, pauseCommand };
+module.exports = { createJob, enqueueImportedOrderImages, enqueueSoldListingImage, listJobs, getJob, listSchedules, upsertSchedule, changeJob, dispatch, dispatchJob, getCommandItems, startItem, recordResult, pauseCommand };

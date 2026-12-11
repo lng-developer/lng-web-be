@@ -19,6 +19,7 @@ JWT authentication and scoped `CATALOG:READ` or `CATALOG:WRITE` for reads; scope
 | GET | `/schedules` | none | `{items: Schedule[]}` |
 | PUT | `/schedules/:agentId` | JSON `{enabled:boolean}` | `Schedule` |
 | GET | `/jobs` | query `shopId?`, `page=1`, `limit=20` (max 100) | `{items: Job[],total,page,limit}` |
+| GET | `/jobs/:jobId` | query `page=1`, `limit=20` (max 100) | `{job: Job,items: JobItem[],total,page,limit}` |
 | POST | `/jobs` | JSON `{shopId,agentId,asins?}` | `Job` (HTTP 201) |
 | POST | `/jobs/:jobId/pause` | none | `Job` |
 | POST | `/jobs/:jobId/resume` | none | `Job` |
@@ -29,6 +30,9 @@ JWT authentication and scoped `CATALOG:READ` or `CATALOG:WRITE` for reads; scope
 `Job = {id,shopId,agentId,autoAssign,status,total,processed,updated,unchanged,skipped,failed,createdAt,updatedAt,errorMessage}`. Status is `QUEUED | RUNNING | PAUSED | COMPLETED | COMPLETED_WITH_ERRORS`. Counts derive from persisted item checkpoints, not the extension command summary. `processed = updated + unchanged + skipped + failed`.
 
 An Amazon order import queues eligible Listings when the report supplies the ASIN or when customization resolves it and links the Listing to the order item. Mapping and address review can continue while the image job waits. An automatically queued job can have `agentId: null` until dispatch assigns an online image-capable extension for its shop. Jobs with `autoAssign: true` can dispatch later batches to another eligible extension, including pending items from an unclaimed batch whose extension went offline.
+
+`JobItem = {id,listingId,asin,marketplaceCode,status,startedAt,completedAt,errorCode,errorMessage}`.
+Item status is `PENDING | IN_PROGRESS | SUCCEEDED | UNCHANGED | SKIPPED | FAILED`. The job detail lists active items first. An item is in progress after its worker reports a start and while it belongs to the current running batch with an unexpired lease.
 
 Only one active job (including paused) is allowed per shop. Request now requires an online capable agent; empty manual eligibility returns HTTP 409 `NO_ELIGIBLE_LISTINGS`. More than 10,000 eligible listings returns HTTP 409 `JOB_TOO_LARGE`; no rows are silently truncated. Retry is allowed on paused or completed-with-errors jobs and resets failed items only. Succeeded/unchanged/skipped checkpoints remain intact. Resume is for paused jobs. Pause stops the next item/batch; an in-flight result may finish safely.
 
@@ -42,12 +46,13 @@ Claim/start/renew/complete use the existing command protocol. `SYNC_LISTING_IMAG
 
 | Method | Path | Input | `data` |
 | --- | --- | --- | --- |
-| POST | `/agent/commands/:commandId/items/query` | JSON `{clientId,leaseToken}` | `{jobId,status,items:[{id,listingId,asin,marketplaceCode}]}` |
+| POST | `/agent/commands/:commandId/items/query` | JSON `{clientId,leaseToken}` | `{jobId,status,itemProgress:true,items:[{id,listingId,asin,marketplaceCode}]}` |
+| POST | `/agent/commands/:commandId/items/:itemId/start` | JSON `{clientId,leaseToken}` | `{status:'IN_PROGRESS'}` |
 | POST | `/agent/commands/:commandId/items/:itemId/result` | multipart `clientId`, `leaseToken`, `asin`, `sourceUrl`, file **`file`** | `{status}` |
 | POST | `/agent/commands/:commandId/items/:itemId/result` | JSON `{clientId,leaseToken,asin,errorCode,errorMessage?}` | `{status}` |
 | POST | `/agent/commands/:commandId/pause` | JSON `{clientId,leaseToken,errorMessage?}` | `Job` |
 
-The items query is read-only despite using POST: lease secrets must not be put in URLs/access logs. It omits acknowledged items and returns an empty item list while the parent is paused. It never assigns a new batch. Query again before each item so a user pause takes effect. Extension fatal Amazon CAPTCHA/auth/rate-limit responses should pause the parent, then finish the current command. A command completion drains the next batch; lease expiry resumes only pending items on a later scheduler tick.
+The items query is read-only despite using POST: lease secrets must not be put in URLs/access logs. It omits acknowledged items and returns an empty item list while the parent is paused. It never assigns a new batch. When the query advertises `itemProgress: true`, report the start immediately before processing the item. The start call requires the current running job and an unexpired lease, and repeating it preserves the first start time. On backends without this capability, query again before each item so a user pause takes effect. Extension fatal Amazon CAPTCHA/auth/rate-limit responses should pause the parent, then finish the current command. A command completion drains the next batch; lease expiry resumes only pending items on a later scheduler tick.
 
 Result status: `SUCCEEDED | UNCHANGED | SKIPPED | FAILED`. Every query/result/pause requires an authenticated extension token, its exact registered client/agent and shop, a RUNNING command, matching unexpired lease token, matching job, command-owned item and ASIN. A repeated acknowledged item returns its saved status while that lease is valid. Concurrent duplicate processing returns HTTP 409; it cannot upload twice. Lost or foreign leases return 409; invalid token/scope returns 403.
 
