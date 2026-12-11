@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { getPaginationOffset, toPaginatedResult } = require('../../../../shared/utils/pagination');
 const ExternalOrderRawRecord = require('../models/externalOrderRawRecord.model');
+const ExternalOrderImportJob = require('../models/externalOrderImportJob.model');
 
 function buildFilter({ importJobId, externalOrderId, importStatus, normalizeStatus, postImportStatus } = {}) {
   const filter = {};
@@ -221,8 +222,44 @@ async function listByExternalOrderId(externalOrderId) {
     .lean();
 }
 
+function skippedAmazonRowFilter(importJobId) {
+  return { importJobId, source: 'AMAZON_EXTENSION_REPORT', importStatus: 'SKIPPED', postImportStatus: 'SKIPPED' };
+}
+
 function skippedAmazonPayloadFilter(importJobId) {
-  return { importJobId, source: 'AMAZON_EXTENSION_REPORT', importStatus: 'SKIPPED', postImportStatus: 'SKIPPED', rawRecord: { $exists: true } };
+  return { ...skippedAmazonRowFilter(importJobId), rawRecord: { $exists: true } };
+}
+
+function streamSkippedAmazonRows(jobId) {
+  return ExternalOrderRawRecord.find(skippedAmazonRowFilter(jobId)).select('-rawRecord')
+    .sort({ rowNumber: 1, _id: 1 }).lean().cursor();
+}
+
+async function publishSkippedAmazonArchive(job, rows, sha256) {
+  return ExternalOrderImportJob.db.transaction(async (session) => {
+    const total = await ExternalOrderRawRecord.countDocuments({ importJobId: job._id }).session(session);
+    if (total !== job.totalRecords) return false;
+    const publication = await ExternalOrderImportJob.updateOne({
+      _id: job._id,
+      source: job.source,
+      status: 'COMPLETED',
+      updatedAt: job.updatedAt,
+      parsedCount: job.parsedCount,
+      totalRecords: job.totalRecords,
+      importedCount: job.importedCount,
+      skippedCount: rows.length,
+      failedCount: 0,
+      skippedArchiveSha256: { $exists: false },
+    }, { $set: { skippedArchiveSha256: sha256 } }, { session, runValidators: true });
+    if (!publication.modifiedCount) return false;
+
+    const deletion = await ExternalOrderRawRecord.deleteMany({
+      ...skippedAmazonRowFilter(job._id),
+      _id: { $in: rows.map(({ _id }) => _id) },
+    }, { session });
+    if (deletion.deletedCount !== rows.length) throw new Error('Skipped import rows changed before archive publication');
+    return true;
+  });
 }
 
 function listSkippedAmazonPayloads(importJobId) {
@@ -243,6 +280,8 @@ async function removeSkippedAmazonPayloads(importJobId, rows) {
 }
 
 module.exports = {
+  streamSkippedAmazonRows,
+  publishSkippedAmazonArchive,
   listSkippedAmazonPayloads,
   removeSkippedAmazonPayloads,
   async summarizeOutcomes(jobIds) {
