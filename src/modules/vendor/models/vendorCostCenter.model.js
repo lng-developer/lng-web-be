@@ -73,6 +73,7 @@ const costRateSchema = new mongoose.Schema({
   internationalShipping: { type: shippingCostSchema, default: () => ({}) },
   priorityShipping: { type: shippingCostSchema, default: () => ({}) },
   shippingRates: { type: [shippingRateSchema], default: undefined },
+  shippingRateTableId: { type: String },
   importTaxAmount: integerMinorUnit('importTaxAmount'),
   additionalCosts: { type: additionalCostsSchema, default: () => ({}) },
 }, { _id: false });
@@ -197,6 +198,7 @@ const vendorCostCenterSchema = new mongoose.Schema(
       default: () => ({}),
     },
     shippingRates: { type: [shippingRateSchema], default: undefined },
+    shippingRateTableId: { type: String },
     importTaxAmount: integerMinorUnit('importTaxAmount'),
     additionalCosts: {
       type: additionalCostsSchema,
