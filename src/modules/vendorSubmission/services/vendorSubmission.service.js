@@ -1304,6 +1304,40 @@ async function assertBurgerprintsBundleReady(submission, vendorId) {
   }
 }
 
+async function mangoteePreferredCarrier(payload, snapshot = {}) {
+  const country = String(payload.country || '').trim().toUpperCase();
+  const method = String(payload.shipping_method || '').trim().toLowerCase();
+  if (!['US', 'USA', 'UNITED STATES'].includes(country) || method !== 'standard' || payload.label_url) return null;
+
+  const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+  const productId = (item) => String(item.vendorProduct?.id || item.vendorProduct?._id || '');
+  const sku = (value) => String(value || '').trim().toUpperCase();
+  const productIds = [...new Set(items.map(productId).filter(Boolean))];
+
+  const candidatesByProduct = new Map(await Promise.all(productIds.map(async (id) => {
+    try {
+      const options = await vendorPublic.getVendorProductOptions(id);
+      return [id, options?.allCandidates || []];
+    } catch (error) {
+      if (error.statusCode !== httpStatus.NOT_FOUND) throw error;
+      return [id, []];
+    }
+  })));
+  const variants = items.map((item) => {
+    const selectedSku = sku(item.vendorCostCenter?.sku);
+    const candidate = candidatesByProduct.get(productId(item))?.find((row) => selectedSku && sku(row.sku) === selectedSku);
+    return { sku: selectedSku, productionLine: String(candidate?.productionLine || '').trim().toUpperCase() };
+  });
+  const unresolved = variants.filter((variant) => !variant.productionLine);
+  if (unresolved.length) {
+    throw validationError('MangoTee production line could not be verified for the selected SKU. Refresh the vendor catalog and retry.', {
+      skus: unresolved.map((variant) => variant.sku).filter(Boolean),
+    });
+  }
+  const supportsCarrier = variants.every((variant) => ['US1', 'TIKTOK'].includes(variant.productionLine));
+  return supportsCarrier ? String(snapshot.preferredCarrier || '').trim() || 'auto' : null;
+}
+
 async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order }) {
   const readySubmission = await refreshSubmissionVendorUrls(submission);
   let catalogSkus;
@@ -1324,7 +1358,12 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
       sku: item.vendorCostCenter?.sku,
     })));
   }
-  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
+  const payload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
+  if (adapter.provider === 'MANGOTEE') {
+    const carrier = await mangoteePreferredCarrier(payload, readySubmission.payloadSnapshot);
+    if (carrier) return { ...payload, preferred_carrier: carrier };
+  }
+  return payload;
 }
 
 async function submitToVendor(submissionId, payload = {}, authContext) {

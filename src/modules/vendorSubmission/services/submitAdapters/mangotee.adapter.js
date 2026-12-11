@@ -68,7 +68,6 @@ function buildPayload(submission = {}, { idempotencyKey } = {}) {
     shipping_method: firstValue(snapshot.shippingMethod, snapshot.shippingServiceCode, 'standard'),
     note: snapshot.note || null,
     seller: snapshot.storeCode || null,
-    preferred_carrier: firstValue(snapshot.preferredCarrier, 'auto'),
     tracking_number: null,
   };
 }

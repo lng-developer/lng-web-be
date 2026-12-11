@@ -2077,9 +2077,73 @@ function isMangoteeVendor(vendor) {
   return vendor?.providerKey === 'MANGOTEE' || vendor?.code === 'MANGOTEE';
 }
 
+const mangoteeLegacyLineCache = new Map();
+const mangoteeLegacyLineCacheTtlMs = 5 * 60_000;
+const mangoteeLegacyLineCacheMaxEntries = 64;
+
+async function fetchMangoteeLegacySkuLines(vendorId, model) {
+  const credential = await getVendorIntegrationCredential(vendorId, 'MANGOTEE', { refreshIfExpiring: false });
+  if (!credential) throw validationError('MangoTee catalog credentials are not configured');
+  const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
+  const signal = AbortSignal.timeout(8000);
+  const hasModel = new RegExp(`(?:^|[^A-Z0-9])${model}(?:$|[^A-Z0-9])`, 'i');
+  const productIds = new Set();
+  let catalogPage = 1;
+  let catalogPages;
+  do {
+    const catalog = await adapter.fetchCatalog({ credential, query: { name: model, page: catalogPage, limit: 100 }, signal });
+    for (const item of catalog.items) {
+      if (item.id && hasModel.test(item.name || '')) productIds.add(String(item.id));
+    }
+    catalogPages = Number(catalog.pagination?.pages) || catalogPage;
+    catalogPage += 1;
+  } while (catalogPage <= catalogPages);
+
+  const lines = new Map();
+  const recordPage = (result) => {
+    for (const variation of result.items) {
+      const sku = normalizeCode(variation.sku);
+      const line = normalizeCode(mangoteeLineName(variation.production_line));
+      if (!sku || !line) continue;
+      lines.set(sku, lines.has(sku) && lines.get(sku) !== line ? null : line);
+    }
+  };
+  await Promise.all([...productIds].map(async (productId) => {
+    const fetchPage = (page) => adapter.fetchVariations({ credential, productId, page, signal });
+    const first = await fetchPage(1);
+    recordPage(first);
+    const pages = Number(first.pagination?.pages) || 1;
+    for (let start = 2; start <= pages; start += 4) {
+      const pageNumbers = Array.from({ length: Math.min(4, pages - start + 1) }, (_, offset) => start + offset);
+      const results = await Promise.all(pageNumbers.map(fetchPage));
+      results.forEach(recordPage);
+    }
+  }));
+  return lines;
+}
+
+function getMangoteeLegacySkuLines(vendorId, model) {
+  const key = `${vendorId}:${model}`;
+  const cached = mangoteeLegacyLineCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.request;
+  if (!cached && mangoteeLegacyLineCache.size >= mangoteeLegacyLineCacheMaxEntries) {
+    mangoteeLegacyLineCache.delete(mangoteeLegacyLineCache.keys().next().value);
+  }
+  const entry = { expiresAt: Date.now() + mangoteeLegacyLineCacheTtlMs };
+  entry.request = fetchMangoteeLegacySkuLines(vendorId, model).catch((error) => {
+    if (mangoteeLegacyLineCache.get(key) === entry) mangoteeLegacyLineCache.delete(key);
+    throw error;
+  });
+  mangoteeLegacyLineCache.set(key, entry);
+  return entry.request;
+}
+
 async function lookupMangoteeSkuLines(product, rows) {
   const lines = new Map();
-  if (!isMangoteeVendor(product?.vendorId) || !product.externalProductId) return lines;
+  if (!isMangoteeVendor(product?.vendorId)) return lines;
+  const externalId = String(product.externalProductId || '').trim();
+  const legacyModel = /^(?:PRODUCT[-_])?(\d+[A-Z]?)$/i.exec(externalId || product.code || '')?.[1]?.toUpperCase();
+  if (!externalId && !legacyModel) return lines;
   const missingSkus = new Set(rows
     .filter((row) => row.sku && !mangoteeLineName(row.attributes?.production_line))
     .map((row) => normalizeCode(row.sku)));
@@ -2087,6 +2151,7 @@ async function lookupMangoteeSkuLines(product, rows) {
 
   const vendorId = String(product.vendorId._id || product.vendorId.id);
   try {
+    if (legacyModel) return await getMangoteeLegacySkuLines(vendorId, legacyModel);
     const credential = await getVendorIntegrationCredential(vendorId, 'MANGOTEE', { refreshIfExpiring: false });
     if (!credential) return lines;
     const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
@@ -2094,7 +2159,7 @@ async function lookupMangoteeSkuLines(product, rows) {
     let page = 1;
     let pages;
     do {
-      const result = await adapter.fetchVariations({ credential, productId: product.externalProductId, page, signal });
+      const result = await adapter.fetchVariations({ credential, productId: externalId, page, signal });
       pages = Number(result.pagination?.pages) || page;
       for (const variation of result.items) {
         const sku = normalizeCode(variation.sku);
