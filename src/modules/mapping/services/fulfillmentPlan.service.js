@@ -4,6 +4,7 @@ const config = require('../../../config');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const operationTimings = require('../../../shared/utils/operationTimings');
 const logger = require('../../../shared/utils/logger');
 const { parseSku } = require('../../../shared/utils/sku');
 const authPublic = require('../../auth/public');
@@ -547,9 +548,19 @@ function normalizeComparableSize(value) {
   return dimension ? `${dimension[1]}X${dimension[2]}` : normalized;
 }
 
-function scoreCostCenter(costCenter, item, normalizedInputs = [], options = {}) {
-  const normalizationRules = options.normalizationRules || [];
-  const terms = termsFromItem(item, normalizedInputs, normalizationRules);
+function hasAtMostOneProductColor(rows) {
+  if (!rows.length) return false;
+  let firstColor;
+  for (const row of rows) {
+    const color = normalizeCostCenterValue(row.standardColor || row.vendorColor || row.attributes?.color);
+    if (!color) continue;
+    if (firstColor && firstColor !== color) return false;
+    firstColor = color;
+  }
+  return true;
+}
+
+function scoreCostCenter(costCenter, terms, normalizedInputs, normalizationRules, singleColorProduct) {
   let score = 0;
   let matchTier = 0;
   const matchReasons = [];
@@ -636,17 +647,7 @@ function scoreCostCenter(costCenter, item, normalizedInputs = [], options = {}) 
     matchTier = Math.max(matchTier, 1);
   }
   const colorAgnostic = !costCenter.standardColor && !costCenter.vendorColor && !attributes.color;
-  const productCostCenters = Array.isArray(options.productCostCenters) ? options.productCostCenters : [];
-  const hasMultipleProductColors = (() => {
-    if (!productCostCenters.length) return false;
-    const colors = new Set();
-    for (const cc of productCostCenters) {
-      const colorVal = normalizeCostCenterValue(cc.standardColor || cc.vendorColor || cc.attributes?.color);
-      if (colorVal) colors.add(colorVal);
-    }
-    return colors.size > 1;
-  })();
-  const isEffectivelyColorAgnostic = colorAgnostic || (!terms.color && !hasMultipleProductColors && productCostCenters.length > 0);
+  const isEffectivelyColorAgnostic = colorAgnostic || (!terms.color && singleColorProduct);
   const sizeMatched = (standardSizeMatch && vendorSizeMatch) || standardSizeMatch;
   const isBackVariant = /(_|-|\b)BACK$/i.test(String(costCenter.code || ''))
     || /(_|-|\b)BACK$/i.test(String(costCenter.sku || ''));
@@ -946,13 +947,14 @@ async function searchVendorCandidatesForOrderItem(orderItemId, query = {}, authC
     }
   }
 
+  const terms = termsFromItem(item, scoringInputs, normalizationRules);
+  const singleColorProducts = new Set(
+    [...productCostCentersMap].filter(([, centers]) => hasAtMostOneProductColor(centers)).map(([id]) => id),
+  );
   const rows = (result.items || []).map((row) => {
     const costCenter = row.vendorCostCenter || {};
     const pId = String(row.vendorProduct?._id || row.vendorProduct?.id || costCenter.vendorProductId || '');
-    const scored = scoreCostCenter(costCenter, item, scoringInputs, {
-      productCostCenters: productCostCentersMap.get(pId) || [],
-      normalizationRules,
-    });
+    const scored = scoreCostCenter(costCenter, terms, scoringInputs, normalizationRules, singleColorProducts.has(pId));
     return {
       vendor: compactVendor(row.vendor),
       vendorProduct: toSearchProduct(row.vendorProduct),
@@ -1356,6 +1358,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
   const productIds = preview.vendorProductCandidates.map((product) => product._id || product.id).filter(Boolean);
   const loadLightweightCandidates = Boolean(options.lightweightCandidates)
     && typeof vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds === 'function';
+  options.timing?.mark('previewContext');
   const [routingRules, costCenterRows] = await Promise.all([
     mappingRuleService.listActiveVendorRoutingRulesForContext({
       shopId: toId(item.shopId),
@@ -1373,6 +1376,7 @@ async function buildPreview(orderItemId, authContext, options = {}) {
       ? vendorPublic.listActiveVendorCostCentersByProductIds(productIds)
       : Promise.all(productIds.map((productId) => vendorPublic.listActiveVendorCostCenters(productId))).then((rows) => rows.flat()),
   ]);
+  options.timing?.mark('routingAndCandidateRead');
   const costCentersByProductId = costCenterRows.reduce((result, row) => {
     const key = toId(row.vendorProductId);
     if (!result.has(key)) result.set(key, []);
@@ -1388,16 +1392,14 @@ async function buildPreview(orderItemId, authContext, options = {}) {
     const availableRows = vendorPublic.isBurgerprintsVendor(vendor)
       ? await vendorPublic.filterAvailableVendorCostCenters(vendor, rows)
       : rows;
+    const singleColorProduct = hasAtMostOneProductColor(rows);
     return availableRows.map((row) => ({
       ...row,
       vendorProductId: row.vendorProductId || productId,
       routingSpecificity: route.specificity,
       routingPriority: route.priority,
       ...(() => {
-        const scored = scoreCostCenter(row, effectiveItem, preview.normalizedInputs, {
-          productCostCenters: rows,
-          normalizationRules,
-        });
+        const scored = scoreCostCenter(row, routingTerms, preview.normalizedInputs, normalizationRules, singleColorProduct);
         return {
           matchScore: scored.score,
           matchReasons: scored.matchReasons,
@@ -1437,8 +1439,8 @@ async function buildPreview(orderItemId, authContext, options = {}) {
         if (!costCenter) return [];
         const vendorProduct = preview.vendorProductCandidates.find((product) => toId(product) === toId(candidate.vendorProductId)) || {};
         return [{
-          ...costCenter,
           ...candidate,
+          ...costCenter,
           costEstimate: buildCostEstimate({
             vendor: vendorProduct.vendorId || vendorProduct.vendor || {},
             vendorProduct,
@@ -1748,14 +1750,17 @@ async function restartProductionForVendorChange(orderItemId, authContext) {
 }
 
 async function persistReadyPlan(orderItemId, payload = {}, authContext, selectionMode, options = {}) {
+  const timing = operationTimings('mapping_selection_timing');
   assertSelectionPayload(payload);
-  const preview = options.preview || await buildPreview(orderItemId, authContext, options);
+  const preview = options.preview || await buildPreview(orderItemId, authContext, { ...options, timing });
+  timing.mark('finishPreview');
   if (!preview.item) {
     throw conflict('Fulfillment plan is blocked', toPreviewDto(preview, { includeCandidates: false }));
   }
   assertCanAccessShop(preview.item.shopId, MAPPING_WRITE, authContext);
 
   const existingPlan = await repository.findByOrderItem(orderItemId);
+  timing.mark('existingPlan');
   let needsProductionOverride = false;
   const isRematchRecovery = (existingPlan?.blockingReasons || []).includes('VENDOR_REMATCH_REQUIRED');
   if (existingPlan && [fulfillmentPlanStatuses.READY, fulfillmentPlanStatuses.CONFIRMED].includes(existingPlan.status)) {
@@ -1794,9 +1799,9 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     });
   }
 
-  const activeCostCenters = await vendorPublic.listActiveVendorCostCenters(payload.vendorProductId);
-  const costCenter = (activeCostCenters || []).find((candidate) => idEquals(candidate, payload.vendorCostCenterId));
-  if (!costCenter) {
+  timing.mark('vendor');
+  const [costCenter] = await vendorPublic.listActiveVendorCostCentersByIds([payload.vendorCostCenterId]);
+  if (!idEquals(costCenter, payload.vendorCostCenterId)) {
     throw conflict('Selected vendor cost center is invalid', { blockingReasons: [fulfillmentBlockingReasons.SELECTED_VENDOR_COST_CENTER_INVALID] });
   }
   if (!idEquals(costCenter.vendorProductId, payload.vendorProductId) || !idEquals(costCenter.vendorId, vendorProduct.vendorId)) {
@@ -1807,6 +1812,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     throw conflict('BurgerPrints SKU is out of stock', { sku: costCenter.sku });
   }
 
+  timing.mark('selectedRateAndStock');
   const manualOverride = canPersistManualOverride(preview, selectionMode);
   if (!canPersistVendorSelection(preview) && !manualOverride) {
     throw conflict('Fulfillment plan is blocked', toPreviewDto(preview, { includeCandidates: false }));
@@ -1848,8 +1854,11 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     resolvedAt,
   });
 
+  timing.mark('planWrite');
   await syncWorkbenchFulfillmentPlan(plan);
+  timing.mark('workbench');
   const updatedPlans = await applyOrderCostEstimates(preview.item.orderId);
+  timing.mark('costAllocation');
   const financePublic = require('../../finance/public');
   const affectedItems = new Set([String(orderItemId), ...updatedPlans.keys()]);
   for (const affectedItemId of affectedItems) {
@@ -1862,6 +1871,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     await financePublic.recalculateOrderItem(affectedItemId, { system: true, source: 'MAPPING' });
   }
 
+  timing.mark('finance');
   if (needsProductionOverride) {
     await restartProductionForVendorChange(orderItemId, authContext);
   }
@@ -1892,6 +1902,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     } : {},
   });
 
+  timing.mark('restartAndTimeline');
   const customizationBlocked = preview.blockingReasons.includes(
     fulfillmentBlockingReasons.CUSTOMIZATION_NOT_READY,
   );
@@ -1921,11 +1932,13 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     );
   }
 
+  timing.mark('sideEffects');
+  timing.finish({ orderItemId, selectionMode });
   return toFulfillmentPlanDto(updatedPlans.get(String(orderItemId)) || plan);
 }
 
 async function selectFulfillmentPlan(orderItemId, payload = {}, authContext) {
-  return persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL);
+  return persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL, { lightweightCandidates: true });
 }
 
 async function resolveFulfillmentPlan(orderItemId, options = {}, authContext) {

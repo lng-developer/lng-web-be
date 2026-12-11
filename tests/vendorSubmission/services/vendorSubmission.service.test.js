@@ -239,6 +239,19 @@ describe('vendorSubmission.service', () => {
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
+  test('QC routes an LNG task once and defers submission while a sibling is pending', async () => {
+    const task = { ...readyTask, qcStatus: 'PASSED', vendorProduct: { vendor: { code: 'LNG_GROUP' } } };
+    productionPublic.getTaskById.mockResolvedValue(task);
+    productionPublic.getTasksByOrderId.mockResolvedValue([task]);
+    orderPublic.listItemsByOrder.mockResolvedValue([{ id: orderItemId }, { id: 'pending-sibling' }]);
+
+    await expect(service.createAndSubmitFromProductionTask(productionTaskId, { system: true }))
+      .resolves.toEqual({ deferred: true });
+    expect(productionPublic.getTaskById).toHaveBeenCalledTimes(1);
+    expect(productionPublic.getTasksByOrderId).toHaveBeenCalledTimes(1);
+    expect(repository.create).not.toHaveBeenCalled();
+  });
+
   test('does not directly resend a failed handoff with an active shipment', async () => {
     repository.findById.mockResolvedValue({ ...submission, status: 'FAILED', provider: 'PRINTWAY' });
     orderPublic.listItemsByOrder.mockResolvedValue([{ id: orderItemId }]);

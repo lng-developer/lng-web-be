@@ -749,11 +749,11 @@ async function createAndSubmitFromProductionTask(productionTaskId, authContext) 
   const task = await productionPort.getTaskById(productionTaskId, { ...(authContext || {}), system: true });
   if (!task) throw notFound('Production task not found');
 
-  const { order, items, tasks, vendorTasks, currentVendor } = await resolveVendorGroupForTask(task, authContext);
-
-  if (currentVendor === 'LNG_GROUP') {
-    return createAndSubmitFulfillmentOrderFromProductionTask(productionTaskId, authContext);
+  if (vendorCode(task) === 'LNG_GROUP') {
+    return submitReadyFulfillmentGroup(task, productionTaskId, authContext);
   }
+
+  const { order, items, tasks, vendorTasks, currentVendor } = await resolveVendorGroupForTask(task, authContext);
 
   if (vendorTasks.length > 1) {
     const allReady = vendorTasks.every((t) => (
@@ -940,7 +940,11 @@ async function createAndSubmitFulfillmentOrderFromProductionTask(productionTaskI
   const productionPort = require('../../production/public');
   const task = await productionPort.getTaskById(productionTaskId, { ...(authContext || {}), system: true });
   if (!task || vendorCode(task) !== 'LNG_GROUP') return null;
+  return submitReadyFulfillmentGroup(task, productionTaskId, authContext);
+}
 
+async function submitReadyFulfillmentGroup(task, productionTaskId, authContext) {
+  const productionPort = require('../../production/public');
   const [order, items, tasks] = await Promise.all([
     orderPublic.findById(task.orderId),
     orderPublic.listItemsByOrder(task.orderId),

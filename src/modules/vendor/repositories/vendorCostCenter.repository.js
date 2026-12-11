@@ -214,7 +214,7 @@ async function listActiveMatchProbesByProducts(vendorProductIds = []) {
     vendorProductId: { $in: vendorProductIds },
     status: recordStatuses.ACTIVE,
   })
-    .select('_id vendorProductId vendorId sku lngCode vendorSize vendorColor standardSize standardColor printMethod attributes metadata.burgerprints.printMethod')
+    .select('_id vendorProductId vendorId code sku lngCode vendorSize vendorColor standardSize standardColor printMethod attributes metadata.burgerprints.printMethod')
     .lean();
 }
 

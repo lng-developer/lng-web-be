@@ -8,6 +8,7 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const { normalizePagination } = require('../../../shared/utils/pagination');
 const { MAX_REPORT_ROWS, assertReportSize, reportCsv } = require('../../../shared/utils/reportCsv');
+const operationTimings = require('../../../shared/utils/operationTimings');
 const logger = require('../../../shared/utils/logger');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
@@ -1270,19 +1271,11 @@ async function triggerVendorSubmissionForReadyTask(taskId, authContext) {
   try {
     // ponytail: inline V1 trigger; move to a queue when retries/throughput matter.
     const vendorSubmissionPublic = require('../../vendorSubmission/public');
-    const fulfillmentSubmission = await vendorSubmissionPublic.createAndSubmitFulfillmentOrderFromProductionTask?.(taskId, {
+    await vendorSubmissionPublic.createAndSubmitFromProductionTask(taskId, {
       ...(authContext || {}),
       system: true,
       source: 'PRODUCTION',
     });
-    if (fulfillmentSubmission) return;
-    if (typeof vendorSubmissionPublic.createAndSubmitFromProductionTask === 'function') {
-      await vendorSubmissionPublic.createAndSubmitFromProductionTask(taskId, {
-        ...(authContext || {}),
-        system: true,
-        source: 'PRODUCTION',
-      });
-    }
   } catch (error) {
     logger.warn('Auto vendor submission trigger skipped', {
       productionTaskId: taskId,
@@ -2921,8 +2914,10 @@ async function updateCsStatus(taskId, payload = {}, authContext) {
 }
 
 async function submitQc(taskId, payload = {}, authContext) {
+  const timing = operationTimings('production_qc_timing');
   const task = await loadTask(taskId);
   await assertCanReviewTask(task, authContext);
+  timing.mark('loadAndAuthorize');
   const outputs = (task.fileChecks || []).filter((check) => check.outputAssetId);
   const fileDecisions = Array.isArray(payload.fileDecisions) ? payload.fileDecisions : [];
   const decisionByFileCheckId = new Map(fileDecisions.map((item) => [toId(item.fileCheckId), item]));
@@ -2975,12 +2970,15 @@ async function submitQc(taskId, payload = {}, authContext) {
       changes: { qcStatus: { from: task.qcStatus || null, to: productionQcStatuses.REJECTED } },
       metadata: { noteProvided: Boolean(payload.note || fileDecisions.some((item) => item.note)) },
     });
+    timing.mark('validateAndCommit');
     await notifyAssignedDesigner(updated, {
       type: 'PRODUCTION_QC_REJECTED',
       title: 'Production task failed QC',
       message: 'Your production task failed QC and needs rework.',
       version: updated.updatedAt,
     });
+    timing.mark('notify');
+    timing.finish({ taskId, decision });
     return toProductionTaskDto(updated);
   }
 
@@ -3025,11 +3023,14 @@ async function submitQc(taskId, payload = {}, authContext) {
     targetItemStatus: 'READY_TO_SEND_VENDOR',
     changes: { qcStatus: { from: task.qcStatus || null, to: productionQcStatuses.PASSED } },
   });
+  timing.mark('validateAndCommit');
   let scoreWarning = null;
   try {
     const checks = (updated.fileChecks || []).filter(isScoredScaleOutput);
-    const scaleDifficultyLevel = await currentScaleDifficultyLevel(updated);
-    const uploaders = await loadScaleAssetUploaders(checks);
+    const [scaleDifficultyLevel, uploaders] = await Promise.all([
+      checks.length ? currentScaleDifficultyLevel(updated) : null,
+      loadScaleAssetUploaders(checks),
+    ]);
     const outputs = scaleScoreOutputs(checks, uploaders, scaleDifficultyLevel, now);
     if (outputs.length < checks.length) {
       logger.warn('production_work_score_uploader_missing', {
@@ -3057,7 +3058,10 @@ async function submitQc(taskId, payload = {}, authContext) {
     logger.error('production_work_score_creation_failed', { taskId: toId(updated), error });
     scoreWarning = { code: 'SCORE_CREATION_FAILED' };
   }
+  timing.mark('score');
   await triggerVendorSubmissionForReadyTask(taskId, authContext);
+  timing.mark('vendorSubmission');
+  timing.finish({ taskId, decision });
   const dto = toProductionTaskDto(updated);
   if (scoreWarning) dto.warnings = [scoreWarning];
   return dto;
