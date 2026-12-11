@@ -26,6 +26,13 @@ function findAgentForToken(extensionTokenId, clientId) {
 }
 async function createCommand(payload) { return (await ExtensionCommand.create(payload)).toObject(); }
 function findCommandById(id) { return ExtensionCommand.findById(id).select('+leaseTokenHash').lean(); }
+async function releaseUnclaimedImageCommand(commandId, parentJobId, now) {
+  const result = await ExtensionCommand.updateOne(
+    { _id: commandId, imageSyncJobId: parentJobId, type: extensionCommandTypes.SYNC_LISTING_IMAGES, status: extensionCommandStatuses.QUEUED },
+    { $set: { status: extensionCommandStatuses.FAILED, completedAt: now, errorMessage: 'Image sync extension went offline before claiming the batch' }, $unset: { activeOrderKey: 1 } },
+  );
+  return result.modifiedCount === 1;
+}
 
 async function listCommands({ page, limit, shopIds, agentId }) {
   const filter = { shopId: { $in: shopIds }, ...(agentId ? { agentId } : {}) };
@@ -417,6 +424,7 @@ function upsertTrackingSchedule({
 module.exports = {
   findCompletedForLease,
   findCommandById,
+  releaseUnclaimedImageCommand,
   upsertAgent,
   listAgents,
   findAgentById,

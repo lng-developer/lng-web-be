@@ -12,6 +12,10 @@ jest.mock('../../../../src/modules/catalog/public', () => ({
   resolveListingDisplayImage: jest.requireActual('../../../../src/modules/catalog/services/listingImage.service').resolveListingDisplayImage,
 }));
 
+jest.mock('../../../../src/modules/integration/listingImageSync/public', () => ({
+  enqueueSoldListingImage: jest.fn().mockResolvedValue(null),
+}));
+
 jest.mock('../../../../src/modules/customization/public', () => ({
   parseForOrderItem: jest.fn(),
   downloadAssetsForOrderItem: jest.fn(),
@@ -107,7 +111,10 @@ describe('customizationAssetProcessor.service', () => {
       payload: {
         parsedData: {
           amazonCustomization: {
-            customerInputs: { orderId: 'DIFFERENT', orderItemId: 'OTHER' },
+            customerInputs: {
+              orderId: 'DIFFERENT', orderItemId: 'OTHER', asin: 'B0TESTASIN',
+              listingPreviewImageUrl: 'https://m.media-amazon.com/images/I/preview.png',
+            },
           },
         },
       },
@@ -116,6 +123,8 @@ describe('customizationAssetProcessor.service', () => {
     await processCustomizationAssets(payload);
 
     expect(customizationPublic.markNeedsReview).toHaveBeenCalledWith('payload-1', expect.stringContaining('Customization JSON mismatch'));
+    expect(orderPublic.updateItemAsin).not.toHaveBeenCalled();
+    expect(catalogPublic.findOrCreateDraftListingForOrderItem).not.toHaveBeenCalled();
     expect(issueRepository.create).toHaveBeenCalledWith(expect.objectContaining({
       issueType: 'CUSTOMIZATION_MISMATCH',
       externalOrderId: '113-1',

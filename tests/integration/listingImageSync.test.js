@@ -113,6 +113,69 @@ test('a later import appends new ASINs to the active shop job instead of droppin
   expect(await Command.countDocuments({ type: 'SYNC_LISTING_IMAGES' })).toBe(1);
 });
 
+test('persists imported ASINs while the extension is offline and dispatches when it reconnects', async () => {
+  await Agent.updateOne({ _id: agent._id }, { lastSeenAt: new Date(Date.now() - 120000) });
+  const row = await listing({ asin: 'B000000001' });
+
+  const job = await sync.enqueueImportedOrderImages({ shopId: String(shopId), asins: [row.asin] });
+
+  expect(job).toMatchObject({ status: 'QUEUED', agentId: null, total: 1 });
+  expect(await Command.countDocuments()).toBe(0);
+
+  await Agent.updateOne({ _id: agent._id }, { lastSeenAt: new Date() });
+  await sync.dispatch();
+  expect((await claim()).batch.items.map((item) => item.asin)).toEqual([row.asin]);
+});
+
+test('lists a queued import job for an authorized manager before any extension has registered', async () => {
+  await Agent.deleteOne({ _id: agent._id });
+  const row = await listing({ asin: 'B000000001' });
+  const job = await sync.enqueueImportedOrderImages({ shopId: String(shopId), asins: [row.asin] });
+
+  expect((await sync.listJobs({}, admin)).items).toEqual([job]);
+  expect((await sync.listJobs({ shopId: String(shopId) }, { permissions: [] })).items).toEqual([]);
+});
+
+test('moves an unclaimed automatic batch to another same-shop extension if its agent goes offline', async () => {
+  const row = await listing({ asin: 'B000000001' });
+  const job = await sync.enqueueImportedOrderImages({ shopId: String(shopId), asins: [row.asin] });
+  const original = await Command.findOne({ imageSyncJobId: job.id }).lean();
+  expect(original.status).toBe('QUEUED');
+  await Agent.updateOne({ _id: agent._id }, { lastSeenAt: new Date(Date.now() - 120000) });
+  const replacement = await Agent.create({
+    shopId, extensionTokenId: tokenId, clientId: 'replacement', label: 'Replacement',
+    listingImageSync: true, lastSeenAt: new Date(),
+  });
+
+  await sync.dispatch();
+
+  expect(await Command.findById(original._id).lean()).toMatchObject({ status: 'FAILED' });
+  const command = await Command.findOne({ imageSyncJobId: job.id, status: 'QUEUED' }).lean();
+  expect(command.agentId).toEqual(replacement._id);
+  expect(command.imageSyncItemIds).toEqual(original.imageSyncItemIds);
+
+  const claimed = await extension.claimNext({ clientId: 'replacement' }, extAuth);
+  await extension.startCommand(command._id, { clientId: 'replacement', leaseToken: claimed.leaseToken }, extAuth);
+  await Agent.updateOne({ _id: replacement._id }, { lastSeenAt: new Date(Date.now() - 120000) });
+  await Agent.updateOne({ _id: agent._id }, { lastSeenAt: new Date() });
+  await sync.dispatch();
+
+  expect(await Command.findById(command._id).lean()).toMatchObject({ status: 'RUNNING' });
+  expect(await Command.countDocuments({ imageSyncJobId: job.id })).toBe(2);
+});
+
+test('concurrent imports append one item for the same ASIN', async () => {
+  const first = await listing({ asin: 'B000000001' });
+  const next = await listing({ asin: 'B000000002' });
+  const enqueue = (asin) => sync.enqueueImportedOrderImages({ shopId: String(shopId), asins: [asin] });
+  const job = await enqueue(first.asin);
+
+  await Promise.all([enqueue(next.asin), enqueue(next.asin), enqueue(next.asin)]);
+
+  const saved = await mongoose.model('ListingImageSyncJob').findById(job.id).lean();
+  expect(saved.items.map((item) => item.asin)).toEqual([first.asin, next.asin]);
+});
+
 test('reimporting an ASIN with a successful Amazon image does not create another sync job', async () => {
   const row = await listing({ asin: 'B000000001', createdAt: new Date() });
   await sync.enqueueImportedOrderImages({ shopId: String(shopId), asins: [row.asin] });

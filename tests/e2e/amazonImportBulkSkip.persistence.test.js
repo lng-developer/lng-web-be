@@ -144,3 +144,53 @@ test('parses a saved Amazon item during address validation and resumes mapping a
   expect(await Order.countDocuments({ shopId: shop._id, externalOrderId })).toBe(1);
   expect(await Raw.findOne({ importJobId: queued.jobId }).lean()).toMatchObject({ postImportStatus: 'COMPLETED' });
 });
+
+test('queues Main Listing sync for a customization ASIN even when mapping requires review', async () => {
+  jest.restoreAllMocks();
+  mockPostImportJobs.length = 0;
+  const shop = await Shop.create({ name: 'Amazon customization image sync fixture' });
+  const customization = require('../../src/modules/customization/public');
+  const mapping = require('../../src/modules/mapping/public');
+  const ImageJob = require('../../src/modules/integration/listingImageSync/models/listingImageSyncJob.model');
+  const { processPostImportMappingJob } = require('../../src/modules/integration/externalOrderImport/workers/postImportMapping.worker');
+  const asin = 'B0MAIN0001';
+  const preview = 'https://m.media-amazon.com/images/I/listing-preview.png';
+  jest.spyOn(orderPublic, 'validateAddress').mockImplementation((id) => (
+    Order.findByIdAndUpdate(id, { addressValidationStatus: 'OVERRIDDEN' }, { returnDocument: 'after' }).lean()
+  ));
+  jest.spyOn(customization, 'downloadAssetsForOrderItem').mockResolvedValue({ downloadedCount: 1 });
+  jest.spyOn(customization, 'inspectDownloadedZipForOrderItem').mockResolvedValue({ zipInspectionStatus: 'INSPECTED' });
+  jest.spyOn(customization, 'extractZipImagesForOrderItem').mockResolvedValue({
+    payload: { parsedData: { amazonCustomization: { customerInputs: {
+      asin, listingPreviewImageUrl: preview,
+    } } } },
+  });
+  jest.spyOn(mapping, 'recheckFulfillmentPlan').mockResolvedValue({ status: 'BLOCKED', blockingReasons: ['SKU_REVIEW'] });
+
+  try {
+    const queued = await importer.prepareQueuedManualExcelOrderReport({
+      buffer: fixture.csvBuffer([{
+        'order-id': '113-0000000-0000002', 'order-item-id': '002', 'quantity-purchased': '1',
+        sku: 'SYNTHETIC-MAIN-IMAGE', 'product-name': 'Synthetic personalized product',
+        'ship-country': 'US', 'item-extensions-data': 'Personalized fixture',
+      }]),
+      originalFilename: 'amazon-customization-image-sync.csv',
+      shopId: String(shop._id), marketplaceCode: 'US', source: 'AMAZON_EXTENSION_REPORT',
+    });
+    await importJobs.processImportJob(queued.jobId, { system: true });
+    expect(await ImageJob.countDocuments({ shopId: shop._id })).toBe(0);
+
+    await processPostImportMappingJob(mockPostImportJobs[0]);
+
+    const raw = await Raw.findOne({ importJobId: queued.jobId }).lean();
+    expect(raw).toMatchObject({ asin: null, postImportStatus: 'FAILED', postImportErrorCode: 'MAPPING_REVIEW_REQUIRED' });
+    const item = await Item.findById(raw.orderItemId).lean();
+    expect(item.asin).toBe(asin);
+    expect(await ImageJob.findOne({ shopId: shop._id }).lean()).toMatchObject({
+      status: 'QUEUED',
+      items: [{ asin, listingId: item.listingId, status: 'PENDING' }],
+    });
+  } finally {
+    jest.restoreAllMocks();
+  }
+});

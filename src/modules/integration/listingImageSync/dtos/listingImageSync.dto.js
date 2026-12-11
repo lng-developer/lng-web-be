@@ -1,7 +1,7 @@
 function jobDto(job) {
   if (!job) return null;
   const count = (status) => job.items.filter((item) => item.status === status).length;
-  return { id: String(job._id), shopId: String(job.shopId), agentId: String(job.agentId), status: job.status,
+  return { id: String(job._id), shopId: String(job.shopId), agentId: job.agentId ? String(job.agentId) : null, autoAssign: job.autoAssign === true, status: job.status,
     total: job.items.length, processed: job.items.length - count('PENDING'), updated: count('SUCCEEDED'), unchanged: count('UNCHANGED'), skipped: count('SKIPPED'), failed: count('FAILED'),
     createdAt: job.createdAt, updatedAt: job.updatedAt, errorMessage: job.errorMessage || null };
 }
