@@ -267,9 +267,15 @@ async function updateMarketplaceConfirmationIfCurrent(shipmentId, expectedStatus
     { $set: patch }, { returnDocument: 'after', runValidators: true }).lean();
 }
 
-async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId }) {
+async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId, expectedSubmissionId }) {
   return Shipment.updateMany(
-    { _id: { $in: shipmentIds } },
+    {
+      _id: { $in: shipmentIds },
+      ...(expectedSubmissionId && {
+        marketplaceSubmissionId: expectedSubmissionId,
+        marketplaceConfirmationStatus: 'SUBMITTED',
+      }),
+    },
     {
       $set: {
         marketplaceConfirmationStatus: status,

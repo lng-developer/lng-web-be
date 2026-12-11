@@ -10,6 +10,8 @@ const media = require('../../../media/public');
 const commands = require('../../extensionCommand/repositories/extensionCommand.repository');
 const repository = require('../repositories/listingImageSync.repository');
 const { jobDto, scheduleDto, itemDto } = require('../dtos/listingImageSync.dto');
+const ONLINE_MS = 90000;
+const MAX_JOB_ITEMS = 10000;
 
 const conflict = (message) => new AppError(message, 409, true, errorCodes.CONFLICT_ERROR);
 const forbidden = () => new AppError('Forbidden', 403, true, errorCodes.AUTHORIZATION_ERROR);
@@ -26,15 +28,18 @@ function isOldCloudImage(url) {
 const allowed = (auth, shopId, permission) => auth?.tokenType !== 'EXTENSION' && authPublic.canAccessScope(auth, permission, scope(shopId));
 function assertWrite(auth, shopId) { if (!allowed(auth, shopId, 'CATALOG:WRITE')) throw forbidden(); }
 function assertSupported(agent, now) {
-  if (!agent?.listingImageSync) throw conflict('AGENT_UNSUPPORTED');
-  if (!agent.lastSeenAt || now - new Date(agent.lastSeenAt) > 90000) throw conflict('AGENT_OFFLINE');
+  if (!agent?.listingImageSync || agent.provider === 'ETSY') throw conflict('AGENT_UNSUPPORTED');
+  if (!agent.lastSeenAt || now - new Date(agent.lastSeenAt) > ONLINE_MS) throw conflict('AGENT_OFFLINE');
 }
 async function visibleShopIds(auth) {
   if (auth?.tokenType === 'EXTENSION') throw forbidden();
   return [...new Set((await commands.listAgents({})).filter((agent) => allowed(auth, agent.shopId, 'CATALOG:READ') || allowed(auth, agent.shopId, 'CATALOG:WRITE')).map((agent) => String(agent.shopId)))];
 }
 async function listJobs(input, auth) {
-  const result = await repository.listJobs({ ...input, shopIds: await visibleShopIds(auth) });
+  if (auth?.tokenType === 'EXTENSION') throw forbidden();
+  const shops = input.shopId ? [input.shopId] : await repository.listJobShopIds();
+  const shopIds = shops.filter((shopId) => allowed(auth, shopId, 'CATALOG:READ') || allowed(auth, shopId, 'CATALOG:WRITE')).map(String);
+  const result = await repository.listJobs({ ...input, shopIds });
   return { ...result, items: result.items.map(jobDto) };
 }
 async function listSchedules(auth) { return { items: (await repository.listSchedules(await visibleShopIds(auth))).map(scheduleDto) }; }
@@ -45,81 +50,110 @@ async function upsertSchedule(agentId, { enabled }, auth) {
   if (enabled && !agent.listingImageSync) throw conflict('AGENT_UNSUPPORTED');
   return scheduleDto(await repository.upsertSchedule(agent, enabled, new Date()));
 }
-async function enqueue(agent, manual, now, asins, skipSynced = false) {
-  const candidates = (await catalog.findImageSyncCandidates({ shopId: agent.shopId, now, manual, asins }))
-    .filter((candidate) => !skipSynced || candidate.imageSync?.source !== 'AMAZON_SYNC' || isOldCloudImage(candidate.productImageUrl));
-  if (candidates.length > 10000) throw conflict('JOB_TOO_LARGE: image sync supports at most 10000 listings per job');
-  if (!candidates.length) {
-    if (manual) throw conflict('NO_ELIGIBLE_LISTINGS');
-    return null;
-  }
-  try { return await repository.createJob({ shopId: agent.shopId, agentId: agent._id, candidates }); }
-  catch (error) { if (error.code === 11000) throw conflict('An image sync job is already active for this shop'); throw error; }
+function needsImportedImageSync(listing) {
+  return listing && (listing.imageSync?.source !== 'AMAZON_SYNC' || isOldCloudImage(listing.productImageUrl));
+}
+async function findNewImageCandidates(shopId, now, asins) {
+  return (await catalog.findImageSyncCandidates({ shopId, now, manual: true, asins })).filter(needsImportedImageSync);
+}
+function assertJobSize(size) {
+  if (size > MAX_JOB_ITEMS) throw conflict('JOB_TOO_LARGE: image sync supports at most 10000 listings per job');
 }
 async function createJob({ shopId, agentId, asins }, auth) {
   assertWrite(auth, shopId);
   const agent = await commands.findAgentById(agentId);
   if (!agent || String(agent.shopId) !== String(shopId)) throw notFound();
-  assertSupported(agent, new Date());
-  const job = await enqueue(agent, true, new Date(), asins, true);
+  const now = new Date();
+  assertSupported(agent, now);
+  const candidates = await findNewImageCandidates(shopId, now, asins);
+  assertJobSize(candidates.length);
+  if (!candidates.length) throw conflict('NO_ELIGIBLE_LISTINGS');
+  let job;
+  try { job = await repository.createJob({ shopId, agentId: agent._id, candidates }); }
+  catch (error) { if (error.code === 11000) throw conflict('An image sync job is already active for this shop'); throw error; }
   await dispatchJob(job._id);
   return jobDto(await repository.findJob(job._id));
 }
+async function persistImportedCandidates(shopId, candidates) {
+  assertJobSize(candidates.length);
+  for (;;) {
+    const activeJob = await repository.findActiveJobByShop(shopId);
+    if (activeJob) {
+      const existingIds = new Set(activeJob.items.map((item) => String(item.listingId)));
+      const missing = candidates.filter((candidate) => !existingIds.has(String(candidate._id)));
+      if (!missing.length) return activeJob;
+      assertJobSize(activeJob.items.length + missing.length);
+      const updated = await repository.appendCandidates(activeJob, missing);
+      if (updated) return updated;
+    } else {
+      try { return await repository.createJob({ shopId, candidates, autoAssign: true }); }
+      catch (error) { if (error.code !== 11000) throw error; }
+    }
+  }
+}
 async function enqueueImportedOrderImages({ shopId, asins = [] }) {
-  const uniqueAsins = [...new Set(asins.map((asin) => String(asin || '').trim().toUpperCase()).filter(Boolean))];
+  const uniqueAsins = [...new Set(asins.map((asin) => String(asin || '').trim().toUpperCase())
+    .filter((asin) => /^[A-Z0-9]{10}$/.test(asin)))];
   if (!shopId || !uniqueAsins.length) return null;
 
   const now = new Date();
-  const agent = (await commands.listAgents({ shopIds: [shopId], onlineSince: new Date(now.getTime() - 90000) }))
-    .find((candidate) => candidate.listingImageSync === true);
-  if (!agent) return null;
-
-  try {
-    const job = await enqueue(agent, true, now, uniqueAsins, true);
-    if (!job) return null;
-    await dispatchJob(job._id, now);
-    return jobDto(await repository.findJob(job._id));
-  } catch (error) {
-    if (error.code === errorCodes.CONFLICT_ERROR) {
-      const activeJob = await repository.findActiveJobByShop(shopId);
-      if (!activeJob) return null;
-      const candidates = (await catalog.findImageSyncCandidates({ shopId, now, manual: true, asins: uniqueAsins }))
-        .filter((candidate) => candidate.imageSync?.source !== 'AMAZON_SYNC' || isOldCloudImage(candidate.productImageUrl));
-      const existingListingIds = new Set(activeJob.items.map((item) => String(item.listingId)));
-      const missingCandidates = candidates.filter((candidate) => !existingListingIds.has(String(candidate._id)));
-      const mergedJob = missingCandidates.length
-        ? await repository.appendCandidates(activeJob._id, missingCandidates)
-        : activeJob;
-      if (!mergedJob) return null;
-      await dispatchJob(mergedJob._id, now);
-      return jobDto(mergedJob);
-    }
-    throw error;
-  }
+  const candidates = await findNewImageCandidates(shopId, now, uniqueAsins);
+  if (!candidates.length) return null;
+  const job = await persistImportedCandidates(shopId, candidates);
+  await dispatchJob(job._id, now);
+  return jobDto(await repository.findJob(job._id));
+}
+async function enqueueSoldListingImage({ shopId, listingId, asin }) {
+  const listing = await catalog.getImageSyncListing({ shopId, listingId, asin });
+  if (needsImportedImageSync(listing)) await persistImportedCandidates(shopId, [listing]);
+}
+function canDispatchTo(agent, shopId, now) {
+  return agent?.listingImageSync && agent.provider !== 'ETSY'
+    && String(agent.shopId) === String(shopId)
+    && agent.lastSeenAt && now - new Date(agent.lastSeenAt) <= ONLINE_MS;
 }
 async function dispatchJob(jobId, now = new Date()) {
   const token = randomUUID();
   let job = await repository.acquireDispatch(jobId, token, now);
   if (!job) return;
   try {
-    const agent = await commands.findAgentById(job.agentId);
-    await commands.releaseExpired(job.agentId, now);
+    let agent = job.agentId ? await commands.findAgentById(job.agentId) : null;
+    if (job.agentId) await commands.releaseExpired(job.agentId, now);
     if (job.batchCommandId) {
       const command = await commands.findCommandById(job.batchCommandId);
-      if (command && ['QUEUED', 'CLAIMED', 'RUNNING'].includes(command.status)) return;
-      if (command) job = await repository.clearBatch(job, token);
+      if (command && ['CLAIMED', 'RUNNING'].includes(command.status)) return;
+      const unavailable = job.autoAssign && !canDispatchTo(agent, job.shopId, now);
+      if (command?.status === 'QUEUED') {
+        if (!unavailable || !await commands.releaseUnclaimedImageCommand(command._id, job._id, now)) return;
+      }
+      if (command || unavailable) job = await repository.clearBatch(job, token);
     }
     if (!job) return;
     const pending = job.items.filter((item) => item.status === 'PENDING');
     if (!pending.length) { await repository.finishJob(job._id); return; }
-    if (!agent?.listingImageSync || String(agent.shopId) !== String(job.shopId) || !agent.lastSeenAt || now - new Date(agent.lastSeenAt) > 90000) return;
-    if (await commands.hasActiveImportCommand(job.agentId)) return;
-    if (!job.batchCommandId) job = await repository.reserveBatch(job, token, pending.slice(0, 25).map((item) => item._id));
+    if (job.autoAssign && !job.batchCommandId) {
+      const candidates = await commands.listAgents({
+        shopIds: [job.shopId], onlineSince: new Date(now.getTime() - ONLINE_MS),
+      });
+      agent = null;
+      for (const candidate of candidates) {
+        if (!canDispatchTo(candidate, job.shopId, now) || await commands.hasActiveImportCommand(candidate._id, { includeAgentLock: true })) continue;
+        agent = candidate;
+        break;
+      }
+      if (!agent) return;
+    } else if (!canDispatchTo(agent, job.shopId, now) || await commands.hasActiveImportCommand(agent._id, { includeAgentLock: true })) {
+      return;
+    }
+    if (!job.batchCommandId) job = await repository.reserveBatch(job, token, pending.slice(0, 25).map((item) => item._id), agent._id);
     if (!job) return;
     try {
       await commands.createCommand({ _id: job.batchCommandId, type: 'SYNC_LISTING_IMAGES', shopId: job.shopId, agentId: job.agentId,
         imageSyncJobId: job._id, imageSyncItemIds: job.items.filter((item) => String(item.commandId) === String(job.batchCommandId)).map((item) => item._id), activeOrderKey: String(job.agentId) });
-    } catch (error) { if (error.code !== 11000) throw error; }
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      if (!await commands.findCommandById(job.batchCommandId)) await repository.clearBatch(job, token);
+    }
   } finally { await repository.releaseDispatch(jobId, token); }
 }
 async function dispatch(now = new Date()) {
@@ -211,4 +245,4 @@ async function processImage({ commandId, item, input, file, auth, job }) {
   if (updated) await catalog.syncListingDisplayImage(updated);
   return { status: updated ? status : 'SKIPPED' };
 }
-module.exports = { createJob, enqueueImportedOrderImages, listJobs, listSchedules, upsertSchedule, changeJob, dispatch, dispatchJob, getCommandItems, recordResult, pauseCommand };
+module.exports = { createJob, enqueueImportedOrderImages, enqueueSoldListingImage, listJobs, listSchedules, upsertSchedule, changeJob, dispatch, dispatchJob, getCommandItems, recordResult, pauseCommand };
