@@ -30,18 +30,29 @@ function releaseDispatch(id, token) { return Job.updateOne({ _id: id, dispatchTo
 function reserveBatch(job, token, itemIds, agentId) {
   const commandId = new mongoose.Types.ObjectId();
   return Job.findOneAndUpdate({ _id: job._id, dispatchToken: token, batchCommandId: null, status: { $in: ['QUEUED', 'RUNNING'] } },
-    { $set: { agentId, batchCommandId: commandId, status: 'RUNNING', 'items.$[item].commandId': commandId } },
+    { $set: { agentId, batchCommandId: commandId, status: 'RUNNING', 'items.$[item].commandId': commandId }, $unset: { 'items.$[item].startedAt': 1 } },
     { arrayFilters: [{ 'item._id': { $in: itemIds }, 'item.status': 'PENDING' }], returnDocument: 'after' }).lean();
 }
 function clearBatch(job, token) {
   return Job.findOneAndUpdate({ _id: job._id, batchCommandId: job.batchCommandId, dispatchToken: token, status: { $in: ['QUEUED', 'RUNNING'] } },
-    { $set: { status: 'QUEUED', batchCommandId: null, 'items.$[item].commandId': null, 'items.$[item].resultUntil': null, 'items.$[item].resultToken': null } },
+    { $set: { status: 'QUEUED', batchCommandId: null, 'items.$[item].commandId': null, 'items.$[item].resultUntil': null, 'items.$[item].resultToken': null }, $unset: { 'items.$[item].startedAt': 1 } },
     { arrayFilters: [{ 'item.commandId': job.batchCommandId, 'item.status': 'PENDING' }], returnDocument: 'after' }).lean();
 }
 function finishJob(id) {
   return Job.findOneAndUpdate({ _id: id, status: { $in: ['QUEUED', 'RUNNING'] }, items: { $not: { $elemMatch: { status: 'PENDING' } } } }, [
     { $set: { status: { $cond: [{ $in: ['FAILED', '$items.status'] }, 'COMPLETED_WITH_ERRORS', 'COMPLETED'] }, activeShopKey: '$$REMOVE', updatedAt: '$$NOW' } },
   ], { returnDocument: 'after', updatePipeline: true }).lean();
+}
+async function markItemStarted({ _id: commandId, imageSyncJobId, shopId, agentId, leaseExpiresAt }, itemId) {
+  const filter = {
+    _id: imageSyncJobId, shopId, agentId, status: 'RUNNING', batchCommandId: commandId,
+    $expr: { $lt: ['$$NOW', leaseExpiresAt] },
+    items: { $elemMatch: { _id: itemId, commandId, status: 'PENDING', startedAt: null } },
+  };
+  const result = await Job.updateOne(filter, { $currentDate: { 'items.$.startedAt': true } });
+  if (result.matchedCount === 1) return true;
+  filter.items.$elemMatch.startedAt = { $type: 'date' };
+  return Boolean(await Job.exists(filter));
 }
 async function acquireItem(jobId, itemId, commandId, token, until) {
   const result = await Job.updateOne({ _id: jobId, items: { $elemMatch: { _id: itemId, commandId, status: 'PENDING', $or: [{ resultUntil: null }, { resultUntil: { $lte: new Date() } }] } } },
@@ -61,7 +72,7 @@ function changeJob(job, action, errorMessage = null) {
   const patch = { status: 'QUEUED', activeShopKey: String(job.shopId), errorMessage: null };
   if (action === 'retry') {
     filter.items = { $elemMatch: { status: 'FAILED' } };
-    return Job.findOneAndUpdate(filter, { $set: { ...patch, 'items.$[item].status': 'PENDING', 'items.$[item].commandId': null, 'items.$[item].errorCode': null, 'items.$[item].errorMessage': null, 'items.$[item].completedAt': null } },
+    return Job.findOneAndUpdate(filter, { $set: { ...patch, 'items.$[item].status': 'PENDING', 'items.$[item].commandId': null, 'items.$[item].errorCode': null, 'items.$[item].errorMessage': null, 'items.$[item].completedAt': null }, $unset: { 'items.$[item].startedAt': 1 } },
       { arrayFilters: [{ 'item.status': 'FAILED' }], returnDocument: 'after' }).lean();
   }
   return Job.findOneAndUpdate(filter, { $set: patch }, { returnDocument: 'after' }).lean();
@@ -71,4 +82,4 @@ function upsertSchedule(agent, enabled, now) { return Schedule.findOneAndUpdate(
 function dueSchedules(now) { return Schedule.find({ enabled: true, nextRunAt: { $lte: now } }).lean(); }
 function claimSchedule(id, now) { return Schedule.findOneAndUpdate({ _id: id, enabled: true, nextRunAt: { $lte: now } }, { $set: { nextRunAt: new Date(now.getTime() + 86400000), lastError: null } }, { returnDocument: 'after' }).lean(); }
 function scheduleError(id, message) { return Schedule.updateOne({ _id: id }, { $set: { lastError: message } }); }
-module.exports = { acquireItem, releaseItem, createJob, findJob, findActiveJobByShop, appendCandidates, listJobShopIds, listJobs, listActiveJobs, acquireDispatch, releaseDispatch, reserveBatch, clearBatch, finishJob, acknowledge, changeJob, listSchedules, upsertSchedule, dueSchedules, claimSchedule, scheduleError };
+module.exports = { acquireItem, releaseItem, createJob, findJob, findActiveJobByShop, appendCandidates, listJobShopIds, listJobs, listActiveJobs, acquireDispatch, releaseDispatch, reserveBatch, clearBatch, finishJob, markItemStarted, acknowledge, changeJob, listSchedules, upsertSchedule, dueSchedules, claimSchedule, scheduleError };
