@@ -133,6 +133,31 @@ describe('externalOrderImport.service issue workflow', () => {
       expect(filtered).toMatchObject({ total: 1, items: [{ rowNumber: 2 }] });
     });
 
+    test('serves archived rows if publication completes during a history request', async () => {
+      const completed = { _id: id, shopId, status: 'COMPLETED', source: 'AMAZON_EXTENSION_REPORT', skippedCount: 1 };
+      jobRepository.findById.mockResolvedValueOnce(completed).mockResolvedValueOnce({ ...completed, skippedArchiveSha256: sha });
+      rawRecordRepository.listByJob.mockResolvedValue({ items: [], total: 0, page: 1, limit: 20 });
+      await expect(service.listImportJobRawRecords(id, {}, auth)).resolves.toMatchObject({ total: 1, items: [{ rowNumber: 2 }] });
+    });
+
+    test('requeues failed imported rows in a mixed archived job without replaying skipped rows', async () => {
+      jobRepository.findById.mockResolvedValue({
+        _id: id, shopId, status: 'COMPLETED', skippedArchiveSha256: sha, importedCount: 1, skippedCount: 1,
+      });
+      rawRecordRepository.listAllByJob.mockResolvedValue([{
+        _id: 'imported-row', importStatus: 'IMPORTED', postImportStatus: 'FAILED', orderItemId: 'order-item', postImportStep: 'MAPPING',
+      }]);
+      await expect(service.retryImportJob(id, { permissions: ['ORDERS:WRITE'] })).resolves.toMatchObject({
+        status: 'COMPLETED', replayedRawRecords: 0, requeuedPostImportJobs: 1,
+      });
+      expect(postImportMappingQueue.enqueuePostImportMappingJob).toHaveBeenCalledWith(
+        expect.objectContaining({ importJobId: id, rawRecordId: 'imported-row' }), { deferred: true, force: true },
+      );
+      expect(jobRepository.updateStatus).not.toHaveBeenCalled();
+      expect(jobRepository.updateCounters).not.toHaveBeenCalled();
+      expect(manualExcelImportService.prepareRawRecordsForJob).not.toHaveBeenCalled();
+    });
+
     test('rejects corrupted archive and checks shop before reading storage', async () => {
       authPublic.canAccessScope.mockReturnValue(false);
       await expect(service.listImportJobRawRecords(id, {}, {})).rejects.toThrow('Forbidden');

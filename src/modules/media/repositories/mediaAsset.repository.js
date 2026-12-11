@@ -4,54 +4,82 @@ const {
   normalizeSearchTerm,
 } = require('../../../shared/utils/search');
 const { normalizePagination, getPaginationOffset } = require('../../../shared/utils/pagination');
+const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFields');
+const { compactStoragePath, restoreStoragePath } = require('../utils/storagePath');
+
+function writeAssetPath(asset) {
+  return process.env.MEDIA_ASSET_DERIVED_PATH_WRITE === 'true' ? compactStoragePath(asset) : asset;
+}
+
+function rewriteAssetPathStorage({ mode, ...options }) {
+  const pack = mode === 'pack';
+  return rewriteStoredFields(MediaAsset.collection, {
+    ...options,
+    mode,
+    filter: pack ? {
+      provider: { $in: ['cloudinary', 'wasabi'] },
+      storagePathDerived: { $ne: true },
+      relativeStoragePath: { $exists: true },
+    } : { storagePathDerived: true },
+    fields: ['provider', 'relativeStoragePath', 'providerAssetId', 'secureUrl', 'storagePathDerived'],
+    transform: pack ? compactStoragePath : restoreStoragePath,
+  });
+}
 
 async function create(payload) {
-  const document = await MediaAsset.create(payload);
-  return document.toObject();
+  const document = await MediaAsset.create(writeAssetPath(payload));
+  return restoreStoragePath(document.toObject());
 }
 
 async function findById(assetId) {
-  return MediaAsset.findById(assetId).lean();
+  return restoreStoragePath(await MediaAsset.findById(assetId).lean());
 }
 
 async function findImportAsset({ shopId, jobId, sha256 }) {
-  return MediaAsset.findOne({ shopId, ownerType: 'ETSY_IMPORT', ownerId: jobId, sha256, uploadStatus: 'READY', discardedAt: null }).lean();
+  return restoreStoragePath(await MediaAsset.findOne({
+    shopId, ownerType: 'ETSY_IMPORT', ownerId: jobId, sha256, uploadStatus: 'READY', discardedAt: null,
+  }).lean());
 }
 
 async function findListingImage({ shopId, sourceUrlHash }) {
-  return MediaAsset.findOne({ shopId, sourceUrlHash, ownerType: 'ETSY_LISTING_IMAGE', uploadStatus: 'READY', discardedAt: null }).lean();
+  return restoreStoragePath(await MediaAsset.findOne({
+    shopId, sourceUrlHash, ownerType: 'ETSY_LISTING_IMAGE', uploadStatus: 'READY', discardedAt: null,
+  }).lean());
 }
 
 async function attachToChat(assetId, ownerId) {
-  return MediaAsset.findOneAndUpdate({ _id: assetId, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }, { $set: { ownerType: 'CHAT', ownerId } }, {
+  return restoreStoragePath(await MediaAsset.findOneAndUpdate({ _id: assetId, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }, { $set: { ownerType: 'CHAT', ownerId } }, {
     returnDocument: 'after', runValidators: true,
-  }).lean();
+  }).lean());
 }
 
 async function transitionUploadStatus(assetId, expectedStatus, nextStatus, patch = {}) {
-  return MediaAsset.findOneAndUpdate(
+  return restoreStoragePath(await MediaAsset.findOneAndUpdate(
     { _id: assetId, uploadStatus: expectedStatus },
     { $set: { ...patch, uploadStatus: nextStatus } },
     { returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean());
 }
 
 async function findExpiredUploads(now, limit) {
-  return MediaAsset.find({
+  const rows = await MediaAsset.find({
     provider: 'wasabi',
     uploadStatus: 'UPLOADING',
     'metadata.expiresAt': { $lte: now },
   }).sort({ 'metadata.expiresAt': 1, _id: 1 }).limit(limit).lean();
+  return rows.map(restoreStoragePath);
 }
 
 async function findByIds(assetIds = []) {
   if (!assetIds.length) return [];
-  return MediaAsset.find({ _id: { $in: assetIds } }).lean();
+  const rows = await MediaAsset.find({ _id: { $in: assetIds } }).lean();
+  return rows.map(restoreStoragePath);
 }
 
 async function findByProviderAssetIds(provider, providerAssetIds = []) {
   if (!providerAssetIds.length) return [];
-  return MediaAsset.find({ provider, providerAssetId: { $in: providerAssetIds } }).lean();
+  const rows = await MediaAsset.find({ provider, providerAssetId: { $in: providerAssetIds } }).lean();
+  return rows.map(restoreStoragePath);
 }
 
 async function findIdsByOriginalFilename(search, limit = 5000) {
@@ -91,7 +119,7 @@ async function list(input = {}) {
     MediaAsset.find(query).sort({ createdAt: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean(),
     MediaAsset.countDocuments(query),
   ]);
-  return { items, pagination: { total, page, limit } };
+  return { items: items.map(restoreStoragePath), pagination: { total, page, limit } };
 }
 
 async function markDiscardedIfMetadataMatches(assetId, expectedMetadata, reason) {
@@ -102,7 +130,7 @@ async function markDiscardedIfMetadataMatches(assetId, expectedMetadata, reason)
   );
   if (!Object.keys(metadataMatch).length) return null;
 
-  return MediaAsset.findOneAndUpdate(
+  return restoreStoragePath(await MediaAsset.findOneAndUpdate(
     {
       _id: assetId,
       discardedAt: null,
@@ -110,22 +138,28 @@ async function markDiscardedIfMetadataMatches(assetId, expectedMetadata, reason)
     },
     { $set: { discardedAt: new Date(), discardReason: reason } },
     { returnDocument: 'after', runValidators: true },
-  ).lean();
+  ).lean());
 }
 
 module.exports = {
-  bindProductionOutput(assetId, { accountId, taskId, shopId }, session) {
-    return MediaAsset.findOneAndUpdate({
+  rewriteAssetPathStorage,
+  async bindProductionOutput(assetId, { accountId, taskId, shopId }, session) {
+    return restoreStoragePath(await MediaAsset.findOneAndUpdate({
       _id: assetId, provider: 'wasabi', assetPurpose: 'PRINT_READY',
       uploadStatus: 'READY', discardedAt: null,
       'metadata.uploadedBy': String(accountId),
       'metadata.verifiedAt': { $ne: null },
       $or: [{ ownerType: null, ownerId: null }, { ownerType: 'PRODUCTION_TASK', ownerId: taskId }],
     }, { $set: { ownerType: 'PRODUCTION_TASK', ownerId: taskId, shopId } },
-    { session, returnDocument: 'after', runValidators: true }).lean();
+    { session, returnDocument: 'after', runValidators: true }).lean());
   },
-  findListingImage: (identity) => MediaAsset.findOne(identity).lean(),
-  upsertListingImage: (identity, payload) => MediaAsset.findOneAndUpdate(identity, { $setOnInsert: payload }, { upsert: true, returnDocument: 'after', runValidators: true }).lean(),
+  async findListingImage(identity) {
+    return restoreStoragePath(await MediaAsset.findOne(identity).lean());
+  },
+  async upsertListingImage(identity, payload) {
+    return restoreStoragePath(await MediaAsset.findOneAndUpdate(identity,
+      { $setOnInsert: writeAssetPath(payload) }, { upsert: true, returnDocument: 'after', runValidators: true }).lean());
+  },
   findEtsyListingImage: findListingImage,
   create,
   findById,
