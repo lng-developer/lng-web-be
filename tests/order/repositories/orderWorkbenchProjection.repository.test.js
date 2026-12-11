@@ -115,6 +115,34 @@ describe('orderWorkbenchProjection.repository', () => {
     expect(result).toEqual({ items: [{ orderId: 'order-1' }], total: 7, page: 2, limit: 3, totalItems: 7 });
   });
 
+  test.each(['stable', 'deleted', 'changed'])('reads a large scoped page in selection order (%s)', async (scenario) => {
+    const rows = Array.from({ length: 50 }, (_, index) => ({ _id: String(index), updatedAt: new Date(100) }));
+    const page = (result) => ({
+      sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue(result),
+    });
+    const keys = page(rows);
+    const fallback = page(rows.slice(1));
+    OrderWorkbenchProjection.find.mockImplementation((filter, fields) => {
+      expect(filter.salesChannelCode).toBe('AMAZON');
+      expect(filter['items.item.sku']).toEqual({ $regex: '^SELLER-', $options: 'i' });
+      if (fields) return keys;
+      if (!filter._id) return fallback;
+      let batch = rows.filter(row => filter._id.$in.includes(row._id)).reverse();
+      if (scenario === 'deleted') batch = batch.filter(row => row._id !== '0');
+      if (scenario === 'changed') batch = batch.map(row => row._id === '0' ? { ...row, updatedAt: new Date(200) } : row);
+      return page(batch);
+    });
+    OrderWorkbenchProjection.aggregate.mockResolvedValue([{ totalItems: 110 }]);
+    OrderWorkbenchProjection.countDocuments.mockResolvedValue(100);
+    const result = await repository.findPage({ page: 2, limit: 50, employeeCode: 'SELLER', salesChannelCode: 'AMAZON' });
+    expect(keys.skip).toHaveBeenCalledWith(50);
+    expect(keys.sort).toHaveBeenCalledWith({ orderedAt: -1, _id: -1 });
+    expect(result.items).toEqual(scenario === 'stable' ? rows : rows.slice(1));
+    expect(result.totalItems).toBe(110);
+    expect(OrderWorkbenchProjection.find).toHaveBeenCalledTimes(scenario === 'stable' ? 5 : 6);
+  });
+
   test('prioritizes tracking pending deadlines without applying the SLA sort to other orders', async () => {
     OrderWorkbenchProjection.aggregate.mockResolvedValue([]);
     OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);

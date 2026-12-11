@@ -530,6 +530,30 @@ async function setListingVariantPsdById(variantId, psdTemplateAssetId, psdReadin
   );
 }
 
+async function readSortedPage(filter, sortFields, offset, limit) {
+  const readFullPage = () => OrderWorkbenchProjection.find(filter).sort(sortFields).skip(offset).limit(limit).lean();
+  if (limit < 50) return readFullPage();
+
+  // Select the page once. Large BSON responses dominate the indexed query's latency.
+  const keys = await OrderWorkbenchProjection.find(filter, { _id: 1, updatedAt: 1 })
+    .sort(sortFields).skip(offset).limit(limit).lean();
+  if (!keys.length) return [];
+  const batches = [];
+  const batchSize = Math.ceil(keys.length / 4);
+  for (let start = 0; start < keys.length; start += batchSize) {
+    const ids = keys.slice(start, start + batchSize).map(key => key._id);
+    batches.push(OrderWorkbenchProjection.find({ ...filter, _id: { $in: ids } }).lean());
+  }
+  const rows = (await Promise.all(batches)).flat();
+  const byId = new Map(rows.map(row => [String(row._id), row]));
+  const ordered = keys.map(key => byId.get(String(key._id)));
+  // A concurrent edit, deletion or scope change can invalidate the selected page.
+  if (ordered.some((row, index) => !row || row.updatedAt?.getTime() !== keys[index].updatedAt?.getTime())) {
+    return readFullPage();
+  }
+  return ordered;
+}
+
 async function findPage({ page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
   const filter = applyTabFilter(buildSummaryFilter(query), tab);
   applyStageFilter(filter, stage || itemStatus);
@@ -542,7 +566,7 @@ async function findPage({ page = 1, limit = 20, tab = orderListTabs.ALL, sort, s
         { $match: filter },
         ...trackingSlaPageStages({ direction: sortFields.shipByDate, itemStatusPath: '$items.item.status', offset, limit }),
       ])
-      : OrderWorkbenchProjection.find(filter).sort(sortFields).skip(offset).limit(limit).lean(),
+      : readSortedPage(filter, sortFields, offset, limit),
     OrderWorkbenchProjection.countDocuments(filter),
     OrderWorkbenchProjection.aggregate([
       { $match: filter },
