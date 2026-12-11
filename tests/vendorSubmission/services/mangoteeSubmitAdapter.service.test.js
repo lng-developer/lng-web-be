@@ -40,9 +40,18 @@ describe('MangoTee submit adapter', () => {
     expect(() => adapter.validatePayload(payload)).not.toThrow();
   });
 
-  test('sends the configured production line', () => {
-    const payload = adapter.buildPayload({ ...submission, payloadSnapshot: { ...submission.payloadSnapshot, mangoteeProductionLineId: 'ALPHA' } });
-    expect(payload.production_line_id).toBe('ALPHA');
+  test('preserves the selected variant SKU and omits a legacy order-level production line', () => {
+    const payload = adapter.buildPayload({
+      ...submission,
+      payloadSnapshot: {
+        ...submission.payloadSnapshot,
+        mangoteeProductionLineId: 'ORM1',
+        vendorCostCenter: { sku: 'CTS-AC-0008' },
+      },
+    });
+
+    expect(payload.items[0].sku).toBe('CTS-AC-0008');
+    expect(payload).not.toHaveProperty('production_line_id');
   });
 
   test('builds multi-item payload when bundledItems are present', () => {

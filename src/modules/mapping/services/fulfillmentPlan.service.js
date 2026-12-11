@@ -843,6 +843,7 @@ function toSearchCostCenter(costCenter = {}) {
     code: costCenter.code || null,
     name: costCenter.name || null,
     sku: costCenter.sku || null,
+    ...(costCenter.productionLine ? { productionLine: costCenter.productionLine } : {}),
     lngCode: costCenter.lngCode || null,
     vendorSize: costCenter.vendorSize || null,
     vendorColor: costCenter.vendorColor || null,
