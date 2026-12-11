@@ -339,12 +339,19 @@ function calculateOrderPnl(snapshot = {}) {
   };
 }
 
-async function loadOrderItem(orderItemId) {
+const snapshotItemFields = 'orderId orderedAt shopId salesChannelCode marketplaceCode sku price status externalStatus finance externalData.finance';
+
+async function loadOrderItem(orderItemId, select) {
   assertValidObjectId(orderItemId, 'orderItemId');
-  const item = await orderPublic.findItemById(orderItemId);
+  const item = await orderPublic.findItemById(orderItemId, { select });
   if (!item) throw notFound('Order item not found');
+  return item;
+}
+
+async function loadSnapshotItem(orderItemId) {
+  const item = await loadOrderItem(orderItemId, snapshotItemFields);
   if (item.orderedAt) return item;
-  const order = await orderPublic.findById(item.orderId);
+  const order = await orderPublic.findById(item.orderId, { select: 'orderedAt' });
   return { ...item, orderedAt: order?.orderedAt || null };
 }
 
@@ -792,7 +799,7 @@ async function summarizeByTeam(query = {}) {
 }
 
 async function buildSnapshotPayload(orderItemId, authContext, session) {
-  const item = await loadOrderItem(orderItemId);
+  const item = await loadSnapshotItem(orderItemId);
   const [existingSnapshot, sellerDimensions] = await Promise.all([
     session ? repository.findByOrderItem(orderItemId, { session }) : repository.findByOrderItem(orderItemId),
     resolveSellerDimensions(item),
@@ -928,7 +935,7 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
     }
     return result;
   };
-  const item = await loadOrderItem(orderItemId);
+  const item = await loadOrderItem(orderItemId, 'orderId');
   return withOrderGuard(item.orderId, work);
 }
 

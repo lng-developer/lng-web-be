@@ -1,3 +1,4 @@
+const readLargePage = require('../../../shared/utils/readLargePage');
 const DesignTask = require('../models/designTask.model');
 const mongoose = require('mongoose');
 const {
@@ -155,21 +156,59 @@ async function findCancelableAutoRequestedPsdTasksByListing(listingId) {
   }).lean();
 }
 
+// Only the visible submission is needed for the row preview, download and approval controls.
+const submissions = { $ifNull: ['$submissions', []] };
+const hasSubmissions = { $gt: [{ $size: submissions }, 0] };
+const workbenchProjection = {
+  taskType: 1, status: 1, priority: 1, listingId: 1, targetListingId: 1, shopId: 1,
+  assignedDesignerId: 1, requestedByAccountId: 1, createdAt: 1, updatedAt: 1, approvedAssetId: 1,
+  'listingSnapshot.sku': 1, 'listingSnapshot.title': 1, 'listingSnapshot.salesChannelCode': 1,
+  'listingSnapshot.asin': 1, 'listingSnapshot.etsyListingId': 1, 'listingSnapshot.psdStatus': 1,
+  'listingSnapshot.productImageUrl': 1, 'listingSnapshot.productTypeName': 1,
+  brief: { $cond: [{ $eq: ['$taskType', 'IDEA'] }, '$brief', '$$REMOVE'] },
+  referenceAssetIds: { $slice: [{ $ifNull: ['$referenceAssetIds', []] }, 1] },
+  // Legacy tasks without versioned submissions store their note and files on the task.
+  submittedAssetIds: { $cond: [hasSubmissions, '$$REMOVE', '$submittedAssetIds'] },
+  note: { $cond: [hasSubmissions, '$$REMOVE', '$note'] },
+  submissions: { $let: {
+    vars: { latest: { $reduce: {
+      input: submissions, initialValue: null,
+      in: { $cond: [{ $and: [
+        { $ne: ['$$this.status', 'REMOVED'] },
+        { $or: [{ $eq: ['$$value', null] }, { $gt: ['$$this.version', '$$value.version'] }] },
+      ] }, '$$this', '$$value'] },
+    } } },
+    in: { $cond: ['$$latest', [{
+      version: '$$latest.version', assetIds: '$$latest.assetIds', status: '$$latest.status',
+      approvedAssetId: '$$latest.approvedAssetId', note: '$$latest.note',
+    }], []] },
+  } },
+};
+
 async function list(query = {}, { paginate = true } = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const filter = buildFilter(query);
-  const [items, total] = await Promise.all([
-    query.sortBy === 'urgency' ? DesignTask.aggregate([
+  const urgency = query.sortBy === 'urgency';
+  const workbench = query.view === 'workbench';
+  const readPage = (fields = workbench ? workbenchProjection : undefined) => urgency || workbench ? DesignTask.aggregate([
       { $match: filter },
-      { $set: { queueClosed: { $cond: [{ $in: ['$status', ['APPROVED', 'CANCELLED']] }, 1, 0] }, queuePriority: { $indexOfArray: [['URGENT', 'HIGH', 'NORMAL', 'LOW'], { $ifNull: ['$priority', 'NORMAL'] }] } } },
-      { $sort: { queueClosed: 1, queuePriority: 1, createdAt: 1, _id: 1 } },
+      ...(urgency ? [
+        { $set: { queueClosed: { $cond: [{ $in: ['$status', ['APPROVED', 'CANCELLED']] }, 1, 0] }, queuePriority: { $indexOfArray: [['URGENT', 'HIGH', 'NORMAL', 'LOW'], { $ifNull: ['$priority', 'NORMAL'] }] } } },
+        { $sort: { queueClosed: 1, queuePriority: 1, createdAt: 1, _id: 1 } },
+      ] : [{ $sort: buildSort(query) }]),
       ...(paginate ? [{ $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }] : []),
-      { $unset: ['queueClosed', 'queuePriority'] },
-    ]) : DesignTask.find(filter)
+      ...(fields ? [{ $project: fields }] : [{ $unset: ['queueClosed', 'queuePriority'] }]),
+    ]) : (fields ? DesignTask.find(filter, fields) : DesignTask.find(filter))
       .sort(buildSort(query))
       .skip(paginate ? getPaginationOffset({ page, limit }) : 0)
       .limit(paginate ? limit : 0)
-      .lean(),
+      .lean();
+  const [items, total] = await Promise.all([
+    readLargePage(paginate ? limit : 0, readPage, ids => {
+      const scoped = { $and: [filter, { _id: { $in: ids } }] };
+      if (workbench) return DesignTask.aggregate([{ $match: scoped }, { $project: workbenchProjection }]);
+      return urgency ? DesignTask.aggregate([{ $match: scoped }]) : DesignTask.find(scoped).lean();
+    }),
     DesignTask.countDocuments(filter),
   ]);
   return toPaginatedResult({

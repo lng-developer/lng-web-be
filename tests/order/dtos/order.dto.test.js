@@ -8,6 +8,18 @@ const {
 } = require('../../../src/modules/order/dtos/order.dto');
 
 describe('order.dto', () => {
+  test('table rows retain visible cost and workflow while details keep the full order', () => {
+    const page = { items: [{ order: { _id: '1', shippingAddress: { city: 'Boston' } },
+      items: [{ item: { _id: '2', sku: 'SKU', status: 'SHIPPED' },
+        fulfillmentPlan: { status: 'READY', costEstimate: { totalAmount: 650, currency: 'USD' } } }] }] };
+    const [detail] = toOrderWorkbenchDto(page).items;
+    const [row] = toOrderWorkbenchDto(page, 'table').items;
+    expect(detail.order.shippingAddress.city).toBe('Boston');
+    expect(row.order).not.toHaveProperty('shippingAddress');
+    expect(row.order.pricing.totalCostAmount).toBe(detail.order.pricing.totalCostAmount);
+    expect(row.items).toEqual([{ item: { id: '2', sku: 'SKU', status: 'SHIPPED' },
+      mapping: { status: 'READY' }, production: null, workflow: { stage: detail.items[0].workflow.stage } }]);
+  });
   test('exposes safe validation details without raw provider data', () => {
     const dto = toOrderDto({ externalData: { addressValidation: {
       provider: 'smarty', reason: 'postal-match,unknown-secondary', cached: true,

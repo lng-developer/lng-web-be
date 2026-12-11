@@ -8,6 +8,7 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const { normalizePagination } = require('../../../shared/utils/pagination');
 const { MAX_REPORT_ROWS, assertReportSize, reportCsv } = require('../../../shared/utils/reportCsv');
+const operationTimings = require('../../../shared/utils/operationTimings');
 const logger = require('../../../shared/utils/logger');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
@@ -37,6 +38,7 @@ const {
   toQcTaskSummaryDto,
   toProductionTaskDto,
   toProductionTaskSummaryDto,
+  toProductionTaskTableDto,
 } = require('../dtos/productionTask.dto');
 
 const SHOP_SCOPE_TYPE = 'shop';
@@ -1258,8 +1260,14 @@ async function commitProductionMutation({
   return withProductionOperation(async (session) => {
     const updated = await repository.updateByIdIf(toId(task), filter, patch, { session });
     if (!updated) throw conflict('Production task changed concurrently');
-    if (targetItemStatus) await transitionOrderItemStatus(task.orderItemId, targetItemStatus, session);
-    await appendTaskTimeline(updated, eventType, authContext, session);
+    const transitionedItem = targetItemStatus
+      ? await transitionOrderItemStatus(task.orderItemId, targetItemStatus, session)
+      : null;
+    if (transitionedItem?.orderId && transitionedItem.shopId) {
+      await appendProductionTimeline({ item: transitionedItem, eventType, authContext, session });
+    } else {
+      await appendTaskTimeline(updated, eventType, authContext, session);
+    }
     await recordProductionOperation({ action, task: updated, authContext, changes, metadata, session });
     return updated;
   });
@@ -1269,19 +1277,11 @@ async function triggerVendorSubmissionForReadyTask(taskId, authContext) {
   try {
     // ponytail: inline V1 trigger; move to a queue when retries/throughput matter.
     const vendorSubmissionPublic = require('../../vendorSubmission/public');
-    const fulfillmentSubmission = await vendorSubmissionPublic.createAndSubmitFulfillmentOrderFromProductionTask?.(taskId, {
+    await vendorSubmissionPublic.createAndSubmitFromProductionTask(taskId, {
       ...(authContext || {}),
       system: true,
       source: 'PRODUCTION',
     });
-    if (fulfillmentSubmission) return;
-    if (typeof vendorSubmissionPublic.createAndSubmitFromProductionTask === 'function') {
-      await vendorSubmissionPublic.createAndSubmitFromProductionTask(taskId, {
-        ...(authContext || {}),
-        system: true,
-        source: 'PRODUCTION',
-      });
-    }
   } catch (error) {
     logger.warn('Auto vendor submission trigger skipped', {
       productionTaskId: taskId,
@@ -1819,11 +1819,15 @@ async function listPsdBlockedTasksByListings(listingIds = []) {
   const ids = [...new Set(listingIds.map(String))];
   ids.forEach((id) => assertValidObjectId(id, 'listingId'));
   if (!ids.length) return [];
-  const [snapshotTasks, itemRefs] = await Promise.all([
-    repository.listPsdBlockedByListingIds(ids), orderPublic.findItemListingRefs(ids),
-  ]);
+  // If the blocked queue is small, resolve only its order items. Cap the probe on larger queues.
+  const cap = 64;
+  const sample = ids.length >= 10 ? await repository.samplePsdBlockedTasks(cap + 1) : null;
+  const blocked = sample && sample.length <= cap ? sample : null;
+  const [snapshotTasks, itemRefs] = blocked ? [
+    blocked, await orderPublic.findItemListingRefs(ids, blocked.map(task => task.orderItemId).filter(Boolean)),
+  ] : await Promise.all([repository.listPsdBlockedByListingIds(ids), orderPublic.findItemListingRefs(ids)]);
   const itemListing = new Map(itemRefs.map((item) => [String(item._id), String(item.listingId)]));
-  const itemTasks = await repository.listPsdBlockedByOrderItemIds(itemRefs.map((item) => item._id));
+  const itemTasks = blocked || await repository.listPsdBlockedByOrderItemIds(itemRefs.map((item) => item._id));
   const rows = new Map();
   const add = (task, listingId) => {
     rows.set(`${listingId}:${toId(task)}`, { id: toId(task), orderItemId: toId(task.orderItemId),
@@ -2035,7 +2039,7 @@ async function recheckPsdBlockedTasksByListing(listingId, authContext = {}) {
   };
 }
 
-async function getTaskById(taskId, authContext) {
+async function getTaskById(taskId, authContext, projection) {
   const task = await loadTask(taskId);
   const scopedQuery = await readScopeForTask(task, authContext);
   const canReadCompletedTask = !scopedQuery?.sellerOrderItemIds && hasAnyGlobalPermission(authContext, [
@@ -2046,6 +2050,10 @@ async function getTaskById(taskId, authContext) {
     productionTaskStatuses.SENT_TO_VENDOR,
   ].includes(task.status);
   if ((!scopedQuery || !taskMatchesScopedReadQuery(task, scopedQuery)) && !canReadCompletedTask) throw forbidden();
+  if (projection) {
+    const [summary] = await taskListDtos([task], authContext, { isQcView: projection === 'qc-summary' });
+    return summary;
+  }
   const [enrichedTask] = await attachEtsyListingIds(await attachVendorSubmissions(await attachProductionUsers(await attachShops([
     ...(await attachOrderSnapshots([
       await attachCustomizationSnapshot(task, authContext),
@@ -2208,7 +2216,9 @@ async function currentScaleDifficultyLevel(task = {}) {
 }
 
 async function listTasks(query = {}, authContext, options) {
-  return listTasksWithFilters(await resolveListFilters(query), authContext, options);
+  const filters = await resolveListFilters(query);
+  if (query.projection === 'table') filters.projection = 'table';
+  return listTasksWithFilters(filters, authContext, options);
 }
 
 async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = false, ...pagination } = {}) {
@@ -2218,7 +2228,25 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
   if (!scopedQuery) return emptyTaskList(normalizedQuery);
   const result = pagination.maxLimit ? await repository.list(scopedQuery, pagination) : await repository.list(scopedQuery);
   if (forCsv) assertReportSize(result.total);
-  const baseItems = await attachEtsyListingIds(await attachOrderSnapshots(await attachCustomizationSnapshots(result.items, authContext)));
+  const table = normalizedQuery.projection === 'table' && !forCsv;
+  const response = {
+    items: await taskListDtos(result.items, authContext, { table, isQcView, forCsv }),
+    total: result.total,
+    page: result.page,
+    limit: result.limit,
+  };
+  warnIfProductionQueueSlow(startedAt, {
+    route: 'GET /api/production/tasks',
+    resultCount: response.items.length,
+    filters: scopedQuery,
+  });
+  return response;
+}
+
+async function taskListDtos(rows, authContext, { table, isQcView, forCsv }) {
+  const baseItems = table
+    ? await attachOrderSnapshots(rows)
+    : await attachEtsyListingIds(await attachOrderSnapshots(await attachCustomizationSnapshots(rows, authContext)));
   const [
     shopItems,
     userItems,
@@ -2228,7 +2256,7 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
     attachShops(baseItems),
     attachProductionUsers(baseItems),
     attachListingVariantScaleDifficulties(baseItems),
-    isQcView ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
+    isQcView || table ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
   ]);
   const items = baseItems.map((item, index) => ({
     ...item,
@@ -2241,21 +2269,11 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
     listingSnapshot: difficultyItems[index]?.listingSnapshot || item.listingSnapshot,
     ...(isQcView ? {} : { vendorSubmission: vendorItems[index]?.vendorSubmission || null }),
   }));
-  const response = {
-    items: (await attachVendorFacilities(items)).map((item) => {
-      if (forCsv) return { ...toProductionTaskSummaryDto(item), orderId: toId(item.orderId) };
-      return isQcView ? toQcTaskSummaryDto(item) : toProductionTaskSummaryDto(item);
-    }),
-    total: result.total,
-    page: result.page,
-    limit: result.limit,
-  };
-  warnIfProductionQueueSlow(startedAt, {
-    route: 'GET /api/production/tasks',
-    resultCount: response.items.length,
-    filters: scopedQuery,
+  if (table) return items.map(item => toProductionTaskTableDto(item, isQcView));
+  return (await attachVendorFacilities(items)).map((item) => {
+    if (forCsv) return { ...toProductionTaskSummaryDto(item), orderId: toId(item.orderId) };
+    return isQcView ? toQcTaskSummaryDto(item) : toProductionTaskSummaryDto(item);
   });
-  return response;
 }
 
 async function summarizeTasks(query = {}, authContext) {
@@ -2902,8 +2920,10 @@ async function updateCsStatus(taskId, payload = {}, authContext) {
 }
 
 async function submitQc(taskId, payload = {}, authContext) {
+  const timing = operationTimings('production_qc_timing');
   const task = await loadTask(taskId);
   await assertCanReviewTask(task, authContext);
+  timing.mark('loadAndAuthorize');
   const outputs = (task.fileChecks || []).filter((check) => check.outputAssetId);
   const fileDecisions = Array.isArray(payload.fileDecisions) ? payload.fileDecisions : [];
   const decisionByFileCheckId = new Map(fileDecisions.map((item) => [toId(item.fileCheckId), item]));
@@ -2956,12 +2976,15 @@ async function submitQc(taskId, payload = {}, authContext) {
       changes: { qcStatus: { from: task.qcStatus || null, to: productionQcStatuses.REJECTED } },
       metadata: { noteProvided: Boolean(payload.note || fileDecisions.some((item) => item.note)) },
     });
+    timing.mark('validateAndCommit');
     await notifyAssignedDesigner(updated, {
       type: 'PRODUCTION_QC_REJECTED',
       title: 'Production task failed QC',
       message: 'Your production task failed QC and needs rework.',
       version: updated.updatedAt,
     });
+    timing.mark('notify');
+    timing.finish({ taskId, decision });
     return toProductionTaskDto(updated);
   }
 
@@ -2969,6 +2992,10 @@ async function submitQc(taskId, payload = {}, authContext) {
     throw conflict('QC decision must be PASSED or REJECTED', { field: 'decision' });
   }
 
+  if (task.qcStatus === productionQcStatuses.PASSED
+    && [productionTaskStatuses.READY_TO_SEND_VENDOR, productionTaskStatuses.SENT_TO_VENDOR].includes(task.status)) {
+    return toProductionTaskDto(task);
+  }
   const requiredChecks = reviewableChecks.filter(requiresScaledOutput);
   if (requiredChecks.some((check) => !check.outputAssetId)) {
     throw conflict('Scaled output is required before QC pass', {
@@ -2997,6 +3024,7 @@ async function submitQc(taskId, payload = {}, authContext) {
       status: productionTaskStatuses.READY_TO_SEND_VENDOR,
       scaleStatus: productionScaleStatuses.SCALED,
       qcStatus: productionQcStatuses.PASSED,
+      qcDispatch: { dueAt: now, attempts: 0 },
       blockers: [],
       qcBy: authContext?.accountId || null,
       qcAt: now,
@@ -3006,11 +3034,14 @@ async function submitQc(taskId, payload = {}, authContext) {
     targetItemStatus: 'READY_TO_SEND_VENDOR',
     changes: { qcStatus: { from: task.qcStatus || null, to: productionQcStatuses.PASSED } },
   });
+  timing.mark('validateAndCommit');
   let scoreWarning = null;
   try {
     const checks = (updated.fileChecks || []).filter(isScoredScaleOutput);
-    const scaleDifficultyLevel = await currentScaleDifficultyLevel(updated);
-    const uploaders = await loadScaleAssetUploaders(checks);
+    const [scaleDifficultyLevel, uploaders] = await Promise.all([
+      checks.length ? currentScaleDifficultyLevel(updated) : null,
+      loadScaleAssetUploaders(checks),
+    ]);
     const outputs = scaleScoreOutputs(checks, uploaders, scaleDifficultyLevel, now);
     if (outputs.length < checks.length) {
       logger.warn('production_work_score_uploader_missing', {
@@ -3038,7 +3069,8 @@ async function submitQc(taskId, payload = {}, authContext) {
     logger.error('production_work_score_creation_failed', { taskId: toId(updated), error });
     scoreWarning = { code: 'SCORE_CREATION_FAILED' };
   }
-  await triggerVendorSubmissionForReadyTask(taskId, authContext);
+  timing.mark('score');
+  timing.finish({ taskId, decision });
   const dto = toProductionTaskDto(updated);
   if (scoreWarning) dto.warnings = [scoreWarning];
   return dto;

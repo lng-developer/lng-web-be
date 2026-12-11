@@ -116,6 +116,7 @@ jest.mock('../../../src/modules/production/repositories/productionTask.repositor
   listPsdBlockedByExternalOrderId: jest.fn(),
   listPsdBlockedByListingId: jest.fn(),
   listPsdBlockedByListingIds: jest.fn(),
+  samplePsdBlockedTasks: jest.fn(),
   listPsdBlockedByOrderItemIds: jest.fn(),
   listSummariesByOrderItemIds: jest.fn(),
   listQcPassedForWorkScore: jest.fn(),
@@ -2513,6 +2514,17 @@ describe('productionTask.service', () => {
     });
   });
 
+  test.each([['summary', 'SCALE'], ['qc-summary', 'QC']])('loads the identical inline %s as the existing list', async (projection, view) => {
+    const task = { _id: taskId, shopId, orderItemId, orderSnapshot: order, orderItemSnapshot: item,
+      customizationSnapshot: { customerInputs: { texts: ['abc'] } }, status: 'QC_PENDING', qcStatus: 'PENDING',
+      fileChecks: [{ slotKey: 'FRONT', required: true, scaleStatus: 'NOT_REQUIRED' }] };
+    const auth = { permissions: ['PRODUCTION:READ'] };
+    repository.findById.mockResolvedValueOnce(task);
+    repository.list.mockResolvedValueOnce({ items: [task], total: 1, page: 1, limit: 50 });
+    const list = await service.listTasks({ view }, auth);
+    await expect(service.getTaskById(taskId, auth, projection)).resolves.toEqual(list.items[0]);
+  });
+
   test('summarizes task queue with the same normalized filters', async () => {
     repository.summarize.mockResolvedValueOnce({
       total: 7,
@@ -2717,6 +2729,23 @@ describe('productionTask.service', () => {
 
     expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId, secondShopId]);
     expect(shopPublic.findById).not.toHaveBeenCalled();
+  });
+
+  test('table projection preserves row identity and skips detail enrichment', async () => {
+    repository.list.mockResolvedValueOnce({
+      items: [{ _id: taskId, orderItemId, shopId, orderSnapshot: order, orderItemSnapshot: item,
+        status: 'NEED_SCALE', qcStatus: 'NOT_READY', listingSnapshot: { scaleDifficulty: { level: 'HARD' } } }],
+      total: 1, page: 1, limit: 50,
+    });
+    const result = await service.listTasks({ projection: 'table' }, { permissions: ['PRODUCTION:READ'] });
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ projection: 'table' }));
+    expect(result.items[0]).toMatchObject({ id: taskId, detailProjection: 'summary', status: 'NEED_SCALE',
+      shopId, orderItem: { externalOrderId: item.externalOrderId },
+      scaleContext: { use: { listing: { scaleDifficulty: { level: 'HARD' } } } } });
+    expect(result.items[0]).not.toHaveProperty('customization');
+    expect(result.items[0]).not.toHaveProperty('qcPreviewFileChecks');
+    expect(customizationPublic.listOrderItemCustomizationViews).not.toHaveBeenCalled();
+    expect(vendorSubmissionPublic.listLatestByProductionTaskIds).not.toHaveBeenCalled();
   });
 
   test('batch loads missing order snapshots for production task list rows', async () => {
@@ -4336,11 +4365,10 @@ describe('productionTask.service', () => {
       eventType: 'PRODUCTION_QC_PASSED',
       source: 'PRODUCTION',
     }), { session: mockSession });
-    expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      permissions: ['PRODUCTION:WRITE'],
-      system: true,
-      source: 'PRODUCTION',
-    }));
+    expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).not.toHaveBeenCalled();
+    expect(repository.updateByIdIf).toHaveBeenCalledWith(taskId, expect.anything(), expect.objectContaining({
+      qcDispatch: { dueAt: expect.any(Date), attempts: 0 },
+    }), { session: mockSession });
   });
 
   test('QC pass does not require an output for the PSD template input', async () => {
@@ -5357,10 +5385,11 @@ describe('productionTask.service', () => {
 describe('batched PSD listing context', () => {
   beforeEach(() => jest.clearAllMocks());
 
-  test('50 listings still use only three bulk reads and deduplicate matching tasks', async () => {
+  test('a full blocker probe falls back to scoped bulk reads and deduplicates matching tasks', async () => {
     const ids = Array.from({ length: 50 }, (_, index) => (index + 1).toString(16).padStart(24, '0'));
     const tasks = ids.map((listingId) => ({ _id: listingId, orderItemId: listingId,
       listingSnapshot: { id: listingId }, orderItemSnapshot: { externalOrderId: listingId } }));
+    repository.samplePsdBlockedTasks.mockResolvedValue(Array(65).fill({}));
     orderPublic.findItemListingRefs.mockResolvedValue(ids.map((id) => ({ _id: id, listingId: id })));
     repository.listPsdBlockedByListingIds.mockResolvedValue(tasks);
     repository.listPsdBlockedByOrderItemIds.mockResolvedValue(tasks);
@@ -5384,6 +5413,19 @@ describe('batched PSD listing context', () => {
     expect(repository.listPsdBlockedByListingIds).toHaveBeenCalledWith([a, b]);
     expect(repository.listPsdBlockedByOrderItemIds).toHaveBeenCalledWith([itemId]);
   });
+  test('a sparse blocker queue checks only matching item IDs and hides tasks outside the page', async () => {
+    const ids = Array.from({ length: 10 }, (_, i) => (i + 1).toString(16).padStart(24, '0'));
+    const outside = 'aa'.repeat(12);
+    repository.samplePsdBlockedTasks.mockResolvedValue([{ _id: 'one', listingSnapshot: { id: ids[0] }, orderItemId: '1' },
+      { _id: 'two', listingSnapshot: { id: outside }, orderItemId: '2' }]);
+    orderPublic.findItemListingRefs.mockResolvedValue([{ _id: '1', listingId: ids[1] }]);
+    const rows = await service.listPsdBlockedTasksByListings(ids);
+    expect(rows.map(row => [row.id, row.listingId])).toEqual([['one', ids[0]], ['one', ids[1]]]);
+    expect(orderPublic.findItemListingRefs).toHaveBeenCalledWith(ids, ['1', '2']);
+    expect(repository.listPsdBlockedByListingIds).not.toHaveBeenCalled();
+    expect(repository.listPsdBlockedByOrderItemIds).not.toHaveBeenCalled();
+  });
+
   test('empty input performs no work', async () => {
     repository.listPsdBlockedByListingIds.mockClear();
     expect(await service.listPsdBlockedTasksByListings([])).toEqual([]);

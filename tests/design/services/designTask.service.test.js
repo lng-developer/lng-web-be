@@ -49,6 +49,7 @@ jest.mock('../../../src/modules/organization/public', () => ({
 }));
 
 jest.mock('../../../src/modules/shop/public', () => ({
+  findByIds: jest.fn(),
   findById: jest.fn(),
 }));
 
@@ -1764,7 +1765,7 @@ describe('designTask.service', () => {
     }));
     expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([accountId]);
     expect(shopPublic.findById).toHaveBeenCalledWith(shopId);
-    expect(mediaPublic.getAssetsByIds).toHaveBeenCalledWith([thumbnailAssetId, assetId]);
+    expect(mediaPublic.getAssetsByIds).toHaveBeenCalledWith([thumbnailAssetId, assetId], { summary: false });
     expect(productionPublic.listPsdBlockedTasksByListings).toHaveBeenCalledWith([listingId]);
     expect(productionPublic.listPsdBlockedTasksByListing).not.toHaveBeenCalled();
     expect(result.items[0]).toMatchObject({
@@ -1820,6 +1821,20 @@ describe('designTask.service', () => {
     expect(requested).not.toContain(removedAsset);
     expect(result.items[0]).not.toHaveProperty('history');
     expect(result.items[0].latestSubmission.version).toBe(2);
+  });
+
+  test('workbench keeps the visible row actions and batches the shop names', async () => {
+    repository.list.mockResolvedValueOnce({ items: [{ ...openTask,
+      submittedAssetIds: [assetId], note: 'legacy submission', approvedAssetId: assetId,
+    }], total: 1, page: 1, limit: 100 });
+    shopPublic.findByIds.mockResolvedValueOnce([{ _id: shopId, name: 'Amazon US' }]);
+    const { items: [row] } = await service.listTasks({ view: 'workbench' }, { permissions: ['DESIGN:READ'], accountId });
+    expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId]);
+    expect(row).toMatchObject({ approvedAssetId: assetId, shop: { name: 'Amazon US' },
+      latestSubmission: { note: 'legacy submission', assets: [{ id: assetId }] } });
+    expect(row).not.toHaveProperty('history');
+    expect(row).not.toHaveProperty('orderContext');
+    expect(row.latestSubmission).not.toHaveProperty('submittedBy');
   });
 
   test('PSD task without a snapshot image uses the current Catalog image', async () => {

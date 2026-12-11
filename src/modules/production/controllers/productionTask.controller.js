@@ -24,6 +24,7 @@ const {
   scaledOutputSchema,
   sentToVendorSchema,
   taskParamSchema,
+  taskDetailQuerySchema,
   validate,
 } = require('../validators/productionTask.validator');
 
@@ -89,9 +90,10 @@ async function getTaskByOrderItem(req, res) {
 
 async function getTaskById(req, res) {
   const { taskId } = assertValid(taskParamSchema, req.params);
+  const { projection } = assertValid(taskDetailQuerySchema, req.query);
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.getTaskById(taskId, req.auth),
+    data: await service.getTaskById(taskId, req.auth, projection),
   });
 }
 

@@ -784,7 +784,10 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
   const labelDate = vendorShipDate || (existing?.trackingNumber === trackingNumber ? existing.vendorShipDate : null);
   const normalized = normalizeForAmazon({ provider: update.provider, trackingNumber, vendorShipDate: labelDate });
   const lngReady = update.provider === 'LNG_GROUP' && Boolean(normalized.trackingNumber && normalized.shipDate);
-  const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus)
+  // An LNG label without a usable ship date is intentionally stored as pending, even if the vendor says shipped.
+  const waitingForLabelDate = update.provider === 'LNG_GROUP' && trackingUnchanged && !lngReady
+    && existing?.status === shipmentStatuses.TRACKING_PENDING && nextStatus === shipmentStatuses.SHIPPED;
+  const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus || waitingForLabelDate)
     && !(lngReady && existing.status === shipmentStatuses.TRACKING_PENDING));
 
   if (existing?.status === shipmentStatuses.CANCELLED) {
@@ -799,11 +802,13 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
       action: 'SHIPMENT_TRACKING_UPDATED', shipment: updated, authContext, poll,
       changes: { vendorShipDate: { from: existing.vendorShipDate || null, to: vendorShipDate } },
     });
+    if (statusUnchanged) return { applied: true, shipment: toShipmentDto(updated) };
     existing = updated;
   }
 
   if (existing && statusUnchanged && (!trackingNumber || trackingUnchanged)) {
-    return { applied: true, shipment: toShipmentDto(existing) };
+    const reason = trackingNumber || nextStatus ? 'TRACKING_UNCHANGED' : 'TRACKING_NOT_FOUND';
+    return { applied: false, reason, shipment: toShipmentDto(existing) };
   }
 
   if (!existing && nextStatus === shipmentStatuses.CANCELLED) {
@@ -812,7 +817,7 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
 
   if (nextStatus && existing) {
     if (terminalShipmentStatuses.has(existing.status)) {
-      return { applied: true, shipment: toShipmentDto(existing) };
+      return { applied: false, reason: `SHIPMENT_${existing.status}`, shipment: toShipmentDto(existing) };
     }
     if (
       nextStatus !== shipmentStatuses.SHIPPED
@@ -895,7 +900,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
     throw validationError('vendorSubmissionId is required');
   }
   assertValidObjectId(payload.vendorSubmissionId, 'vendorSubmissionId');
-  const submission = await vendorSubmissionPublic.getById(payload.vendorSubmissionId);
+  const submission = await vendorSubmissionPublic.getById(payload.vendorSubmissionId, undefined, { forTracking: true });
   if (!submission) throw notFound('Vendor submission not found');
   assertCanAccessShop(submission.shopId, shipmentPermissions.WRITE, authContext);
   if (siblingOf) {
@@ -931,7 +936,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
   async function apply(tracking, guardKey) {
     let observed;
     if (poll) {
-      const fresh = await vendorSubmissionPublic.getById(payload.vendorSubmissionId);
+      const fresh = await vendorSubmissionPublic.getById(payload.vendorSubmissionId, undefined, { forTracking: true });
       if ((!pending || pending.shipmentStatus !== shipmentStatuses.CANCELLED) && fresh?.status !== 'SUBMITTED') {
         return { reason: 'NO_LONGER_ELIGIBLE' };
       }
@@ -1037,7 +1042,9 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
       dateFrom: asDateOrNull(payload.dateFrom),
       dateTo: asDateOrNull(payload.dateTo),
     }, apply);
-    if (!poll && !siblingOf && result.applied && result.tracking?.trackingNumber && !batch.expanded?.has(key)) {
+    // An unchanged primary can still have bundle members waiting for their tracking.
+    const canApplyToSiblings = result.applied || result.reason === 'TRACKING_UNCHANGED';
+    if (!poll && !siblingOf && canApplyToSiblings && result.tracking?.trackingNumber && !batch.expanded?.has(key)) {
       batch.expanded ||= new Set();
       batch.expanded.add(key);
       const siblings = await vendorSubmissionPublic.listTrackingSiblingIds(submission);

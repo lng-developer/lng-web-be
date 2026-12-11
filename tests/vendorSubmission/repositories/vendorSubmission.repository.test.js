@@ -32,6 +32,32 @@ describe('vendorSubmission.repository', () => {
       await mongo.stop();
     }
   });
+  test('Mongo allows only one external claim across overlapping single and bundled submissions', async () => {
+    const mongo = await MongoMemoryServer.create();
+    try {
+      await mongoose.connect(mongo.getUri());
+      const id = () => new mongoose.Types.ObjectId();
+      const member = String(id());
+      const rows = await VendorSubmission.create([0, 1].map(() => ({
+        orderId: id(), orderItemId: id(), shopId: id(), productionTaskId: id(), status: 'READY',
+      })));
+      const claim = (row, members) => repository.claimReadyForSubmit(row._id, {
+        provider: 'MERCHIZE', operationKey: String(row._id), claimedAt: new Date(), version: row.__v, taskIds: members,
+      });
+      const claims = await Promise.all([claim(rows[0], [member]), claim(rows[1], [String(id()), member])]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      const winner = claims.find(Boolean);
+      const loser = rows.find(row => String(row._id) !== String(winner._id));
+      await repository.transitionStatus(winner._id, ['SUBMITTING'], { status: 'NEEDS_REVIEW' });
+      expect(await claim(loser, [member])).toBeNull();
+      await repository.transitionStatus(winner._id, ['NEEDS_REVIEW'], { status: 'SUBMITTED' });
+      expect(await claim(loser, [member])).toBeNull();
+    } finally {
+      await mongoose.disconnect();
+      await mongo.stop();
+    }
+  });
+
   test('stores code only under the original shop, receipt and compatible code', async () => {
     const lean=jest.fn().mockResolvedValue({vendorOrderCode:'RY-1'});
     jest.spyOn(VendorSubmission, 'findOneAndUpdate').mockReturnValue({lean});
@@ -99,16 +125,17 @@ describe('vendorSubmission.repository', () => {
     const lean = jest.fn().mockResolvedValue({ _id: submissionId, status: 'SUBMITTING' });
     jest.spyOn(VendorSubmission, 'findOneAndUpdate').mockReturnValue({ lean });
 
+    jest.spyOn(VendorSubmission.collection, 'createIndex').mockResolvedValue('unique_live_dispatch_task');
     await repository.claimReadyForSubmit(submissionId, {
-      provider: 'MERCHIZE', operationKey: `vendor-submission:${submissionId}`, claimedAt,
+      provider: 'MERCHIZE', operationKey: `vendor-submission:${submissionId}`, claimedAt, taskIds: ['member'], version: 3,
     });
 
     expect(VendorSubmission.findOneAndUpdate).toHaveBeenCalledWith(
-      { _id: submissionId, status: 'READY' },
+      { _id: submissionId, status: 'READY', __v: 3 },
       {
         $set: {
           status: 'SUBMITTING', provider: 'MERCHIZE',
-          submitOperationKey: `vendor-submission:${submissionId}`, submitClaimedAt: claimedAt,
+          submitOperationKey: `vendor-submission:${submissionId}`, submitClaimedAt: claimedAt, dispatchTaskIds: ['member'],
         },
         $inc: { __v: 1, submitAttemptCount: 1 },
       },
