@@ -204,7 +204,13 @@ const vendorCostCenterSchema = new mongoose.Schema(
       type: additionalCostsSchema,
       default: () => ({}),
     },
-    costRateHistory: { type: [costRateSchema], default: [] },
+    _packedBson: { type: mongoose.Schema.Types.Mixed },
+    costRateHistory: {
+      type: [costRateSchema],
+      default() {
+        return this._packedBson ? undefined : [];
+      },
+    },
     status: {
       type: String,
       enum: Object.values(recordStatuses),
