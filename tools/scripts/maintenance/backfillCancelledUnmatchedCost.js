@@ -8,6 +8,7 @@ const Task = require('../../../src/modules/production/models/productionTask.mode
 const Submission = require('../../../src/modules/vendorSubmission/models/vendorSubmission.model');
 const Shipment = require('../../../src/modules/shipment/models/shipment.model');
 const { calculateSnapshotFinancials } = require('../../../src/modules/finance/services/financeCalculation.service');
+const { unpackBsonFields } = require('../../../src/shared/utils/packedBson');
 const audit = require('../../../src/modules/audit/public');
 
 const itemIds = [
@@ -21,7 +22,7 @@ const backupPath = 'C:/Users/admin/.codex/visualizations/2026/11/30/01a22b4f-b7f
 async function inspect(itemId, session) {
   const opts = session ? { session } : {};
   const item = await OrderItem.findById(itemId, null, opts).lean();
-  const snapshot = await Snapshot.findOne({ orderItemId: itemId }, null, opts).lean();
+  const snapshot = unpackBsonFields(await Snapshot.findOne({ orderItemId: itemId }, null, opts).lean());
   const plan = await Plan.findOne({ orderItemId: itemId }, null, opts).lean();
   const task = await Task.findOne({ orderItemId: itemId }, { _id: 1 }, opts).lean();
   const submission = await Submission.findOne({ orderItemId: itemId }, { _id: 1 }, opts).lean();
@@ -78,7 +79,7 @@ async function run({ apply = false } = {}) {
             throw new Error('Record changed or no longer eligible');
           }
           const result = await Snapshot.updateOne({ _id: current.snapshot._id, updatedAt: current.snapshot.updatedAt },
-            { $set: current.update }, { session, runValidators: true });
+            { $set: current.update, $unset: { _packedBson: 1 } }, { session, runValidators: true });
           if (result.modifiedCount !== 1) throw new Error('Concurrent snapshot change');
           await audit.record({ actorType: 'SYSTEM', actorAccountId: null, actorSnapshot: {},
             action: 'FINANCE_CANCELLED_ZERO_COST_BACKFILL', entityType: 'ORDER_ITEM', entityId: id,
