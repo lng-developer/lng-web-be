@@ -794,6 +794,21 @@ async function createAndSubmitFromProductionTask(productionTaskId, authContext) 
   return submitToVendor(submission.id, { dryRun: false }, authContext);
 }
 
+function buildCostCenterSnapshot(snapshot) {
+  const vendorProduct = snapshot?.vendorProduct || null;
+  const costCenter = snapshot?.vendorCostCenter || null;
+  if (!vendorProduct && !costCenter) return null;
+
+  const result = {
+    vendorProductId: vendorProduct?.id || (vendorProduct?._id ? String(vendorProduct._id) : null),
+    vendorProductDisplayName: vendorProduct?.name || null,
+    vendorProductSKU: costCenter?.sku || null,
+    sizeValue: costCenter?.vendorSize || costCenter?.standardSize || null,
+    colorValue: costCenter?.vendorColor || costCenter?.standardColor || null,
+  };
+  return Object.values(result).some((v) => v !== null && v !== '') ? result : null;
+}
+
 async function buildFulfillmentOrder(order, items, tasks) {
   const taskByItemId = new Map(tasks.map((task) => [String(task.orderItemId), task]));
   const activeItems = items.filter(isActiveOrderItem);
@@ -848,6 +863,8 @@ async function buildFulfillmentOrder(order, items, tasks) {
               ? { customerInputs }
               : item.customization || null;
 
+    const costCenterSnapshot = buildCostCenterSnapshot(snapshot);
+
     return {
       externalItemId: item.externalItemId,
       sku: item.sku || null,
@@ -861,6 +878,7 @@ async function buildFulfillmentOrder(order, items, tasks) {
       customizationUrl,
       customizationData,
       snapshotImageUrl,
+      ...(costCenterSnapshot ? { costCenterSnapshot } : {}),
       fulfillmentFile: { assets: (snapshot.fileChecks || []).filter((file) => file.outputVendorUrl).map((file) => ({
         slotKey: file.slotKey,
         slotLabel: file.slotLabel || null,
@@ -1174,6 +1192,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
               payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
+                ...(adapter.provider === 'MANGOTEE' ? { mangoteeProductionLineId: primarySubmission.payloadSnapshot.mangoteeProductionLineId || null } : {}),
                 ...(['BURGERPRINTS', 'MERCHIZE'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
@@ -1270,18 +1289,47 @@ async function assertBurgerprintsBundleReady(submission, vendorId) {
   }
 }
 
-async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential }) {
+async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order }) {
   const readySubmission = await refreshSubmissionVendorUrls(submission);
   let catalogSkus;
   if (burgerprintsCredential) {
     const snapshot = readySubmission.payloadSnapshot || {};
     const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+    if (order?.salesChannelCode === 'AMAZON') {
+      const ids = items.map((item) => item.vendorCostCenter?.id || item.vendorCostCenter?._id);
+      if (ids.some((id) => !id)) throw validationError('BurgerPrints facility is missing; cannot verify shipping');
+      const centers = await vendorPublic.listActiveVendorCostCentersByIds(ids);
+      const byId = new Map((centers || []).map((center) => [String(center.id || center._id), center]));
+      if (ids.some((id) => !vendorPublic.getBurgerprintsShipping(order, byId.get(String(id))))) {
+        throw validationError('BurgerPrints shipping is unavailable for the selected facility and destination');
+      }
+    }
     catalogSkus = await vendorPublic.resolveBurgerprintsCatalogSkus(burgerprintsCredential, items.map((item) => ({
       productId: item.vendorProduct?.code || item.vendorProductSnapshot?.code,
       sku: item.vendorCostCenter?.sku,
     })));
   }
-  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus });
+  return adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
+}
+
+async function resolveMangoteeProductionLine(submission, vendorId) {
+  const snapshot = submission.payloadSnapshot || {};
+  const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+  const ids = [...new Set(items.map((item) => item.vendorProduct?.id).filter(Boolean).map(String))];
+  if (ids.length !== new Set(items.map((item) => String(item.vendorProduct?.id || ''))).size || !ids.length) {
+    throw validationError('MangoTee vendor product is missing');
+  }
+  const products = await Promise.all(ids.map((id) => vendorPublic.getVendorProductById(id)));
+  if (products.some((product) => !product)) throw validationError('MangoTee vendor product is unavailable');
+  const lines = [...new Set(products.map((product) => product.mangoteeProductionLineId).filter(Boolean))];
+  if (lines.length > 1) throw validationError('MangoTee products in this order have different production lines');
+  if (lines.length) {
+    const available = await vendorPublic.getVendorProductionLines(vendorId, 'MANGOTEE');
+    if (!available.items.some((line) => line.id === lines[0] && line.isActive)) {
+      throw validationError('Configured MangoTee production line is not active');
+    }
+  }
+  return lines[0] || null;
 }
 
 async function submitToVendor(submissionId, payload = {}, authContext) {
@@ -1343,9 +1391,13 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   if (provider === 'BURGERPRINTS' && !burgerprintsCredential) {
     throw validationError('Vendor credentials are not configured');
   }
-  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential };
+  const order = provider === 'BURGERPRINTS' ? await orderPublic.findById(submission.orderId) : undefined;
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order };
 
   if (dryRun) {
+    if (provider === 'MANGOTEE') {
+      submission = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot, mangoteeProductionLineId: await resolveMangoteeProductionLine(submission, vendorId) } };
+    }
     const submitPayload = await buildSubmitPayload(submission, payloadOptions);
     adapter.validatePayload(submitPayload);
     return {
@@ -1364,12 +1416,14 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   let submitResult;
   let dispatchStarted = false;
   try {
+    const mangoteeProductionLineId = provider === 'MANGOTEE' ? await resolveMangoteeProductionLine(claimed, vendorId) : null;
     if (['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider)) {
       const vendorClientOrderId = await vendorOrderId.allocate(claimed, provider, vendorId);
       const reserved = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         payloadSnapshot: {
           ...claimed.payloadSnapshot,
           vendorClientOrderId,
+          ...(provider === 'MANGOTEE' ? { mangoteeProductionLineId } : {}),
           ...(provider === 'MERCHIZE' ? { merchizeExternalOrderId: vendorClientOrderId } : {}),
         },
       });
@@ -1536,6 +1590,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 }
 
 module.exports = {
+  buildCostCenterSnapshot,
   previewVendorCosts,
   previewCostForOrderItem,
   syncVendorCosts,

@@ -1,3 +1,4 @@
+const { externalOrderSources } = require('../constants/externalOrderSources');
 const { orderStatuses } = require('../constants/orderStatuses');
 const {
   compactObject,
@@ -5,6 +6,7 @@ const {
   getInitialItemStatus,
   getItemRawRecordIds,
   getOrderRawRecordIds,
+  normalizeAmazonAsin,
   normalizeTrimmed,
 } = require('./orderImport.helpers');
 
@@ -95,6 +97,9 @@ function buildItemCreatePayload(item, dto, identity, orderId, importSources, now
 }
 
 function buildItemUpdatePayload(item, dto, now, importSources) {
+  const asin = dto.source === externalOrderSources.AMAZON_EXTENSION_REPORT
+    ? normalizeAmazonAsin(item.asin)
+    : item.asin;
   return {
     set: compactObject({
       shopConnectionId: dto.shopConnectionId,
@@ -102,7 +107,7 @@ function buildItemUpdatePayload(item, dto, now, importSources) {
       externalProductId: item.externalProductId,
       externalListingId: item.externalListingId,
       externalVariantId: item.externalVariantId,
-      asin: item.asin,
+      asin,
       sku: item.sku,
       title: item.title,
       quantity: item.quantity,

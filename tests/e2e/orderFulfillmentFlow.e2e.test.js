@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { MongoMemoryServer } = require('mongodb-memory-server');
 jest.mock('../../src/modules/finance/repositories/financeRecalculationRequest.repository', () => ({ prepareGuard: jest.fn(), lockOrder: jest.fn() }));
 const authPublic = require('../../src/modules/auth/public');
 const hrPublic = require('../../src/modules/hr/public');
@@ -84,6 +85,7 @@ jest.mock('../../src/modules/vendor/public', () => ({
 
 jest.mock('../../src/modules/media/public', () => ({
   assertMediaAssetExists: jest.fn(),
+  getAssetsByIds: jest.fn().mockResolvedValue([]),
   getPublicAssetUrl: jest.fn(),
 }));
 
@@ -123,6 +125,7 @@ jest.mock('../../src/modules/shipment/public', () => ({
   updateStatus: jest.fn(),
   ensureFromVendorSubmission: jest.fn(),
   getShipmentByOrderItem: jest.fn((...args) => mockShipmentService.getShipmentByOrderItem(...args)),
+  hasTrackingHistoryForOrderItem: jest.fn().mockResolvedValue(false),
 }));
 
 jest.mock('../../src/modules/mapping/services/mappingRule.service', () => ({
@@ -219,6 +222,18 @@ mockVendorSubmissionService = vendorSubmissionService;
 mockShipmentService = shipmentService;
 
 describe('order fulfillment E2E contract', () => {
+  let packedPlanDatabase;
+
+  afterEach(async () => {
+    delete vendorPublic.selectCostRate;
+    if (!packedPlanDatabase) return;
+    delete process.env.FULFILLMENT_PLAN_SNAPSHOT_PACKED_WRITE;
+    delete process.env.PRODUCTION_TASK_CUSTOMIZATION_PACKED_WRITE;
+    await mongoose.disconnect();
+    await packedPlanDatabase.stop();
+    packedPlanDatabase = undefined;
+  });
+
   const orderId = '660000000000000000200001';
   const orderItemId = '660000000000000000200002';
   const shopId = '660000000000000000200003';
@@ -607,19 +622,50 @@ describe('order fulfillment E2E contract', () => {
     });
   });
 
-  test('maps order item through production, vendor submission, shipment, and finance snapshot', async () => {
+  test.each([
+    ['inline', 1], ['packed', 1], ['inline', 2], ['packed', 2],
+  ])('maps an order with %s storage and rate version %i through vendor submission and finance', async (format, version) => {
+    if (format === 'packed') {
+      packedPlanDatabase = await MongoMemoryServer.create();
+      await mongoose.connect(packedPlanDatabase.getUri('lng_web_be_develop'));
+      process.env.FULFILLMENT_PLAN_SNAPSHOT_PACKED_WRITE = 'true';
+      const realRepository = jest.requireActual('../../src/modules/mapping/repositories/fulfillmentPlan.repository');
+      fulfillmentPlanRepository.findActiveByOrderItem.mockImplementation(realRepository.findActiveByOrderItem);
+      fulfillmentPlanRepository.upsertByOrderItem.mockImplementation(realRepository.upsertByOrderItem);
+    }
+    const rateChange = new Date('2026-11-20T00:00:00Z');
+    const firstRate = { version: 1, baseCostAmount: 894, effectiveFrom: new Date('2026-11-01T00:00:00Z'),
+      effectiveTo: new Date(rateChange.getTime() - 1) };
+    const secondRate = { version: 2, baseCostAmount: 994, effectiveFrom: rateChange };
+    const selectedRate = version === 1 ? firstRate : secondRate;
+    order.orderedAt = selectedRate.effectiveFrom;
+    vendorPublic.selectCostRate = jest.requireActual('../../src/modules/vendor/services/vendor.service').selectCostRate;
+    vendorPublic.listActiveVendorCostCenters.mockResolvedValue([{
+      ...vendorCostCenter, costRateHistory: [firstRate, secondRate],
+    }]);
     const plan = await mappingService.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
       vendorCostCenterId,
     }, authContext);
+
+    if (format === 'packed') {
+      const stored = await mongoose.connection.db.collection('fulfillmentplans')
+        .findOne({ orderItemId: new mongoose.Types.ObjectId(orderItemId) });
+      expect(stored._packedBson).toBeDefined();
+      expect(stored.snapshot.vendorCostCenter).toBeNull();
+    }
 
     expect(plan).toMatchObject({
       status: 'READY',
       selectionMode: 'MANUAL',
       vendorProduct: { id: vendorProductId },
       vendorCostCenter: { id: vendorCostCenterId },
-      costEstimate: { totalAmount: 994 },
+      costEstimate: { totalAmount: selectedRate.baseCostAmount + 100, costRateVersion: version },
     });
+    expect(orderPublic.updateOrderWorkbenchItem.mock.calls.some(([, , patch]) => (
+      patch.fulfillmentPlan?.vendorCostCenter?.sku === vendorCostCenter.sku
+      && patch.fulfillmentPlan?.costEstimate?.costRateVersion === version
+    ))).toBe(true);
     expect(orderPublic.updateCostCenterStatusForOrder).toHaveBeenCalledWith(orderId);
     expect(orderPublic.updatePsdStatusForOrder).toHaveBeenCalledWith(orderId);
 
@@ -631,6 +677,24 @@ describe('order fulfillment E2E contract', () => {
       qcStatus: 'NOT_READY',
     });
     expect(item.status).toBe('NEED_PRODUCTION');
+
+    if (format === 'packed') {
+      process.env.PRODUCTION_TASK_CUSTOMIZATION_PACKED_WRITE = 'true';
+      const productionRepository = jest.requireActual('../../src/modules/production/repositories/productionTask.repository');
+      await productionRepository.upsertByOrderItem(orderItemId, productionTask);
+      const storedTask = await mongoose.connection.db.collection('productiontasks')
+        .findOne({ orderItemId: new mongoose.Types.ObjectId(orderItemId) });
+      expect(storedTask.customizationSnapshot.customerInputs._packedBson).toBeDefined();
+      productionTaskRepository.findById.mockImplementation(productionRepository.findById);
+      productionTaskRepository.findByOrderItem.mockImplementation((id) => productionRepository.findByOrderItem(id));
+      // Use real MongoDB updates while the service's transaction is stubbed by this contract test.
+      productionTaskRepository.updateById.mockImplementation((id, patch) => productionRepository.updateById(id, patch));
+      productionTaskRepository.updateByIdIf.mockImplementation((id, filter, patch) =>
+        productionRepository.updateByIdIf(id, filter, patch));
+      productionTaskRepository.updateFileCheckOutputIfMutable.mockImplementation((id, slot, expected, patch, options) =>
+        productionRepository.updateFileCheckOutputIfMutable(id, slot, expected, patch,
+          { assignedDesignUserId: options?.assignedDesignUserId }));
+    }
 
     await productionService.assignCsTask(productionTaskId, {
       csAssigneeId: scaleWorkerId,
@@ -667,6 +731,7 @@ describe('order fulfillment E2E contract', () => {
     expect(readyTask).toMatchObject({
       status: 'READY_TO_SEND_VENDOR',
       qcStatus: 'PASSED',
+      customization: { customerInputs: customizationView.customerInputs },
     });
     expect(item.status).toBe('READY_TO_SEND_VENDOR');
 
@@ -682,6 +747,9 @@ describe('order fulfillment E2E contract', () => {
         actorId: accountId,
       })],
     });
+    expect(vendorSubmission.payloadSnapshot.vendorCostCenter).toMatchObject({
+      id: vendorCostCenterId, code: vendorCostCenter.code,
+    });
     expect(JSON.stringify(await vendorSubmissionService.getPayloadPreview(vendorSubmissionId, authContext)))
       .not.toMatch(/localPath|providerSecret|token|secret/i);
 
@@ -691,7 +759,7 @@ describe('order fulfillment E2E contract', () => {
       expect.objectContaining({ status: 'READY', actorId: accountId }),
       expect.objectContaining({ status: 'SUBMITTED', actorId: accountId }),
     ]));
-    expect(productionTask.status).toBe('SENT_TO_VENDOR');
+    expect((await productionTaskRepository.findById(productionTaskId)).status).toBe('SENT_TO_VENDOR');
     expect(item.status).toBe('SENT_TO_VENDOR');
 
     const pendingShipment = await shipmentService.createFromVendorSubmission(vendorSubmissionId, authContext);
@@ -723,9 +791,10 @@ describe('order fulfillment E2E contract', () => {
     const snapshot = await financeService.recalculateOrderItem(orderItemId, authContext);
     expect(snapshot).toMatchObject({
       orderItemId,
-      fulfillmentPlanId,
+      fulfillmentPlanId: plan.id,
       vendorProductId,
       vendorCostCenterId,
+      costRate: { version, effectiveFrom: selectedRate.effectiveFrom },
       shipmentId,
       snapshotStatus: 'ESTIMATED',
       revenue: {
@@ -734,12 +803,12 @@ describe('order fulfillment E2E contract', () => {
         refundAmount: 0,
       },
       cost: {
-        baseCostAmount: 894,
-        totalCostAmount: 994,
+        baseCostAmount: selectedRate.baseCostAmount,
+        totalCostAmount: selectedRate.baseCostAmount + 100,
         costStatus: 'PRESENT',
       },
       margin: {
-        grossProfitAmount: 2561,
+        grossProfitAmount: 3455 - selectedRate.baseCostAmount,
       },
     });
     expect(mongoose.startSession).toHaveBeenCalledTimes(1);
@@ -747,7 +816,7 @@ describe('order fulfillment E2E contract', () => {
       action: 'FINANCE_ORDER_ITEM_RECALCULATED',
       entityId: orderItemId,
     }), { session: financeTransactionSession });
-  });
+  }, 60000);
 
   test('delivers the parent order when a sibling is cancelled', async () => {
     const cancelledItem = {
@@ -850,7 +919,8 @@ describe('order fulfillment E2E contract', () => {
     expect(financeSnapshotRepository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId,
       expect.objectContaining({
         financialStatus: 'CANCELLED',
-        effectiveFulfillmentCostAmount: null,
+        effectiveFulfillmentCostAmount: 0,
+        profitBeforeAdsAmount: -425,
         feeAmount: 425,
       }), expect.anything());
   });

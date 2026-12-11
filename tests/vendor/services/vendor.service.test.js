@@ -82,6 +82,7 @@ const catalogPublic = require('../../../src/modules/catalog/public');
 const vendorRepository = require('../../../src/modules/vendor/repositories/vendor.repository');
 const productRepository = require('../../../src/modules/vendor/repositories/vendorProduct.repository');
 const costCenterRepository = require('../../../src/modules/vendor/repositories/vendorCostCenter.repository');
+const VendorCostCenter = require('../../../src/modules/vendor/models/vendorCostCenter.model');
 const integrationRepository = require('../../../src/modules/vendor/repositories/vendorIntegrationConfig.repository');
 const integrationAdapterRegistry = require('../../../src/modules/vendor/services/vendorIntegrationAdapterRegistry.service');
 const migrationReviewRepository = require('../../../src/modules/vendor/repositories/vendorMigrationReview.repository');
@@ -639,6 +640,66 @@ describe('vendor.service', () => {
     expect(result.allCandidates[0]).toMatchObject({ size: 'M', color: 'Black' });
   });
 
+  test.each([
+    ['UV', null],
+    ['DTF', 'DTF'],
+  ])('imports MangoTee variants with %s technology and links the existing product', async (technology, printMethod) => {
+    const externalProductId = '8c14c598-5c90-42d0-ba1b-316e3aeb9e65';
+    const sku = `PROD-${externalProductId}`;
+    const product = { _id: productId, vendorId, code: sku.toUpperCase(), name: 'Acrylic Keychain' };
+    vendorRepository.findById.mockResolvedValue({ _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' });
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (config) => config);
+    await service.updateVendorIntegrationConfig(vendorId, {
+      providerKey: 'MANGOTEE',
+      authType: 'API_KEY',
+      accessToken: 'test-token',
+      baseUrl: 'https://v3.mangoteeprints.com/api/public/v1',
+    });
+    integrationRepository.findByVendorId.mockResolvedValue({
+      ...integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0],
+      status: 'CONNECTED',
+    });
+
+    const attributes = { print_areas: ['front'], print_tech: null };
+    const fetchVariations = jest.fn().mockResolvedValue({
+      items: [{ sku: 'AK002', size: '2 INCHES', price: '2.20', attributes }],
+    });
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchVariations });
+    productRepository.findByCode.mockResolvedValue(product);
+    productRepository.update.mockImplementationOnce(async (id, patch) => ({ ...product, ...patch }));
+    costCenterRepository.findByProductAndCode.mockResolvedValue(null);
+    costCenterRepository.create.mockImplementationOnce(async (payload) => {
+      const center = new VendorCostCenter(payload);
+      await center.validate();
+      return center.toObject();
+    });
+
+    const input = {
+      vendorId,
+      products: [{ id: externalProductId, sku, name: product.name, attributes: { print_technology: technology } }],
+    };
+    const result = await service.importMangoteeCatalogProducts(input);
+
+    expect(result).toMatchObject({ createdProducts: 0, createdCostCenters: 1, failed: [] });
+    expect(productRepository.update).toHaveBeenCalledWith(productId, expect.objectContaining({ externalProductId }));
+    expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+      vendorProductId: productId,
+      sku: 'AK002',
+      baseCostAmount: 220,
+      printMethod,
+      attributes,
+    }));
+
+    productRepository.findByCode.mockResolvedValue(await productRepository.update.mock.results[0].value);
+    costCenterRepository.findByProductAndCode.mockResolvedValue(await costCenterRepository.create.mock.results[0].value);
+    await expect(service.importMangoteeCatalogProducts(input)).resolves.toMatchObject({
+      createdProducts: 0,
+      createdCostCenters: 0,
+      failed: [],
+    });
+    expect(costCenterRepository.create).toHaveBeenCalledTimes(1);
+  });
+
   test('updateVendorIntegrationConfig stores encrypted secrets and returns masked DTO', async () => {
     let storedConfig;
     integrationRepository.upsertByVendorAndProvider.mockImplementation(async (payload) => {
@@ -885,12 +946,13 @@ describe('vendor.service', () => {
       vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
     });
     const shipping = { economyAmount: 805, additionalAmount: 299 };
-    const fetchFacilityShipping = jest.fn().mockResolvedValueOnce(shipping).mockResolvedValueOnce(null);
+    const rates = [{ countryCode: 'US', method: 'standard', ...shipping }];
+    const fetchFacilityShipping = jest.fn().mockResolvedValueOnce(rates).mockResolvedValueOnce(null);
     integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchFacilityShipping });
     const facility = (partnerId) => ({ burgerprints: { partnerId } });
     costCenterRepository.listByProduct.mockResolvedValue([
       { _id: costCenterId, __v: 3, sku: 'UPDATE', baseCostAmount: 1400, metadata: facility('Sierra') },
-      { _id: 'same', __v: 4, sku: 'SAME', domesticShipping: shipping, metadata: facility('Sierra') },
+      { _id: 'same', __v: 4, sku: 'SAME', domesticShipping: shipping, shippingRates: rates, metadata: facility('Sierra') },
       { _id: 'missing', __v: 5, sku: 'MISSING', domesticShipping: shipping, metadata: facility('Spire') },
     ]);
     costCenterRepository.bulkAppendBurgerprintsShipping.mockResolvedValue(1);
@@ -905,6 +967,19 @@ describe('vendor.service', () => {
         })]),
       }),
     ]);
+  });
+
+  test('selects country and service rates without falling back to a different method', () => {
+    const rates = { shippingRates: [
+      { countryCode: 'US', method: 'standard', economyAmount: 500, additionalAmount: 150 },
+      { countryCode: 'US', method: 'express', economyAmount: 1100, additionalAmount: 299 },
+      { countryCode: 'CA', method: 'express', economyAmount: 1800, additionalAmount: 400 },
+    ] };
+    const order = (countryCode, level) => ({ shippingAddress: { countryCode }, shippingService: { level } });
+    expect(service.getBurgerprintsShipping(order('US', 'Standard'), rates)).toEqual({ method: 'standard', economyAmount: 500, additionalAmount: 150 });
+    expect(service.getBurgerprintsShipping(order('CA', 'Expedited'), rates)).toEqual({ method: 'express', economyAmount: 1800, additionalAmount: 400 });
+    expect(service.getBurgerprintsShipping(order('CA', 'Standard'), rates)).toBeNull();
+    expect(service.getBurgerprintsShipping(order('US', 'Priority'), rates)).toBeNull();
   });
 
   test('preserves the local outbound error when syncing BurgerPrints shipping', async () => {
@@ -937,7 +1012,7 @@ describe('vendor.service', () => {
     integrationAdapterRegistry.getAdapter.mockReturnValue({
       fetchProduct: jest.fn().mockResolvedValue({ short_code: 'BASE', name: 'Shirt', url: imageUrl, variations }),
       fetchFacilityPrintMethods: jest.fn().mockResolvedValue(new Map([['p1', 'DTF']])),
-      fetchFacilityShipping: jest.fn().mockResolvedValue({ economyAmount: 805, additionalAmount: 299 }),
+      fetchFacilityShipping: jest.fn().mockResolvedValue([{ countryCode: 'US', method: 'standard', economyAmount: 805, additionalAmount: 299 }]),
     });
     productRepository.findByCode.mockResolvedValueOnce(null).mockResolvedValueOnce({ _id: productId, vendorId, name: 'Shirt' });
     productRepository.create.mockResolvedValue({ _id: productId, vendorId, name: 'Shirt', baseCostAmount: 1200 });

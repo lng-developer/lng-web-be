@@ -3,6 +3,9 @@ const OrderWorkbenchProjection = require('../models/orderWorkbenchProjection.mod
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
 const { trackingSlaPageStages } = require('./orderSortStages');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
+const { mapPackedRecords } = require('../../../shared/utils/packedBson');
+const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFields');
+const { detailFields, packWorkbenchItem, unpackWorkbenchItem } = require('../utils/workbenchItemStorage');
 const {
   activeOrderStatuses, addressValidationStatuses, caseStatuses, costCenterStatuses, orderItemStatuses, orderListTabs, orderStatuses, paymentStatuses,
 } = require('../constants/orderStatuses');
@@ -583,7 +586,24 @@ async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, 
   return { ...emptyTabCounts(), ...result };
 }
 
+function rewriteProjectionStorage({ mode, ...options }) {
+  const pack = mode === 'pack';
+  const paths = Object.entries(detailFields).flatMap(([group, fields]) =>
+    (pack ? fields : ['_packedBson']).map((field) => ({ [`items.${group}.${field}`]: { $exists: true } })));
+  return rewriteStoredFields(OrderWorkbenchProjection.collection, {
+    ...options,
+    mode,
+    filter: { $or: paths },
+    fields: ['items'],
+    transform(row) {
+      const items = mapPackedRecords(row.items, pack ? packWorkbenchItem : unpackWorkbenchItem);
+      return items === row.items ? row : { ...row, items };
+    },
+  });
+}
+
 module.exports = {
+  rewriteProjectionStorage,
   buildFilter,
   countByTabs,
   findPage,

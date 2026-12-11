@@ -2,7 +2,32 @@ const ProductionTask = require('../models/productionTask.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
+const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const { productionQcStatuses, productionTaskStatuses } = require('../constants/production.constants');
+
+const { BSON } = mongoose.mongo;
+const inputPath = 'customizationSnapshot.customerInputs';
+
+function packCustomizationInputs(inputs) {
+  if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return inputs;
+  return packBsonFields(inputs, ['texts', 'options']);
+}
+
+function withCustomizationInputs(task, customerInputs) {
+  return { ...task, customizationSnapshot: { ...task.customizationSnapshot, customerInputs } };
+}
+
+function readTask(task) {
+  const inputs = task?.customizationSnapshot?.customerInputs;
+  return inputs?._packedBson ? withCustomizationInputs(task, unpackBsonFields(inputs)) : task;
+}
+
+function writeTask(patch) {
+  if (process.env.PRODUCTION_TASK_CUSTOMIZATION_PACKED_WRITE !== 'true') return patch;
+  const inputs = patch.customizationSnapshot?.customerInputs;
+  const stored = packCustomizationInputs(inputs);
+  return stored === inputs ? patch : withCustomizationInputs(patch, stored);
+}
 
 const OUTPUT_UPLOADED_STATUSES = [
   productionTaskStatuses.QC_PENDING,
@@ -93,17 +118,17 @@ function parseSort(sort) {
 }
 
 async function findById(taskId) {
-  return ProductionTask.findById(taskId).lean();
+  return readTask(await ProductionTask.findById(taskId).lean());
 }
 
 async function findByOrderItem(orderItemId, { session } = {}) {
   const query = ProductionTask.findOne({ orderItemId });
   if (session) query.session(session);
-  return query.lean();
+  return readTask(await query.lean());
 }
 
 async function listByOrderItemIds(orderItemIds = []) {
-  return ProductionTask.find({ orderItemId: { $in: orderItemIds } }).lean();
+  return (await ProductionTask.find({ orderItemId: { $in: orderItemIds } }).lean()).map(readTask);
 }
 
 async function listSummariesByOrderItemIds(orderItemIds = []) {
@@ -462,7 +487,7 @@ async function list(query = {}, { maxLimit = 100 } = {}) {
     ProductionTask.countDocuments(filter),
   ]);
 
-  return toPaginatedResult({ items, total, page, limit });
+  return toPaginatedResult({ items: items.map(readTask), total, page, limit });
 }
 
 async function summarize(query = {}) {
@@ -705,17 +730,18 @@ async function summarizeQueueCounts(query = {}) {
 }
 
 async function listForExport(query = {}) {
-  if (query.sort === 'urgency') return ProductionTask.aggregate(urgencyPipeline(buildFilter(query), 0, Math.min(Number(query.limit || 1000), 5000)));
-  return ProductionTask.find(buildFilter(query))
-    .sort(parseSort(query.sort))
-    .limit(Math.min(Number(query.limit || 1000), 5000))
-    .lean();
+  const filter = buildFilter(query);
+  const limit = Math.min(Number(query.limit || 1000), 5000);
+  const tasks = await (query.sort === 'urgency'
+    ? ProductionTask.aggregate(urgencyPipeline(filter, 0, limit))
+    : ProductionTask.find(filter).sort(parseSort(query.sort)).limit(limit).lean());
+  return tasks.map(readTask);
 }
 
 async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     { orderItemId },
-    { $set: payload },
+    { $set: writeTask(payload) },
     {
       upsert: true,
       returnDocument: 'after',
@@ -723,11 +749,11 @@ async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
       setDefaultsOnInsert: true,
       session,
     },
-  ).lean();
+  ).lean());
 }
 
 async function cancelTask(taskId, { session, allowSentToVendor = false, patch = {} } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       _id: taskId,
       ...(allowSentToVendor ? {} : { status: { $ne: productionTaskStatuses.SENT_TO_VENDOR } }),
@@ -736,19 +762,19 @@ async function cancelTask(taskId, { session, allowSentToVendor = false, patch = 
       $set: {
         status: productionTaskStatuses.CANCELLED,
         'orderSnapshot.status': 'CANCELLED',
-        ...patch,
+        ...writeTask(patch),
       },
     },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function updateById(taskId, patch, { session } = {}) {
-  return ProductionTask.findByIdAndUpdate(
+  return readTask(await ProductionTask.findByIdAndUpdate(
     taskId,
-    { $set: patch },
+    { $set: writeTask(patch) },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function upsertByOrderItemWithResult(
@@ -756,7 +782,7 @@ async function upsertByOrderItemWithResult(
 ) {
   const result = await ProductionTask.findOneAndUpdate(
     { orderItemId },
-    { $set: payload, $setOnInsert: setOnInsert },
+    { $set: writeTask(payload), $setOnInsert: writeTask(setOnInsert) },
     {
       upsert: true,
       returnDocument: 'after',
@@ -766,19 +792,19 @@ async function upsertByOrderItemWithResult(
       session,
     },
   ).lean();
-  return { task: result.value, created: !result.lastErrorObject?.updatedExisting };
+  return { task: readTask(result.value), created: !result.lastErrorObject?.updatedExisting };
 }
 
 async function updateByIdIf(taskId, filter, patch, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     { _id: taskId, ...filter },
-    { $set: patch },
+    { $set: writeTask(patch) },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function updateScaledOutputIfMutable(taskId, patch, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       _id: taskId,
       status: {
@@ -792,7 +818,7 @@ async function updateScaledOutputIfMutable(taskId, patch, { session } = {}) {
     },
     { $set: patch },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 function mutableScaleFilter(taskId) {
@@ -810,19 +836,19 @@ function mutableScaleFilter(taskId) {
 }
 
 async function appendFileCheckIfMutable(taskId, fileCheck, { session, assignedDesignUserId } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     { ...mutableScaleFilter(taskId), 'fileChecks.slotKey': { $ne: fileCheck.slotKey },
       ...(assignedDesignUserId ? { assignedDesignUserId } : {}),
     },
     { $push: { fileChecks: fileCheck } },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function updateFileCheckOutputIfMutable(
   taskId, fileCheckId, expected, patch, { session, assignedDesignUserId } = {},
 ) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       ...mutableScaleFilter(taskId),
       ...(assignedDesignUserId ? { assignedDesignUserId } : {}),
@@ -839,7 +865,7 @@ async function updateFileCheckOutputIfMutable(
       runValidators: true,
       session,
     },
-  ).lean();
+  ).lean());
 }
 
 async function updateOrderAddressSnapshot(orderId, order = {}) {
@@ -854,13 +880,14 @@ async function updateOrderAddressSnapshot(orderId, order = {}) {
   );
 }
 
-function listQcPassedForWorkScore(limit) {
-  return ProductionTask.find({ qcStatus: productionQcStatuses.PASSED })
-    .sort({ _id: 1 }).limit(limit).lean();
+async function listQcPassedForWorkScore(limit) {
+  const tasks = await ProductionTask.find({ qcStatus: productionQcStatuses.PASSED }).sort({ _id: 1 }).limit(limit).lean();
+  return tasks.map(readTask);
 }
 
-function listByOrderId(orderId) {
-  return ProductionTask.find({ orderId }).sort({ createdAt: 1, _id: 1 }).lean();
+async function listByOrderId(orderId) {
+  const tasks = await ProductionTask.find({ orderId }).sort({ createdAt: 1, _id: 1 }).lean();
+  return tasks.map(readTask);
 }
 
 function findAssignedTaskReferencingInputAsset(assetId, assignedDesignUserId) {
@@ -885,22 +912,51 @@ function findSellerTaskReferencingAsset(assetId, orderItemIds) {
 }
 
 async function removeFileCheck(taskId, fileCheckId) {
-  return ProductionTask.findByIdAndUpdate(
+  return readTask(await ProductionTask.findByIdAndUpdate(
     taskId,
     { $pull: { fileChecks: { _id: fileCheckId, outputAssetId: null } } },
     { returnDocument: 'after' },
-  ).lean();
+  ).lean());
 }
 
 async function removeFileCheckIfMutable(taskId, fileCheckId, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       ...mutableScaleFilter(taskId),
       fileChecks: { $elemMatch: { _id: fileCheckId } },
     },
     { $pull: { fileChecks: { _id: fileCheckId } } },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
+}
+
+async function rewriteCustomizationInputs({ mode, dryRun = true, limit = 0 }) {
+  if (!['pack', 'inline'].includes(mode)) throw new Error('Customization rewrite mode must be pack or inline');
+  const pack = mode === 'pack';
+  const filter = {
+    [`${inputPath}._packedBson`]: { $exists: !pack },
+    ...(pack && { $or: ['texts', 'options'].map((key) => ({ [`${inputPath}.${key}`]: { $exists: true } })) }),
+  };
+  const rows = ProductionTask.find(filter).select(`updatedAt ${inputPath}`).sort({ _id: 1 }).limit(limit).lean()
+    .cursor({ batchSize: 50 });
+  const result = { scanned: 0, eligible: 0, written: 0, conflicts: 0, beforeBytes: 0, afterBytes: 0 };
+  for await (const row of rows) {
+    result.scanned += 1;
+    const before = row.customizationSnapshot.customerInputs;
+    const after = pack ? packCustomizationInputs(before) : unpackBsonFields(before);
+    if (after === before) continue;
+    result.eligible += 1;
+    result.beforeBytes += BSON.calculateObjectSize(before);
+    result.afterBytes += BSON.calculateObjectSize(after);
+    if (dryRun) continue;
+
+    const saved = await ProductionTask.collection.updateOne({
+      _id: row._id, updatedAt: row.updatedAt ?? null, [inputPath]: { $eq: before },
+    }, { $set: { [inputPath]: after } });
+    result.written += saved.modifiedCount;
+    result.conflicts += 1 - saved.modifiedCount;
+  }
+  return result;
 }
 
 async function syncListingDisplayImage(listingId, productImageUrl) {
@@ -935,6 +991,7 @@ module.exports = {
   appendFileCheckIfMutable,
   removeFileCheck,
   removeFileCheckIfMutable,
+  rewriteCustomizationInputs,
   updateFileCheckOutputIfMutable,
   updateScaledOutputIfMutable,
   updateOrderAddressSnapshot,

@@ -382,6 +382,11 @@ async function getShipmentByOrderItem(orderItemId, authContext) {
   return toShipmentDto(shipment);
 }
 
+async function hasTrackingHistoryForOrderItem(orderItemId) {
+  assertValidObjectId(orderItemId, 'orderItemId');
+  return await repository.hasTrackedShipment(orderItemId) || orderPublic.hasShipmentTrackingEvent(orderItemId);
+}
+
 function writeShipment(poll, mutate, ...args) {
   return poll ? poll.write(session => (session === undefined ? mutate(...args) : mutate(...args, session))) : mutate(...args);
 }
@@ -1308,6 +1313,22 @@ async function findShippedByShop(shopId, options = {}) {
   return repository.findShippedByShop(shopId, options);
 }
 
+async function updateMarketplaceConfirmationStatus(shipmentId, { status, expectedStatus }, authContext) {
+  if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
+  const shipment = await loadShipment(shipmentId);
+  assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  const current = shipment.marketplaceConfirmationStatus || 'PENDING';
+  if (current !== expectedStatus) throw conflict('Marketplace confirmation status changed; refresh and try again');
+  if (current === status) return toShipmentDto(shipment);
+  const updated = await repository.updateMarketplaceConfirmationIfCurrent(shipmentId, expectedStatus, {
+    marketplaceConfirmationStatus: status, marketplaceConfirmedAt: status === 'CONFIRMED' ? new Date() : null,
+  });
+  if (!updated) throw conflict('Marketplace confirmation status changed; refresh and try again');
+  await recordShipmentOperation({ action: 'MARKETPLACE_CONFIRMATION_MANUALLY_UPDATED', shipment: updated, authContext,
+    changes: { marketplaceConfirmationStatus: { from: current, to: status } } });
+  return toShipmentDto(updated);
+}
+
 async function updateMarketplaceConfirmation(shipmentIds, data) {
   return repository.updateMarketplaceConfirmation(shipmentIds, data);
 }
@@ -1319,11 +1340,13 @@ module.exports = {
   exportShipmentsCsv,
   getShipment,
   getShipmentByOrderItem,
+  hasTrackingHistoryForOrderItem,
   guardedVendorTrackingWrite,
   findByIds,
   findReadyForMarketplaceUpload,
   findShippedByShop,
   updateMarketplaceConfirmation,
+  updateMarketplaceConfirmationStatus,
   listShipments,
   listSummariesByOrderItemIds,
   recheckSelectedShipments,

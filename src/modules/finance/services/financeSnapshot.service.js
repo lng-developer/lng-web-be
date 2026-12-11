@@ -814,22 +814,13 @@ async function buildSnapshotPayload(orderItemId, authContext, session) {
   ]);
   const revenue = calculateRevenue(item, { feeAmount, refundAmount, hasAllocatedFees });
   const isCancelled = revenue.financialStatus === 'CANCELLED' || String(item.status || '').toUpperCase() === 'CANCELLED';
-  const unmatchedPlan = !fulfillmentPlan || (fulfillmentPlan.status === 'BLOCKED'
-    && !fulfillmentPlan.vendor && !fulfillmentPlan.vendorProduct && !fulfillmentPlan.vendorCostCenter
-    && !fulfillmentPlan.costEstimate);
-  const hasEstimateOnlyPlan = unmatchedPlan || fulfillmentPlan?.status === 'READY';
-  let isZeroCost = false;
-  if (isCancelled && hasEstimateOnlyPlan && !shipment && existingSnapshot?.actualVendorTotalAmount == null) {
-    const vendorSubmissionPublic = require('../../vendorSubmission/public');
-    const productionPublic = require('../../production/public');
-    const [submission, tasks] = await Promise.all([
-      vendorSubmissionPublic.getByOrderItemId(orderItemId),
-      productionPublic.listTaskSummariesByOrderItemIds([orderItemId], { system: true }),
-    ]);
-    isZeroCost = !submission && tasks.every((task) => task.productionStatus === 'CANCELLED'
-      && !task.sentToVendorAt && !task.vendorSubmission);
-  }
-  const cost = { ...calculateCost(fulfillmentPlan, isZeroCost), estimatedCostCurrency: fulfillmentPlan?.costEstimate?.currency || null };
+  const isZeroCost = isCancelled && existingSnapshot?.actualVendorTotalAmount == null
+    && !String(shipment?.trackingNumber || '').trim()
+    && !await shipmentPublic.hasTrackingHistoryForOrderItem(orderItemId);
+  const cost = {
+    ...calculateCost(fulfillmentPlan, isZeroCost),
+    estimatedCostCurrency: isZeroCost ? null : fulfillmentPlan?.costEstimate?.currency || null,
+  };
   if (!fulfillmentPlan && existingSnapshot?.actualVendorTotalAmount != null) {
     cost.costLines = (existingSnapshot.costLines || []).filter(line => line.code === 'LNG_FULFILLMENT_FEE');
   }

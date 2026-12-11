@@ -125,6 +125,13 @@ router.patch(
 );
 
 router.patch(
+  '/:id/marketplace-confirmation',
+  authPublic.authenticate,
+  requireWrite,
+  asyncHandler(controller.updateMarketplaceConfirmationStatus),
+);
+
+router.patch(
   '/:id/status',
   authPublic.authenticate,
   requireWrite,

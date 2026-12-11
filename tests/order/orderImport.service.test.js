@@ -10,11 +10,13 @@ jest.mock('../../src/modules/hr/public', () => ({
 
 jest.mock('../../src/modules/catalog/public', () => ({
   findOrCreateDraftListingForOrderItem: jest.fn(),
+  getListingSummariesByIds: jest.fn().mockResolvedValue([]),
 }));
 
 jest.mock('../../src/modules/order/repositories/order.repository', () => ({
   create: jest.fn(),
   findByExternalIdentity: jest.fn(),
+  listImportIdentities: jest.fn(),
   updateFromExternalImport: jest.fn(),
   updateAssignedStaffIds: jest.fn(),
 }));
@@ -23,6 +25,7 @@ jest.mock('../../src/modules/order/repositories/orderItem.repository', () => ({
   create: jest.fn(),
   findByExternalIdentity: jest.fn(),
   listAllByOrder: jest.fn(),
+  listImportAsinsByOrderIds: jest.fn(),
   updateFromExternalImport: jest.fn(),
   updateListingId: jest.fn(),
 }));
@@ -48,6 +51,7 @@ jest.mock('../../src/modules/order/services/orderWorkbenchProjection.service', (
 
 jest.mock('../../src/modules/finance/public', () => ({
   relinkFinanceRowsForOrderItem: jest.fn().mockResolvedValue({ linkedCount: 0 }),
+  reconcileSkippedOrderItemFinance: jest.fn().mockResolvedValue({ linkedCount: 0 }),
   requestSnapshotRecalculation: jest.fn().mockResolvedValue({ queued: true }),
 }));
 
@@ -95,6 +99,61 @@ describe('orderImportService', () => {
     orderRepository.updateAssignedStaffIds.mockResolvedValue({});
     orderItemRepository.listAllByOrder.mockResolvedValue([]);
     require('../../src/modules/order/services/etsyOrderStatus.service').reconcile.mockResolvedValue(false);
+  });
+
+  test('batch skip accepts only unchanged valid orders owned by the import shop', async () => {
+    const dto = { ...oneItemDto, externalStatus: 'UNSHIPPED' };
+    const candidates = [dto, ...['changed', 'other-shop', 'invalid', 'new'].map((externalOrderId) => ({
+      ...dto, externalOrderId, items: externalOrderId === 'invalid' ? [] : dto.items,
+    }))];
+    orderRepository.listImportIdentities.mockResolvedValue([
+      { _id: 'same', shopId: dto.shopId, externalOrderId: dto.externalOrderId, externalStatus: 'UNSHIPPED' },
+      { _id: 'changed', shopId: dto.shopId, externalOrderId: 'changed', externalStatus: 'SHIPPED' },
+      { _id: 'other', shopId: 'shop-2', externalOrderId: 'other-shop', externalStatus: 'UNSHIPPED' },
+    ]);
+
+    await expect(orderImportService.listUnchangedAmazonImportOrders(candidates)).resolves.toEqual([
+      { externalOrderId: dto.externalOrderId, orderId: 'same' },
+    ]);
+    expect(orderRepository.listImportIdentities).toHaveBeenCalledTimes(1);
+    expect(orderRepository.listImportIdentities).toHaveBeenCalledWith({
+      salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US',
+      externalOrderIds: [dto.externalOrderId, 'changed', 'other-shop', 'new'],
+    });
+    expect(orderItemRepository.listImportAsinsByOrderIds).not.toHaveBeenCalled();
+    expect(catalogPublic.getListingSummariesByIds).not.toHaveBeenCalled();
+  });
+
+  test('batch skip requires a matching saved and linked ASIN for each reported item with listing data', async () => {
+    const dto = {
+      ...oneItemDto,
+      externalStatus: 'UNSHIPPED',
+      items: [{ ...oneItemDto.items[0], externalItemId: ' line-1 ', asin: ' b0h7qzqx6h ', title: 'Test listing' }],
+    };
+    const externalOrderIds = ['same', 'changed-asin', 'missing-asin', 'different-line', 'wrong-listing', 'missing-listing'];
+    const candidates = externalOrderIds.map((externalOrderId) => ({ ...dto, externalOrderId }));
+    orderRepository.listImportIdentities.mockResolvedValue(externalOrderIds.map((externalOrderId) => ({
+      _id: externalOrderId, shopId: dto.shopId, externalOrderId, externalStatus: dto.externalStatus,
+    })));
+    orderItemRepository.listImportAsinsByOrderIds.mockResolvedValue([
+      { orderId: 'same', externalItemId: 'line-1', asin: 'B0H7QZQX6H', listingId: 'correct-listing' },
+      { orderId: 'changed-asin', externalItemId: 'line-1', asin: 'B0H7QZQX6J' },
+      { orderId: 'missing-asin', externalItemId: 'line-1', asin: null },
+      { orderId: 'different-line', externalItemId: 'line-2', asin: 'B0H7QZQX6H' },
+      { orderId: 'wrong-listing', externalItemId: 'line-1', asin: 'B0H7QZQX6H', listingId: 'wrong-listing' },
+      { orderId: 'missing-listing', externalItemId: 'line-1', asin: 'B0H7QZQX6H' },
+    ]);
+    catalogPublic.getListingSummariesByIds.mockResolvedValueOnce([
+      { _id: 'correct-listing', asin: 'B0H7QZQX6H' },
+      { _id: 'wrong-listing', asin: 'B0H7QZQX6J' },
+    ]);
+
+    await expect(orderImportService.listUnchangedAmazonImportOrders(candidates)).resolves.toEqual([
+      { externalOrderId: 'same', orderId: 'same' },
+    ]);
+    expect(orderItemRepository.listImportAsinsByOrderIds).toHaveBeenCalledTimes(1);
+    expect(orderItemRepository.listImportAsinsByOrderIds).toHaveBeenCalledWith(externalOrderIds);
+    expect(catalogPublic.getListingSummariesByIds).toHaveBeenCalledTimes(1);
   });
 
   test('reconciles Etsy state after rebuilding projection and returns terminal result to import pipeline', async () => {
@@ -389,9 +448,50 @@ describe('orderImportService', () => {
     expect(result).toMatchObject({ orderId: 'order-1', created: false, updated: false, skipped: true, itemResults: [] });
     expect(orderRepository.updateFromExternalImport).not.toHaveBeenCalled();
     expect(orderItemRepository.findByExternalIdentity).not.toHaveBeenCalled();
+    expect(orderItemRepository.listImportAsinsByOrderIds).not.toHaveBeenCalled();
     expect(orderTimelineService.appendTimeline).not.toHaveBeenCalled();
     expect(orderReadinessService.updateCostCenterStatusForOrder).not.toHaveBeenCalled();
     expect(orderReadinessService.updatePsdStatusForOrder).not.toHaveBeenCalled();
+  });
+
+  test.each([null, 'B0H7QZQX6J'])('reimports an unchanged-status Amazon order when the saved ASIN is %s', async (previousAsin) => {
+    const order = { _id: 'order-1', shopId: 'shop-1', externalStatus: 'UNSHIPPED' };
+    const item = { _id: 'item-1', orderId: 'order-1', externalItemId: 'line-1', asin: previousAsin };
+    orderRepository.findByExternalIdentity.mockResolvedValue(order);
+    orderRepository.updateFromExternalImport.mockResolvedValue(order);
+    orderItemRepository.findByExternalIdentity.mockResolvedValue(item);
+    orderItemRepository.listImportAsinsByOrderIds.mockResolvedValue([item]);
+    orderItemRepository.updateFromExternalImport.mockResolvedValue({ ...item, asin: 'B0H7QZQX6H' });
+
+    const result = await orderImportService.importExternalOrder({
+      ...oneItemDto,
+      externalStatus: 'UNSHIPPED',
+      items: [{ ...oneItemDto.items[0], asin: 'B0H7QZQX6H' }],
+    });
+
+    expect(result).toMatchObject({ updated: true, itemResults: [{ orderItemId: 'item-1', updated: true }] });
+    expect(orderItemRepository.updateFromExternalImport).toHaveBeenCalledWith(
+      'item-1', expect.objectContaining({ set: expect.objectContaining({ asin: 'B0H7QZQX6H' }) }),
+    );
+  });
+
+  test('preserves the saved ASIN when a status update has a blank Amazon report ASIN', async () => {
+    const order = { _id: 'order-1', shopId: 'shop-1', externalStatus: 'UNSHIPPED' };
+    const item = { _id: 'item-1', orderId: 'order-1', externalItemId: 'line-1', asin: 'B0H7QZQX6H' };
+    orderRepository.findByExternalIdentity.mockResolvedValue(order);
+    orderRepository.updateFromExternalImport.mockResolvedValue({ ...order, externalStatus: 'SHIPPED' });
+    orderItemRepository.findByExternalIdentity.mockResolvedValue(item);
+    orderItemRepository.updateFromExternalImport.mockResolvedValue(item);
+
+    await orderImportService.importExternalOrder({
+      ...oneItemDto,
+      externalStatus: 'SHIPPED',
+      items: [{ ...oneItemDto.items[0], asin: null }],
+    });
+
+    const [, update] = orderItemRepository.updateFromExternalImport.mock.calls[0];
+    expect(update.set).not.toHaveProperty('asin');
+    expect(orderItemRepository.listImportAsinsByOrderIds).not.toHaveBeenCalled();
   });
 
   test('relinks finance rows when an existing Amazon extension order is skipped', async () => {
@@ -404,15 +504,13 @@ describe('orderImportService', () => {
 
     await orderImportService.importExternalOrder(oneItemDto);
 
-    expect(financePublic.relinkFinanceRowsForOrderItem).toHaveBeenCalledWith(expect.objectContaining({
+    expect(financePublic.reconcileSkippedOrderItemFinance).toHaveBeenCalledWith(expect.objectContaining({
       orderId: 'order-1',
       orderItemId: 'item-1',
       externalItemId: 'line-1',
       sku: 'SKU-1',
-    }));
-    expect(financePublic.requestSnapshotRecalculation).toHaveBeenCalledWith({
-      orderItemId: 'item-1', reason: 'ORDER_IMPORTED',
-    });
+    }), { requireSnapshotRequest: false });
+    expect(financePublic.requestSnapshotRecalculation).not.toHaveBeenCalled();
   });
 
   test('retries a partial item import without recalculating readiness after the failed attempt', async () => {

@@ -40,6 +40,7 @@ const amazonTrackingSubmissionSchema = new mongoose.Schema({
     index: true,
   },
   amazonBatchId: { type: String, default: null },
+  manualStatus: { type: String, enum: ['SUCCEEDED', 'FAILED', null], default: null },
   result: {
     importedCount: { type: Number, default: 0 },
     failedCount: { type: Number, default: 0 },

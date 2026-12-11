@@ -66,6 +66,10 @@ async function findByOrderItem(orderItemId) {
   return Shipment.findOne({ orderItemId }).sort({ updatedAt: -1 }).lean();
 }
 
+async function hasTrackedShipment(orderItemId) {
+  return Boolean(await Shipment.findOne({ orderItemId, trackingNumber: /\S/ }).select('_id').lean());
+}
+
 async function listByOrderItemIds(orderItemIds = []) {
   return Shipment.find({
     orderItemId: { $in: orderItemIds },
@@ -257,9 +261,21 @@ function findFulfillmentRecords(ids) {
   return Shipment.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
 }
 
-async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId }) {
+async function updateMarketplaceConfirmationIfCurrent(shipmentId, expectedStatus, patch) {
+  const status = expectedStatus === 'PENDING' ? { $in: ['PENDING', null, ''] } : expectedStatus;
+  return Shipment.findOneAndUpdate({ _id: shipmentId, marketplaceConfirmationStatus: status },
+    { $set: patch }, { returnDocument: 'after', runValidators: true }).lean();
+}
+
+async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId, expectedSubmissionId }) {
   return Shipment.updateMany(
-    { _id: { $in: shipmentIds } },
+    {
+      _id: { $in: shipmentIds },
+      ...(expectedSubmissionId && {
+        marketplaceSubmissionId: expectedSubmissionId,
+        marketplaceConfirmationStatus: 'SUBMITTED',
+      }),
+    },
     {
       $set: {
         marketplaceConfirmationStatus: status,
@@ -293,9 +309,11 @@ module.exports = {
   updateVendorShipDateIfCurrent,
   findShippedByShop,
   updateMarketplaceConfirmation,
+  updateMarketplaceConfirmationIfCurrent,
   findByOrderItem,
   list,
   listByOrderItemIds,
+  hasTrackedShipment,
   summarize,
   summarizeShippedByOrderItemIds,
   updateById,

@@ -83,6 +83,21 @@ describe('shipment routes', () => {
     jest.clearAllMocks();
   });
 
+  test('manual marketplace status requires write permission and validates input', async () => {
+    const path = `/${shipmentId}/marketplace-confirmation`;
+    const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:READ'] }) };
+    const denied = await request(createServer(), { method: 'PATCH', path, headers, body: { status: 'CONFIRMED', expectedStatus: 'FAILED' } });
+    expect(denied.statusCode).toBe(403);
+    const writeHeaders = { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:WRITE'] }) };
+    const invalid = await request(createServer(), { method: 'PATCH', path, headers: writeHeaders, body: { status: 'UNKNOWN', expectedStatus: 'FAILED' } });
+    expect(invalid.statusCode).toBe(400);
+    expect(service.updateMarketplaceConfirmationStatus).not.toHaveBeenCalled();
+    service.updateMarketplaceConfirmationStatus.mockResolvedValue({ id: shipmentId, marketplaceConfirmationStatus: 'CONFIRMED' });
+    const result = await request(createServer(), { method: 'PATCH', path, headers: writeHeaders, body: { status: 'CONFIRMED', expectedStatus: 'FAILED' } });
+    expect(result.statusCode).toBe(200);
+    expect(service.updateMarketplaceConfirmationStatus).toHaveBeenCalledWith(shipmentId, { status: 'CONFIRMED', expectedStatus: 'FAILED' }, expect.objectContaining({ permissions: ['SHIPMENTS:WRITE'] }));
+  });
+
   test('manages tracking sync settings with SHIPMENTS:WRITE only', async () => {
     trackingSyncConfigService.get.mockResolvedValue({ enabled: false, intervalMinutes: 15, batchSize: 50 });
     trackingSyncConfigService.update.mockResolvedValue({ enabled: true, intervalMinutes: 30, batchSize: 25 });

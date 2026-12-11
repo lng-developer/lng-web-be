@@ -13,6 +13,7 @@ const authPublic = require('../../../auth/public');
 const orderPublic = require('../../../order/public');
 const mappingPublic = require('../../../mapping/public');
 const productionPublic = require('../../../production/public');
+const { externalOrderImportSources } = require('../constants/externalOrderImportSources');
 const {
   externalOrderImportIssueStatuses,
 } = require('../constants/externalOrderImportIssueTypes');
@@ -157,7 +158,7 @@ async function getImportJobProgress(jobId, authContext) {
   const parsedDone = (rawCounts.normalized || 0) + (rawCounts.normalizeFailed || 0) + (rawCounts.normalizeSkipped || 0) + archivedSkipped;
   const importSkipped = (rawCounts.importSkipped || 0) + archivedSkipped;
   const importDone = postImportTotal + (rawCounts.importFailed || 0) + importSkipped;
-  const mappingDone = (rawCounts.postImportCompleted || 0) + (rawCounts.postImportFailed || 0);
+  const mappingDone = (rawCounts.postImportCompleted || 0) + (rawCounts.postImportFailed || 0) + (rawCounts.importedPostImportSkipped || 0);
 
   return {
     job: (await require('./importJobPresentation.service').enrichJobs([job]))[0],
@@ -384,8 +385,15 @@ async function updateIssueStatus(issueId, { status, note }, authContext = {}) {
 }
 
 async function listImportJobRawRecords(jobId, params = {}, authContext) {
-  const job = await loadAuthorizedImportJob(jobId, ORDER_READ_PERMISSION, authContext);
-  if (!job.skippedArchiveSha256) return rawRecordRepository.listByJob(jobId, params);
+  let job = await loadAuthorizedImportJob(jobId, ORDER_READ_PERMISSION, authContext);
+  if (!job.skippedArchiveSha256) {
+    const page = await rawRecordRepository.listByJob(jobId, params);
+    if (job.source !== externalOrderImportSources.AMAZON_EXTENSION_REPORT
+        || job.status !== externalOrderImportJobStatuses.COMPLETED || !(job.skippedCount > 0)) return page;
+    // The manifest can be published between the job lookup and the row query.
+    job = await jobRepository.findById(jobId);
+    if (!job?.skippedArchiveSha256) return page;
+  }
 
   const { page, limit } = normalizePagination(params);
   const [live, skipped] = await Promise.all([
@@ -426,7 +434,7 @@ async function retryPostImportRawRecords(jobId, rawRecordIds = [], authContext) 
       externalOrderId: record.externalOrderId,
       externalItemId: record.externalItemId,
       source: 'EXTERNAL_ORDER_IMPORT_MANUAL_RETRY',
-    }, { force: true });
+    }, { force: true, ...(record.postImportStep ? { deferred: true } : {}) });
 
     results.push({
       rawRecordId: toId(record),
@@ -442,18 +450,78 @@ async function retryPostImportRawRecords(jobId, rawRecordIds = [], authContext) 
   };
 }
 
+async function requeuePostImportRecords(jobId, rawRecords) {
+  let requeuedPostImportJobs = 0;
+  let skippedCompletedRecords = 0;
+
+  for (const rawRecord of rawRecords) {
+    if (rawRecord.importStatus !== externalOrderRawRecordImportStatuses.IMPORTED) {
+      continue;
+    }
+    if (rawRecord.postImportStatus === externalOrderPostImportStatuses.COMPLETED) {
+      skippedCompletedRecords += 1;
+      continue;
+    }
+    const staleThreshold = Date.now() - POST_IMPORT_STALE_MS;
+    const queuedStale = rawRecord.postImportStatus === externalOrderPostImportStatuses.QUEUED
+      && rawRecord.postImportQueuedAt
+      && new Date(rawRecord.postImportQueuedAt).getTime() <= staleThreshold;
+    const processingStale = rawRecord.postImportStatus === externalOrderPostImportStatuses.PROCESSING
+      && rawRecord.postImportLeaseExpiresAt
+      && new Date(rawRecord.postImportLeaseExpiresAt).getTime() <= Date.now();
+    const canRetryPostImport = rawRecord.postImportStatus === externalOrderPostImportStatuses.FAILED
+      || queuedStale
+      || processingStale;
+    if (!canRetryPostImport || !rawRecord.orderItemId) continue;
+
+    const result = await postImportMappingQueue.enqueuePostImportMappingJob({
+      importJobId: jobId,
+      rawRecordId: rawRecord._id,
+      orderId: rawRecord.orderId,
+      orderItemId: rawRecord.orderItemId,
+      externalOrderId: rawRecord.externalOrderId,
+      externalItemId: rawRecord.externalItemId,
+      source: 'EXTERNAL_ORDER_IMPORT',
+    }, ...(rawRecord.postImportStep ? [{ deferred: true, force: true }] : []));
+    if (result.queued) requeuedPostImportJobs += 1;
+  }
+  return { requeuedPostImportJobs, skippedCompletedRecords };
+}
+
+async function retryArchivedImportJob(job) {
+  const jobId = toId(job);
+  const result = { jobId, status: job.status, replayedRawRecords: 0 };
+  if (!(job.importedCount > 0)) return result;
+  const rawRecords = await rawRecordRepository.listAllByJob(jobId);
+  return { ...result, ...await requeuePostImportRecords(jobId, rawRecords) };
+}
+
+async function startUnarchivedImport(job, status, patch) {
+  if (job.skippedArchiveSha256) return job;
+  try {
+    await jobRepository.updateStatus(toId(job), status, patch);
+    return job;
+  } catch (error) {
+    if (error.name !== 'DocumentNotFoundError') throw error;
+    const current = await jobRepository.findById(toId(job));
+    if (current?.skippedArchiveSha256) return current;
+    throw error;
+  }
+}
+
 async function processImportJob(jobId, authContext = {}) {
   const job = authContext.system === true
     ? await loadImportJob(jobId)
     : await loadAuthorizedImportJob(jobId, ORDER_WRITE_PERMISSION, authContext);
-  if (job.skippedArchiveSha256) return { jobId: toId(job), status: job.status, replayedRawRecords: 0 };
+  if (job.skippedArchiveSha256) return retryArchivedImportJob(job);
   if (job.salesChannelCode === 'ETSY' && isTerminalJobStatus(job.status)) return { jobId: toId(job), status: job.status, replayedRawRecords: 0 };
-  await jobRepository.updateStatus(jobId, externalOrderImportJobStatuses.IMPORTING, {
+  const started = await startUnarchivedImport(job, externalOrderImportJobStatuses.IMPORTING, {
     startedAt: new Date(),
     finishedAt: null,
     errorCode: null,
     errorMessage: null,
   });
+  if (started.skippedArchiveSha256) return retryArchivedImportJob(started);
 
   try {
     if (typeof manualExcelImportService.prepareRawRecordsForJob === 'function') {
@@ -465,40 +533,7 @@ async function processImportJob(jobId, authContext = {}) {
       ? await manualExcelImportService.retryManualImportJob(importJob)
       : { replayedRawRecords: 0 };
     const rawRecords = await rawRecordRepository.listAllByJob(jobId);
-    let requeuedPostImportJobs = 0;
-    let skippedCompletedRecords = 0;
-
-    for (const rawRecord of rawRecords) {
-      if (rawRecord.importStatus !== externalOrderRawRecordImportStatuses.IMPORTED) {
-        continue;
-      }
-      if (rawRecord.postImportStatus === externalOrderPostImportStatuses.COMPLETED) {
-        skippedCompletedRecords += 1;
-        continue;
-      }
-      const staleThreshold = Date.now() - POST_IMPORT_STALE_MS;
-      const queuedStale = rawRecord.postImportStatus === externalOrderPostImportStatuses.QUEUED
-        && rawRecord.postImportQueuedAt
-        && new Date(rawRecord.postImportQueuedAt).getTime() <= staleThreshold;
-      const processingStale = rawRecord.postImportStatus === externalOrderPostImportStatuses.PROCESSING
-        && rawRecord.postImportLeaseExpiresAt
-        && new Date(rawRecord.postImportLeaseExpiresAt).getTime() <= Date.now();
-      const canRetryPostImport = rawRecord.postImportStatus === externalOrderPostImportStatuses.FAILED
-        || queuedStale
-        || processingStale;
-      if (!canRetryPostImport || !rawRecord.orderItemId) continue;
-
-      const result = await postImportMappingQueue.enqueuePostImportMappingJob({
-        importJobId: jobId,
-        rawRecordId: rawRecord._id,
-        orderId: rawRecord.orderId,
-        orderItemId: rawRecord.orderItemId,
-        externalOrderId: rawRecord.externalOrderId,
-        externalItemId: rawRecord.externalItemId,
-        source: 'EXTERNAL_ORDER_IMPORT',
-      });
-      if (result.queued) requeuedPostImportJobs += 1;
-    }
+    const { requeuedPostImportJobs, skippedCompletedRecords } = await requeuePostImportRecords(jobId, rawRecords);
 
     const counters = summarizeRawRecordCounters(rawRecords);
     await jobRepository.updateCounters(jobId, counters);
@@ -524,8 +559,8 @@ async function processImportJob(jobId, authContext = {}) {
         errorMessage: 'The failed source has no persisted records to replay',
       }),
     };
-    await jobRepository.updateStatus(jobId, status, finalPatch);
-    await compactCompletedJob({ ...importJob, status });
+    const finishedJob = await jobRepository.updateStatus(jobId, status, finalPatch);
+    await compactCompletedJob(finishedJob);
 
     return {
       jobId,
@@ -549,13 +584,13 @@ async function processImportJob(jobId, authContext = {}) {
 async function retryImportJob(jobId, authContext) {
   if (authContext?.system === true) return processImportJob(jobId, authContext);
   const job = await loadAuthorizedImportJob(jobId, ORDER_WRITE_PERMISSION, authContext);
-  if (job.skippedArchiveSha256) return { jobId: toId(job), status: job.status, replayedRawRecords: 0 };
-  await jobRepository.updateStatus(jobId, externalOrderImportJobStatuses.PENDING, {
+  const started = await startUnarchivedImport(job, externalOrderImportJobStatuses.PENDING, {
     startedAt: null,
     finishedAt: null,
     errorCode: null,
     errorMessage: null,
   });
+  if (started.skippedArchiveSha256) return retryArchivedImportJob(started);
   await externalOrderImportQueue.enqueueImportJob({ jobId });
   return { jobId, status: externalOrderImportJobStatuses.PENDING, replayedRawRecords: 0 };
 }

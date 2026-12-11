@@ -111,6 +111,7 @@ const financeSnapshotSchema = new mongoose.Schema({
   costBasis: { type: String, enum: Object.values(financeCostBases), default: financeCostBases.MISSING },
   missingCostReason: { type: String, trim: true, uppercase: true, default: null },
   calculationHistory: { type: [calculationHistorySchema], default: [] },
+  _packedBson: { type: mongoose.Schema.Types.Mixed },
   grossProfitAmount: nullableMoneyField,
   grossMarginBps: nullableMoneyField,
   snapshotStatus: {

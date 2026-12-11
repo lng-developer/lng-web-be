@@ -46,6 +46,13 @@ const shippingCostSchema = new mongoose.Schema(
   { _id: false },
 );
 
+const shippingRateSchema = new mongoose.Schema({
+  countryCode: { type: String, required: true },
+  method: { type: String, required: true },
+  economyAmount: integerMinorUnit('economyAmount'),
+  additionalAmount: integerMinorUnit('additionalAmount'),
+}, { _id: false });
+
 const additionalCostsSchema = new mongoose.Schema(
   {
     embroideryAmount: integerMinorUnit('embroideryAmount'),
@@ -65,6 +72,8 @@ const costRateSchema = new mongoose.Schema({
   domesticShipping: { type: shippingCostSchema, default: () => ({}) },
   internationalShipping: { type: shippingCostSchema, default: () => ({}) },
   priorityShipping: { type: shippingCostSchema, default: () => ({}) },
+  shippingRates: { type: [shippingRateSchema], default: undefined },
+  shippingRateTableId: { type: String },
   importTaxAmount: integerMinorUnit('importTaxAmount'),
   additionalCosts: { type: additionalCostsSchema, default: () => ({}) },
 }, { _id: false });
@@ -188,6 +197,8 @@ const vendorCostCenterSchema = new mongoose.Schema(
       type: shippingCostSchema,
       default: () => ({}),
     },
+    shippingRates: { type: [shippingRateSchema], default: undefined },
+    shippingRateTableId: { type: String },
     importTaxAmount: integerMinorUnit('importTaxAmount'),
     additionalCosts: {
       type: additionalCostsSchema,

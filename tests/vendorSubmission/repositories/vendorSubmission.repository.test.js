@@ -4,6 +4,34 @@ const VendorSubmission = require('../../../src/modules/vendorSubmission/models/v
 const repository = require('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository');
 
 describe('vendorSubmission.repository', () => {
+  test('stores packed snapshots but restores artwork and historical rates for retries', async () => {
+    const mongo = await MongoMemoryServer.create();
+    jest.replaceProperty(process, 'env', { ...process.env, VENDOR_SUBMISSION_PACKED_WRITE: 'true' });
+    try {
+      await mongoose.connect(mongo.getUri());
+      const id = () => new mongoose.Types.ObjectId();
+      const snapshot = {
+        vendorClientOrderId: 'receipt-1',
+        fileChecks: [{ outputVendorUrl: 'https://example.invalid/artwork', notes: 'artwork '.repeat(100) }],
+        fulfillmentOrder: { details: 'fulfillment '.repeat(100) },
+        vendorCostCenter: { baseCostAmount: 450, shippingRates: [{ effectiveFrom: new Date('2026-01-01'), amount: 230 }] },
+      };
+      const saved = await repository.create({
+        orderId: id(), orderItemId: id(), shopId: id(), productionTaskId: id(),
+        status: 'SUBMITTED', provider: 'BURGERPRINTS', vendorExternalOrderId: 'receipt-1', payloadSnapshot: snapshot,
+      });
+      const stored = await VendorSubmission.findById(saved._id).lean();
+      expect(stored.payloadSnapshot.vendorClientOrderId).toBe('receipt-1');
+      expect(stored.payloadSnapshot).not.toHaveProperty('fileChecks');
+      expect(saved.payloadSnapshot).toEqual(snapshot);
+      expect((await repository.listCostBundle(saved))[0].payloadSnapshot).toEqual(snapshot);
+      expect((await repository.updateById(saved._id, { payloadSnapshot: { ...snapshot, vendorClientOrderId: 'receipt-2' } })).payloadSnapshot)
+        .toEqual({ ...snapshot, vendorClientOrderId: 'receipt-2' });
+    } finally {
+      await mongoose.disconnect();
+      await mongo.stop();
+    }
+  });
   test('stores code only under the original shop, receipt and compatible code', async () => {
     const lean=jest.fn().mockResolvedValue({vendorOrderCode:'RY-1'});
     jest.spyOn(VendorSubmission, 'findOneAndUpdate').mockReturnValue({lean});

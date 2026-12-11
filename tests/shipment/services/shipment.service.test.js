@@ -53,6 +53,7 @@ jest.mock('../../../src/modules/shipment/repositories/shipment.repository', () =
   summarizeShippedByOrderItemIds: jest.fn(),
   updateById: jest.fn(),
   updateStatusIfCurrent: jest.fn(),
+  updateMarketplaceConfirmationIfCurrent: jest.fn(),
   updateTrackingIfNotDelivered: jest.fn(),
   updatePendingTracking: jest.fn(),
   updateVendorShipDateIfCurrent: jest.fn(),
@@ -75,6 +76,25 @@ const { getTrackingAdapter } = require('../../../src/modules/shipment/services/v
 const service = require('../../../src/modules/shipment/services/shipment.service');
 
 describe('shipment.service', () => {
+  test('manual marketplace status requires shop access and audits the change', async () => {
+    const current = { ...shipment, marketplaceConfirmationStatus: 'FAILED' };
+    repository.findById.mockResolvedValue(current);
+    authPublic.canAccessScope.mockReturnValue(false);
+    await expect(service.updateMarketplaceConfirmationStatus(shipmentId, { status: 'CONFIRMED', expectedStatus: 'FAILED' }, { permissions: [] })).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.updateMarketplaceConfirmationIfCurrent).not.toHaveBeenCalled();
+    authPublic.canAccessScope.mockReturnValue(true);
+    repository.updateMarketplaceConfirmationIfCurrent.mockResolvedValue({ ...current, marketplaceConfirmationStatus: 'CONFIRMED' });
+    await service.updateMarketplaceConfirmationStatus(shipmentId, { status: 'CONFIRMED', expectedStatus: 'FAILED' }, { permissions: [] });
+    expect(repository.updateMarketplaceConfirmationIfCurrent).toHaveBeenCalledWith(shipmentId, 'FAILED', expect.objectContaining({ marketplaceConfirmationStatus: 'CONFIRMED', marketplaceConfirmedAt: expect.any(Date) }));
+    expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({ action: 'MARKETPLACE_CONFIRMATION_MANUALLY_UPDATED', changes: { marketplaceConfirmationStatus: { from: 'FAILED', to: 'CONFIRMED' } } }), {});
+  });
+
+  test('manual marketplace status rejects a stale update', async () => {
+    repository.findById.mockResolvedValue({ ...shipment, marketplaceConfirmationStatus: 'CONFIRMED' });
+    await expect(service.updateMarketplaceConfirmationStatus(shipmentId, { status: 'FAILED', expectedStatus: 'SUBMITTED' }, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.updateMarketplaceConfirmationIfCurrent).not.toHaveBeenCalled();
+  });
+
   test('ships a pending LNG Group package when its tracking and label date are present', async () => {
     const existing = {
       ...shipment, provider: 'LNG_GROUP', status: 'TRACKING_PENDING',

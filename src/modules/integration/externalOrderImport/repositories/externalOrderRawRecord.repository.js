@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { getPaginationOffset, toPaginatedResult } = require('../../../../shared/utils/pagination');
 const ExternalOrderRawRecord = require('../models/externalOrderRawRecord.model');
+const ExternalOrderImportJob = require('../models/externalOrderImportJob.model');
 
 function buildFilter({ importJobId, externalOrderId, importStatus, normalizeStatus, postImportStatus } = {}) {
   const filter = {};
@@ -24,12 +25,6 @@ async function createMany(payloads = []) {
 
 async function findById(rawRecordId) {
   return ExternalOrderRawRecord.findById(rawRecordId).lean();
-}
-
-async function hasUnfinishedPostImportRecords(importJobId) {
-  return Boolean(await ExternalOrderRawRecord.findOne({
-    importJobId, importStatus: 'IMPORTED', postImportStatus: { $nin: ['COMPLETED', 'SKIPPED'] },
-  }).select('_id').lean());
 }
 
 async function findImportedItem(importJobId, externalOrderId, externalItemId) {
@@ -61,6 +56,15 @@ async function updateImportResult(rawRecordId, patch) {
   ).lean();
 }
 
+async function markUnchangedOrdersSkipped(jobId, rows) {
+  return ExternalOrderRawRecord.bulkWrite(rows.map(({ rawRecordId, orderId }) => ({
+    updateOne: {
+      filter: { _id: rawRecordId, importJobId: jobId, importStatus: { $in: ['PENDING', 'FAILED'] } },
+      update: { $set: { importStatus: 'SKIPPED', postImportStatus: 'SKIPPED', orderId, errorCode: null, errorMessage: null } },
+    },
+  })), { ordered: false });
+}
+
 async function updatePostImportResult(rawRecordId, patch, { incrementAttempts = false } = {}) {
   const update = { $set: patch };
   if (incrementAttempts) update.$inc = { postImportAttempts: 1 };
@@ -69,6 +73,13 @@ async function updatePostImportResult(rawRecordId, patch, { incrementAttempts = 
     update,
     { returnDocument: 'after', runValidators: true },
   ).lean();
+}
+
+async function markStepRecordsQueued(rawRecordIds, patch) {
+  return ExternalOrderRawRecord.updateMany(
+    { _id: { $in: rawRecordIds }, postImportStatus: { $in: ['PENDING', 'FAILED'] }, postImportLeaseToken: null },
+    { $set: patch },
+  );
 }
 
 async function claimPostImportRecords(rawRecordIds = [], leaseToken, { now = new Date(), leaseMs = 5 * 60 * 1000 } = {}) {
@@ -82,6 +93,7 @@ async function claimPostImportRecords(rawRecordIds = [], leaseToken, { now = new
       {
         $or: [
           { postImportStatus: { $in: ['QUEUED', 'FAILED'] } },
+          { postImportStatus: 'PENDING', postImportStep: { $ne: null } },
           { postImportStatus: 'PROCESSING', postImportLeaseExpiresAt: { $lte: now } },
         ],
       },
@@ -123,10 +135,24 @@ async function updatePostImportResultForLease(rawRecordId, leaseToken, patch) {
   ).lean();
 }
 
+async function findPostImportStepRecords(importJobId, orderItemId) {
+  return ExternalOrderRawRecord.find({ importJobId, orderItemId, importStatus: 'IMPORTED', postImportStep: { $ne: null } })
+    .select('_id source postImportStep postImportStatus').lean();
+}
+
+async function checkpointPostImportStep(rawRecordIds, leaseToken, postImportStep) {
+  const result = await ExternalOrderRawRecord.updateMany(
+    { _id: { $in: rawRecordIds }, postImportLeaseToken: leaseToken },
+    { $set: { postImportStep } },
+  );
+  if (result.matchedCount !== rawRecordIds.length) throw new Error('Post-import lease no longer held');
+}
+
 async function listStalePostImportRecords({ cutoff, limit = 50 } = {}) {
   return ExternalOrderRawRecord.find({
     importStatus: 'IMPORTED',
     $or: [
+      { postImportStatus: 'PENDING', postImportStep: { $ne: null }, updatedAt: { $lte: cutoff } },
       { postImportStatus: 'QUEUED', postImportQueuedAt: { $lte: cutoff } },
       { postImportStatus: 'PROCESSING', postImportLeaseExpiresAt: { $lte: cutoff } },
     ],
@@ -179,6 +205,9 @@ async function countStatusesByJob(importJobId) {
         postImportProcessing: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'PROCESSING'] }, 1, 0] } },
         postImportCompleted: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'COMPLETED'] }, 1, 0] } },
         postImportFailed: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'FAILED'] }, 1, 0] } },
+        importedPostImportSkipped: { $sum: { $cond: [{ $and: [
+          { $eq: ['$importStatus', 'IMPORTED'] }, { $eq: ['$postImportStatus', 'SKIPPED'] },
+        ] }, 1, 0] } },
         postImportSkipped: { $sum: { $cond: [{ $eq: ['$postImportStatus', 'SKIPPED'] }, 1, 0] } },
       },
     },
@@ -193,8 +222,44 @@ async function listByExternalOrderId(externalOrderId) {
     .lean();
 }
 
+function skippedAmazonRowFilter(importJobId) {
+  return { importJobId, source: 'AMAZON_EXTENSION_REPORT', importStatus: 'SKIPPED', postImportStatus: 'SKIPPED' };
+}
+
 function skippedAmazonPayloadFilter(importJobId) {
-  return { importJobId, source: 'AMAZON_EXTENSION_REPORT', importStatus: 'SKIPPED', postImportStatus: 'SKIPPED', rawRecord: { $exists: true } };
+  return { ...skippedAmazonRowFilter(importJobId), rawRecord: { $exists: true } };
+}
+
+function streamSkippedAmazonRows(jobId) {
+  return ExternalOrderRawRecord.find(skippedAmazonRowFilter(jobId)).select('-rawRecord')
+    .sort({ rowNumber: 1, _id: 1 }).lean().cursor();
+}
+
+async function publishSkippedAmazonArchive(job, rows, sha256) {
+  return ExternalOrderImportJob.db.transaction(async (session) => {
+    const total = await ExternalOrderRawRecord.countDocuments({ importJobId: job._id }).session(session);
+    if (total !== job.totalRecords) return false;
+    const publication = await ExternalOrderImportJob.updateOne({
+      _id: job._id,
+      source: job.source,
+      status: 'COMPLETED',
+      updatedAt: job.updatedAt,
+      parsedCount: job.parsedCount,
+      totalRecords: job.totalRecords,
+      importedCount: job.importedCount,
+      skippedCount: rows.length,
+      failedCount: 0,
+      skippedArchiveSha256: { $exists: false },
+    }, { $set: { skippedArchiveSha256: sha256 } }, { session, runValidators: true });
+    if (!publication.modifiedCount) return false;
+
+    const deletion = await ExternalOrderRawRecord.deleteMany({
+      ...skippedAmazonRowFilter(job._id),
+      _id: { $in: rows.map(({ _id }) => _id) },
+    }, { session });
+    if (deletion.deletedCount !== rows.length) throw new Error('Skipped import rows changed before archive publication');
+    return true;
+  });
 }
 
 function listSkippedAmazonPayloads(importJobId) {
@@ -215,6 +280,8 @@ async function removeSkippedAmazonPayloads(importJobId, rows) {
 }
 
 module.exports = {
+  streamSkippedAmazonRows,
+  publishSkippedAmazonArchive,
   listSkippedAmazonPayloads,
   removeSkippedAmazonPayloads,
   async summarizeOutcomes(jobIds) {
@@ -229,7 +296,6 @@ module.exports = {
     ]);
   },
   findImportedItem,
-  hasUnfinishedPostImportRecords,
   create,
   createMany,
   findById,
@@ -237,10 +303,14 @@ module.exports = {
   findByJobAndRow,
   updateNormalizeResult,
   updateImportResult,
+  markUnchangedOrdersSkipped,
   updatePostImportResult,
+  markStepRecordsQueued,
   claimPostImportRecords,
   updatePostImportResultForLease,
   listStalePostImportRecords,
+  findPostImportStepRecords,
+  checkpointPostImportStep,
   listAllByJob,
   countStatusesByJob,
   listByJob,

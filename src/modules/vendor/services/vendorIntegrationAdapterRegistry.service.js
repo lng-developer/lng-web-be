@@ -336,18 +336,25 @@ function getAdapter(adapterKey) {
       if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.data)) {
         throw new Error('BurgerPrints facility shipping unavailable');
       }
-      const rates = body.data.data.filter((region) => region.countryCode === 'US')
-        .flatMap((region) => Array.isArray(region.details) ? region.details : [])
-        .filter((rate) => rate.method === 'standard');
-      if (rates.length !== 1) return null;
       const toMinor = (value) => /^\d+(?:\.\d{1,2})?$/.test(String(value))
         ? Math.round(Number(value) * 100)
         : NaN;
-      const economyAmount = toMinor(rates[0].firstItemPrice);
-      const additionalAmount = toMinor(rates[0].additionalItemPrice);
-      return Number.isSafeInteger(economyAmount) && economyAmount > 0 && Number.isSafeInteger(additionalAmount)
-        ? { economyAmount, additionalAmount }
-        : null;
+      const rates = [];
+      const keys = new Set();
+      for (const region of body.data.data) {
+        const countryCode = String(region.countryCode || '').trim().toUpperCase();
+        if (!/^[A-Z]{2}$/.test(countryCode) || !Array.isArray(region.details)) throw new Error('Invalid BurgerPrints shipping region');
+        for (const rate of region.details) {
+          const method = String(rate.method || '').trim().toLowerCase();
+          const economyAmount = toMinor(rate.firstItemPrice);
+          const additionalAmount = toMinor(rate.additionalItemPrice);
+          const key = `${countryCode}:${method}`;
+          if (!method || keys.has(key) || !Number.isSafeInteger(economyAmount) || economyAmount <= 0 || !Number.isSafeInteger(additionalAmount)) throw new Error('Invalid or ambiguous BurgerPrints shipping rate');
+          keys.add(key);
+          rates.push({ countryCode, method, economyAmount, additionalAmount });
+        }
+      }
+      return rates.sort((a, b) => `${a.countryCode}:${a.method}`.localeCompare(`${b.countryCode}:${b.method}`));
     },
     async fetchFacilityPrintMethods(productId) {
       const query = new URLSearchParams({ shortCode: productId, option: 'MANUAL' });

@@ -5,6 +5,7 @@ const auditPublic = require('../../audit/public');
 const crypto = require('crypto');
 const logger = require('../../../shared/utils/logger');
 const errorCodes = require('../../../shared/constants/errorCodes');
+const { printMethodValues } = require('../../../shared/constants/printMethods');
 const {
   recordStatuses,
   vendorIntegrationModes,
@@ -53,6 +54,7 @@ const costRateFields = Object.freeze([
   'domesticShipping',
   'internationalShipping',
   'priorityShipping',
+  'shippingRates',
   'importTaxAmount',
   'additionalCosts',
 ]);
@@ -110,7 +112,7 @@ function selectCostRate(costCenter = {}, orderedAt) {
   const matches = rates.filter((rate) => new Date(rate.effectiveFrom) <= date
     && (!rate.effectiveTo || date <= new Date(rate.effectiveTo)));
   if (matches.length !== 1) throw validationError(matches.length ? 'COST_RATE_AMBIGUOUS' : 'COST_RATE_NOT_FOUND');
-  return matches[0];
+  return { ...matches[0], shippingRates: matches[0].shippingRates };
 }
 
 function normalizeString(value) {
@@ -991,9 +993,8 @@ async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, a
 
       const baseCostAmount = Number(variant.price || product.base_price || 0);
 
-      const printMethod = Array.isArray(variant.attributes?.print_areas)
-        ? variant.attributes.print_areas.join(', ')
-        : (typeof variant.attributes?.print_areas === 'string' ? variant.attributes.print_areas : '');
+      const technology = normalizeCode(variantAttrs.print_tech || product.attributes?.print_technology);
+      const printMethod = printMethodValues.includes(technology) ? technology : undefined;
 
       let domesticEconomyAmount = '4.75';
       let domesticAdditionalAmount = '2.40';
@@ -1016,6 +1017,7 @@ async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, a
       flatRows.push({
         code: productCode,
         name: productName,
+        externalProductId: productId,
         size,
         color,
         sku: variantSku,
@@ -2050,6 +2052,21 @@ function getBurgerprintsStandardShipping(order = {}, costCenter = {}) {
     : null;
 }
 
+function getBurgerprintsShipping(order = {}, costCenter = {}) {
+  const level = String(order.shippingService?.level || '').trim().toLowerCase();
+  const legacyStandard = !level && getBurgerprintsStandardShipping(order, costCenter);
+  const method = level === 'standard' || legacyStandard ? 'standard' : level === 'expedited' ? 'express' : null;
+  const country = String(order.shippingAddress?.countryCode || '').trim().toUpperCase();
+  if (!method || !country) return null;
+  const rate = costCenter.shippingRates?.find((entry) => entry.countryCode === country && entry.method === method);
+  if (rate) return { method, economyAmount: rate.economyAmount, additionalAmount: rate.additionalAmount };
+  if (!costCenter.shippingRates && method === 'standard') {
+    const legacy = getBurgerprintsStandardShipping(order, costCenter);
+    if (legacy) return { method, ...legacy };
+  }
+  return null;
+}
+
 async function getVendorProductOptions(productId, { size, color, countryCode, shippingService, orderedAt } = {}) {
   const [product, costCenters] = await Promise.all([
     assertActiveVendorProduct(productId),
@@ -2141,6 +2158,7 @@ async function updateVendorProduct(productId, patch, authContext) {
     'productTypeGroupId',
     'name',
     'externalProductId',
+    'mangoteeProductionLineId',
     'imageUrl',
     'productUrl',
     'designTemplateUrl',
@@ -2356,19 +2374,22 @@ async function syncBurgerprintsShipping(product, adapter) {
   const result = { total: centers.length, matched: 0, updated: 0, missing: [], items: [] };
   for (const center of centers) {
     const shipping = shippingByPartner.get(center.metadata?.burgerprints?.partnerId);
-    if (!shipping) {
+    if (!Array.isArray(shipping)) {
       result.missing.push(center.sku || center.code);
       continue;
     }
     result.matched += 1;
     if (center.costRateHistory?.some((rate) => new Date(rate.effectiveFrom) >= now)) continue;
-    const current = selectCostRate(center, now).domesticShipping;
-    if (current?.economyAmount === shipping.economyAmount && current?.additionalAmount === shipping.additionalAmount) continue;
+    const current = selectCostRate(center, now);
+    const standard = shipping.find((rate) => rate.countryCode === 'US' && rate.method === 'standard');
+    const domesticShipping = standard ? { economyAmount: standard.economyAmount, additionalAmount: standard.additionalAmount } : { economyAmount: 0, additionalAmount: 0 };
+    if (isDeepStrictEqual(current.shippingRates, shipping) && isDeepStrictEqual(current.domesticShipping, domesticShipping)) continue;
     updates.push({
       id: center._id,
       version: center.__v,
-      domesticShipping: shipping,
-      costRateHistory: appendCostRate(center, { effectiveFrom: now, domesticShipping: shipping }),
+      domesticShipping,
+      shippingRates: shipping,
+      costRateHistory: appendCostRate(center, { effectiveFrom: now, domesticShipping, shippingRates: shipping }),
     });
   }
   if (updates.length) result.updated = await costCenterRepository.bulkAppendBurgerprintsShipping(updates);
@@ -2479,7 +2500,7 @@ async function updateVendorCostCenter(productId, costCenterId, patch, authContex
       const latestCostRate = costRateHistory.at(-1);
       Object.assign(updatePatch, pickCostRateFields(latestCostRate), { costRateHistory });
     }
-    const costCenter = patch.costRate && Number.isInteger(existing.__v)
+    const costCenter = patch.costRate
       ? await costCenterRepository.updateIfVersion(costCenterId, existing.__v, updatePatch)
       : await costCenterRepository.update(costCenterId, updatePatch);
     if (!costCenter && patch.costRate) throw conflict('Vendor cost center changed. Reload before adding a cost rate');
@@ -2658,6 +2679,7 @@ module.exports = {
   isBurgerprintsVendor,
   filterAvailableVendorCostCenters,
   getBurgerprintsStandardShipping,
+  getBurgerprintsShipping,
   getVendorProduct,
   createVendorProduct,
   updateVendorProduct,

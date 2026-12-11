@@ -46,3 +46,10 @@ storage/*.json
 .worktrees/
 .storage/
 exports
+tools/attendance-device/config.json
+tools/attendance-device/state.json
+tools/attendance-device/state.tmp
+tools/attendance-device/worker.lock
+tools/attendance-device/.venv/
+tools/attendance-device/__pycache__/
+tools/attendance-device/*.log

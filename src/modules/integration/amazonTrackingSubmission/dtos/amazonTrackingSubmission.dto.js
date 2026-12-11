@@ -14,6 +14,7 @@ function toSubmissionDto(sub) {
     rowCount: sub.rowCount,
     checksum: sub.checksum,
     status: sub.status,
+    manualStatus: sub.manualStatus || null,
     amazonBatchId: sub.amazonBatchId || null,
     result: sub.result || { importedCount: 0, failedCount: 0, diagnostics: [] },
     submittedAt: sub.submittedAt || null,

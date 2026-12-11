@@ -38,6 +38,7 @@ const vendorProductSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    mangoteeProductionLineId: { type: String, trim: true, maxlength: 120, default: null },
     externalProductId: {
       type: String,
       trim: true,

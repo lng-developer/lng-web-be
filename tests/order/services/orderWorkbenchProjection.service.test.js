@@ -21,6 +21,7 @@ const repository = require('../../../src/modules/order/repositories/orderWorkben
 const shopPublic = require('../../../src/modules/shop/public');
 const orderQueryService = require('../../../src/modules/order/services/orderQuery.service');
 const service = require('../../../src/modules/order/services/orderWorkbenchProjection.service');
+const { toOrderWorkbenchRow } = require('../../../src/modules/order/dtos/orderWorkbenchProjection.dto');
 
 describe('orderWorkbenchProjection.service', () => {
   beforeEach(() => {
@@ -43,6 +44,37 @@ describe('orderWorkbenchProjection.service', () => {
     expect(repository.setItemFields.mock.calls[0][2]).toEqual({ production: keep });
     await service.updateOrderWorkbenchItem('o', 'i', { production: null });
     expect(repository.setItemFields.mock.calls[1][2]).toEqual({ production: null });
+  });
+
+  test('packs large workbench details without changing filters or the API row', async () => {
+    const previous = process.env.ORDER_WORKBENCH_PACKED_WRITE;
+    const source = {
+      production: {
+        scaleStatus: 'READY',
+        scaleContext: { use: { psdTemplate: { assetId: 'psd-1' }, metadata: 'details '.repeat(100) } },
+        qcPreviewFileChecks: [{ slotKey: 'FRONT', outputAssetId: 'asset-1' }],
+      },
+      fulfillmentPlan: { vendor: { id: 'vendor-1' }, costEstimate: { amount: 480, evidence: 'rate '.repeat(100) } },
+      customization: { status: 'PARSED', customerInputs: { buyerText: 'sample '.repeat(100) } },
+    };
+    try {
+      process.env.ORDER_WORKBENCH_PACKED_WRITE = 'true';
+      await service.upsertOrderWorkbenchRow({ order: { _id: 'order', shopId: 'shop' }, items: [{ item: { _id: 'item' }, ...source }] });
+      const row = repository.upsertBase.mock.calls[0][0];
+      const [item] = row.items;
+      expect(item.production.scaleStatus).toBe('READY');
+      expect(item.fulfillmentPlan.vendor.id).toBe('vendor-1');
+      expect(item.customization.status).toBe('PARSED');
+      expect(item.production).not.toHaveProperty('scaleContext');
+      expect(item.fulfillmentPlan).not.toHaveProperty('costEstimate');
+      expect(item.customization).not.toHaveProperty('customerInputs');
+      expect(toOrderWorkbenchRow(row)).toEqual(toOrderWorkbenchRow({ ...row, items: [{ ...item, ...source }] }));
+      await service.updateOrderWorkbenchItem('order', 'item', { production: source.production });
+      expect(repository.setItemFields.mock.calls[0][2].production).toEqual(item.production);
+    } finally {
+      if (previous === undefined) delete process.env.ORDER_WORKBENCH_PACKED_WRITE;
+      else process.env.ORDER_WORKBENCH_PACKED_WRITE = previous;
+    }
   });
 
   test('preserves Etsy display fields without projecting raw provider data', async () => {

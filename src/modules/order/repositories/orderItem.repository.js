@@ -133,6 +133,12 @@ async function findByExternalIdentity({ orderId, externalItemId }) {
   return OrderItem.findOne({ orderId, externalItemId }).lean();
 }
 
+async function listImportAsinsByOrderIds(orderIds) {
+  return OrderItem.find({ orderId: { $in: orderIds } })
+    .select('orderId externalItemId asin listingId -_id')
+    .lean();
+}
+
 async function findByFinanceIdentity({
   shopId,
   salesChannelCode,
@@ -544,6 +550,7 @@ module.exports = {
   countByListingId,
   hasActiveByListingId,
   findByExternalIdentity,
+  listImportAsinsByOrderIds,
   findByFinanceIdentity,
   updateFromExternalImport,
   updateStatus,

@@ -81,6 +81,11 @@ const externalOrderRawRecordSchema = new mongoose.Schema(
       default: externalOrderPostImportStatuses.PENDING,
       index: true,
     },
+    postImportStep: {
+      type: String,
+      enum: ['ADDRESS', 'CUSTOMIZATION', 'ASSETS', 'MAPPING', 'PRODUCTION'],
+      default: null,
+    },
     postImportAttempts: {
       type: Number,
       default: 0,
