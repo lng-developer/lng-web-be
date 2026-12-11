@@ -38,6 +38,10 @@ function normalizeCode(value) {
   return value === undefined || value === null ? value : String(value).trim().toUpperCase();
 }
 
+function mangoteeLineName(value) {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
 function resolveIntegrationMode(payload = {}) {
   const requestedMode = normalizeCode(payload.mode);
   if (requestedMode) return requestedMode;
@@ -985,6 +989,8 @@ async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, a
       if (variant.attributes && typeof variant.attributes === 'object' && !Array.isArray(variant.attributes)) {
         Object.assign(variantAttrs, variant.attributes);
       }
+      const line = mangoteeLineName(variant.production_line);
+      if (line) variantAttrs.production_line = line;
 
       if (!color) {
         const fallback = String(variant.type || variant.style || variant.label || variant.material || '').trim();
@@ -2067,6 +2073,45 @@ function getBurgerprintsShipping(order = {}, costCenter = {}) {
   return null;
 }
 
+function isMangoteeVendor(vendor) {
+  return vendor?.providerKey === 'MANGOTEE' || vendor?.code === 'MANGOTEE';
+}
+
+async function lookupMangoteeSkuLines(product, rows) {
+  const lines = new Map();
+  if (!isMangoteeVendor(product?.vendorId) || !product.externalProductId) return lines;
+  const missingSkus = new Set(rows
+    .filter((row) => row.sku && !mangoteeLineName(row.attributes?.production_line))
+    .map((row) => normalizeCode(row.sku)));
+  if (!missingSkus.size) return lines;
+
+  const vendorId = String(product.vendorId._id || product.vendorId.id);
+  try {
+    const credential = await getVendorIntegrationCredential(vendorId, 'MANGOTEE', { refreshIfExpiring: false });
+    if (!credential) return lines;
+    const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
+    const signal = AbortSignal.timeout(2500);
+    let page = 1;
+    let pages;
+    do {
+      const result = await adapter.fetchVariations({ credential, productId: product.externalProductId, page, signal });
+      pages = Number(result.pagination?.pages) || page;
+      for (const variation of result.items) {
+        const sku = normalizeCode(variation.sku);
+        const line = mangoteeLineName(variation.production_line);
+        if (missingSkus.has(sku) && line) {
+          lines.set(sku, line);
+          missingSkus.delete(sku);
+        }
+      }
+      page += 1;
+    } while (missingSkus.size && page <= pages);
+  } catch (error) {
+    logger.warn('mangotee_variant_lines_unavailable', { vendorId, productId: product.externalProductId, errorCode: error?.code });
+  }
+  return lines;
+}
+
 async function getVendorProductOptions(productId, { size, color, countryCode, shippingService, orderedAt } = {}) {
   const [product, costCenters] = await Promise.all([
     assertActiveVendorProduct(productId),
@@ -2087,8 +2132,11 @@ async function getVendorProductOptions(productId, { size, color, countryCode, sh
   const unique = (values) => [...new Set(values.filter(Boolean))].sort();
 
   const burgerprints = isBurgerprintsVendor(product?.vendorId);
+  const mangotee = isMangoteeVendor(product.vendorId);
+  const mangoLines = await lookupMangoteeSkuLines(product, rows);
   const toCandidate = (row) => {
     const rate = burgerprints && orderedAt ? selectCostRate(row, orderedAt) : row;
+    const productionLine = mangotee && (mangoteeLineName(row.attributes?.production_line) || mangoLines.get(normalizeCode(row.sku)));
     return {
       id: String(row._id || row.id),
       code: row.code,
@@ -2097,6 +2145,7 @@ async function getVendorProductOptions(productId, { size, color, countryCode, sh
       color: row.standardColor || null,
       baseCostAmount: rate.baseCostAmount,
       currency: rate.currency,
+      ...(productionLine ? { productionLine } : {}),
       ...(burgerprints ? {
         facilityName: row.metadata?.burgerprints?.partnerName || null,
         printMethod: row.printMethod || row.metadata?.burgerprints?.printMethod || null,
@@ -2430,6 +2479,9 @@ async function syncVendorProductFromIntegration(productId, authContext) {
       baseCostAmount: Number.isFinite(vendorPrice) ? Math.round(vendorPrice * 100) + 100 : center.baseCostAmount,
       currency: row.currency || center.currency || 'USD',
       status: row.is_available === false ? 'INACTIVE' : 'ACTIVE',
+      ...(provider === 'MANGOTEE' && typeof row.production_line === 'string'
+        ? { 'attributes.production_line': mangoteeLineName(row.production_line) || null }
+        : {}),
       metadata: {
         ...(center.metadata || {}),
         vendorSync: { source: provider, sourceSku: row.sku, vendorPrice, isAvailable: row.is_available !== false, syncedAt: new Date() },
@@ -2599,11 +2651,14 @@ async function listActiveVendorCostCentersByIds(costCenterIds = []) {
   return costCenterRepository.listActiveByIds(uniqueCostCenterIds);
 }
 
-function toVendorCostCenterCandidateDto(row = {}) {
+function toVendorCostCenterCandidateDto(row, mangoLines) {
+  const costCenter = toVendorCostCenterDto(row.vendorCostCenter);
+  const productionLine = isMangoteeVendor(row.vendor)
+    && (mangoteeLineName(costCenter?.attributes?.production_line) || mangoLines.get(normalizeCode(costCenter?.sku)));
   return {
     vendor: toCompactVendor(row.vendor),
     vendorProduct: toVendorProductDto(row.vendorProduct),
-    vendorCostCenter: toVendorCostCenterDto(row.vendorCostCenter),
+    vendorCostCenter: productionLine ? { ...costCenter, productionLine } : costCenter,
   };
 }
 
@@ -2615,7 +2670,14 @@ async function searchVendorCostCenters(query = {}) {
     ...query,
     status: recordStatuses.ACTIVE,
   });
-  return toPaginatedResponse(result, toVendorCostCenterCandidateDto);
+  const mangoRows = result.items.filter((row) => isMangoteeVendor(row.vendor) && row.vendorProduct);
+  const first = mangoRows[0];
+  const productIds = new Set(mangoRows.map(({ vendorProduct }) => String(vendorProduct._id || vendorProduct.id)));
+  // Look up legacy SKU lines only when the result identifies a single MangoTee product.
+  const mangoLines = productIds.size === 1
+    ? await lookupMangoteeSkuLines({ ...first.vendorProduct, vendorId: first.vendor }, mangoRows.map((row) => row.vendorCostCenter))
+    : new Map();
+  return toPaginatedResponse(result, (row) => toVendorCostCenterCandidateDto(row, mangoLines));
 }
 
 async function findVendorCostCenterByCode({ vendorProductId, code } = {}, { includeInactive = false } = {}) {

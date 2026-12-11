@@ -1206,6 +1206,20 @@ describe('fulfillmentPlan.service', () => {
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
+  test('manual candidate results preserve the MangoTee line for the SKU', async () => {
+    vendorPublic.searchVendorCostCenters.mockResolvedValueOnce({
+      items: [{
+        vendor: { id: vendorId, code: 'MANGOTEE' },
+        vendorProduct,
+        vendorCostCenter: { ...costCenter, sku: 'CTS-AC-0008', productionLine: 'ALPHA' },
+      }],
+      pagination: { total: 1, page: 1, limit: 20 },
+    });
+
+    const result = await service.searchVendorCandidatesForOrderItem(orderItemId, { q: 'CTS-AC-0008' }, { permissions: ['MAPPING:READ'] });
+    expect(result.items[0].vendorCostCenter).toMatchObject({ sku: 'CTS-AC-0008', productionLine: 'ALPHA' });
+  });
+
   test('manual candidate browsing does not inherit normalized size or color', async () => {
     vendorPublic.listVendorProducts.mockResolvedValue({
       items: [vendorProduct, { ...vendorProduct, id: 'product-2', name: 'Product Two' }],

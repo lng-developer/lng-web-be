@@ -53,7 +53,6 @@ function buildPayload(submission = {}, { idempotencyKey } = {}) {
 
   return {
     order_id: String(firstValue(snapshot.vendorClientOrderId, snapshot.mangoteeExternalOrderId, item.externalOrderId, snapshot.externalOrderId, submission.orderItemId, submission.id) || ''),
-    ...(snapshot.mangoteeProductionLineId ? { production_line_id: snapshot.mangoteeProductionLineId } : {}),
     facility: firstValue(snapshot.facility, snapshot.facilityCode, costCenter.facility) || null,
     items,
     first_name: name.first_name,

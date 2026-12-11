@@ -48,12 +48,14 @@ function compactVendorProduct(product) {
 
 function compactCostCenter(costCenter) {
   if (!costCenter) return null;
+  const productionLine = costCenter.attributes?.production_line;
   return {
     id: toId(costCenter),
     vendorProductId: toId(costCenter.vendorProductId),
     code: costCenter.code || null,
     name: costCenter.name || null,
     sku: costCenter.sku || null,
+    ...(typeof productionLine === 'string' && productionLine.trim() ? { productionLine: productionLine.trim() } : {}),
     lngCode: costCenter.lngCode || null,
     standardSize: costCenter.standardSize || null,
     standardColor: costCenter.standardColor || null,
