@@ -19,8 +19,10 @@ function deriveTrackingIdentity(submission = {}) {
       || submission.payloadSnapshot?.orderItemSnapshot?.externalOrderId
       || submission.payloadSnapshot?.externalOrderId
     : null;
+  const burgerprintsReference = provider === 'BURGERPRINTS' ? submission.payloadSnapshot?.vendorClientOrderId : null;
   const orderExternalOrderId = String(
-    submission.payloadSnapshot?.merchizeExternalOrderId
+    burgerprintsReference
+    || submission.payloadSnapshot?.merchizeExternalOrderId
     || submission.payloadSnapshot?.orderSnapshot?.externalOrderId
     || submission.payloadSnapshot?.orderItemSnapshot?.externalOrderId
     || submission.payloadSnapshot?.orderItem?.externalOrderId
