@@ -43,7 +43,7 @@ async function bootstrap() {
       closeConnections.push(disconnectRedis);
       const redis = await connectRedis();
       redis?.on('error', (error) => logger.warn('runtime_redis_error', { role, errorCode: error.code }));
-      if (durableFeatures.some(Boolean)) {
+      if (durableFeatures.some(Boolean) || config.mapping.manualApplyJobsEnabled) {
         const { connectQueueProducers } = require('./config/queue');
         closeConnections.push(await connectQueueProducers(redis));
       }
@@ -55,14 +55,20 @@ async function bootstrap() {
       logger.warn('redis_connection_disabled');
     }
 
-    if (config.backgroundJobsEnabled && config.redis.enabled && (role === 'combined' || role === 'worker')) {
-      const { startWorkers } = require('./runtime/workers');
-      const workers = startWorkers((worker) => {
+    if (config.redis.enabled && (role === 'combined' || role === 'worker')) {
+      function registerWorker(worker) {
         stopIntake.push(() => worker.close());
         worker.on('error', (error) => {
           logger.warn('runtime_worker_error', { queue: worker.name, errorCode: error.code });
         });
-      });
+      }
+      const workers = config.backgroundJobsEnabled ? require('./runtime/workers').startWorkers(registerWorker) : [];
+      if (config.mapping.manualApplyJobsEnabled) {
+        const { startManualVendorSelectionWorker } = require('./modules/order/workers/orderRecheckJob.worker');
+        const worker = startManualVendorSelectionWorker();
+        registerWorker(worker);
+        workers.push(worker);
+      }
       await Promise.all(workers.map((worker) => worker.waitUntilReady()));
     }
 

@@ -4,9 +4,10 @@ jest.mock('../../../src/modules/order/services/orderAccess.service', () => ({ as
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({ findById: jest.fn() }));
 jest.mock('../../../src/modules/order/repositories/orderRecheckJob.repository', () => ({
   create: jest.fn(), findById: jest.fn(), findActive: jest.fn(), claim: jest.fn(), requeueStale: jest.fn(), complete: jest.fn(), fail: jest.fn(),
+  failUnfinishedManualSelection: jest.fn(),
 }));
 jest.mock('../../../src/modules/order/services/orderRecheckJobQueue.service', () => ({ enqueue: jest.fn() }));
-jest.mock('../../../src/modules/mapping/public', () => ({ recheckFulfillmentPlan: jest.fn() }));
+jest.mock('../../../src/modules/mapping/public', () => ({ recheckFulfillmentPlan: jest.fn(), selectFulfillmentPlan: jest.fn() }));
 jest.mock('../../../src/modules/production/public', () => ({ createOrRecheckTaskForOrderItem: jest.fn() }));
 
 const itemRepository = require('../../../src/modules/order/repositories/orderItem.repository');
@@ -18,11 +19,15 @@ const service = require('../../../src/modules/order/services/orderRecheckJob.ser
 
 describe('orderRecheckJob.service', () => {
   const orderItemId = '660000000000000000000101';
+  const orderId = '660000000000000000000102';
   const shopId = '660000000000000000000201';
+  const jobId = '660000000000000000000301';
+  const selection = { vendorProductId: '660000000000000000000401', vendorCostCenterId: '660000000000000000000501' };
+  const selectionType = 'MANUAL_VENDOR_SELECTION';
 
   beforeEach(() => {
     jest.clearAllMocks();
-    itemRepository.findById.mockResolvedValue({ _id: orderItemId, shopId });
+    itemRepository.findById.mockResolvedValue({ _id: orderItemId, orderId, shopId });
     repository.findActive.mockResolvedValue(null);
     repository.create.mockResolvedValue({ _id: '660000000000000000000301', orderItemId, shopId, type: 'MAPPING', status: 'QUEUED' });
     queue.enqueue.mockResolvedValue();
@@ -34,6 +39,54 @@ describe('orderRecheckJob.service', () => {
     expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({ activeKey: `MAPPING:${orderItemId}`, type: 'MAPPING' }));
     expect(queue.enqueue).toHaveBeenCalledWith('660000000000000000000301');
     expect(result).toMatchObject({ status: 'QUEUED', type: 'MAPPING' });
+  });
+
+  test('persists the chosen vendor and cost center before enqueueing Apply', async () => {
+    repository.create.mockResolvedValue({ _id: jobId, type: selectionType, status: 'QUEUED' });
+    await expect(service.requestRecheckJob(orderItemId, selectionType, { permissions: ['MAPPING:WRITE'] }, selection))
+      .resolves.toMatchObject({ id: jobId, type: selectionType, status: 'QUEUED' });
+    expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({
+      activeKey: `${selectionType}:${orderId}`, input: selection,
+    }));
+    expect(queue.enqueue).toHaveBeenCalledWith(jobId, selectionType);
+    expect(mappingPublic.selectFulfillmentPlan).not.toHaveBeenCalled();
+  });
+
+  test('reuses the same pending selection and rejects a different one', async () => {
+    repository.findActive.mockResolvedValue({ _id: jobId, orderItemId, type: selectionType, status: 'PROCESSING', input: selection });
+    const actor = { permissions: ['MAPPING:WRITE'] };
+    await expect(service.requestRecheckJob(orderItemId, selectionType, actor, selection))
+      .resolves.toMatchObject({ id: jobId, reused: true });
+    await expect(service.requestRecheckJob(orderItemId, selectionType, actor, {
+      ...selection, vendorCostCenterId: '660000000000000000000502',
+    })).rejects.toMatchObject({ statusCode: 409 });
+    const otherItemId = '660000000000000000000103';
+    itemRepository.findById.mockResolvedValueOnce({ _id: otherItemId, orderId, shopId });
+    await expect(service.requestRecheckJob(otherItemId, selectionType, actor, selection))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.findActive).toHaveBeenLastCalledWith(`${selectionType}:${orderId}`);
+    expect(repository.create).not.toHaveBeenCalled();
+  });
+
+  test('completes a manual selection job only after Mapping finishes', async () => {
+    const plan = { status: 'READY', selectionMode: 'MANUAL' };
+    repository.claim.mockResolvedValue({ orderItemId, type: selectionType, input: selection, requestedBy: 'actor' });
+    mappingPublic.selectFulfillmentPlan.mockResolvedValue(plan);
+    await service.processRecheckJob(jobId);
+    expect(mappingPublic.selectFulfillmentPlan).toHaveBeenCalledWith(orderItemId, selection,
+      expect.objectContaining({ system: true, accountId: 'actor' }), { waitForSideEffects: true });
+    expect(repository.complete).toHaveBeenCalledWith(jobId, plan);
+  });
+
+  test('preserves a running selection when the enqueue response was lost', async () => {
+    const job = { _id: jobId, type: selectionType };
+    repository.create.mockResolvedValue({ ...job, status: 'QUEUED' });
+    queue.enqueue.mockRejectedValueOnce(new Error('Redis timeout'));
+    repository.failUnfinishedManualSelection.mockResolvedValueOnce({ matchedCount: 0 });
+    repository.findById.mockResolvedValueOnce({ ...job, status: 'PROCESSING' });
+    await expect(service.requestRecheckJob(orderItemId, selectionType, { permissions: ['MAPPING:WRITE'] }, selection))
+      .resolves.toMatchObject({ id: jobId, status: 'PROCESSING' });
+    expect(repository.failUnfinishedManualSelection).toHaveBeenCalledWith(jobId, 'Queue unavailable', ['QUEUED']);
   });
 
   test('requeues an orphaned queued job instead of polling it forever', async () => {
