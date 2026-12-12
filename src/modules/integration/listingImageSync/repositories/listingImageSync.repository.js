@@ -5,7 +5,17 @@ const Schedule = require('../models/listingImageSyncSchedule.model');
 async function createJob({ shopId, agentId, candidates, autoAssign = false }) {
   return (await Job.create({ shopId, agentId, autoAssign, activeShopKey: String(shopId), items: candidates.map((row) => ({ listingId: row._id, asin: row.asin, marketplaceCode: row.marketplaceCode })) })).toObject();
 }
-function findJob(id) { return Job.findById(id).lean(); }
+function findJob(id, { itemId, ownershipOnly = false } = {}) {
+  const query = Job.findById(id);
+  if (ownershipOnly || itemId !== undefined) {
+    const projection = { shopId: 1, agentId: 1 };
+    if (mongoose.isObjectIdOrHexString(itemId)) {
+      projection.items = { $elemMatch: { _id: new mongoose.Types.ObjectId(itemId) } };
+    }
+    query.select(projection);
+  }
+  return query.lean();
+}
 function findActiveJobByShop(shopId) { return Job.findOne({ activeShopKey: String(shopId) }).lean(); }
 function listJobShopIds() { return Job.distinct('shopId'); }
 function appendCandidates(job, candidates) {
@@ -62,9 +72,14 @@ async function acquireItem(jobId, itemId, commandId, token, until) {
 function releaseItem(jobId, itemId, token) {
   return Job.updateOne({ _id: jobId, items: { $elemMatch: { _id: itemId, resultToken: token } } }, { $set: { 'items.$.resultToken': null, 'items.$.resultUntil': null } });
 }
-function acknowledge(jobId, itemId, commandId, result, token) {
-  return Job.findOneAndUpdate({ _id: jobId, items: { $elemMatch: { _id: itemId, commandId, status: 'PENDING', resultToken: token } } },
-    { $set: Object.fromEntries(Object.entries({ ...result, completedAt: new Date() }).map(([key, value]) => [`items.$.${key}`, value])) }, { returnDocument: 'after', runValidators: true }).lean();
+async function acknowledge(jobId, itemId, commandId, result, token) {
+  const patch = { ...result, completedAt: new Date(), resultToken: null, resultUntil: null };
+  const updated = await Job.updateOne(
+    { _id: jobId, items: { $elemMatch: { _id: itemId, commandId, status: 'PENDING', resultToken: token } } },
+    { $set: Object.fromEntries(Object.entries(patch).map(([key, value]) => [`items.$.${key}`, value])) },
+    { runValidators: true },
+  );
+  return updated.matchedCount === 1;
 }
 function changeJob(job, action, errorMessage = null) {
   const filter = { _id: job._id, status: job.status };

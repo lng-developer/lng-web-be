@@ -1352,6 +1352,8 @@ module.exports = {
   findByIds,
   findReadyForMarketplaceUpload,
   findShippedByShop,
+  findAmazonPendingPreviewCandidates: repository.findAmazonPendingPreviewCandidates,
+  summarizeAmazonPendingPreview: repository.summarizeAmazonPendingPreview,
   updateMarketplaceConfirmation,
   updateMarketplaceConfirmationStatus,
   listShipments,

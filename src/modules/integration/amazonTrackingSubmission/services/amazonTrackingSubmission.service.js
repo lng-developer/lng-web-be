@@ -99,12 +99,20 @@ function buildTsvFeed(feedRows) {
   return { tsv, checksum, filename };
 }
 
+async function findConfirmationItems(shipments, options) {
+  const ids = [...new Set(shipments.map(s => s.orderItemId).filter(Boolean).map(String))];
+  return ids.length ? orderPublic.findItemsForMarketplaceConfirmation(ids, options) : [];
+}
+
+function marketplaceOrderId(shipment, item) {
+  return (item?.replacementOfOrderItemId ? item.marketplaceExternalOrderId : shipment.externalOrderId) || '';
+}
+
 async function prepareFeedRows(shipments, {
   shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false, validateOnly = false,
+  orderItemById = null,
 } = {}) {
-  const orderItemIds = [...new Set(shipments.map((s) => s.orderItemId).filter(Boolean).map(String))];
-  const orderItems = orderItemIds.length ? await orderPublic.findItemsForMarketplaceConfirmation(orderItemIds) : [];
-  const orderItemById = new Map(orderItems.map((i) => [String(i._id || i.id), i]));
+  orderItemById ??= new Map((await findConfirmationItems(shipments)).map(i => [String(i._id || i.id), i]));
 
   const missingDates = allowBacklogTrackingFallback ? shipments.filter(row =>
     row.provider && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
@@ -163,7 +171,7 @@ async function prepareFeedRows(shipments, {
       shipmentId: shipment._id,
       orderId: shipment.orderId || null,
       orderItemId: shipment.orderItemId || null,
-      externalOrderId: item?.replacementOfOrderItemId ? item.marketplaceExternalOrderId || '' : shipment.externalOrderId || '',
+      externalOrderId: marketplaceOrderId(shipment, item),
       externalItemId: item?.replacementOfOrderItemId ? item.marketplaceExternalItemId || null : item?.externalItemId || null,
       isReplacement: Boolean(item?.replacementOfOrderItemId),
       quantity: marketplaceQuantity || null,
@@ -401,7 +409,9 @@ async function createSubmission(payload, authContext) {
 async function sortPendingPreviewByDeadline(rows, { shopId, sort }) {
   const orderIds = [...new Set(rows.filter(row => row.orderId && !row.issues.includes('wrong_shop'))
     .map(row => String(row.orderId)))];
-  const orders = orderIds.length ? await orderPublic.findOrdersByIds(orderIds) : [];
+  const orders = orderIds.length
+    ? await orderPublic.findOrdersByIds(orderIds, { select: '_id shopId shipByDate' })
+    : [];
   const deadlines = new Map(orders.filter(order => String(order.shopId) === String(shopId))
     .map(order => [String(order._id), order.shipByDate ? new Date(order.shipByDate).getTime() : NaN]));
   const direction = sort === '-shipByDate' ? -1 : 1;
@@ -415,19 +425,125 @@ async function sortPendingPreviewByDeadline(rows, { shopId, sort }) {
   });
 }
 
+async function preparePendingPreviewRows(shipments, options) {
+  const pending = shipments.filter(s => s.marketplaceConfirmationStatus !== 'CONFIRMED');
+  const confirmed = shipments.filter(s => s.marketplaceConfirmationStatus === 'CONFIRMED');
+  const [pendingItems, confirmedReplacements] = await Promise.all([
+    findConfirmationItems(pending),
+    findConfirmationItems(confirmed, { replacementsOnly: true }),
+  ]);
+  const orderItemById = new Map([...pendingItems, ...confirmedReplacements].map(i => [String(i._id || i.id), i]));
+  const effectiveOrderId = shipment => marketplaceOrderId(shipment, orderItemById.get(String(shipment.orderItemId)));
+  const pendingOrderIds = new Set(pending.map(effectiveOrderId).filter(Boolean));
+  const overlaps = [];
+  const confirmedIdentityRows = [];
+  for (const shipment of confirmed) {
+    const externalOrderId = effectiveOrderId(shipment);
+    if (pendingOrderIds.has(externalOrderId)) overlaps.push(shipment);
+    else confirmedIdentityRows.push({ shipmentId: shipment._id, externalOrderId, marketplaceConfirmationStatus: 'CONFIRMED' });
+  }
+
+  const hydratedById = new Map();
+  if (overlaps.length) {
+    // An overlapping confirmed row can set the group order or prevent whole-order confirmation.
+    const [hydrated, remainingItems] = await Promise.all([
+      shipmentPublic.findShippedByShop(options.shopId, { limit: 0, shipmentIds: overlaps.map(s => s._id) }),
+      findConfirmationItems(overlaps.filter(s => !orderItemById.has(String(s.orderItemId)))),
+    ]);
+    for (const item of remainingItems) orderItemById.set(String(item._id || item.id), item);
+    for (const shipment of hydrated) hydratedById.set(String(shipment._id), shipment);
+    const changed = overlaps.some(shipment => {
+      const current = hydratedById.get(String(shipment._id));
+      return current?.marketplaceConfirmationStatus !== 'CONFIRMED' || current.externalOrderId !== shipment.externalOrderId
+        || String(current.orderItemId) !== String(shipment.orderItemId);
+    });
+    if (changed) return null;
+  }
+
+  const relevant = shipments.map(s => s.marketplaceConfirmationStatus === 'CONFIRMED'
+    ? hydratedById.get(String(s._id)) : s).filter(Boolean);
+  const prepared = await prepareFeedRows(relevant, { ...options, orderItemById });
+  return { ...prepared, confirmedIdentityRows };
+}
+
+
+async function prepareMongoPendingPreview(options) {
+  const { shopId } = options;
+  const { orderItemCollection } = orderPublic;
+  const candidates = await shipmentPublic.findAmazonPendingPreviewCandidates?.(shopId, orderItemCollection);
+  if (!candidates) return null;
+  if (candidates.totalShipments === candidates.rows.length) {
+    return { rows: candidates.rows, prepared: await prepareFeedRows(candidates.rows, options) };
+  }
+
+  const items = await findConfirmationItems(candidates.rows);
+  const orderItemById = new Map(items.map(item => [String(item._id || item.id), item]));
+  const pendingById = new Map();
+  const pendingOrderIds = new Set();
+  const replacements = [];
+  for (const row of candidates.rows) {
+    const item = orderItemById.get(String(row.orderItemId));
+    const externalOrderId = marketplaceOrderId(row, item);
+    if (typeof externalOrderId !== 'string'
+      || String(row.previewParentId ?? '') !== String(item?.replacementOfOrderItemId || '')) return null;
+    if (row.previewParentId) replacements.push({ ...row, externalOrderId });
+    if (row.marketplaceConfirmationStatus !== 'CONFIRMED') {
+      pendingById.set(String(row._id), row);
+      if (externalOrderId) pendingOrderIds.add(externalOrderId);
+    }
+  }
+
+  const preview = await shipmentPublic.summarizeAmazonPendingPreview(shopId, {
+    orderItemCollection, replacements, pendingOrderIds: [...pendingOrderIds],
+  });
+  if (!preview) return null;
+  const currentPending = preview.rows.filter(row => row.marketplaceConfirmationStatus !== 'CONFIRMED');
+  if (currentPending.length !== pendingById.size || currentPending.some(row => {
+    const previous = pendingById.get(String(row._id));
+    return !previous || row.externalOrderId !== previous.externalOrderId
+      || row.marketplaceConfirmationStatus !== previous.marketplaceConfirmationStatus
+      || String(row.orderItemId) !== String(previous.orderItemId)
+      || String(row.previewParentId) !== String(previous.previewParentId);
+  })) return null;
+
+  const overlapItems = await findConfirmationItems(preview.rows.filter(row => !orderItemById.has(String(row.orderItemId))));
+  for (const item of overlapItems) orderItemById.set(String(item._id || item.id), item);
+  if (preview.rows.some(row =>
+    String(row.previewParentId ?? '') !== String(orderItemById.get(String(row.orderItemId))?.replacementOfOrderItemId || '')
+  )) return null;
+  const prepared = await prepareFeedRows(preview.rows, { ...options, orderItemById });
+  return { rows: preview.rows, prepared, totals: preview };
+}
+
 async function previewSubmission(payload, authContext) {
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:READ');
   const paged = Number.isInteger(payload.page);
+  const keepSelectedItems = Array.isArray(payload.shipmentIds) && payload.shipmentIds.length > 0;
+  const options = { shopId: payload.shopId, keepSelectedItems, allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback };
   let shipments = [];
-  if (Array.isArray(payload.shipmentIds) && payload.shipmentIds.length > 0) {
+  let prepared;
+  let mongoTotals;
+  if (keepSelectedItems) {
     shipments = await shipmentPublic.findByIds(payload.shipmentIds);
   } else if (typeof shipmentPublic.findShippedByShop === 'function') {
-    shipments = await shipmentPublic.findShippedByShop(payload.shopId, { limit: paged ? 0 : 200 });
+    const limit = paged ? 0 : 200;
+    if (paged && payload.filter === 'PENDING') {
+      const preview = await prepareMongoPendingPreview(options);
+      if (preview) {
+        shipments = preview.rows;
+        prepared = preview.prepared;
+        mongoTotals = preview.totals;
+      } else {
+        shipments = await shipmentPublic.findShippedByShop(payload.shopId, { limit, confirmedIdentityOnly: true });
+        prepared = await preparePendingPreviewRows(shipments, options);
+      }
+    }
+    if (!prepared) shipments = await shipmentPublic.findShippedByShop(payload.shopId, { limit });
   } else if (typeof shipmentPublic.findReadyForMarketplaceUpload === 'function') {
     shipments = await shipmentPublic.findReadyForMarketplaceUpload(payload.shopId, { limit: 200 });
   }
 
-  if (!shipments.length) {
+  if (!shipments.length && !mongoTotals?.totalShipments) {
     return toPreviewDto({
       items: [],
       tsv: '',
@@ -444,18 +560,14 @@ async function previewSubmission(payload, authContext) {
     });
   }
 
-  const { feedRows, allDisplayRows } = await prepareFeedRows(shipments, {
-    shopId: payload.shopId,
-    strict: false,
-    keepSelectedItems: Array.isArray(payload.shipmentIds) && payload.shipmentIds.length > 0,
-    allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback,
-  });
+  const { feedRows, allDisplayRows, confirmedIdentityRows = [] } = prepared ?? await prepareFeedRows(shipments, options);
+  const rowsForCounts = [...allDisplayRows, ...confirmedIdentityRows];
 
   const countOrders = rows => new Set(rows.map(row => row.externalOrderId || String(row.shipmentId))).size;
-  const counts = {
-    all: countOrders(allDisplayRows),
-    confirmed: countOrders(allDisplayRows.filter(r => r.marketplaceConfirmationStatus === 'CONFIRMED')),
-    pending: countOrders(allDisplayRows.filter(r => r.marketplaceConfirmationStatus !== 'CONFIRMED')),
+  const counts = mongoTotals?.counts ?? {
+    all: countOrders(rowsForCounts),
+    confirmed: countOrders(rowsForCounts.filter(r => r.marketplaceConfirmationStatus === 'CONFIRMED')),
+    pending: countOrders(rowsForCounts.filter(r => r.marketplaceConfirmationStatus !== 'CONFIRMED')),
   };
   const query = String(payload.search || '').trim().toLowerCase();
   const filteredRows = paged ? allDisplayRows.filter(row => {
@@ -480,12 +592,12 @@ async function previewSubmission(payload, authContext) {
   );
   const { tsv } = buildTsvFeed(readyFeedRows);
 
-  const totalOrders = new Set(allDisplayRows.map((r) => r.externalOrderId).filter(Boolean)).size;
+  const totalOrders = mongoTotals?.totalOrders ?? new Set(rowsForCounts.map((r) => r.externalOrderId).filter(Boolean)).size;
   const readyOrders = new Set(
     readyFeedRows.map((r) => r.externalOrderId).filter(Boolean)
   ).size;
-  const confirmedOrders = new Set(
-    allDisplayRows.filter((r) => r.marketplaceConfirmationStatus === 'CONFIRMED').map((r) => r.externalOrderId).filter(Boolean)
+  const confirmedOrders = mongoTotals?.confirmedOrders ?? new Set(
+    rowsForCounts.filter((r) => r.marketplaceConfirmationStatus === 'CONFIRMED').map((r) => r.externalOrderId).filter(Boolean)
   ).size;
 
   return toPreviewDto({
@@ -495,7 +607,7 @@ async function previewSubmission(payload, authContext) {
     rowCount: readyFeedRows.length,
     summary: {
       totalOrders,
-      totalShipments: shipments.length,
+      totalShipments: mongoTotals?.totalShipments ?? shipments.length,
       readyOrders,
       readyShipments: readyFeedRows.length,
       confirmedOrders,

@@ -54,9 +54,9 @@ describe('quantity editing persistence', () => {
   test('successive manual edits preserve the original marketplace quantity', async () => {
     await service.updateQuantity(String(itemId), body, { permissions: ['ORDERS:WRITE'] });
     await service.updateQuantity(String(itemId), { ...body, quantity: 3, expectedQuantity: 2 }, { permissions: ['ORDERS:WRITE'] });
-    expect(await findItemsForMarketplaceConfirmation([itemId])).toEqual([
-      expect.objectContaining({ quantity: 3, quantityOverride: 3, marketplaceQuantity: 1 }),
-    ]);
+    const items = await findItemsForMarketplaceConfirmation([itemId]);
+    expect(items).toEqual([expect.objectContaining({ quantity: 3, quantityOverride: 3, marketplaceQuantity: 1 })]);
+    expect(items[0]).not.toHaveProperty('price');
   });
   test('recovers the earliest legacy edit and preserves it through another edit', async () => {
     await Item.collection.updateOne({ _id: itemId }, { $set: { quantity: 3, quantityOverride: 3 } });

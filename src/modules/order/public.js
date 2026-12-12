@@ -19,6 +19,7 @@ const { personalSellerCode, personalSellerItemIds } = require('./services/orderA
 const publicPort = {
   personalSellerItemIds,
   personalSellerCode,
+  get orderItemCollection() { return orderItemRepository.orderItemCollection; },
   get fulfillmentOrderIdentity() {
     return {
       orderCollection: require('./models/order.model').collection.name,
