@@ -23,7 +23,12 @@ test('disabled background starts no scheduler', async () => {
 
 test('blocked outbound starts only internal schedulers', async () => {
   const started = await start(true, false);
-  expect(started).toEqual(expect.arrayContaining(['startMongoIndexUsageSnapshotScheduler', 'startMonthlyLeaveAccrualScheduler']));
+  expect(started).toEqual(expect.arrayContaining([
+    'startMongoIndexUsageSnapshotScheduler',
+    'startMonthlyLeaveAccrualScheduler',
+    'startFulfillmentSideEffectRecoveryScheduler',
+  ]));
+  expect(started).not.toContain('startFinanceRecalculationRecovery');
   for (const name of ['startQcDispatchScheduler', 'startVendorTrackingRecheckScheduler', 'startVendorSubmissionRecoveryScheduler',
     'startExtensionOrderScheduleScheduler', 'startAmazonAdsEmailImportScheduler',
     'startTeamsSubscriptionScheduler', 'startTeamsOutboundOutboxScheduler', 'startSqlAttendanceScheduler']) {

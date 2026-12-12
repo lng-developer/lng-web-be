@@ -56,7 +56,7 @@ async function startSchedulers(registerStop) {
     registerStop(stop);
     await start();
   }
-  if (config.mapping.durableSideEffectsEnabled) {
+  if (config.redis.enabled || config.mapping.durableSideEffectsEnabled) {
     const {
       startFulfillmentSideEffectRecoveryScheduler,
       stopFulfillmentSideEffectRecoveryScheduler,

@@ -3,10 +3,12 @@ jest.mock('../../../src/modules/mapping/repositories/fulfillmentSideEffectReques
 }));
 jest.mock('../../../src/modules/mapping/services/fulfillmentPlan.service', () => ({ applyFulfillmentSideEffects: jest.fn() }));
 jest.mock('../../../src/modules/order/public', () => ({ refreshFulfillmentStatusesForOrder: jest.fn() }));
+jest.mock('../../../src/modules/finance/public', () => ({ recalculateOrderItem: jest.fn() }));
 jest.mock('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service', () => ({ signalOrders: jest.fn() }));
 const repo = require('../../../src/modules/mapping/repositories/fulfillmentSideEffectRequest.repository');
 const plan = require('../../../src/modules/mapping/services/fulfillmentPlan.service');
 const order = require('../../../src/modules/order/public');
+const finance = require('../../../src/modules/finance/public');
 const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
 const service = require('../../../src/modules/mapping/services/fulfillmentSideEffectRequest.service');
 beforeEach(() => { jest.clearAllMocks(); repo.renew.mockResolvedValue(true); });
@@ -19,6 +21,32 @@ test('processes two same-order items sequentially and refreshes shared projectio
   expect(plan.applyFulfillmentSideEffects.mock.calls[0][0]).toMatchObject({ deferOrderRefresh: true, strict: true });
   expect(order.refreshFulfillmentStatusesForOrder).toHaveBeenCalledTimes(1);
   expect(repo.complete).toHaveBeenCalledWith('order', expect.any(String), 2);
+});
+
+test('manual Apply refreshes statuses and each affected Finance snapshot once before Production', async () => {
+  repo.claim.mockResolvedValue({ requestedVersion: 2, items: {
+    a: { orderItemId: 'a', financeItemIds: ['a', 'b'] },
+    b: { orderItemId: 'b', financeItemIds: ['b'] },
+  } });
+  expect(await service.processOrder('order')).toEqual({ processed: 2 });
+  expect(order.refreshFulfillmentStatusesForOrder).toHaveBeenCalledTimes(1);
+  expect(finance.recalculateOrderItem.mock.calls).toEqual([
+    ['a', { system: true, source: 'MAPPING' }], ['b', { system: true, source: 'MAPPING' }],
+  ]);
+  expect(finance.recalculateOrderItem.mock.invocationCallOrder[1])
+    .toBeLessThan(plan.applyFulfillmentSideEffects.mock.invocationCallOrder[0]);
+  expect(repo.complete).toHaveBeenCalledWith('order', expect.any(String), 2);
+});
+
+test('manual Apply retains its request if Finance fails', async () => {
+  repo.claim.mockResolvedValue({ requestedVersion: 1, items: {
+    a: { orderItemId: 'a', financeItemIds: ['a'] },
+  } });
+  finance.recalculateOrderItem.mockRejectedValueOnce(Object.assign(new Error('retry'), { code: 'FINANCE_RETRY' }));
+  expect(await service.processOrder('order')).toEqual({ deferred: true });
+  expect(order.refreshFulfillmentStatusesForOrder).toHaveBeenCalledWith('order');
+  expect(repo.fail).toHaveBeenCalledWith('order', expect.any(String), 1, 'FINANCE_RETRY', expect.any(Date));
+  expect(repo.complete).not.toHaveBeenCalled();
 });
 
 test('expired owner does not apply effects or acknowledge work', async () => {

@@ -1695,26 +1695,29 @@ async function triggerProductionTaskForReadyPlan(orderItemId, plan, authContext,
   }
 }
 
-async function applyFulfillmentSideEffects({ orderItemId, orderId, markReady = false, triggerProduction = false, authContext = {}, deferOrderRefresh = false, strict = false }) {
+async function applyFulfillmentSideEffects({ orderItemId, orderId, markReady = false, triggerProduction = false, authContext = {}, deferOrderRefresh = false, financeItemIds, strict = false }) {
   if (!deferOrderRefresh) await Promise.all([
     orderPublic.updateCostCenterStatusForOrder(orderId),
     orderPublic.updatePsdStatusForOrder(orderId),
   ]);
   if (markReady) {
-    await markFulfillmentReadyAfterPlan(orderItemId, strict);
+    await markFulfillmentReadyAfterPlan(orderItemId, { strict, allowBlockedReadiness: Boolean(financeItemIds?.length) });
   }
   if (triggerProduction) {
     await triggerProductionTaskForReadyPlan(orderItemId, {}, authContext, strict);
   }
 }
 
-async function scheduleFulfillmentSideEffects(orderItemId, orderId, { markReady = false, triggerProduction = false, deferOrderRefresh = false }, authContext) {
-  const payload = { orderItemId, orderId, markReady, triggerProduction, deferOrderRefresh, authContext: authContext || {} };
+async function scheduleFulfillmentSideEffects(orderItemId, orderId, { markReady = false, triggerProduction = false, deferOrderRefresh = false, financeItemIds }, authContext) {
+  const payload = {
+    orderItemId, orderId, markReady, triggerProduction, deferOrderRefresh, authContext: authContext || {},
+    ...(financeItemIds && { financeItemIds }),
+  };
   const result = await fulfillmentSideEffectQueue.enqueueFulfillmentSideEffects(payload);
   if (!result.queued && !result.durable) await applyFulfillmentSideEffects(payload);
 }
 
-async function markFulfillmentReadyAfterPlan(orderItemId, strict = false) {
+async function markFulfillmentReadyAfterPlan(orderItemId, { strict = false, allowBlockedReadiness = false } = {}) {
   try {
     const item = await orderPublic.findItemById(orderItemId);
     if (['NEED_PRODUCTION', 'IN_PRODUCTION', 'QC_REJECTED', 'READY_TO_SEND_VENDOR',
@@ -1724,7 +1727,8 @@ async function markFulfillmentReadyAfterPlan(orderItemId, strict = false) {
     await orderPublic.markFulfillmentReady(orderItemId);
     return true;
   } catch (error) {
-    if (strict) throw error;
+    const readinessBlocked = error.code === errorCodes.CONFLICT_ERROR && error.details?.ready === false;
+    if (strict && !(allowBlockedReadiness && readinessBlocked)) throw error;
     logger.warn('Auto fulfillment-ready skipped after mapping', { orderItemId, error });
     return false;
   }
@@ -1778,6 +1782,8 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   if (!needsProductionOverride && isRematchRecovery) {
     needsProductionOverride = true;
   }
+  const deferManualApply = options.manualApply && !options.deferSideEffects && !needsProductionOverride
+    && config.redis.enabled && config.backgroundJobsEnabled;
 
   const vendorProduct = await vendorPublic.getVendorProductById(payload.vendorProductId);
   if (!vendorProduct) {
@@ -1860,16 +1866,18 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   timing.mark('workbench');
   const updatedPlans = await applyOrderCostEstimates(preview.item.orderId);
   timing.mark('costAllocation');
-  const financePublic = require('../../finance/public');
-  const affectedItems = new Set([String(orderItemId), ...updatedPlans.keys()]);
-  for (const affectedItemId of affectedItems) {
-    if (config.finance?.durableRecalculationEnabled && config.redis.enabled) {
-      const request = await financePublic.requestSnapshotRecalculation({
-        orderItemId: affectedItemId, reason: 'FULFILLMENT_PLAN_UPDATED',
-      });
-      if (request.persisted) continue;
+  const affectedItems = [...new Set([String(orderItemId), ...updatedPlans.keys()])];
+  if (!deferManualApply) {
+    const financePublic = require('../../finance/public');
+    for (const affectedItemId of affectedItems) {
+      if (config.finance?.durableRecalculationEnabled && config.redis.enabled) {
+        const request = await financePublic.requestSnapshotRecalculation({
+          orderItemId: affectedItemId, reason: 'FULFILLMENT_PLAN_UPDATED',
+        });
+        if (request.persisted) continue;
+      }
+      await financePublic.recalculateOrderItem(affectedItemId, { system: true, source: 'MAPPING' });
     }
-    await financePublic.recalculateOrderItem(affectedItemId, { system: true, source: 'MAPPING' });
   }
 
   timing.mark('finance');
@@ -1910,24 +1918,28 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   const markReady = preview.ready || (manualOverride && !customizationBlocked);
 
   if (!options.deferSideEffects) {
-    if (!config.mapping?.durableSideEffectsEnabled && typeof orderPublic.refreshFulfillmentStatusesForOrder === 'function') {
+    const durableSideEffects = deferManualApply || config.mapping?.durableSideEffectsEnabled;
+    const refreshBeforeQueue = !durableSideEffects;
+    if (refreshBeforeQueue) {
       await orderPublic.refreshFulfillmentStatusesForOrder(preview.item.orderId);
-    }
-    if (!config.mapping?.durableSideEffectsEnabled && typeof orderPublic.updateCostCenterStatusForOrder === 'function') {
-      await Promise.all([
-        orderPublic.updateCostCenterStatusForOrder(preview.item.orderId),
-        orderPublic.updatePsdStatusForOrder(preview.item.orderId),
-      ]);
-    }
-    if (!config.mapping?.durableSideEffectsEnabled && selectionMode === fulfillmentPlanSelectionModes.MANUAL && markReady) {
-      await markFulfillmentReadyAfterPlan(orderItemId);
+      if (!options.manualApply) {
+        await Promise.all([
+          orderPublic.updateCostCenterStatusForOrder(preview.item.orderId),
+          orderPublic.updatePsdStatusForOrder(preview.item.orderId),
+        ]);
+      }
+      if (selectionMode === fulfillmentPlanSelectionModes.MANUAL && markReady) {
+        await markFulfillmentReadyAfterPlan(orderItemId);
+      }
     }
     await scheduleFulfillmentSideEffects(
       orderItemId,
       preview.item.orderId,
       {
-        markReady: (config.mapping?.durableSideEffectsEnabled || selectionMode !== fulfillmentPlanSelectionModes.MANUAL) && markReady,
+        markReady: (!refreshBeforeQueue || selectionMode !== fulfillmentPlanSelectionModes.MANUAL) && markReady,
         triggerProduction: true,
+        deferOrderRefresh: Boolean(options.manualApply && refreshBeforeQueue),
+        financeItemIds: deferManualApply ? affectedItems : undefined,
       },
       authContext,
     );
@@ -1939,7 +1951,10 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
 }
 
 async function selectFulfillmentPlan(orderItemId, payload = {}, authContext) {
-  return persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL, { lightweightCandidates: true });
+  return persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL, {
+    lightweightCandidates: true,
+    manualApply: true,
+  });
 }
 
 async function resolveFulfillmentPlan(orderItemId, options = {}, authContext) {

@@ -37,6 +37,15 @@ test('a ready-to-blocked change clears stale effects without dropping a sibling 
   expect(run.items[itemB]).toMatchObject({ markReady: true, triggerProduction: true });
 });
 
+test('a newer Apply retains older pending Finance items for the same selection', async () => {
+  await repository.request({ orderId, orderItemId: itemA, financeItemIds: [itemA, itemB] });
+  const first = await repository.claim(orderId, 'first', 60000);
+  await repository.request({ orderId, orderItemId: itemA, financeItemIds: [itemA] });
+  await repository.complete(orderId, 'first', first.requestedVersion);
+  const next = await repository.claim(orderId, 'second', 60000);
+  expect(next.items[itemA].financeItemIds.sort()).toEqual([itemA, itemB].sort());
+});
+
 test('one owner per order and expired owner cannot acknowledge newer work', async () => {
   await repository.request({ orderId, orderItemId: itemA });
   const run = await repository.claim(orderId, 'old', 60000);

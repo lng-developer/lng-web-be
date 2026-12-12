@@ -6,12 +6,15 @@ function due(now = new Date()) {
     $or: [{ leaseExpiresAt: null }, { leaseExpiresAt: { $lte: now } }] };
 }
 
-async function request({ orderId, orderItemId, markReady, triggerProduction, authContext = {} }) {
+async function request({ orderId, orderItemId, markReady, triggerProduction, financeItemIds, authContext = {} }) {
   const itemKey = `items.${orderItemId}`;
   const patch = { nextAttemptAt: new Date(), blocked: false, attempts: 0, lastErrorCode: null,
     [`${itemKey}.orderItemId`]: String(orderItemId), [`${itemKey}.authContext`]: authContext,
     [`${itemKey}.markReady`]: Boolean(markReady), [`${itemKey}.triggerProduction`]: Boolean(triggerProduction) };
   const update = { $inc: { requestedVersion: 1 }, $set: patch, $setOnInsert: { orderId, completedVersion: 0 } };
+  if (financeItemIds?.length) {
+    update.$addToSet = { [`${itemKey}.financeItemIds`]: { $each: financeItemIds } };
+  }
   try {
     return await Model.findOneAndUpdate({ orderId }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: false }).lean();
   } catch (error) {
