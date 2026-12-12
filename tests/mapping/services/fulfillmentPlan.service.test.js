@@ -1872,7 +1872,7 @@ describe('fulfillmentPlan.service', () => {
     expect(result.status).toBe('READY');
   });
 
-  test('manual select overrides existing MANUAL READY plan before vendor send', async () => {
+  test.each([false, true])('manual select overrides existing MANUAL READY plan before vendor send (wait: %s)', async (waitForSideEffects) => {
     repository.findByOrderItem.mockResolvedValueOnce({
       _id: '660000000000000000006001',
       orderItemId,
@@ -1884,10 +1884,28 @@ describe('fulfillmentPlan.service', () => {
       blockingReasons: [],
     });
 
-    const result = await service.selectFulfillmentPlan(orderItemId, {
-      vendorProductId,
-      vendorCostCenterId: costCenterId,
-    }, { permissions: ['MAPPING:WRITE'], accountId: '660000000000000000009001' });
+    const config = require('../../../src/config');
+    const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
+    const previous = [config.redis.enabled, config.finance.durableRecalculationEnabled, config.mapping.durableSideEffectsEnabled];
+    const enqueue = jest.spyOn(queue, 'enqueueFulfillmentSideEffects').mockResolvedValue({ queued: true });
+    if (waitForSideEffects) [config.redis.enabled, config.finance.durableRecalculationEnabled, config.mapping.durableSideEffectsEnabled] = [true, true, true];
+    let result;
+    try {
+      result = await service.selectFulfillmentPlan(orderItemId, {
+        vendorProductId,
+        vendorCostCenterId: costCenterId,
+      }, { permissions: ['MAPPING:WRITE'], accountId: '660000000000000000009001' }, { waitForSideEffects });
+      if (waitForSideEffects) {
+        expect(financePublic.recalculateOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true }));
+        expect(financePublic.requestSnapshotRecalculation).not.toHaveBeenCalled();
+        expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledWith(orderId);
+        expect(productionPublic.createOrRecheckTaskForOrderItem).not.toHaveBeenCalled();
+        expect(enqueue).not.toHaveBeenCalled();
+      }
+    } finally {
+      [config.redis.enabled, config.finance.durableRecalculationEnabled, config.mapping.durableSideEffectsEnabled] = previous;
+      enqueue.mockRestore();
+    }
 
     expect(productionPublic.prepareForMappingOverride).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
