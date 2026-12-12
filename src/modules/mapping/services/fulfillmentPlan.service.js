@@ -1340,16 +1340,24 @@ async function buildPreview(orderItemId, authContext, options = {}) {
 
   const [customization, vendorProducts, normalizationRules] = await Promise.all([
     getCustomizationCheck(item, internalTemplate, customizationView),
-    vendorPublic.listActiveVendorProductsByProductTypeGroup(selectedProductTypeGroupId),
-    mappingRuleService.listActiveNormalizationRulesForContext({
-      shopId: toId(item.shopId),
-      salesChannelCode: item.salesChannelCode,
-      marketplaceCode: item.marketplaceCode,
-      productTypeGroupId: selectedProductTypeGroupId || null,
-    }),
+    ...(options.manualApply ? [] : [
+      vendorPublic.listActiveVendorProductsByProductTypeGroup(selectedProductTypeGroupId),
+      mappingRuleService.listActiveNormalizationRulesForContext({
+        shopId: toId(item.shopId),
+        salesChannelCode: item.salesChannelCode,
+        marketplaceCode: item.marketplaceCode,
+        productTypeGroupId: selectedProductTypeGroupId || null,
+      }),
+    ]),
   ]);
   preview.checks.customization = customization;
   if (!customization.ok) pushBlock(preview, fulfillmentBlockingReasons.CUSTOMIZATION_NOT_READY);
+
+  if (options.manualApply) {
+    // Manual Apply validates the selected vendor product and cost center before saving.
+    preview.ready = preview.blockingReasons.length === 0;
+    return preview;
+  }
 
   preview.vendorProductCandidates = vendorProducts || [];
   preview.checks.vendorProducts = { ok: preview.vendorProductCandidates.length > 0, count: preview.vendorProductCandidates.length };
@@ -1820,6 +1828,10 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   }
 
   timing.mark('selectedRateAndStock');
+  if (options.manualApply) {
+    preview.checks.vendorProducts = { ok: true, count: 1 };
+    preview.checks.costCenters = { ok: true, count: 1 };
+  }
   const manualOverride = canPersistManualOverride(preview, selectionMode);
   if (!canPersistVendorSelection(preview) && !manualOverride) {
     throw conflict('Fulfillment plan is blocked', toPreviewDto(preview, { includeCandidates: false }));
@@ -1970,14 +1982,14 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
 
 async function selectFulfillmentPlan(orderItemId, payload = {}, authContext, { waitForSideEffects = false } = {}) {
   return persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL, {
-    lightweightCandidates: true,
     manualApply: true,
     waitForSideEffects,
   });
 }
 
 async function resolveFulfillmentPlan(orderItemId, options = {}, authContext) {
-  const preview = await buildPreview(orderItemId, authContext, { ...options, createMissingListing: true });
+  const resolveOptions = { ...options, createMissingListing: true, manualApply: false };
+  const preview = await buildPreview(orderItemId, authContext, resolveOptions);
   if (!preview.item) return toPreviewDto(preview, { includeCandidates: false });
   assertCanAccessShop(preview.item.shopId, MAPPING_WRITE, authContext);
   const existingPlan = await repository.findByOrderItem(orderItemId);
@@ -1986,7 +1998,7 @@ async function resolveFulfillmentPlan(orderItemId, options = {}, authContext) {
     return persistReadyPlan(orderItemId, {
       vendorProductId: existingPlan.vendorProductId,
       vendorCostCenterId: existingPlan.vendorCostCenterId,
-    }, authContext, fulfillmentPlanSelectionModes.MANUAL, { ...options, recheck: true, preview });
+    }, authContext, fulfillmentPlanSelectionModes.MANUAL, { ...resolveOptions, recheck: true, preview });
   }
   if (!canPersistVendorSelection(preview) || !preview.autoMatch) {
     // Rechecking can link a real listing even when vendor routing is still blocked.
@@ -2069,7 +2081,7 @@ async function resolveFulfillmentPlan(orderItemId, options = {}, authContext) {
   return persistReadyPlan(orderItemId, {
     vendorProductId: preview.autoMatch.vendorProductId,
     vendorCostCenterId: preview.autoMatch.vendorCostCenterId,
-  }, authContext, fulfillmentPlanSelectionModes.AUTO, { ...options, createMissingListing: true, preview });
+  }, authContext, fulfillmentPlanSelectionModes.AUTO, { ...resolveOptions, preview });
 }
 
 async function recheckFulfillmentPlan(orderItemId, options = {}, authContext) {
