@@ -12,7 +12,7 @@ function getQueue() {
 }
 
 async function enqueueFulfillmentSideEffects(payload) {
-  if (config.mapping?.durableSideEffectsEnabled) {
+  if (payload.financeItemIds?.length || config.mapping?.durableSideEffectsEnabled) {
     const request = await requestRepository.request(payload);
     const result = await signalOrder(request);
     return { ...result, durable: true };

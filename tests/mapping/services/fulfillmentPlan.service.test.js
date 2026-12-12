@@ -1393,6 +1393,54 @@ describe('fulfillmentPlan.service', () => {
     });
   });
 
+  test.each([
+    ['legacy queue', { queued: true }, false],
+    ['inline fallback', { queued: false }, false],
+    ['durable handoff', { queued: false, durable: true }, true],
+  ])('manual select refreshes fulfillment status once with %s', async (_mode, queueResult, durable) => {
+    const config = require('../../../src/config');
+    const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
+    const previousDurableSetting = config.mapping.durableSideEffectsEnabled;
+    config.mapping.durableSideEffectsEnabled = durable;
+    const enqueue = jest.spyOn(queue, 'enqueueFulfillmentSideEffects').mockResolvedValue(queueResult);
+    try {
+      const result = await service.selectFulfillmentPlan(orderItemId, {
+        vendorProductId, vendorCostCenterId: costCenterId,
+      }, { permissions: ['MAPPING:WRITE'] });
+      expect(result.status).toBe('READY');
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+        orderId, orderItemId, triggerProduction: true, markReady: durable, deferOrderRefresh: !durable,
+      }));
+      if (queueResult.queued) {
+        expect(productionPublic.createOrRecheckTaskForOrderItem).not.toHaveBeenCalled();
+        await service.applyFulfillmentSideEffects(enqueue.mock.calls[0][0]);
+      }
+      expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledTimes(durable ? 0 : 1);
+      expect(orderPublic.updateCostCenterStatusForOrder).not.toHaveBeenCalled();
+      expect(orderPublic.updatePsdStatusForOrder).not.toHaveBeenCalled();
+      expect(orderPublic.markFulfillmentReady).toHaveBeenCalledTimes(durable ? 0 : 1);
+      expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledTimes(durable ? 0 : 1);
+      if (!durable) {
+        expect(orderPublic.refreshFulfillmentStatusesForOrder.mock.invocationCallOrder[0])
+          .toBeLessThan(orderPublic.markFulfillmentReady.mock.invocationCallOrder[0]);
+      }
+    } finally {
+      config.mapping.durableSideEffectsEnabled = previousDurableSetting;
+      enqueue.mockRestore();
+    }
+  });
+
+  test('manual Apply worker still checks Production when Order reports a blocked readiness checklist', async () => {
+    orderPublic.markFulfillmentReady.mockRejectedValueOnce(Object.assign(new Error('Order item is not ready for fulfillment'), {
+      code: 'CONFLICT_ERROR', details: { ready: false, blockingReasons: ['ADDRESS_NOT_VALID'] },
+    }));
+    await service.applyFulfillmentSideEffects({
+      orderId, orderItemId, markReady: true, triggerProduction: true, deferOrderRefresh: true,
+      financeItemIds: [orderItemId], strict: true,
+    });
+    expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true }));
+  });
+
   test('manual select upserts READY plan and appends manual vendor timeline through public port', async () => {
     catalogPublic.resolveListingVariant.mockResolvedValueOnce({
       source: 'VARIANT',
@@ -1456,8 +1504,7 @@ describe('fulfillmentPlan.service', () => {
         vendorName: 'Printway',
       }),
     }));
-    expect(orderPublic.updateCostCenterStatusForOrder).toHaveBeenCalledWith(orderId);
-    expect(orderPublic.updatePsdStatusForOrder).toHaveBeenCalledWith(orderId);
+    expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledWith(orderId);
     expect(orderPublic.updateOrderWorkbenchItem).toHaveBeenCalledWith(
       orderId,
       orderItemId,
@@ -1473,7 +1520,7 @@ describe('fulfillmentPlan.service', () => {
     expect(result.costEstimate.totalAmount).toBe(1328);
   });
 
-  test('refreshes finance for other items whose shared shipping allocation changed', async () => {
+  test.each([false, true])('refreshes finance for all changed shipping allocations (manual worker: %s)', async (backgroundJobsEnabled) => {
     const otherId = '660000000000000000001099';
     const makePlan = (id, economy) => ({
       orderItemId: id, status: 'READY', snapshot: {
@@ -1486,26 +1533,55 @@ describe('fulfillmentPlan.service', () => {
     });
     orderPublic.listItemsByOrder.mockResolvedValue([item, { _id: otherId }]);
     repository.listByOrderItemIds.mockResolvedValue([makePlan(orderItemId, 500), makePlan(otherId, 300)]);
-    await service.selectFulfillmentPlan(orderItemId, { vendorProductId, vendorCostCenterId: costCenterId }, { permissions: ['MAPPING:WRITE'] });
-    expect(financePublic.recalculateOrderItem).toHaveBeenCalledTimes(2);
-    expect(financePublic.recalculateOrderItem).toHaveBeenCalledWith(otherId, expect.objectContaining({ system: true }));
+    const config = require('../../../src/config');
+    const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
+    const previous = [config.redis.enabled, config.backgroundJobsEnabled, config.mapping.durableSideEffectsEnabled];
+    config.redis.enabled = true;
+    config.backgroundJobsEnabled = backgroundJobsEnabled;
+    config.mapping.durableSideEffectsEnabled = false;
+    const enqueue = jest.spyOn(queue, 'enqueueFulfillmentSideEffects')
+      .mockResolvedValue(backgroundJobsEnabled ? { queued: false, durable: true } : { queued: true });
+    try {
+      const result = await service.selectFulfillmentPlan(orderItemId, { vendorProductId, vendorCostCenterId: costCenterId }, { permissions: ['MAPPING:WRITE'] });
+      expect(result.status).toBe('READY');
+      if (backgroundJobsEnabled) {
+        expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+          orderItemId, markReady: true, triggerProduction: true,
+          financeItemIds: expect.arrayContaining([orderItemId, otherId]),
+        }));
+        expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
+        expect(orderPublic.refreshFulfillmentStatusesForOrder).not.toHaveBeenCalled();
+        expect(orderPublic.markFulfillmentReady).not.toHaveBeenCalled();
+      } else {
+        expect(enqueue.mock.calls[0][0]).not.toHaveProperty('financeItemIds');
+        expect(financePublic.recalculateOrderItem).toHaveBeenCalledTimes(2);
+        expect(financePublic.recalculateOrderItem).toHaveBeenCalledWith(otherId, expect.objectContaining({ system: true }));
+      }
+    } finally {
+      [config.redis.enabled, config.backgroundJobsEnabled, config.mapping.durableSideEffectsEnabled] = previous;
+      enqueue.mockRestore();
+    }
   });
 
-  test('persists finance refresh requests when durable recalculation is enabled', async () => {
+  test('manual-plan recheck keeps the global Finance queue behavior with workers enabled', async () => {
     const config = require('../../../src/config');
-    config.finance.durableRecalculationEnabled = true;
-    const previousRedisEnabled = config.redis.enabled;
+    const previous = [config.redis.enabled, config.backgroundJobsEnabled, config.finance.durableRecalculationEnabled];
     config.redis.enabled = true;
+    config.backgroundJobsEnabled = true;
+    config.finance.durableRecalculationEnabled = true;
+    repository.findByOrderItem.mockResolvedValue({
+      orderItemId, status: 'READY', selectionMode: 'MANUAL', vendorProductId, vendorCostCenterId: costCenterId,
+    });
     const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
     const enqueue = jest.spyOn(queue, 'enqueueFulfillmentSideEffects').mockResolvedValue({ queued: false, durable: true });
     financePublic.requestSnapshotRecalculation.mockResolvedValue({ persisted: true, queued: false });
     try {
-      await service.selectFulfillmentPlan(orderItemId, { vendorProductId, vendorCostCenterId: costCenterId }, { permissions: ['MAPPING:WRITE'] });
+      await service.recheckFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:WRITE'] });
       expect(financePublic.requestSnapshotRecalculation).toHaveBeenCalledWith({ orderItemId, reason: 'FULFILLMENT_PLAN_UPDATED' });
       expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
+      expect(enqueue.mock.calls[0][0]).not.toHaveProperty('financeItemIds');
     } finally {
-      config.finance.durableRecalculationEnabled = false;
-      config.redis.enabled = previousRedisEnabled;
+      [config.redis.enabled, config.backgroundJobsEnabled, config.finance.durableRecalculationEnabled] = previous;
       enqueue.mockRestore();
     }
   });
@@ -1701,7 +1777,7 @@ describe('fulfillmentPlan.service', () => {
         }),
       }),
     }));
-    expect(orderPublic.updateCostCenterStatusForOrder).toHaveBeenCalledWith(orderId);
+    expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledWith(orderId);
     expect(result.status).toBe('READY');
     expect(result.selectionMode).toBe('MANUAL');
     expect(result.costEstimate.totalAmount).toBe(1328);
@@ -2019,7 +2095,7 @@ describe('fulfillmentPlan.service', () => {
         customization: { ok: false, status: 'NOT_READY' },
       }),
     }));
-    expect(orderPublic.updateCostCenterStatusForOrder).toHaveBeenCalledWith(orderId);
+    expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledWith(orderId);
     expect(orderPublic.markFulfillmentReady).not.toHaveBeenCalled();
     expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
