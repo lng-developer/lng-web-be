@@ -212,9 +212,9 @@ async function ownedRunningCommand(commandId, input, auth) {
     || command.leaseTokenHash !== hashString(input.leaseToken)) throw conflict('Command lease expired or does not own this batch');
   return command;
 }
-async function ownedCommand(commandId, input, auth) {
+async function ownedCommand(commandId, input, auth, jobView) {
   const command = await ownedRunningCommand(commandId, input, auth);
-  const job = await repository.findJob(command.imageSyncJobId);
+  const job = await repository.findJob(command.imageSyncJobId, jobView);
   if (!job || String(job.shopId) !== String(command.shopId) || String(job.agentId) !== String(command.agentId)) throw conflict('Command job ownership mismatch');
   return { command, job };
 }
@@ -237,17 +237,26 @@ async function pauseCommand(commandId, input, auth) {
   return jobDto(await repository.findJob(job._id));
 }
 async function recordResult(commandId, itemId, input, file, auth) {
-  const { command, job } = await ownedCommand(commandId, input, auth);
-  const item = job.items.find((row) => String(row._id) === String(itemId));
+  const { command, job } = await ownedCommand(commandId, input, auth, { itemId });
+  const item = job.items?.[0];
   if (!item || !(command.imageSyncItemIds || []).some((id) => String(id) === String(itemId)) || String(item.commandId) !== String(commandId) || item.asin !== input.asin) throw conflict('Item or ASIN does not belong to this command');
   if (item.status !== 'PENDING') return { status: item.status };
   const token = randomUUID();
   if (!await repository.acquireItem(job._id, item._id, commandId, token, command.leaseExpiresAt)) throw conflict('Item result is already processing');
+  let acknowledged = false;
   try {
-    return await processResult({ commandId, item, input, file, auth, job, token });
-  } finally { await repository.releaseItem(job._id, item._id, token); }
+    const result = await processResult({ commandId, item, input, file, auth, job });
+    await ownedCommand(commandId, input, auth, { ownershipOnly: true });
+    acknowledged = await repository.acknowledge(job._id, item._id, commandId, result, token);
+    if (acknowledged) return { status: result.status === undefined ? item.status : result.status };
+    const saved = await repository.findJob(job._id, { itemId: item._id });
+    if (!saved?.items?.length) throw conflict('Item is no longer in the image sync job');
+    return { status: saved.items[0].status };
+  } finally {
+    if (!acknowledged) await repository.releaseItem(job._id, item._id, token);
+  }
 }
-async function processResult({ commandId, item, input, file, auth, job, token }) {
+async function processResult({ commandId, item, input, file, auth, job }) {
   let result;
   if (input.errorCode) result = { status: 'FAILED', errorCode: input.errorCode, errorMessage: (input.errorMessage || input.errorCode).slice(0, 300) };
   else {
@@ -261,10 +270,7 @@ async function processResult({ commandId, item, input, file, auth, job, token })
       result = { status: 'FAILED', errorCode: error.code, errorMessage: error.message.slice(0, 300) };
     }
   }
-  await ownedCommand(commandId, input, auth);
-  const updated = await repository.acknowledge(job._id, item._id, commandId, result, token);
-  const saved = updated || await repository.findJob(job._id);
-  return { status: saved.items.find((row) => String(row._id) === String(item._id)).status };
+  return result;
 }
 async function processImage({ commandId, item, input, file, auth, job }) {
   if (!catalog.isAmazonImageUrl(input.sourceUrl)) throw new AppError('Untrusted Amazon image source URL', 400, true, errorCodes.VALIDATION_ERROR);
@@ -275,7 +281,7 @@ async function processImage({ commandId, item, input, file, auth, job }) {
   const status = unchanged && String(listing.imageSync?.resultItemId) === String(item._id)
     ? listing.imageSync.resultStatus : (unchanged ? 'UNCHANGED' : 'SUCCEEDED');
   const asset = unchanged ? null : await media.storeListingImage({ buffer: file.buffer, shopId: job.shopId, listingId: item.listingId, sourceUrl: input.sourceUrl });
-  await ownedCommand(commandId, input, auth);
+  await ownedCommand(commandId, input, auth, { ownershipOnly: true });
   const updated = await catalog.applySyncedListingImage(listing, {
     ...(asset ? { productImageUrl: asset.secureUrl, 'imageSync.mediaAssetId': asset._id } : {}),
     'imageSync.source': 'AMAZON_SYNC', 'imageSync.hash': hash, 'imageSync.sourceUrl': input.sourceUrl, 'imageSync.lastCheckedAt': new Date(),

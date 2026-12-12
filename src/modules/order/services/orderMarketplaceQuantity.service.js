@@ -22,14 +22,16 @@ async function resolveMarketplaceQuantities(orderItems, { session } = {}) {
   }));
 }
 
-async function findItemsForMarketplaceConfirmation(ids = []) {
-  const selected = await items.findByIds(ids);
+const marketplaceConfirmationFields = 'shopId externalOrderId externalItemId quantity marketplaceQuantity quantityOverride replacementOfOrderItemId';
+
+async function findItemsForMarketplaceConfirmation(ids = [], { replacementsOnly = false } = {}) {
+  const selected = await items.findByIds(ids, { select: marketplaceConfirmationFields, replacementsOnly });
   const known = new Map(selected.map(item => [String(item._id), item]));
   let parents = selected.filter(item => item.replacementOfOrderItemId).map(item => String(item.replacementOfOrderItemId));
   while (parents.length) {
     const missing = [...new Set(parents.filter(id => !known.has(id)))];
     if (!missing.length) break;
-    const found = await items.findByIds(missing);
+    const found = await items.findByIds(missing, { select: marketplaceConfirmationFields });
     for (const item of found) known.set(String(item._id), item);
     parents = found.filter(item => item.replacementOfOrderItemId).map(item => String(item.replacementOfOrderItemId));
   }

@@ -30,7 +30,7 @@ jest.mock('../../../src/modules/organization/public', () => ({
 }));
 
 jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository', () => ({
-  listCalculationTimes: jest.fn().mockResolvedValue([]),
+  snapshotCollection: 'financesnapshots',
   findByOrderItem: jest.fn(),
   list: jest.fn(),
   listByOrder: jest.fn(),
@@ -112,6 +112,7 @@ describe('financeSnapshot.service', () => {
     const rows = await service.summarizeBySeller({ dateFrom: '2026-11-24', dateTo: '2026-11-25', accessOr: [{ sellerAccountId: '660000000000000000140008' }] });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ missingSnapshotCount: 1, itemCount: 2, grossProfitAmount: null });
+    expect(orderPublic.pageFinanceItems).toHaveBeenCalledWith(expect.any(Object), undefined, 500, { snapshotCollection: 'financesnapshots' });
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
@@ -221,7 +222,6 @@ describe('financeSnapshot.service', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     orderPublic.pageFinanceItems.mockResolvedValue([]);
-    repository.listCalculationTimes.mockResolvedValue([]);
     transactionSession = { withTransaction: jest.fn(async (callback) => callback()), endSession: jest.fn() };
     jest.spyOn(mongoose, 'startSession').mockResolvedValue(transactionSession);
     authPublic.canAccessScope.mockReturnValue(true);

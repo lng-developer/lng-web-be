@@ -23,15 +23,28 @@ async function processOrder(orderId) {
   heartbeat.unref?.();
   try {
     const { applyFulfillmentSideEffects } = require('./fulfillmentPlan.service');
-    for (const payload of Object.values(request.items || {})) {
+    const items = Object.values(request.items || {});
+    const financeItemIds = new Set(items.flatMap((item) => item.financeItemIds || []));
+    if (financeItemIds.size) {
+      await renew();
+      await orderPublic.refreshFulfillmentStatusesForOrder(orderId);
+      const financePublic = require('../../finance/public');
+      for (const orderItemId of financeItemIds) {
+        await renew();
+        await financePublic.recalculateOrderItem(orderItemId, { system: true, source: 'MAPPING' });
+      }
+    }
+    for (const payload of items) {
       await renew();
       await applyFulfillmentSideEffects({ ...payload, orderId, deferOrderRefresh: true, strict: true });
     }
-    await renew();
-    await orderPublic.refreshFulfillmentStatusesForOrder(orderId);
+    if (!financeItemIds.size) {
+      await renew();
+      await orderPublic.refreshFulfillmentStatusesForOrder(orderId);
+    }
     await renew();
     await repository.complete(orderId, token, request.requestedVersion);
-    return { processed: Object.keys(request.items || {}).length };
+    return { processed: items.length };
   } catch (error) {
     await repository.fail(orderId, token, request.requestedVersion, error.code || 'SIDE_EFFECT_FAILED', new Date(Date.now() + 30000));
     logger.warn('mapping_side_effect_request_failed', { orderId, code: error.code || 'SIDE_EFFECT_FAILED' });

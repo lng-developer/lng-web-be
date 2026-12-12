@@ -38,6 +38,7 @@ jest.mock('../../src/modules/order/public', () => ({
   markFulfillmentReady: jest.fn(),
   markOrderDelivered: jest.fn(),
   transitionItemStatus: jest.fn(),
+  refreshFulfillmentStatusesForOrder: jest.fn(),
   updateCostCenterStatusForOrder: jest.fn(),
   updateOrderWorkbenchItem: jest.fn(),
   updatePsdStatusForOrder: jest.fn(),
@@ -426,6 +427,7 @@ describe('order fulfillment E2E contract', () => {
     orderPublic.listItemsByOrder.mockResolvedValue([item]);
     orderPublic.appendTimeline.mockResolvedValue({});
     orderPublic.appendTimelineOnce.mockResolvedValue({});
+    orderPublic.refreshFulfillmentStatusesForOrder.mockResolvedValue({});
     orderPublic.updateCostCenterStatusForOrder.mockResolvedValue({});
     orderPublic.updatePsdStatusForOrder.mockResolvedValue({});
     orderPublic.markFulfillmentReady.mockImplementation(async () => {
@@ -669,8 +671,10 @@ describe('order fulfillment E2E contract', () => {
       patch.fulfillmentPlan?.vendorCostCenter?.sku === vendorCostCenter.sku
       && patch.fulfillmentPlan?.costEstimate?.costRateVersion === version
     ))).toBe(true);
-    expect(orderPublic.updateCostCenterStatusForOrder).toHaveBeenCalledWith(orderId);
-    expect(orderPublic.updatePsdStatusForOrder).toHaveBeenCalledWith(orderId);
+    expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledTimes(1);
+    expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledWith(orderId);
+    expect(orderPublic.updateCostCenterStatusForOrder).not.toHaveBeenCalled();
+    expect(orderPublic.updatePsdStatusForOrder).not.toHaveBeenCalled();
 
     const task = await productionService.createOrRecheckTaskForOrderItem(orderItemId, authContext);
     expect(task).toMatchObject({

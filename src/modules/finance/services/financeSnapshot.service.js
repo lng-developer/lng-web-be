@@ -558,11 +558,9 @@ async function missingSnapshotItems(query = {}) {
   const dimensions = new Map();
   let after;
   for (;;) {
-    const items = await orderPublic.pageFinanceItems(query, after, 500);
+    const items = await orderPublic.pageFinanceItems(query, after, 500, { snapshotCollection: repository.snapshotCollection });
     if (!items.length) break;
-    const existing = new Set((await repository.listCalculationTimes(items.map(item => item._id))).map(row => String(row.orderItemId)));
     for (const item of items) {
-      if (existing.has(String(item._id))) continue;
       const code = parseSellerEmployeeCode(item.sku);
       if (!dimensions.has(code)) dimensions.set(code, await resolveSellerDimensions(item));
       const row = { ...item, ...dimensions.get(code), date: item.orderedAt ? reportDateKey(item.orderedAt) : null };
