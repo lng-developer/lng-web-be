@@ -1151,6 +1151,7 @@ async function rewriteCalculationHistory({ mode, dryRun = true, limit = 0 }) {
 }
 
 module.exports = {
+  get snapshotCollection() { return FinanceSnapshot.collection.name; },
   rewriteCalculationHistory,
   scanCanonicalScope,
   compareAndSetCanonical,

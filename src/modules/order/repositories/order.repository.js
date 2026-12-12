@@ -1180,9 +1180,9 @@ async function updateDeliveredAt(orderId, deliveredAt) {
   ).lean();
 }
 
-async function findByIds(orderIds = []) {
+async function findByIds(orderIds = [], { select } = {}) {
   if (!orderIds.length) return [];
-  return Order.find({ _id: { $in: orderIds } }).lean();
+  return Order.find({ _id: { $in: orderIds } }, select).lean();
 }
 
 async function findIdsByAssignedStaff(accountIds) {
