@@ -8,9 +8,9 @@ async function readLargePage(limit, readPage, readBatch) {
   return ordered || readPage();
 }
 
-async function hydratePage(keys, readBatch) {
+async function hydratePage(keys, readBatch, { largeBatchCount = 6 } = {}) {
   const pageBytes = keys.reduce((total, key) => total + (key.bytes || 0), 0);
-  const concurrency = pageBytes >= 384 * 1024 ? 6 : 4;
+  const concurrency = pageBytes >= 384 * 1024 ? largeBatchCount : 4;
   const batches = Array.from({ length: Math.min(concurrency, keys.length) }, () => ({ bytes: 0, ids: [] }));
   for (const key of [...keys].sort((a, b) => b.bytes - a.bytes)) {
     const batch = batches.reduce((smallest, next) => next.bytes < smallest.bytes ? next : smallest);
@@ -24,5 +24,16 @@ async function hydratePage(keys, readBatch) {
   return ordered;
 }
 
+const pageSignature = { $toString: { $toHashedIndexKey: '$$ROOT' } };
+const versionedPageKeyFields = { _id: 1, updatedAt: 1, bytes: { $bsonSize: '$$ROOT' }, signature: pageSignature };
+
+function hydrateVersionedPage(keys, readBatch, options) {
+  if (keys.some(key => !(key.updatedAt instanceof Date))) return null;
+  const signatureFilter = { $in: [pageSignature, keys.map(key => key.signature)] };
+  return hydratePage(keys, ids => readBatch({ _id: { $in: ids }, $expr: signatureFilter }), options);
+}
+
 module.exports = readLargePage;
 module.exports.hydratePage = hydratePage;
+module.exports.hydrateVersionedPage = hydrateVersionedPage;
+module.exports.versionedPageKeyFields = versionedPageKeyFields;

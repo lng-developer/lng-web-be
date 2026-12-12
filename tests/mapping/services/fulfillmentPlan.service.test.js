@@ -1384,13 +1384,51 @@ describe('fulfillmentPlan.service', () => {
   });
 
   test('select rejects selected cost center that does not belong to selected product', async () => {
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([
+      { ...costCenter, vendorProductId: '660000000000000000004999' },
+    ]);
     await expect(service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
-      vendorCostCenterId: '660000000000000000005999',
+      vendorCostCenterId: costCenterId,
     }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({
       statusCode: 409,
       code: 'CONFLICT_ERROR',
+      details: { blockingReasons: ['SELECTED_VENDOR_COST_CENTER_INVALID'] },
     });
+    expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
+  });
+
+  test('manual select checks stock for the chosen BurgerPrints cost center', async () => {
+    vendorPublic.getVendorById.mockResolvedValueOnce({ _id: vendorId, code: 'BURGERPRINTS' });
+    vendorPublic.filterAvailableVendorCostCenters.mockResolvedValueOnce([]);
+
+    await expect(service.selectFulfillmentPlan(orderItemId, {
+      vendorProductId,
+      vendorCostCenterId: costCenterId,
+    }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({
+      statusCode: 409,
+      message: 'BurgerPrints SKU is out of stock',
+    });
+    expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: vendorId }), [costCenter],
+    );
+    expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
+  });
+
+  test('manual select saves the choice without releasing fulfillment when customization is pending', async () => {
+    customizationPublic.assertCustomizationReady.mockRejectedValueOnce(new Error('missing photo asset'));
+
+    const result = await service.selectFulfillmentPlan(orderItemId, {
+      vendorProductId,
+      vendorCostCenterId: costCenterId,
+    }, { permissions: ['MAPPING:WRITE'] });
+
+    expect(result).toMatchObject({
+      status: 'READY',
+      blockingReasons: ['CUSTOMIZATION_NOT_READY'],
+      checks: expect.objectContaining({ customization: { ok: false, status: 'NOT_READY' } }),
+    });
+    expect(orderPublic.markFulfillmentReady).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -1444,7 +1482,7 @@ describe('fulfillmentPlan.service', () => {
     expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true }));
   });
 
-  test('manual select upserts READY plan and appends manual vendor timeline through public port', async () => {
+  test.each([false, true])('manual select reads only the selected cost center and saves the plan (worker: %s)', async (waitForSideEffects) => {
     catalogPublic.resolveListingVariant.mockResolvedValueOnce({
       source: 'VARIANT',
       listing,
@@ -1458,11 +1496,14 @@ describe('fulfillmentPlan.service', () => {
     const result = await service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
       vendorCostCenterId: costCenterId,
-    }, { permissions: ['MAPPING:WRITE'], accountId: '660000000000000000009001' });
+    }, { permissions: ['MAPPING:WRITE'], accountId: '660000000000000000009001' }, { waitForSideEffects });
 
-    expect(vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds).toHaveBeenCalledWith([vendorProductId]);
+    expect(mappingRuleService.listActiveVendorRoutingRulesForContext).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorProductsByProductTypeGroup).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds).not.toHaveBeenCalled();
     expect(vendorPublic.listActiveVendorCostCentersByProductIds).not.toHaveBeenCalled();
     expect(vendorPublic.listActiveVendorCostCenters).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledTimes(1);
     expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith([costCenterId]);
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       status: 'READY',
@@ -1473,6 +1514,10 @@ describe('fulfillmentPlan.service', () => {
       productTypeGroupId: groupId,
       vendorProductId,
       vendorCostCenterId: costCenterId,
+      checks: expect.objectContaining({
+        vendorProducts: { ok: true, count: 1 },
+        costCenters: { ok: true, count: 1 },
+      }),
       resolvedBy: '660000000000000000009001',
       snapshot: expect.objectContaining({
         vendorProduct: expect.objectContaining({
@@ -2076,11 +2121,21 @@ describe('fulfillmentPlan.service', () => {
     await expect(service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
       vendorCostCenterId: costCenterId,
-    }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({ statusCode: 409 });
+    }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({
+      statusCode: 409,
+      details: {
+        blockingReasons: expect.arrayContaining(['SELECTED_OPTION_OUT_OF_STOCK']),
+        checks: expect.objectContaining({
+          vendorProducts: { ok: true, count: 1 },
+          costCenters: { ok: true, count: 1 },
+        }),
+      },
+    });
+    expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
-  test('resolve auto-saves READY plan when preview has one high-confidence autoMatch', async () => {
-    const result = await service.resolveFulfillmentPlan(orderItemId, {}, {
+  test.each([{}, { manualApply: true }])('resolve still auto-matches with options %j', async (options) => {
+    const result = await service.resolveFulfillmentPlan(orderItemId, options, {
       permissions: ['MAPPING:WRITE'],
       accountId: '660000000000000000009001',
     });
@@ -2096,6 +2151,7 @@ describe('fulfillmentPlan.service', () => {
     }));
     expect(result.status).toBe('READY');
     expect(result.selectionMode).toBe('AUTO');
+    expect(mappingRuleService.listActiveVendorRoutingRulesForContext).toHaveBeenCalled();
   });
 
   test('resolve auto keeps same READY plan but retries production handoff', async () => {

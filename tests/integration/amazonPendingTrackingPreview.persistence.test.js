@@ -17,6 +17,14 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
+test('returns zero counts and an empty TSV for a shop without shipments', async () => {
+  const query = { shopId: String(id()), filter: 'PENDING', page: 1 };
+  await expect(service.previewSubmission(query, auth)).resolves.toMatchObject({
+    items: [], tsv: '', total: 0, counts: { all: 0, confirmed: 0, pending: 0 },
+    summary: { totalShipments: 0, totalOrders: 0, confirmedOrders: 0 },
+  });
+});
+
 test('Mongo counts pending preview orders and preserves overlapping replacements, filters and TSV', async () => {
   const db = mongoose.connection.db;
   const shopId = id();
@@ -27,6 +35,7 @@ test('Mongo counts pending preview orders and preserves overlapping replacements
   const separateOrderId = id();
   const originalItemId = id();
   const replacementItemId = id();
+  const historyItemId = id();
   const separateItemId = id();
   const unresolvedItemId = id();
   await db.collection('orders').insertMany([
@@ -35,7 +44,8 @@ test('Mongo counts pending preview orders and preserves overlapping replacements
   ]);
   await db.collection('orderitems').insertMany([
     { _id: originalItemId, shopId, externalOrderId: shippingOrder, externalItemId: '101', marketplaceQuantity: 2 },
-    { _id: replacementItemId, shopId, replacementOfOrderItemId: originalItemId },
+    { _id: replacementItemId, shopId, replacementOfOrderItemId: String(originalItemId) },
+    { _id: historyItemId, shopId, replacementOfOrderItemId: '' },
     { _id: separateItemId, shopId, externalOrderId: separateOrder, externalItemId: '102', marketplaceQuantity: 1 },
     { _id: unresolvedItemId, shopId, replacementOfOrderItemId: id() },
   ]);
@@ -47,8 +57,8 @@ test('Mongo counts pending preview orders and preserves overlapping replacements
   await db.collection('shipments').insertMany([
     shipment('2026-12-03T12:00:00Z', { orderId: shippingOrderId, orderItemId: originalItemId, externalOrderId: shippingOrder, marketplaceConfirmationStatus: 'PENDING' }),
     shipment('2026-12-02T12:00:00Z', { orderId: separateOrderId, orderItemId: separateItemId, externalOrderId: separateOrder }),
-    shipment('2026-12-04T12:00:00Z', { orderId: shippingOrderId, orderItemId: replacementItemId, externalOrderId: 'replacement', marketplaceConfirmationStatus: 'CONFIRMED' }),
-    shipment('2026-12-02T12:00:00Z', { externalOrderId: historyOrder, marketplaceConfirmationStatus: 'CONFIRMED' }),
+    shipment('2026-12-04T12:00:00Z', { orderId: shippingOrderId, orderItemId: String(replacementItemId), externalOrderId: 'replacement', marketplaceConfirmationStatus: 'CONFIRMED' }),
+    shipment('2026-12-02T12:00:00Z', { orderItemId: historyItemId, externalOrderId: historyOrder, marketplaceConfirmationStatus: 'CONFIRMED' }),
     shipment('2026-12-01T12:00:00Z', { externalOrderId: historyOrder, marketplaceConfirmationStatus: 'CONFIRMED' }),
     shipment('2026-12-01T12:00:00Z', { marketplaceConfirmationStatus: 'CONFIRMED' }),
     shipment('2026-12-01T12:00:00Z', { orderItemId: unresolvedItemId, externalOrderId: 'unresolved-replacement', marketplaceConfirmationStatus: 'CONFIRMED' }),

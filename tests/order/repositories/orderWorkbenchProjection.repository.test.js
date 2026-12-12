@@ -4,7 +4,6 @@ jest.mock('../../../src/modules/order/models/orderWorkbenchProjection.model', ()
   findOneAndUpdate: jest.fn(),
   updateMany: jest.fn(),
   find: jest.fn(),
-  countDocuments: jest.fn(),
 }));
 
 const OrderWorkbenchProjection = require('../../../src/modules/order/models/orderWorkbenchProjection.model');
@@ -25,6 +24,7 @@ describe('orderWorkbenchProjection.repository', () => {
   });
   beforeEach(() => {
     jest.clearAllMocks();
+    OrderWorkbenchProjection.aggregate.mockResolvedValue([]);
     OrderWorkbenchProjection.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue({ orderId: 'order-1' }) });
   });
 
@@ -106,7 +106,7 @@ describe('orderWorkbenchProjection.repository', () => {
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([{ orderId: 'order-1' }]),
     };
     OrderWorkbenchProjection.find.mockReturnValue(chain);
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(7);
+    OrderWorkbenchProjection.aggregate.mockResolvedValue([{ total: 7, totalItems: 7 }]);
 
     const result = await repository.findPage({ page: 2, limit: 3, tab: 'ALL', recordId: 'order-1' });
 
@@ -133,8 +133,7 @@ describe('orderWorkbenchProjection.repository', () => {
       if (scenario === 'changed') batch = batch.map(row => row._id === '0' ? { ...row, updatedAt: new Date(200) } : row);
       return page(batch);
     });
-    OrderWorkbenchProjection.aggregate.mockResolvedValue([{ totalItems: 110 }]);
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(100);
+    OrderWorkbenchProjection.aggregate.mockResolvedValue([{ total: 100, totalItems: 110 }]);
     const result = await repository.findPage({ page: 2, limit: 50, employeeCode: 'SELLER', salesChannelCode: 'AMAZON' });
     expect(keys.skip).toHaveBeenCalledWith(50);
     expect(keys.sort).toHaveBeenCalledWith({ orderedAt: -1, _id: -1 });
@@ -145,7 +144,6 @@ describe('orderWorkbenchProjection.repository', () => {
 
   test('prioritizes tracking pending deadlines without applying the SLA sort to other orders', async () => {
     OrderWorkbenchProjection.aggregate.mockResolvedValue([]);
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
 
     const shopId = '660000000000000000000201';
     await repository.findPage({ shopId, sort: 'shipByDate', page: 2, limit: 10 });
@@ -172,7 +170,6 @@ describe('orderWorkbenchProjection.repository', () => {
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
     };
     OrderWorkbenchProjection.find.mockReturnValue(chain);
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
     OrderWorkbenchProjection.aggregate.mockResolvedValue([{}]);
 
     await repository.findPage({ tab: 'NEW_ORDER' });
@@ -205,7 +202,6 @@ describe('orderWorkbenchProjection.repository', () => {
     OrderWorkbenchProjection.find.mockReturnValue({
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
     });
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
 
     await repository.findPage({
       tab: 'NEEDS_MAPPING', search: 'nurse', employeeCode: 'J2501', vendorId: 'vendor-1',
@@ -226,7 +222,6 @@ describe('orderWorkbenchProjection.repository', () => {
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
     };
     OrderWorkbenchProjection.find.mockReturnValue(chain);
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
 
     await repository.findPage({ createdAtFrom: '2026-09-01', sort: '-createdAt' });
 
@@ -238,7 +233,6 @@ describe('orderWorkbenchProjection.repository', () => {
     OrderWorkbenchProjection.find.mockReturnValue({
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
     });
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
 
     await repository.findPage({ tab: 'NO_PSD' });
 
@@ -283,7 +277,6 @@ describe('orderWorkbenchProjection.repository', () => {
     OrderWorkbenchProjection.find.mockReturnValue({
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
     });
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
 
     await repository.findPage({ stage: 'TRACKING_PENDING' });
     expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith(expect.objectContaining({
@@ -307,7 +300,6 @@ describe('orderWorkbenchProjection.repository', () => {
     OrderWorkbenchProjection.find.mockReturnValue({
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
     });
-    OrderWorkbenchProjection.countDocuments.mockResolvedValue(0);
 
     const operationalTabs = ['NO_PSD', 'ADDRESS_ISSUE', 'PAYMENT_PENDING', 'NEEDS_CUSTOMIZATION', 'NEEDS_MAPPING'];
     for (const tab of operationalTabs) {

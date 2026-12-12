@@ -161,6 +161,51 @@ describe('vendor.service', () => {
     expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
   });
 
+  test('starts cold BurgerPrints stock lookup before the full quote rows arrive', async () => {
+    const burgerprintsId = '660000000000000000000595';
+    const vendor = { _id: burgerprintsId, code: 'BURGERPRINTS', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValueOnce({ _id: productId, vendorId: vendor, status: 'ACTIVE' });
+    const settings = {
+      vendorId: burgerprintsId, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2',
+    };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (update) => update);
+    await service.updateVendorIntegrationConfig(burgerprintsId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const config = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...config, ...settings, status: 'CONNECTED' });
+
+    let resolveRows;
+    costCenterRepository.listOptionsByProduct.mockReturnValueOnce(new Promise(resolve => { resolveRows = resolve; }));
+    let resolveStock;
+    const stock = new Promise(resolve => { resolveStock = resolve; });
+    const fetchOutOfStockSkus = jest.fn(() => stock);
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchOutOfStockSkus });
+
+    const reply = service.getVendorProductOptions(productId, {
+      orderedAt: '2026-01-01T00:00:00.000Z', size: 'L', color: 'Blue',
+    });
+    let completed = false;
+    void reply.then(() => { completed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    const startedEarly = fetchOutOfStockSkus.mock.calls.length;
+    resolveRows([
+      { _id: costCenterId, sku: 'FIRST', standardSize: 'L', standardColor: 'Blue' },
+      { _id: 'second', sku: 'SECOND', standardSize: 'L', standardColor: 'Blue' },
+    ]);
+    await new Promise(resolve => setImmediate(resolve));
+    const completedBeforeStock = completed;
+    resolveStock(new Set(['FIRST']));
+    const options = await reply;
+
+    expect(startedEarly).toBe(1);
+    expect(completedBeforeStock).toBe(false);
+    expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+    expect(options.allCandidates.map(row => row.sku)).toEqual(['SECOND']);
+    expect(options.candidates).toEqual(options.allCandidates);
+    expect(costCenterRepository.listOptionsByProduct).toHaveBeenCalledWith(productId, {
+      quoteOnly: true, withHistory: true,
+    });
+  });
+
   test('resolves legacy BurgerPrints SKUs by product and preserves catalog case', async () => {
     const credential = { accessToken: 'test-key' };
     const fetchProduct = jest.fn()
@@ -646,6 +691,20 @@ describe('vendor.service', () => {
         currency: 'USD',
       }],
     });
+  });
+
+  test('does not load historical rates for non-BurgerPrints options with an order date', async () => {
+    costCenterRepository.listOptionsByProduct.mockResolvedValueOnce([
+      { _id: costCenterId, sku: 'PRINTWAY-SKU', baseCostAmount: 1299, currency: 'USD' },
+    ]);
+    const result = await service.getVendorProductOptions(productId, { orderedAt: '2026-01-01T00:00:00.000Z' });
+
+    expect(costCenterRepository.listOptionsByProduct).toHaveBeenCalledWith(productId, {
+      quoteOnly: true, withHistory: false,
+    });
+    expect(result.candidates).toEqual([
+      expect.objectContaining({ sku: 'PRINTWAY-SKU', baseCostAmount: 1299, currency: 'USD' }),
+    ]);
   });
 
   test('product options use vendor dimensions when standard dimensions are missing', async () => {
