@@ -5,6 +5,7 @@ const errorHandler = require('../../../src/middlewares/errorHandler');
 const service = require('../../../src/modules/mapping/services/fulfillmentPlan.service');
 const ruleService = require('../../../src/modules/mapping/services/mappingRule.service');
 const orderPublic = require('../../../src/modules/order/public');
+const config = require('../../../src/config');
 
 jest.mock('../../../src/modules/mapping/services/fulfillmentPlan.service');
 jest.mock('../../../src/modules/mapping/services/mappingRule.service');
@@ -385,6 +386,30 @@ describe('mapping routes', () => {
       vendorProductId: '660000000000000000004001',
       vendorCostCenterId: '660000000000000000005001',
     }, { permissions: ['MAPPING:WRITE'] });
+  });
+
+  test.each([true, false])('POST select with Prefer uses the Apply worker only when enabled (%s)', async (enabled) => {
+    const previous = [config.mapping.manualApplyJobsEnabled, config.redis.enabled];
+    [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = [enabled, true];
+    const auth = { permissions: ['MAPPING:WRITE'] };
+    const body = { vendorProductId: '660000000000000000004001', vendorCostCenterId: '660000000000000000005001' };
+    try {
+      orderPublic.requestRecheckJob.mockResolvedValue({ id: 'job-1', type: 'MANUAL_VENDOR_SELECTION', status: 'QUEUED' });
+      service.selectFulfillmentPlan.mockResolvedValue({ orderItemId, status: 'READY' });
+      const response = await request(createServer(), {
+        method: 'POST', path: `/order-items/${orderItemId}/select`,
+        headers: { 'X-Auth-Context': JSON.stringify(auth), Prefer: 'respond-async' }, body,
+      });
+      expect(response.statusCode).toBe(enabled ? 202 : 200);
+      if (enabled) {
+        expect(orderPublic.requestRecheckJob).toHaveBeenCalledWith(orderItemId, 'MANUAL_VENDOR_SELECTION', auth, body);
+        expect(service.selectFulfillmentPlan).not.toHaveBeenCalled();
+      } else {
+        expect(service.selectFulfillmentPlan).toHaveBeenCalledWith(orderItemId, body, auth);
+      }
+    } finally {
+      [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
+    }
   });
 
   test('deprecated confirm alias is unavailable', async () => {

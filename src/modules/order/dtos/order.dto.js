@@ -516,6 +516,7 @@ function toWorkbenchMapping(fulfillmentPlan = null, listingVariant = null, listi
       code: vendorCostCenter.code || null,
       name: vendorCostCenter.name || null,
       sku: vendorCostCenter.sku || null,
+      ...(vendorCostCenter.productionLine && { productionLine: vendorCostCenter.productionLine }),
       lngCode: vendorCostCenter.lngCode || null,
       size: vendorCostCenter.standardSize || vendorCostCenter.vendorSize || null,
       color: vendorCostCenter.standardColor || vendorCostCenter.vendorColor || null,

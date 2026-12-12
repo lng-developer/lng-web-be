@@ -1,5 +1,6 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { performance } = require('node:perf_hooks');
+const config = require('../../../config');
 const service = require('../services/fulfillmentPlan.service');
 const {
   manualProductSearchSchema,
@@ -68,6 +69,12 @@ async function listUnmatchedOrderItems(req, res) {
 
 async function selectFulfillmentPlan(req, res) {
   const payload = assertValid(selectFulfillmentPlanSchema, req.body);
+  if (config.mapping.manualApplyJobsEnabled && config.redis.enabled && req.get('Prefer') === 'respond-async') {
+    const job = await require('../../order/public').requestRecheckJob(
+      req.params.orderItemId, 'MANUAL_VENDOR_SELECTION', req.auth, payload,
+    );
+    return res.status(httpStatus.ACCEPTED).set('Preference-Applied', 'respond-async').json({ success: true, data: job });
+  }
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.selectFulfillmentPlan(req.params.orderItemId, payload, req.auth),
