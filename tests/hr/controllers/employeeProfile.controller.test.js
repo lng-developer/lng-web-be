@@ -21,6 +21,22 @@ function response() {
   };
 }
 
+test('returns no content for an avatar unavailable in the local environment', async () => {
+  const req = { auth: {}, params: { profileId: 'profile-1' }, headers: {} };
+  const res = response();
+  fs.createReadStream.mockClear();
+  service.withProfileAvatar.mockImplementationOnce((_id, _auth, reader) => reader({
+    mediaAsset: { _id: 'asset-1', mimeType: 'image/png', size: 5 }, localPath: null,
+  }));
+
+  await controller.getProfileAvatar(req, res);
+
+  expect(res.status).toHaveBeenCalledWith(204);
+  expect(res.setHeader).toHaveBeenCalledWith('Cache-Control', 'private, no-store');
+  expect(res.end).toHaveBeenCalledTimes(1);
+  expect(fs.createReadStream).not.toHaveBeenCalled();
+});
+
 test('revalidates an authorized avatar without streaming unchanged bytes', async () => {
   const req = { auth: {}, params: { profileId: 'profile-1' }, headers: {} };
   service.withProfileAvatar.mockImplementation((_id, _auth, reader) => reader({

@@ -1,7 +1,9 @@
 const shipmentPublic = require('../../shipment/public');
 const { printMethodValues } = require('../../../shared/constants/printMethods');
+const { fetchReadOnly } = require('../../../shared/utils/outboundPolicy');
 
 const CONNECTION_PROBE_ORDER_ID = '__connection_test__';
+const BURGERPRINTS_API_BASE_URL = 'https://api.burgerprints.com/v2';
 
 async function fetchMangoteeProductionLines({ credential } = {}) {
   const baseUrl = String(credential?.baseUrl || 'https://v3.mangoteeprints.com/api/public/v1').replace(/\/+$/, '');
@@ -245,7 +247,7 @@ function getAdapter(adapterKey) {
   if (provider === 'BURGERPRINTS') return Object.freeze({
     provider,
     async fetchCatalog({ credential, query = {} } = {}) {
-      const baseUrl = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
+      const baseUrl = String(credential?.baseUrl || BURGERPRINTS_API_BASE_URL).replace(/\/+$/, '');
       if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
       const page = Number(query.page || 1);
       const limit = Number(query.limit || 20);
@@ -254,7 +256,13 @@ function getAdapter(adapterKey) {
         const url = new URL(`${baseUrl}/product`);
         url.searchParams.set('page', String(requestedPage));
         url.searchParams.set('page_size', String(pageSize));
-        const response = await fetch(url, { headers: { Accept: 'application/json', 'api-key': credential.accessToken }, signal: AbortSignal.timeout(12000) });
+        const response = await fetchReadOnly(url, {
+          headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+          signal: AbortSignal.timeout(12000),
+        }, {
+          endpoint: `${BURGERPRINTS_API_BASE_URL}/product`,
+          enabled: process.env.BURGERPRINTS_LOCAL_CATALOG_ENABLED === 'true',
+        });
         const body = await response.json().catch(() => ({}));
         if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.result)) throw new Error('BURGERPRINTS catalog request failed');
         return body.data;

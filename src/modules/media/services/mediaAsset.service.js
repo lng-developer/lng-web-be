@@ -235,13 +235,14 @@ async function storeAsset({
   }
 
   const originalFilename = sanitizeFilename(filename);
+  const storeDirectUploadLocally = process.env.APP_ENV === 'development' && metadata.source === 'MEDIA_UPLOAD';
 
   const isScaledOutput = ownerType === 'PRODUCTION_TASK';
   const isOverCloudinaryLimit = Number(maxBytes) > 10 * 1024 * 1024;
   const isWasabiProvider = storageProvider === 'wasabi'
     || (isScaledOutput && String(process.env.PRODUCTION_SCALED_OUTPUT_STORAGE_PROVIDER || '').toLowerCase() === 'wasabi');
 
-  if (isWasabiProvider || (isScaledOutput && isOverCloudinaryLimit) || isOverCloudinaryLimit) {
+  if (!storeDirectUploadLocally && (isWasabiProvider || isOverCloudinaryLimit)) {
     const wasabiResult = await uploadToWasabi({
       stream,
       originalFilename,
@@ -278,7 +279,7 @@ async function storeAsset({
     });
   }
 
-  if (storageProvider === 'cloudinary') {
+  if (!storeDirectUploadLocally && storageProvider === 'cloudinary') {
     const { uploadResult, resourceType, size, sha256 } = await uploadToCloudinary({
       stream,
       originalFilename,
@@ -349,7 +350,7 @@ async function storeAsset({
         secureUrl: null,
         sourceUrlRedacted,
         sourceUrlHash,
-        metadata,
+        metadata: storeDirectUploadLocally ? { ...metadata, privateStorage: true } : metadata,
         shopId,
         ownerType,
         ownerId,
@@ -390,7 +391,24 @@ async function discardUnattachedAsset(assetId, expectedMetadata, reason) {
   return asset;
 }
 
-async function buildLocalReadAccess(assetId, existingAsset = null, signal) {
+async function findDevelopmentAvatar(root, asset) {
+  const { discardedAt, mimeType, sha256, size } = asset;
+  if (discardedAt || !mimeType?.startsWith('image/') || !/^[a-f0-9]{64}$/.test(sha256 || '')
+    || !Number.isInteger(size) || size <= 0 || size > DEFAULT_MAX_BYTES) return null;
+
+  const localPath = path.join(root, 'dev-avatars', sha256);
+  try {
+    const stat = await fs.promises.lstat(localPath);
+    if (!stat.isFile() || stat.size !== size) return null;
+    const digest = crypto.createHash('sha256').update(await fs.promises.readFile(localPath)).digest('hex');
+    return digest === sha256 ? localPath : null;
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+async function buildLocalReadAccess(assetId, existingAsset = null, { allowDevelopmentAvatar = false, signal } = {}) {
   const mediaAsset = existingAsset || await repository.findById(assetId);
 
   if (!mediaAsset) {
@@ -419,6 +437,10 @@ async function buildLocalReadAccess(assetId, existingAsset = null, signal) {
   }
 
   if (mediaAsset.provider === 'cloudinary') {
+    if (allowDevelopmentAvatar && process.env.APP_ENV === 'development' && mediaAsset.metadata?.source === 'HR_AVATAR') {
+      const localPath = await findDevelopmentAvatar(root, mediaAsset);
+      return { mediaAsset, localPath };
+    }
     return materializeRemoteReadAccess();
   }
 
@@ -469,12 +491,12 @@ async function withReadAccess(readAccess, callback) {
   }
 }
 
-async function withAssetLocalReadFile(assetId, callback, { signal } = {}) {
+async function withAssetLocalReadFile(assetId, callback, { allowDevelopmentAvatar = false, signal } = {}) {
   if (typeof callback !== 'function') {
     throw serviceError('callback is required', 'MEDIA_ASSET_READ_CALLBACK_REQUIRED');
   }
 
-  return withReadAccess(await buildLocalReadAccess(assetId, null, signal), callback);
+  return withReadAccess(await buildLocalReadAccess(assetId, null, { allowDevelopmentAvatar, signal }), callback);
 }
 
 function toId(value) {

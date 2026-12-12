@@ -14,6 +14,8 @@ const variables = [['baseUrl', 'http://localhost:3000'], ['accessToken', ''], ..
 const oid = (name) => `{{${name}}}`;
 
 const bodyByRoute = {
+  'POST /api/catalog/listings/:id/request-psd': { priority: 'NORMAL' },
+  'POST /api/catalog/listings/:id/variants/:variantId/apply-psd-compatible': { onlyMissing: true },
   'POST /api/catalog/listings/:id/variants': { productTypeGroupId: oid('productTypeGroupId'), internalTemplateId: oid('internalTemplateId'), status: 'ACTIVE' },
   'PATCH /api/catalog/listings/:id/variants/:variantId': { internalTemplateId: oid('internalTemplateId'), status: 'ACTIVE' },
   'POST /api/mapping/normalization-rules': { semanticRole: 'PRODUCT_TYPE', matchTarget: 'LABEL', matchType: 'CONTAINS', matchValue: 'Product Type', normalizedValue: 'PRODUCT_TYPE', priority: 100, status: 'ACTIVE' },
@@ -31,9 +33,25 @@ const bodyByRoute = {
   'POST /api/mapping/sku-normalize-rules/:id/activate': { previewId: oid('previewId') },
   'PATCH /api/vendors/:vendorId/integration': { providerKey: 'MERCHIZE', baseUrl: 'https://api.example.com', authType: 'API_KEY', accessToken: '', status: 'DISCONNECTED' },
   'POST /api/vendors/:vendorId/integration/refresh': { providerKey: 'MERCHIZE' },
+  'POST /api/vendors/:vendorId/integration/burgerprints/catalog/import': { products: [{ id: 'BP-001', sku: 'TEE', name: 'T-shirt' }] },
+  'POST /api/vendors/:vendorId/integration/mangotee/catalog/import': { products: [{ id: 'MG-001', sku: 'TEE', name: 'T-shirt' }] },
+  'POST /api/vendors/:vendorId/integration/merchize/catalog/import': { products: [{ sku: 'TEE', title: 'T-shirt' }] },
+  'POST /api/vendors/:vendorId/integration/printway/catalog/import': { fetchShipping: false, products: [{ code: 'TEE', product_name: 'T-shirt' }] },
+  'POST /api/vendors/catalog-import': {
+    dryRun: true,
+    vendors: [{ code: 'EXAMPLE_VENDOR', name: 'Example Vendor', fulfillmentType: 'POD' }],
+    vendorProducts: [{ vendorCode: 'EXAMPLE_VENDOR', code: 'TEE', name: 'T-shirt' }],
+    vendorCostCenters: [{ vendorProductCode: 'TEE', code: 'TEE_BLACK_S', name: 'Black / S' }],
+  },
+  'PATCH /api/vendors/migration/review/product-type-group': { productIds: [oid('productId')], productTypeGroupId: oid('productTypeGroupId') },
+  'POST /api/vendors/products/:id/clone': { vendorId: oid('vendorId'), code: 'TEE_COPY' },
+  'POST /api/vendors/products/:productId/cost-centers/import': { rows: [{ code: 'TEE_BLACK_S', name: 'Black / S' }] },
+  'POST /api/vendors/products/catalog-import': { rows: [{ productId: oid('productId'), productName: 'T-shirt' }] },
+  'POST /api/vendors/products/import': { vendorId: oid('vendorId'), rows: [{ productCode: 'TEE', productName: 'T-shirt' }] },
 };
 
 const queryByRoute = {
+  'GET /api/catalog/listings/export.csv': { page: '1', limit: '100', salesChannelCode: 'AMAZON' },
   'GET /api/catalog/listings/:id/variants': {},
   'GET /api/mapping/:ruleType/:id/history': { page: '1', limit: '20' },
   'GET /api/mapping/order-items/unmatched': { page: '1', limit: '20', includePreview: 'true' },
@@ -43,6 +61,14 @@ const queryByRoute = {
   'GET /api/mapping/vendors/:vendorId/products': { q: 'hoodie', limit: '20' },
   'GET /api/mapping/vendor-products/:vendorProductId/options': { size: 'L', color: 'Black' },
   'GET /api/media/assets': { page: '1', limit: '20', status: 'ACTIVE' },
+  'GET /api/vendors/:vendorId/integration/burgerprints/catalog': { page: '1', limit: '20' },
+  'GET /api/vendors/:vendorId/integration/lenful/catalog': { page: '1', limit: '20' },
+  'GET /api/vendors/:vendorId/integration/lenful/order': { orderNumber: 'ORDER-001' },
+  'GET /api/vendors/:vendorId/integration/lenful/tracking': { externalOrderId: 'ORDER-001' },
+  'GET /api/vendors/:vendorId/integration/mangotee/catalog': { page: '1', limit: '20' },
+  'GET /api/vendors/:vendorId/integration/merchize/catalog': { page: '1', limit: '20' },
+  'GET /api/vendors/:vendorId/integration/printway/catalog': { page: '1', limit: '20' },
+  'GET /api/vendors/products/export.csv': {},
 };
 
 function flatten(items = []) { return items.flatMap((item) => item.request ? [item] : flatten(item.item || [])); }
@@ -94,6 +120,7 @@ function buildCollection(moduleName) {
   }
   const collectionVariables = [...variables, ['productTypeGroupId', '64c000000000000000000020'], ['internalTemplateId', '64c000000000000000000021']];
   if (moduleName === 'mapping') collectionVariables.push(['previewId', '']);
+  if (moduleName === 'vendor') collectionVariables.push(['providerKey', 'MANGOTEE']);
   return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes. Existing request examples are preserved and new routes are synchronized from the Express inventory.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
 }
 

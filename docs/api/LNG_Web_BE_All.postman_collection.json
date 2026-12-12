@@ -138,6 +138,22 @@
       "value": ""
     },
     {
+      "key": "googleIdToken",
+      "value": ""
+    },
+    {
+      "key": "microsoftIdToken",
+      "value": ""
+    },
+    {
+      "key": "newPassword",
+      "value": ""
+    },
+    {
+      "key": "tokenId",
+      "value": ""
+    },
+    {
       "key": "variantId",
       "value": "64e000000000000000000002"
     },
@@ -184,6 +200,18 @@
     {
       "key": "internalTemplateId",
       "value": "64c000000000000000000021"
+    },
+    {
+      "key": "conversationId",
+      "value": ""
+    },
+    {
+      "key": "participantAccountId",
+      "value": ""
+    },
+    {
+      "key": "customerId",
+      "value": ""
     },
     {
       "key": "caseId",
@@ -274,6 +302,22 @@
       "value": "replace-locally"
     },
     {
+      "key": "referenceId",
+      "value": ""
+    },
+    {
+      "key": "refundId",
+      "value": ""
+    },
+    {
+      "key": "settlementId",
+      "value": ""
+    },
+    {
+      "key": "month",
+      "value": "2026-12"
+    },
+    {
       "key": "profileId",
       "value": "64b000000000000000000001"
     },
@@ -350,6 +394,10 @@
       "value": "ANNUAL"
     },
     {
+      "key": "sha256",
+      "value": ""
+    },
+    {
       "key": "previewId",
       "value": ""
     },
@@ -368,6 +416,10 @@
     {
       "key": "salesTeamId",
       "value": ""
+    },
+    {
+      "key": "providerKey",
+      "value": "MANGOTEE"
     }
   ],
   "item": [
@@ -1949,6 +2001,390 @@
               }
             }
           ]
+        },
+        {
+          "name": "OAuth and account setup",
+          "item": [
+            {
+              "name": "POST /api/auth/google",
+              "request": {
+                "description": "Public endpoint.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/google",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "google"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"idToken\": \"{{googleIdToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/auth/microsoft",
+              "request": {
+                "description": "Public endpoint.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/microsoft",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "microsoft"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"idToken\": \"{{microsoftIdToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/auth/me/initial-password",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/me/initial-password",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "me",
+                    "initial-password"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"newPassword\": \"{{newPassword}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Account administration",
+          "item": [
+            {
+              "name": "PATCH /api/auth/accounts/:accountId/operating-cost",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): AUTH:WRITE.",
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/accounts/{{accountId}}/operating-cost",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "accounts",
+                    "{{accountId}}",
+                    "operating-cost"
+                  ],
+                  "variable": [
+                    {
+                      "key": "accountId",
+                      "value": "{{accountId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"operatingCostAmount\": 0\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/auth/accounts/access/bulk",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): AUTH:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/accounts/access/bulk",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "accounts",
+                    "access",
+                    "bulk"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"accountIds\": [\n    \"{{accountId}}\"\n  ],\n  \"roleIds\": [\n    \"{{roleId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/auth/accounts/access/bulk-revoke",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): AUTH:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/accounts/access/bulk-revoke",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "accounts",
+                    "access",
+                    "bulk-revoke"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"accountIds\": [\n    \"{{accountId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Extension tokens",
+          "item": [
+            {
+              "name": "GET /api/auth/extension-tokens",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): AUTH:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/extension-tokens?shopId={{shopId}}&environment=local",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "extension-tokens"
+                  ],
+                  "query": [
+                    {
+                      "key": "shopId",
+                      "value": "{{shopId}}"
+                    },
+                    {
+                      "key": "environment",
+                      "value": "local"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/auth/extension-tokens",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): AUTH:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/extension-tokens",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "extension-tokens"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"name\": \"Local development\",\n  \"shopId\": \"{{shopId}}\",\n  \"environment\": \"local\",\n  \"expiresAt\": null\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "DELETE /api/auth/extension-tokens/:tokenId",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): AUTH:WRITE.",
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/auth/extension-tokens/{{tokenId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "auth",
+                    "extension-tokens",
+                    "{{tokenId}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "tokenId",
+                      "value": "{{tokenId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
         }
       ]
     },
@@ -2195,7 +2631,7 @@
             {
               "name": "GET /api/catalog/listing-options",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): CATALOG:READ, CATALOG:WRITE.",
+                "description": "Bearer token required.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -2461,6 +2897,57 @@
               }
             },
             {
+              "name": "POST /api/catalog/listings/:id/request-psd",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CATALOG:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/catalog/listings/{{id}}/request-psd",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "catalog",
+                    "listings",
+                    "{{id}}",
+                    "request-psd"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"priority\": \"NORMAL\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
               "name": "GET /api/catalog/listings/:id/variants",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): CATALOG:READ, CATALOG:WRITE.",
@@ -2605,13 +3092,18 @@
               }
             },
             {
-              "name": "POST /api/catalog/listings/:id/variants/:variantId/default",
+              "name": "POST /api/catalog/listings/:id/variants/:variantId/apply-psd-compatible",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): CATALOG:WRITE.",
                 "method": "POST",
-                "header": [],
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
                 "url": {
-                  "raw": "{{baseUrl}}/api/catalog/listings/{{id}}/variants/{{variantId}}/default",
+                  "raw": "{{baseUrl}}/api/catalog/listings/{{id}}/variants/{{variantId}}/apply-psd-compatible",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -2622,7 +3114,7 @@
                     "{{id}}",
                     "variants",
                     "{{variantId}}",
-                    "default"
+                    "apply-psd-compatible"
                   ],
                   "variable": [
                     {
@@ -2644,6 +3136,15 @@
                       "type": "string"
                     }
                   ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"onlyMissing\": true\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             },
@@ -2675,6 +3176,50 @@
                     {
                       "key": "variantId",
                       "value": "{{variantId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/catalog/listings/export.csv",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CATALOG:READ, CATALOG:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/catalog/listings/export.csv?page=1&limit=100&salesChannelCode=AMAZON",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "catalog",
+                    "listings",
+                    "export.csv"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "100"
+                    },
+                    {
+                      "key": "salesChannelCode",
+                      "value": "AMAZON"
                     }
                   ]
                 },
@@ -2849,6 +3394,633 @@
                     "catalog",
                     "product-type-groups",
                     "{{productTypeGroupId}}"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "chat",
+      "item": [
+        {
+          "name": "Conversations",
+          "item": [
+            {
+              "name": "GET /api/chat/conversations",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/chat/conversations?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "chat",
+                    "conversations"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/chat/conversations",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/chat/conversations",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "chat",
+                    "conversations"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"type\": \"DIRECT\",\n  \"participantAccountIds\": [\n    \"{{participantAccountId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/chat/conversations/:conversationId/messages",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/chat/conversations/{{conversationId}}/messages?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "chat",
+                    "conversations",
+                    "{{conversationId}}",
+                    "messages"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "conversationId",
+                      "value": "{{conversationId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/chat/conversations/:conversationId/messages",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/chat/conversations/{{conversationId}}/messages",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "chat",
+                    "conversations",
+                    "{{conversationId}}",
+                    "messages"
+                  ],
+                  "variable": [
+                    {
+                      "key": "conversationId",
+                      "value": "{{conversationId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"body\": \"Hello\",\n  \"assetIds\": []\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "PATCH /api/chat/conversations/:conversationId/read",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "PATCH",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/chat/conversations/{{conversationId}}/read",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "chat",
+                    "conversations",
+                    "{{conversationId}}",
+                    "read"
+                  ],
+                  "variable": [
+                    {
+                      "key": "conversationId",
+                      "value": "{{conversationId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Inbox",
+          "item": [
+            {
+              "name": "GET /api/chat/participants",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/chat/participants?limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "chat",
+                    "participants"
+                  ],
+                  "query": [
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/chat/unread-count",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/chat/unread-count",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "chat",
+                    "unread-count"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "customer",
+      "item": [
+        {
+          "name": "Health",
+          "item": [
+            {
+              "name": "GET /api/customers",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CUSTOMERS:READ, CUSTOMERS:WRITE, CUSTOMERS:MANAGE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/customers/health",
+              "request": {
+                "description": "Public endpoint.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers/health",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers",
+                    "health"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": ":customerId",
+          "item": [
+            {
+              "name": "GET /api/customers/:customerId",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CUSTOMERS:READ, CUSTOMERS:WRITE, CUSTOMERS:MANAGE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers/{{customerId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers",
+                    "{{customerId}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "customerId",
+                      "value": "{{customerId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "PATCH /api/customers/:customerId/care-status",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CUSTOMERS:WRITE, CUSTOMERS:MANAGE.",
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers/{{customerId}}/care-status",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers",
+                    "{{customerId}}",
+                    "care-status"
+                  ],
+                  "variable": [
+                    {
+                      "key": "customerId",
+                      "value": "{{customerId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"careStatus\": \"NEEDS_FOLLOW_UP\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/customers/:customerId/notes",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CUSTOMERS:WRITE, CUSTOMERS:MANAGE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers/{{customerId}}/notes",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers",
+                    "{{customerId}}",
+                    "notes"
+                  ],
+                  "variable": [
+                    {
+                      "key": "customerId",
+                      "value": "{{customerId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"body\": \"Follow up on the latest order\",\n  \"type\": \"CARE\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/customers/:customerId/timeline",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CUSTOMERS:READ, CUSTOMERS:WRITE, CUSTOMERS:MANAGE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers/{{customerId}}/timeline?page=1&limit=50",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers",
+                    "{{customerId}}",
+                    "timeline"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "50"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "customerId",
+                      "value": "{{customerId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Export.csv",
+          "item": [
+            {
+              "name": "GET /api/customers/export.csv",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CUSTOMERS:READ, CUSTOMERS:WRITE, CUSTOMERS:MANAGE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers/export.csv?page=1&limit=100",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers",
+                    "export.csv"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "100"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Summary",
+          "item": [
+            {
+              "name": "GET /api/customers/summary",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): CUSTOMERS:READ, CUSTOMERS:WRITE, CUSTOMERS:MANAGE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/customers/summary",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "customers",
+                    "summary"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
                   ]
                 }
               }
@@ -4015,6 +5187,57 @@
               }
             },
             {
+              "name": "PATCH /api/design/tasks/:taskId/psd",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): DESIGN:WRITE.",
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/design/tasks/{{taskId}}/psd",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "design",
+                    "tasks",
+                    "{{taskId}}",
+                    "psd"
+                  ],
+                  "variable": [
+                    {
+                      "key": "taskId",
+                      "value": "{{taskId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"approvedAssetId\": \"{{assetId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
               "name": "PATCH /api/design/tasks/:taskId/assign",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): DESIGN:WRITE.",
@@ -4771,7 +5994,7 @@
             {
               "name": "GET /api/finance/ads-shop-mappings",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -4834,7 +6057,7 @@
             {
               "name": "GET /api/finance/ads-unassigned-rows",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -4863,12 +6086,56 @@
           ]
         },
         {
+          "name": "Cash Flow",
+          "item": [
+            {
+              "name": "GET /api/finance/cash-flow",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/finance/cash-flow?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "finance",
+                    "cash-flow"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
           "name": "Filter Options",
           "item": [
             {
               "name": "GET /api/finance/filter-options",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -4926,7 +6193,7 @@
             {
               "name": "GET /api/finance/import-batches",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -4965,7 +6232,7 @@
             {
               "name": "GET /api/finance/import-batches/:batchId",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5043,7 +6310,7 @@
             {
               "name": "GET /api/finance/imported-data/:sourceType",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5327,6 +6594,97 @@
           ]
         },
         {
+          "name": "Monthly Revenue Targets",
+          "item": [
+            {
+              "name": "GET /api/finance/monthly-revenue-targets/:month",
+              "request": {
+                "description": "Requires global REPORTS:READ. The response includes canEdit for global ADMIN or SUPER_ADMIN roles. Target amounts are USD cents.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/finance/monthly-revenue-targets/{{month}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "finance",
+                    "monthly-revenue-targets",
+                    "{{month}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "month",
+                      "value": "{{month}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "PUT /api/finance/monthly-revenue-targets/:month",
+              "request": {
+                "description": "Requires global REPORTS:READ and a global ADMIN or SUPER_ADMIN role. Send a positive integer in USD cents.",
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/finance/monthly-revenue-targets/{{month}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "finance",
+                    "monthly-revenue-targets",
+                    "{{month}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "month",
+                      "value": "{{month}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"targetAmount\": 5000000\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
           "name": "Order Items",
           "item": [
             {
@@ -5369,7 +6727,7 @@
             {
               "name": "GET /api/finance/order-items/:orderItemId/snapshot",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5448,7 +6806,7 @@
             {
               "name": "GET /api/finance/orders/:orderId/summary",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5479,6 +6837,50 @@
                       "type": "string"
                     }
                   ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/finance/orders/recalculate-bulk",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): FINANCE:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/finance/orders/recalculate-bulk",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "finance",
+                    "orders",
+                    "recalculate-bulk"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"orderIds\": [\n    \"{{orderId}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             }
@@ -5565,7 +6967,7 @@
             {
               "name": "GET /api/finance/refunds/reviews",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5595,7 +6997,7 @@
             {
               "name": "GET /api/finance/refunds/unallocated",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5630,7 +7032,7 @@
             {
               "name": "GET /api/finance/settlements",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5659,7 +7061,7 @@
             {
               "name": "GET /api/finance/settlements/:settlementId",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5737,7 +7139,7 @@
             {
               "name": "GET /api/finance/snapshots",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5784,7 +7186,7 @@
             {
               "name": "GET /api/finance/snapshots/export.csv",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -5797,6 +7199,59 @@
                     "finance",
                     "snapshots",
                     "export.csv"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "fulfillment",
+      "item": [
+        {
+          "name": "Orders",
+          "item": [
+            {
+              "name": "GET /api/fulfillment/orders",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:READ, SHIPMENTS:READ, SHIPMENTS:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/fulfillment/orders?page=1&limit=20&sort=-updatedAt",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "fulfillment",
+                    "orders"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    },
+                    {
+                      "key": "sort",
+                      "value": "-updatedAt"
+                    }
                   ]
                 },
                 "auth": {
@@ -10458,7 +11913,7 @@
             {
               "name": "GET /api/hr/integrations/sql-attendance/status",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE.",
+                "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -10489,7 +11944,7 @@
             {
               "name": "POST /api/hr/integrations/sql-attendance/sync",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE.",
+                "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
                 "method": "POST",
                 "header": [
                   {
@@ -14514,9 +15969,39 @@
               }
             },
             {
+              "name": "POST /api/orders/items/:orderItemId/mark-fulfillment-ready",
+              "request": {
+                "method": "POST",
+                "header": [],
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "url": {
+                  "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/mark-fulfillment-ready",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "orders",
+                    "items",
+                    "{{orderItemId}}",
+                    "mark-fulfillment-ready"
+                  ]
+                }
+              }
+            },
+            {
               "name": "PATCH /api/orders/items/:orderItemId/quantity",
               "request": {
-                "description": "Change internal quantity before vendor dispatch. Requires ORDERS:WRITE. Customer-paid amounts remain unchanged; production and estimated costs are synchronized. Marketplace reimports preserve the override.",
+                "description": "Bearer token required. Permissions (ANY): ORDERS:WRITE.",
                 "method": "PATCH",
                 "header": [
                   {
@@ -14561,36 +16046,6 @@
                       "language": "json"
                     }
                   }
-                }
-              }
-            },
-            {
-              "name": "POST /api/orders/items/:orderItemId/mark-fulfillment-ready",
-              "request": {
-                "method": "POST",
-                "header": [],
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/mark-fulfillment-ready",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "items",
-                    "{{orderItemId}}",
-                    "mark-fulfillment-ready"
-                  ]
                 }
               }
             },
@@ -14727,43 +16182,6 @@
               }
             },
             {
-              "name": "POST /api/orders/items/:orderItemId/request-psd",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
-                "method": "POST",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/request-psd",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "items",
-                    "{{orderItemId}}",
-                    "request-psd"
-                  ],
-                  "variable": [
-                    {
-                      "key": "orderItemId",
-                      "value": "{{orderItemId}}"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                }
-              }
-            },
-            {
               "name": "GET /api/orders/items/:orderItemId/timeline",
               "request": {
                 "auth": {
@@ -14800,6 +16218,57 @@
                       "value": "20"
                     }
                   ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/orders/items/:orderItemId/vendor-rematch-recovery",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): ORDERS:FULFILL.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/vendor-rematch-recovery",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "orders",
+                    "items",
+                    "{{orderItemId}}",
+                    "vendor-rematch-recovery"
+                  ],
+                  "variable": [
+                    {
+                      "key": "orderItemId",
+                      "value": "{{orderItemId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"reason\": \"Recover the vendor match after reviewing the order item\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             }
@@ -17361,6 +18830,46 @@
           ]
         },
         {
+          "name": "Product Sales",
+          "item": [
+            {
+              "name": "GET /api/reports/product-sales",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): REPORTS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/reports/product-sales?month=2026-12",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "reports",
+                    "product-sales"
+                  ],
+                  "query": [
+                    {
+                      "key": "month",
+                      "value": "2026-12"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
           "name": "Vendor",
           "item": [
             {
@@ -17767,6 +19276,54 @@
                       "type": "string"
                     }
                   ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Recheck Selected",
+          "item": [
+            {
+              "name": "POST /api/shipments/recheck-selected",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/shipments/recheck-selected",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "shipments",
+                    "recheck-selected"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"shipmentIds\": [\n    \"{{id}}\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             }
@@ -18299,6 +19856,117 @@
       ]
     },
     {
+      "name": "system",
+      "item": [
+        {
+          "name": "Dashboard",
+          "item": [
+            {
+              "name": "GET /api/system/dashboard",
+              "request": {
+                "description": "Bearer token required.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/system/dashboard",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "system",
+                    "dashboard"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Health",
+          "item": [
+            {
+              "name": "GET /api/system/health",
+              "request": {
+                "description": "Public endpoint.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/system/health",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "system",
+                    "health"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Logs",
+          "item": [
+            {
+              "name": "GET /api/system/logs",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): AUDIT:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/system/logs?process=lng-web-be&stream=out&lines=100",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "system",
+                    "logs"
+                  ],
+                  "query": [
+                    {
+                      "key": "process",
+                      "value": "lng-web-be"
+                    },
+                    {
+                      "key": "stream",
+                      "value": "out"
+                    },
+                    {
+                      "key": "lines",
+                      "value": "100"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "vendor",
       "item": [
         {
@@ -18454,6 +20122,42 @@
           "name": ":vendorId",
           "item": [
             {
+              "name": "DELETE /api/vendors/:vendorId/integration",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "DELETE",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
               "name": "GET /api/vendors/:vendorId/integration",
               "request": {
                 "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
@@ -18540,13 +20244,13 @@
               }
             },
             {
-              "name": "POST /api/vendors/:vendorId/integration/test-connection",
+              "name": "GET /api/vendors/:vendorId/integration/:providerKey/production-lines",
               "request": {
-                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE. Runs a read-only provider connection probe.",
-                "method": "POST",
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/test-connection",
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/{{providerKey}}/production-lines",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -18555,7 +20259,60 @@
                     "vendors",
                     "{{vendorId}}",
                     "integration",
-                    "test-connection"
+                    "{{providerKey}}",
+                    "production-lines"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    },
+                    {
+                      "key": "providerKey",
+                      "value": "{{providerKey}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/burgerprints/catalog",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/burgerprints/catalog?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "burgerprints",
+                    "catalog"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
                   ],
                   "variable": [
                     {
@@ -18573,6 +20330,498 @@
                       "type": "string"
                     }
                   ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/:vendorId/integration/burgerprints/catalog/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/burgerprints/catalog/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "burgerprints",
+                    "catalog",
+                    "import"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"products\": [\n    {\n      \"id\": \"BP-001\",\n      \"sku\": \"TEE\",\n      \"name\": \"T-shirt\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/lenful/catalog",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/lenful/catalog?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "lenful",
+                    "catalog"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/lenful/order",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/lenful/order?orderNumber=ORDER-001",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "lenful",
+                    "order"
+                  ],
+                  "query": [
+                    {
+                      "key": "orderNumber",
+                      "value": "ORDER-001"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/lenful/tracking",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/lenful/tracking?externalOrderId=ORDER-001",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "lenful",
+                    "tracking"
+                  ],
+                  "query": [
+                    {
+                      "key": "externalOrderId",
+                      "value": "ORDER-001"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/mangotee/catalog",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/mangotee/catalog?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "mangotee",
+                    "catalog"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/:vendorId/integration/mangotee/catalog/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/mangotee/catalog/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "mangotee",
+                    "catalog",
+                    "import"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"products\": [\n    {\n      \"id\": \"MG-001\",\n      \"sku\": \"TEE\",\n      \"name\": \"T-shirt\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/merchize/catalog",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/merchize/catalog?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "merchize",
+                    "catalog"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/:vendorId/integration/merchize/catalog/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/merchize/catalog/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "merchize",
+                    "catalog",
+                    "import"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"products\": [\n    {\n      \"sku\": \"TEE\",\n      \"title\": \"T-shirt\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/printway/catalog",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/printway/catalog?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "printway",
+                    "catalog"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/:vendorId/integration/printway/catalog/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/printway/catalog/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "printway",
+                    "catalog",
+                    "import"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fetchShipping\": false,\n  \"products\": [\n    {\n      \"code\": \"TEE\",\n      \"product_name\": \"T-shirt\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             },
@@ -18619,6 +20868,181 @@
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"providerKey\": \"MERCHIZE\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/:vendorId/integration/test-connection",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/test-connection",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "test-connection"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Catalog Import",
+          "item": [
+            {
+              "name": "POST /api/vendors/catalog-import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/catalog-import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "catalog-import"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"dryRun\": true,\n  \"vendors\": [\n    {\n      \"code\": \"EXAMPLE_VENDOR\",\n      \"name\": \"Example Vendor\",\n      \"fulfillmentType\": \"POD\"\n    }\n  ],\n  \"vendorProducts\": [\n    {\n      \"vendorCode\": \"EXAMPLE_VENDOR\",\n      \"code\": \"TEE\",\n      \"name\": \"T-shirt\"\n    }\n  ],\n  \"vendorCostCenters\": [\n    {\n      \"vendorProductCode\": \"TEE\",\n      \"code\": \"TEE_BLACK_S\",\n      \"name\": \"Black / S\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Migration",
+          "item": [
+            {
+              "name": "GET /api/vendors/migration/review",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/migration/review?page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "migration",
+                    "review"
+                  ],
+                  "query": [
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "PATCH /api/vendors/migration/review/product-type-group",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/migration/review/product-type-group",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "migration",
+                    "review",
+                    "product-type-group"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"productIds\": [\n    \"{{productId}}\"\n  ],\n  \"productTypeGroupId\": \"{{productTypeGroupId}}\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -18757,6 +21181,94 @@
               }
             },
             {
+              "name": "POST /api/vendors/products/:id/clone",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/products/{{id}}/clone",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "products",
+                    "{{id}}",
+                    "clone"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vendorId\": \"{{vendorId}}\",\n  \"code\": \"TEE_COPY\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/products/:id/sync",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/products/{{id}}/sync",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "products",
+                    "{{id}}",
+                    "sync"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
               "name": "GET /api/vendors/products/:productId/cost-centers",
               "request": {
                 "method": "GET",
@@ -18855,6 +21367,219 @@
                     "cost-centers",
                     "{{vendorCostCenterId}}"
                   ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/products/:productId/cost-centers/:costCenterId/clone",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/products/{{productId}}/cost-centers/{{costCenterId}}/clone",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "products",
+                    "{{productId}}",
+                    "cost-centers",
+                    "{{costCenterId}}",
+                    "clone"
+                  ],
+                  "variable": [
+                    {
+                      "key": "productId",
+                      "value": "{{productId}}"
+                    },
+                    {
+                      "key": "costCenterId",
+                      "value": "{{costCenterId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/products/:productId/cost-centers/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/products/{{productId}}/cost-centers/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "products",
+                    "{{productId}}",
+                    "cost-centers",
+                    "import"
+                  ],
+                  "variable": [
+                    {
+                      "key": "productId",
+                      "value": "{{productId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"rows\": [\n    {\n      \"code\": \"TEE_BLACK_S\",\n      \"name\": \"Black / S\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/products/catalog-import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/products/catalog-import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "products",
+                    "catalog-import"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"rows\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"productName\": \"T-shirt\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/products/export.csv",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/products/export.csv",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "products",
+                    "export.csv"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/products/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/products/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "products",
+                    "import"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vendorId\": \"{{vendorId}}\",\n  \"rows\": [\n    {\n      \"productCode\": \"TEE\",\n      \"productName\": \"T-shirt\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             }

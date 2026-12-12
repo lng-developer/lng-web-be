@@ -311,7 +311,7 @@
         {
           "name": "GET /api/catalog/listing-options",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): CATALOG:READ, CATALOG:WRITE.",
+            "description": "Bearer token required.",
             "method": "GET",
             "header": [],
             "url": {
@@ -577,6 +577,57 @@
           }
         },
         {
+          "name": "POST /api/catalog/listings/:id/request-psd",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): CATALOG:WRITE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/catalog/listings/{{id}}/request-psd",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "catalog",
+                "listings",
+                "{{id}}",
+                "request-psd"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"priority\": \"NORMAL\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
           "name": "GET /api/catalog/listings/:id/variants",
           "request": {
             "description": "Bearer token required. Permissions (ANY): CATALOG:READ, CATALOG:WRITE.",
@@ -721,13 +772,18 @@
           }
         },
         {
-          "name": "POST /api/catalog/listings/:id/variants/:variantId/default",
+          "name": "POST /api/catalog/listings/:id/variants/:variantId/apply-psd-compatible",
           "request": {
             "description": "Bearer token required. Permissions (ANY): CATALOG:WRITE.",
             "method": "POST",
-            "header": [],
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
             "url": {
-              "raw": "{{baseUrl}}/api/catalog/listings/{{id}}/variants/{{variantId}}/default",
+              "raw": "{{baseUrl}}/api/catalog/listings/{{id}}/variants/{{variantId}}/apply-psd-compatible",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -738,7 +794,7 @@
                 "{{id}}",
                 "variants",
                 "{{variantId}}",
-                "default"
+                "apply-psd-compatible"
               ],
               "variable": [
                 {
@@ -760,6 +816,15 @@
                   "type": "string"
                 }
               ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"onlyMissing\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         },
@@ -791,6 +856,50 @@
                 {
                   "key": "variantId",
                   "value": "{{variantId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/catalog/listings/export.csv",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): CATALOG:READ, CATALOG:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/catalog/listings/export.csv?page=1&limit=100&salesChannelCode=AMAZON",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "catalog",
+                "listings",
+                "export.csv"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "100"
+                },
+                {
+                  "key": "salesChannelCode",
+                  "value": "AMAZON"
                 }
               ]
             },

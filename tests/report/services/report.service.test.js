@@ -748,6 +748,32 @@ describe('report.service', () => {
     ]);
   });
 
+  test('finance by seller includes profile avatars only when requested', async () => {
+    const sellers = [
+      { sellerEmployeeCode: 'J2508', sellerName: 'Seller One', currency: 'USD' },
+      { sellerEmployeeCode: 'J2502', sellerName: 'Seller Two', currency: 'USD' },
+      { sellerEmployeeCode: 'UNASSIGNED', currency: 'USD' },
+    ];
+    const auth = { permissions: ['REPORTS:READ'] };
+    const avatarUrl = '/api/hr/employee-profiles/profile-id/avatar';
+    financePublic.summarizeBySeller.mockResolvedValue(sellers);
+    hrPublic.listEmployeeProfilesByEmployeeCodes.mockResolvedValueOnce([{ employeeCode: 'J2508', avatarUrl }]);
+
+    const regularReport = await service.getFinanceBySeller({}, auth);
+
+    expect(hrPublic.listEmployeeProfilesByEmployeeCodes).not.toHaveBeenCalled();
+    expect(regularReport[0]).not.toHaveProperty('sellerAvatarUrl');
+
+    const dashboardReport = await service.getFinanceBySeller({ includeSellerAvatars: true }, auth);
+
+    expect(hrPublic.listEmployeeProfilesByEmployeeCodes).toHaveBeenCalledTimes(1);
+    expect(hrPublic.listEmployeeProfilesByEmployeeCodes.mock.calls[0][0].toSorted()).toEqual(['J2502', 'J2508']);
+    expect(dashboardReport).toEqual(expect.arrayContaining([
+      expect.objectContaining({ sellerEmployeeCode: 'J2508', sellerAvatarUrl: avatarUrl }),
+      expect.objectContaining({ sellerEmployeeCode: 'J2502', sellerAvatarUrl: null }),
+    ]));
+  });
+
   test('finance by seller subtracts attributed ads spend and keeps unassigned spend visible', async () => {
     financePublic.summarizeBySeller.mockResolvedValueOnce([
       {

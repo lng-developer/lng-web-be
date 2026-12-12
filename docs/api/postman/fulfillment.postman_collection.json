@@ -1,0 +1,123 @@
+{
+  "info": {
+    "name": "LNG Web BE - fulfillment",
+    "description": "Complete fulfillment workflow API routes with frontend-ready request examples.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "listingId",
+      "value": "64e000000000000000000001"
+    },
+    {
+      "key": "variantId",
+      "value": "64e000000000000000000002"
+    },
+    {
+      "key": "taskId",
+      "value": "64e000000000000000000003"
+    },
+    {
+      "key": "submissionId",
+      "value": "64e000000000000000000004"
+    },
+    {
+      "key": "assetId",
+      "value": "64e000000000000000000005"
+    },
+    {
+      "key": "scoreId",
+      "value": "64e000000000000000000006"
+    },
+    {
+      "key": "designerId",
+      "value": "64e000000000000000000007"
+    },
+    {
+      "key": "orderItemId",
+      "value": "64e000000000000000000008"
+    },
+    {
+      "key": "fileCheckId",
+      "value": "64e000000000000000000009"
+    },
+    {
+      "key": "productionTaskId",
+      "value": "64e00000000000000000000a"
+    },
+    {
+      "key": "vendorSubmissionId",
+      "value": "64e00000000000000000000b"
+    },
+    {
+      "key": "id",
+      "value": "64e00000000000000000000c"
+    },
+    {
+      "key": "provider",
+      "value": "PRINTWAY"
+    },
+    {
+      "key": "vendorWebhookSecret",
+      "value": "replace-locally"
+    }
+  ],
+  "item": [
+    {
+      "name": "Orders",
+      "item": [
+        {
+          "name": "GET /api/fulfillment/orders",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:READ, SHIPMENTS:READ, SHIPMENTS:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/orders?page=1&limit=20&sort=-updatedAt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "orders"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "sort",
+                  "value": "-updatedAt"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

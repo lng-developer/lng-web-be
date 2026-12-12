@@ -76,6 +76,10 @@
     {
       "key": "dateTo",
       "value": "2026-08-31"
+    },
+    {
+      "key": "sha256",
+      "value": ""
     }
   ],
   "item": [
@@ -85,7 +89,7 @@
         {
           "name": "GET /api/hr/integrations/sql-attendance/status",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE.",
+            "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
             "method": "GET",
             "header": [],
             "url": {
@@ -116,7 +120,7 @@
         {
           "name": "POST /api/hr/integrations/sql-attendance/sync",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE.",
+            "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
             "method": "POST",
             "header": [
               {
