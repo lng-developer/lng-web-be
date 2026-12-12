@@ -4,9 +4,15 @@ const logger = require('../../../shared/utils/logger');
 const requestRepository = require('../repositories/fulfillmentSideEffectRequest.repository');
 
 const QUEUE_NAME = 'mapping-fulfillment-side-effects';
+const MANUAL_QUEUE_NAME = 'manual-vendor-selection-sync';
 let queue;
+let manualQueue;
 
-function getQueue() {
+function getQueue(manualApply = false) {
+  if (manualApply) {
+    if (!manualQueue) manualQueue = createQueue(MANUAL_QUEUE_NAME);
+    return manualQueue;
+  }
   if (!queue) queue = createQueue(QUEUE_NAME);
   return queue;
 }
@@ -40,13 +46,16 @@ function signalOrder(request) {
 async function signalOrders(rows) {
   if (!config.redis.enabled || !rows.length) return { queued: false };
   try {
-    await getQueue().addBulk(rows.map(({ orderId, requestedVersion }) => ({
-      name: 'apply-order', data: { orderId: String(orderId), durable: true },
-      opts: {
-        jobId: `mapping-order-${orderId}-${requestedVersion}-${Math.floor(Date.now() / 30000)}`,
-        attempts: 3, backoff: { type: 'exponential', delay: 1000 }, removeOnComplete: true, removeOnFail: 100,
-      },
-    })));
+    for (const manualApply of [false, true]) {
+      const jobs = rows.filter((row) => Boolean(row.manualApply) === manualApply).map(({ orderId, requestedVersion }) => ({
+        name: 'apply-order', data: { orderId: String(orderId), durable: true },
+        opts: {
+          jobId: `mapping-order-${orderId}-${requestedVersion}-${Math.floor(Date.now() / 30000)}`,
+          attempts: 3, backoff: { type: 'exponential', delay: 1000 }, removeOnComplete: true, removeOnFail: 100,
+        },
+      }));
+      if (jobs.length) await getQueue(manualApply).addBulk(jobs);
+    }
     return { queued: true };
   } catch (error) {
     logger.warn('mapping_side_effect_signal_unavailable', { count: rows.length, error });
@@ -54,4 +63,4 @@ async function signalOrders(rows) {
   }
 }
 
-module.exports = { QUEUE_NAME, enqueueFulfillmentSideEffects, signalOrder, signalOrders };
+module.exports = { QUEUE_NAME, MANUAL_QUEUE_NAME, enqueueFulfillmentSideEffects, signalOrder, signalOrders };

@@ -1418,6 +1418,10 @@ async function prepareForMappingOverride(orderItemId, authContext = {}) {
   }
 
   const vendorSubmissionPublic = getVendorSubmissionPublic();
+  if (config.mapping?.manualApplyJobsEnabled
+    && await vendorSubmissionPublic.findClaimedBundleOwnerForProductionTask(task.orderId, taskId)) {
+    throw conflict('A vendor submission already owns this Production task', { productionTaskId: taskId });
+  }
   const submission = typeof vendorSubmissionPublic.getByProductionTaskId === 'function'
     ? await vendorSubmissionPublic.getByProductionTaskId(taskId)
     : null;
@@ -1454,15 +1458,24 @@ async function prepareForMappingOverride(orderItemId, authContext = {}) {
   };
 }
 
-async function restartForVendorChange(orderItemId, authContext = {}, { includeDisplayDetails = true } = {}) {
+async function restartForVendorChange(orderItemId, authContext = {},
+  { includeDisplayDetails = true, deferVendorSubmission = false } = {}) {
   const result = await createOrRecheckTaskForOrderItem(orderItemId, {
     ...(authContext || {}),
     restartForVendorChange: true,
   }, { includeDisplayDetails });
-  if (result?.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
+  if (!deferVendorSubmission && result?.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
     await triggerVendorSubmissionForReadyTask(toId(result), authContext);
   }
   return result;
+}
+
+async function dispatchReadyTaskAfterVendorChange(orderItemId, authContext) {
+  if (!config.outboundEnabled) return;
+  const task = await repository.findByOrderItem(orderItemId);
+  if (task?.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
+    await triggerVendorSubmissionForReadyTask(toId(task), authContext);
+  }
 }
 
 async function cancelTaskByOrderItem(orderItemId, { reason } = {}, authContext = {}) {
@@ -3507,6 +3520,7 @@ const productionTaskService = {
   markSentToVendor,
   prepareForMappingOverride,
   restartForVendorChange,
+  dispatchReadyTaskAfterVendorChange,
   recheckPsdBlockedTasks,
   recheckPsdBlockedTasksByListing,
   summarizeTasks,

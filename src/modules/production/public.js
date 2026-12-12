@@ -27,6 +27,7 @@ const publicPort = {
   markSentToVendor: productionTaskService.markSentToVendor,
   prepareForMappingOverride: productionTaskService.prepareForMappingOverride,
   restartForVendorChange: productionTaskService.restartForVendorChange,
+  dispatchReadyTaskAfterVendorChange: productionTaskService.dispatchReadyTaskAfterVendorChange,
   recheckPsdBlockedTasks: productionTaskService.recheckPsdBlockedTasks,
   recheckPsdBlockedTasksByListing: productionTaskService.recheckPsdBlockedTasksByListing,
   submitQc: productionTaskService.submitQc,

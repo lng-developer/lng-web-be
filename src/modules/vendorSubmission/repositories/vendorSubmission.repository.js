@@ -201,15 +201,15 @@ function findQcDispatchState(productionTaskId) {
     .select('_id orderId productionTaskId status submitClaimedAt').lean();
 }
 
-function findClaimedBundleOwner(submission) {
+function findClaimedBundleOwner(submission, statuses = ['SUBMITTING', 'SUBMITTED', 'FAILED', 'NEEDS_REVIEW']) {
   return VendorSubmission.findOne({
     orderId: submission.orderId,
     $or: [
       { dispatchTaskIds: String(submission.productionTaskId) },
-      { 'payloadSnapshot.bundledSubmissionIds': String(submission._id) },
+      ...(submission._id ? [{ 'payloadSnapshot.bundledSubmissionIds': String(submission._id) }] : []),
     ],
     submitClaimedAt: { $type: 'date' },
-    status: { $in: ['SUBMITTING', 'SUBMITTED', 'FAILED', 'NEEDS_REVIEW'] },
+    status: { $in: statuses },
   }).select('_id status submitClaimedAt').lean();
 }
 

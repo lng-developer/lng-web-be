@@ -46,6 +46,7 @@ jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository'
   listFilterOptions: jest.fn(),
   findDateBounds: jest.fn(),
   upsertByOrderItem: jest.fn(),
+  matchesCalculatedValues: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/finance/repositories/financeImport.repository', () => ({
@@ -815,6 +816,26 @@ describe('financeSnapshot.service', () => {
     repository.findByOrderItem.mockResolvedValue({ actualVendorTotalAmount: 500, actualVendorCurrency: 'USD' });
     await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ effectiveFulfillmentCostAmount: 500 }), expect.anything());
+  });
+
+  test('a Mapping refresh records the new estimate while retaining actual vendor cost for profit', async () => {
+    repository.findByOrderItem.mockResolvedValue({
+      actualVendorTotalAmount: 1200,
+      actualVendorCurrency: 'USD',
+      estimatedFulfillmentCostAmount: 1600,
+    });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({
+      ...fulfillmentPlan,
+      costEstimate: { totalAmount: 1500, currency: 'USD', lines: [{ code: 'BASE_COST', amount: 1500 }] },
+    });
+
+    await service.recalculateOrderItem(orderItemId, { system: true, source: 'MAPPING' });
+
+    const [, payload] = repository.upsertByOrderItem.mock.calls[0];
+    expect(payload).toMatchObject({
+      estimatedFulfillmentCostAmount: 1500, effectiveFulfillmentCostAmount: 1200, costSource: 'ACTUAL',
+    });
+    expect(payload).not.toHaveProperty('actualVendorTotalAmount');
   });
 
   test('recalculates unshipped refunded item without treating missing tracking as evidence of zero production cost', async () => {

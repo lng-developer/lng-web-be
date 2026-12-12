@@ -65,9 +65,14 @@ async function bootstrap() {
       const workers = config.backgroundJobsEnabled ? require('./runtime/workers').startWorkers(registerWorker) : [];
       if (config.mapping.manualApplyJobsEnabled) {
         const { startManualVendorSelectionWorker } = require('./modules/order/workers/orderRecheckJob.worker');
-        const worker = startManualVendorSelectionWorker();
-        registerWorker(worker);
-        workers.push(worker);
+        const { startManualSelectionSyncWorker } = require('./modules/mapping/workers/fulfillmentSideEffect.worker');
+        const { startManualSelectionSyncRecovery } = require('./modules/mapping/services/fulfillmentSideEffectRequest.service');
+        for (const startWorker of [startManualVendorSelectionWorker, startManualSelectionSyncWorker]) {
+          const worker = startWorker();
+          registerWorker(worker);
+          workers.push(worker);
+        }
+        stopIntake.push(startManualSelectionSyncRecovery());
       }
       await Promise.all(workers.map((worker) => worker.waitUntilReady()));
     }
