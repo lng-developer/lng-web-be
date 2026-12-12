@@ -1398,20 +1398,24 @@ describe('fulfillmentPlan.service', () => {
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
-  test('manual select checks stock for the chosen BurgerPrints cost center', async () => {
-    vendorPublic.getVendorById.mockResolvedValueOnce({ _id: vendorId, code: 'BURGERPRINTS' });
+  test.each([false, true])('manual select checks stock for the populated BurgerPrints vendor (worker: %s)', async (waitForSideEffects) => {
+    vendorPublic.getVendorProductById.mockResolvedValueOnce({
+      ...vendorProduct,
+      vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
+    });
     vendorPublic.filterAvailableVendorCostCenters.mockResolvedValueOnce([]);
 
     await expect(service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
       vendorCostCenterId: costCenterId,
-    }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({
+    }, { permissions: ['MAPPING:WRITE'] }, { waitForSideEffects })).rejects.toMatchObject({
       statusCode: 409,
       message: 'BurgerPrints SKU is out of stock',
     });
     expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(
       expect.objectContaining({ _id: vendorId }), [costCenter],
     );
+    expect(vendorPublic.getVendorById).not.toHaveBeenCalled();
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
@@ -1992,7 +1996,7 @@ describe('fulfillmentPlan.service', () => {
     expect(productionPublic.restartForVendorChange).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
       source: 'MAPPING_OVERRIDE',
-    }));
+    }), { includeDisplayDetails: false });
     expect(result.status).toBe('READY');
   });
 
@@ -2016,7 +2020,7 @@ describe('fulfillmentPlan.service', () => {
     expect(productionPublic.restartForVendorChange).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
       source: 'MAPPING_OVERRIDE',
-    }));
+    }), { includeDisplayDetails: false });
     expect(result.status).toBe('READY');
   });
 

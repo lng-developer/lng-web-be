@@ -31,8 +31,8 @@ async function createReviewCase(order, context, reason) {
   }, context);
 }
 
-async function assertCanFulfill(orderId, orderItemId) {
-  const order = await orderRepository.findById(orderId);
+async function assertCanFulfill(orderId, orderItemId, preloadedOrder = null) {
+  const order = preloadedOrder || await orderRepository.findById(orderId);
   if (!order) throw new AppError('Order not found', 404, true, errorCodes.RESOURCE_NOT_FOUND);
   if (isBlocked(order)) throw reviewError(order);
   if (order.salesChannelCode === 'ETSY' && orderItemId) {
