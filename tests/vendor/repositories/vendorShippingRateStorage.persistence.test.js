@@ -4,7 +4,7 @@ const repository = require('../../../src/modules/vendor/repositories/vendorCostC
 const VendorCostCenter = require('../../../src/modules/vendor/models/vendorCostCenter.model');
 const VendorProduct = require('../../../src/modules/vendor/models/vendorProduct.model');
 const Vendor = require('../../../src/modules/vendor/models/vendor.model');
-const { selectCostRate, getBurgerprintsShipping } = require('../../../src/modules/vendor/public');
+const { selectCostRate, getBurgerprintsShipping, getVendorProductOptions } = require('../../../src/modules/vendor/public');
 
 const earlier = new Date('2026-01-01');
 const change = new Date('2026-04-01');
@@ -213,4 +213,70 @@ test('packs validated writes and switches to inline safely with the flag disable
   const restored = await raw();
   expect(restored._packedBson).toBeUndefined();
   expect(restored.costRateHistory).toHaveLength(2);
+});
+
+test('reads a shared packed quote history once and preserves inline and legacy rates', async () => {
+  const { packBsonFields } = require('../../../src/shared/utils/packedBson');
+  const quoteHistory = history.map((row, index) => ({
+    ...row, baseCostAmount: 800 + index * 100, currency: 'USD',
+    domesticShipping: { economyAmount: 450 + index * 225, additionalAmount: 125 },
+  }));
+  const packed = packBsonFields({ costRateHistory: quoteHistory }, ['costRateHistory']);
+  expect(packed._packedBson).toBeDefined();
+  const fields = { vendorId: vendor._id, vendorProductId: product._id, status: 'ACTIVE', vendorSize: 'L', vendorColor: 'Blue' };
+  await VendorCostCenter.collection.insertMany([
+    { ...fields, code: 'Z-PACKED', ...packed },
+    { ...fields, code: 'A-PACKED', ...packed },
+    { ...fields, code: 'B-INLINE', costRateHistory: quoteHistory },
+    { ...fields, code: 'C-LEGACY', baseCostAmount: 700, currency: 'USD', domesticShipping: { economyAmount: 500, additionalAmount: 100 } },
+    { ...fields, code: 'D-INACTIVE', status: 'INACTIVE', ...packed },
+  ]);
+  const aggregation = jest.spyOn(VendorCostCenter, 'aggregate');
+  try {
+    const rows = await repository.listOptionsByProduct(product._id, { quoteOnly: true, withHistory: true });
+    expect(aggregation).toHaveBeenCalledTimes(1);
+    expect(rows.map(row => row.code)).toEqual(['A-PACKED', 'B-INLINE', 'C-LEGACY', 'Z-PACKED']);
+    expect(rows.map(row => selectCostRate(row, earlier).baseCostAmount)).toEqual([800, 800, 700, 800]);
+    expect(rows.map(row => selectCostRate(row, change).domesticShipping.economyAmount)).toEqual([675, 675, 500, 675]);
+    expect(rows.every(row => row.vendorSize === 'L' && row.vendorColor === 'Blue')).toBe(true);
+    expect(rows.some(row => row._packedBson || row.packedSourceId)).toBe(false);
+    expect((await repository.listOptionsByProduct(product._id, { quoteOnly: true })).every(row => !row.costRateHistory)).toBe(true);
+    const preview = await getVendorProductOptions(String(product._id), {
+      size: 'L', color: 'Blue', orderedAt: earlier, countryCode: 'US', shippingService: 'Standard',
+    });
+    expect(preview.dimensions).toEqual({ hasSize: true, hasColor: true });
+    expect(preview.options).toEqual({ sizes: ['L'], colors: ['Blue'] });
+    expect(preview.candidates).toEqual(preview.allCandidates);
+    expect(preview.allCandidates.map(row => [row.code, row.baseCostAmount, row.standardShipping.economyAmount]))
+      .toEqual([['A-PACKED', 800, 450], ['B-INLINE', 800, 450], ['C-LEGACY', 700, 500], ['Z-PACKED', 800, 450]]);
+    await createLegacy('DIFFERENT-SIZE', { standardSize: 'M', vendorSize: 'L', vendorColor: 'Blue' });
+    const dimensions = await getVendorProductOptions(String(product._id), { scope: 'dimensions' });
+    expect(dimensions.candidates).toEqual([]);
+    expect(dimensions.combinations).toEqual(expect.arrayContaining([
+      { size: 'L', color: 'Blue' }, { size: 'M', color: 'Blue' },
+    ]));
+    expect(dimensions.combinations).toHaveLength(2);
+    const selected = await getVendorProductOptions(String(product._id), {
+      scope: 'selection', size: 'L', color: 'Blue', orderedAt: earlier, countryCode: 'US', shippingService: 'Standard',
+    });
+    expect(selected.allCandidates).toEqual(preview.allCandidates);
+  } finally {
+    aggregation.mockRestore();
+  }
+});
+
+test('production-line backfill preserves attributes and skips rows edited after the read', async () => {
+  const [eligible, changed] = await Promise.all([
+    createLegacy('LINE-A', { attributes: { material: 'wood' } }),
+    createLegacy('LINE-B', { attributes: { material: 'metal' } }),
+  ]);
+  const candidates = await repository.listActiveMatchProbesByProducts([product._id]);
+  await VendorCostCenter.updateOne({ _id: changed._id }, { $set: { 'attributes.production_line': 'ORM1' } });
+  const updates = candidates.map(row => ({ ...row, productionLine: 'US1' }));
+
+  expect(await repository.bulkSetMangoteeProductionLines(product._id, updates)).toBe(1);
+  expect((await VendorCostCenter.findById(eligible._id).lean()).attributes)
+    .toEqual({ material: 'wood', production_line: 'US1' });
+  expect((await VendorCostCenter.findById(changed._id).lean()).attributes)
+    .toEqual({ material: 'metal', production_line: 'ORM1' });
 });

@@ -199,6 +199,22 @@ async function listByProduct(vendorProductId) {
   return hydrateCostCenters(rows);
 }
 
+async function bulkSetMangoteeProductionLines(vendorProductId, rows) {
+  const result = await VendorCostCenter.bulkWrite(rows.map(row => ({
+    updateOne: {
+      filter: {
+        _id: row._id, vendorProductId, sku: row.sku, status: recordStatuses.ACTIVE,
+        attributes: row.attributes ?? null,
+      },
+      update: {
+        $set: { attributes: { ...row.attributes, production_line: row.productionLine } },
+        $inc: { __v: 1 },
+      },
+    },
+  })), { ordered: false });
+  return result.modifiedCount;
+}
+
 async function listActiveByProducts(vendorProductIds = []) {
   if (!vendorProductIds.length) return [];
   const rows = await VendorCostCenter.find({
@@ -232,15 +248,79 @@ async function listActiveByIds(costCenterIds = []) {
   return hydrateCostCenters(rows);
 }
 
-async function listOptionsByProduct(vendorProductId) {
-  const rows = await VendorCostCenter.find({
-    vendorProductId,
-    status: recordStatuses.ACTIVE,
-  })
-    .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod attributes.production_line metadata.burgerprints domesticShipping shippingRates shippingRateTableId costRateHistory _packedBson')
-    .sort({ code: 1, _id: 1 })
-    .lean();
-  return hydrateCostCenters(rows);
+const quoteOptionProjection = {
+  code: 1, sku: 1, standardSize: 1, standardColor: 1, vendorSize: 1, vendorColor: 1,
+  baseCostAmount: 1, currency: 1, printMethod: 1,
+  'attributes.production_line': 1,
+  'metadata.burgerprints.partnerName': 1,
+  'metadata.burgerprints.printMethod': 1,
+  'domesticShipping.economyAmount': 1,
+  'domesticShipping.additionalAmount': 1,
+};
+
+function optionDimension(value, standardField, vendorField) {
+  return { $or: [
+    { [standardField]: value },
+    { [standardField]: { $in: [null, ''] }, [vendorField]: value },
+  ] };
+}
+
+function listOptionDimensionsByProduct(vendorProductId) {
+  const dimension = (standard, fallback) => ({
+    $cond: [{ $in: [{ $ifNull: [standard, null] }, [null, '']] }, { $ifNull: [fallback, null] }, standard],
+  });
+  return VendorCostCenter.aggregate([
+    { $match: { vendorProductId: maybeObjectId(vendorProductId), status: recordStatuses.ACTIVE } },
+    { $group: { _id: {
+      size: dimension('$standardSize', '$vendorSize'),
+      color: dimension('$standardColor', '$vendorColor'),
+    } } },
+    { $project: { _id: 0, size: '$_id.size', color: '$_id.color' } },
+    { $sort: { size: 1, color: 1 } },
+  ]);
+}
+
+async function listOptionsByProduct(vendorProductId, { quoteOnly = false, withHistory = false, size, color } = {}) {
+  const filter = { vendorProductId, status: recordStatuses.ACTIVE };
+  const dimensionFilters = [
+    ...(size ? [optionDimension(size, 'standardSize', 'vendorSize')] : []),
+    ...(color ? [optionDimension(color, 'standardColor', 'vendorColor')] : []),
+  ];
+  if (dimensionFilters.length) filter.$and = dimensionFilters;
+  const sort = { code: 1, _id: 1 };
+  if (!quoteOnly) {
+    const rows = await VendorCostCenter.find(filter)
+      .select('code sku standardSize standardColor vendorSize vendorColor baseCostAmount currency printMethod attributes.production_line metadata.burgerprints domesticShipping shippingRates shippingRateTableId costRateHistory _packedBson')
+      .sort(sort)
+      .lean();
+    return hydrateCostCenters(rows);
+  }
+  if (!withHistory) return VendorCostCenter.find(filter, quoteOptionProjection).sort(sort).lean();
+
+  // Transfer each identical packed history once while keeping variants in their normal order.
+  const isPacked = { $eq: [{ $type: '$_packedBson' }, 'binData'] };
+  const rows = await VendorCostCenter.aggregate([
+    { $match: { ...filter, vendorProductId: maybeObjectId(vendorProductId) } },
+    { $project: { ...quoteOptionProjection, costRateHistory: 1, _packedBson: 1 } },
+    { $setWindowFields: {
+      partitionBy: '$_packedBson',
+      sortBy: { _id: 1 },
+      output: { packedSourceId: { $first: '$_id', window: { documents: ['unbounded', 'current'] } } },
+    } },
+    { $set: {
+      packedSourceId: { $cond: [isPacked, '$packedSourceId', '$$REMOVE'] },
+      _packedBson: { $cond: [
+        { $and: [isPacked, { $ne: ['$_id', '$packedSourceId'] }] }, '$$REMOVE', '$_packedBson',
+      ] },
+    } },
+    { $sort: sort },
+  ]).option({ batchSize: 400 });
+  const histories = new Map(rows.filter(row => row._packedBson).map(row => [
+    String(row._id), unpackBsonFields({ _packedBson: row._packedBson }).costRateHistory,
+  ]));
+  return rows.map(({ _packedBson, packedSourceId, ...row }) => (
+    packedSourceId ? { costRateHistory: histories.get(String(packedSourceId)), ...row } : row
+  ));
 }
 
 function maybeObjectId(value) {
@@ -596,10 +676,12 @@ module.exports = {
   listActiveByProduct,
   listByProduct,
   listActiveByProducts,
+  bulkSetMangoteeProductionLines,
   listActiveMatchProbesByProducts,
   listActiveByIds,
   listFacilitiesByIds,
   listOptionsByProduct,
+  listOptionDimensionsByProduct,
   search,
   countByProduct,
   update,

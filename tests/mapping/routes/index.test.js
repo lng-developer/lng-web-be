@@ -463,6 +463,12 @@ describe('mapping routes', () => {
     expect(service.getManualVendorProductOptions).toHaveBeenCalledWith(productId, {
       color: 'Black',
     });
+    expect((await request(createServer(), {
+      method: 'GET', path: `/vendor-products/${productId}/options?scope=selection&size=M&color=Black`, headers,
+    })).statusCode).toBe(200);
+    expect(service.getManualVendorProductOptions).toHaveBeenCalledWith(productId, {
+      scope: 'selection', size: 'M', color: 'Black',
+    });
   });
 
   test('normalization rule endpoints require mapping permissions', async () => {
