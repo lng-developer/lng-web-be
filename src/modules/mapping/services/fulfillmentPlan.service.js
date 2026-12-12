@@ -1920,8 +1920,17 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   if (!options.deferSideEffects) {
     const durableSideEffects = deferManualApply || config.mapping?.durableSideEffectsEnabled;
     const refreshBeforeQueue = options.waitForSideEffects || !durableSideEffects;
+    let orderStatusError;
+    if (refreshBeforeQueue || options.manualApply) {
+      try {
+        await orderPublic.refreshFulfillmentStatusesForOrder(preview.item.orderId);
+      } catch (error) {
+        if (refreshBeforeQueue) throw error;
+        // Keep the durable handoff scheduled so it can reconcile the saved plan.
+        orderStatusError = error;
+      }
+    }
     if (refreshBeforeQueue) {
-      await orderPublic.refreshFulfillmentStatusesForOrder(preview.item.orderId);
       if (!options.manualApply) {
         await Promise.all([
           orderPublic.updateCostCenterStatusForOrder(preview.item.orderId),
@@ -1950,6 +1959,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
         },
         authContext,
       );
+      if (orderStatusError) throw orderStatusError;
     }
   }
 
