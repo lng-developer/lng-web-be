@@ -914,6 +914,7 @@ async function searchVendorCandidatesForOrderItem(orderItemId, query = {}, authC
       marketplaceCode: item.marketplaceCode,
     }),
     vendorPublic.searchVendorCostCenters({
+    localProductionLinesOnly: true,
     q: query.q || undefined,
     vendorId: query.vendorId || undefined,
     vendorProductId: query.vendorProductId || undefined,
@@ -2223,7 +2224,7 @@ async function listManualVendorProducts(vendorId, { productTypeGroupId } = {}) {
 
 async function getManualVendorProductOptions(vendorProductId, query = {}) {
   assertValidObjectId(vendorProductId, 'vendorProductId');
-  return vendorPublic.getVendorProductOptions(vendorProductId, query);
+  return vendorPublic.getVendorProductOptions(vendorProductId, { ...query, localProductionLinesOnly: true });
 }
 
 async function listFulfillmentPlansByOrderItemIds(orderItemIds = [], authContext) {

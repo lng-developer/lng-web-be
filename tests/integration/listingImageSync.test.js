@@ -418,6 +418,39 @@ test('concurrent acknowledgements produce one durable successful result', async 
   expect(await mongoose.model('MediaAsset').countDocuments()).toBe(1);
   expect(cloudinary.uploader.upload_stream).toHaveBeenCalledTimes(1);
 });
+test('an acknowledged result clears its item lock in the checkpoint write', async () => {
+  const repo = require('../../src/modules/integration/listingImageSync/repositories/listingImageSync.repository');
+  await listing();
+  const job = await request();
+  const batch = await claim();
+  const release = jest.spyOn(repo, 'releaseItem');
+  try {
+    await expect(acknowledge(batch, batch.batch.items[0])).resolves.toEqual({ status: 'SUCCEEDED' });
+    const saved = await mongoose.model('ListingImageSyncJob').findById(job.id).lean();
+    expect(saved.items[0]).toMatchObject({ status: 'SUCCEEDED', resultToken: null, resultUntil: null });
+    expect(release).not.toHaveBeenCalled();
+  } finally { release.mockRestore(); }
+});
+test.each([
+  { port: require('../../src/modules/media/public'), operation: 'storeListingImage', source: null },
+  { port: catalog, operation: 'syncListingDisplayImage', source: 'AMAZON_SYNC' },
+])('revalidates the lease after $operation and releases an unacknowledged item', async ({ port, operation, source }) => {
+  const row = await listing();
+  const job = await request();
+  const batch = await claim();
+  const original = port[operation];
+  const expire = jest.spyOn(port, operation).mockImplementationOnce(async (...args) => {
+    const result = await original(...args);
+    await Command.updateOne({ _id: batch.commandId }, { $set: { leaseExpiresAt: new Date(0) } });
+    return result;
+  });
+  try {
+    await expect(acknowledge(batch, batch.batch.items[0])).rejects.toMatchObject({ statusCode: 409 });
+    const saved = await mongoose.model('ListingImageSyncJob').findById(job.id).lean();
+    expect(saved.items[0]).toMatchObject({ status: 'PENDING', resultToken: null, resultUntil: null });
+    expect((await Listing.findById(row._id).lean()).imageSync?.source ?? null).toBe(source);
+  } finally { expire.mockRestore(); }
+});
 test('image-result recovery after checkpoint write failure preserves successful result without another upload', async () => {
   const repo = require('../../src/modules/integration/listingImageSync/repositories/listingImageSync.repository');
   await listing(); await request(); const batch = await claim();

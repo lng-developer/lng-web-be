@@ -13,6 +13,60 @@ describe('shipment.repository', () => {
       expect.objectContaining({session,runValidators:true}));
   });
 
+  test('reads only the fields used by the Amazon tracking preview', async () => {
+    const lean = jest.fn().mockResolvedValue([]);
+    const limit = jest.fn().mockReturnValue({ lean });
+    const sort = jest.fn().mockReturnValue({ limit });
+    jest.spyOn(Shipment, 'find').mockReturnValue({ sort });
+
+    await repository.findShippedByShop('shop', { limit: 0 });
+
+    const [filter, fields] = Shipment.find.mock.calls[0];
+    expect(filter).toEqual({ shopId: 'shop', status: 'SHIPPED' });
+    expect(fields?.split(/\s+/)).toEqual(expect.arrayContaining([
+      'orderId', 'orderItemId', 'shopId', 'externalOrderId', 'status', 'carrier', 'trackingNumber',
+      'provider', 'reportedShippedAt', 'vendorShipDate', 'shippedAt',
+      'marketplaceConfirmationStatus', 'marketplaceConfirmedAt',
+    ]));
+    expect(fields).not.toContain('vendorExternalOrderId');
+    expect(sort).toHaveBeenCalledWith({ shippedAt: -1, _id: -1 });
+    expect(limit).toHaveBeenCalledWith(0);
+  });
+
+  test('loads confirmed identity only in the pending Amazon preview and scopes overlap reloads', async () => {
+    const pending = [
+      { _id: 'pending', status: 'SHIPPED', marketplaceConfirmationStatus: 'PENDING' },
+      { _id: 'submitted', status: 'SHIPPED', marketplaceConfirmationStatus: 'SUBMITTED' },
+      { _id: 'failed', status: 'SHIPPED', marketplaceConfirmationStatus: 'FAILED' },
+      { _id: 'legacy-null', status: 'SHIPPED', marketplaceConfirmationStatus: null },
+      { _id: 'legacy-empty', status: 'SHIPPED', marketplaceConfirmationStatus: '' },
+      { _id: 'legacy-missing', status: 'SHIPPED' },
+    ];
+    const batchSize = jest.fn().mockResolvedValue([{ _id: 'confirmed' }, ...pending]);
+    const lean = jest.fn().mockReturnValue({ batchSize });
+    const limit = jest.fn().mockReturnValue({ lean });
+    const sort = jest.fn().mockReturnValue({ limit });
+    const find = jest.spyOn(Shipment, 'find').mockReturnValue({ sort });
+
+    await expect(repository.findShippedByShop('shop', { limit: 0, confirmedIdentityOnly: true }))
+      .resolves.toEqual([{ _id: 'confirmed', marketplaceConfirmationStatus: 'CONFIRMED' }, ...pending]);
+    expect(find).toHaveBeenCalledWith({ shopId: 'shop', status: 'SHIPPED' }, expect.objectContaining({
+      orderItemId: 1,
+      marketplaceConfirmationStatus: { $cond: [
+        { $eq: ['$marketplaceConfirmationStatus', 'CONFIRMED'] }, '$$REMOVE', '$marketplaceConfirmationStatus',
+      ] },
+      externalOrderId: 1,
+      trackingNumber: { $cond: [{ $eq: ['$marketplaceConfirmationStatus', 'CONFIRMED'] }, '$$REMOVE', '$trackingNumber'] },
+    }));
+    expect(batchSize).toHaveBeenCalledWith(2500);
+
+    await repository.findShippedByShop('shop', { limit: 0, shipmentIds: ['shipment'] });
+    expect(find).toHaveBeenLastCalledWith(
+      { shopId: 'shop', status: 'SHIPPED', _id: { $in: ['shipment'] } },
+      expect.stringContaining('trackingNumber'),
+    );
+  });
+
   test('personal SKU scope intersects a forged item ID and denies an empty owner set', () => {
     const filter = repository.buildFilter({ orderItemId: 'other', sellerOrderItemIds: ['own'] });
     expect(filter).toMatchObject({ orderItemId: 'other', $and: [{ orderItemId: { $in: ['own'] } }] });

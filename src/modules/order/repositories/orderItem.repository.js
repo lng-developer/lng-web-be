@@ -78,9 +78,12 @@ async function findItemListingRefs(listingIds = [], itemIds) {
     .select('_id listingId').lean();
 }
 
-async function findByIds(orderItemIds = []) {
+async function findByIds(orderItemIds = [], { select, replacementsOnly = false } = {}) {
   if (!orderItemIds.length) return [];
-  return OrderItem.find({ _id: { $in: orderItemIds.map(toObjectId) } }).lean();
+  return OrderItem.find({
+    _id: { $in: orderItemIds.map(toObjectId) },
+    ...(replacementsOnly ? { replacementOfOrderItemId: { $ne: null } } : {}),
+  }, select).lean();
 }
 
 async function pageIds(after, limit) {
@@ -89,7 +92,7 @@ async function pageIds(after, limit) {
   return rows.map((row) => row._id);
 }
 
-async function pageFinanceItems(query = {}, after, limit = 500) {
+async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollection } = {}) {
   const { dateFrom, dateTo, ...scope } = query;
   const filter = buildFilter(scope);
   if (after) filter._id = { $gt: toObjectId(after) };
@@ -103,6 +106,16 @@ async function pageFinanceItems(query = {}, after, limit = 500) {
   if (dateTo) dates.$lte = new Date(dateTo);
   return OrderItem.aggregate([
     { $match: filter },
+    ...(snapshotCollection ? [
+      { $lookup: {
+        from: snapshotCollection,
+        localField: '_id',
+        foreignField: 'orderItemId',
+        pipeline: [{ $project: { _id: 0, orderItemId: 1 } }],
+        as: 'financeSnapshot',
+      } },
+      { $match: { 'financeSnapshot.0': { $exists: false } } },
+    ] : []),
     { $lookup: { from: 'orders', localField: 'orderId', foreignField: '_id', as: 'parent' } },
     { $set: { orderedAt: { $arrayElemAt: ['$parent.orderedAt', 0] } } },
     ...(Object.keys(dates).length ? [{ $match: { orderedAt: dates } }] : []),
