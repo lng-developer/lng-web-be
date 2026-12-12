@@ -1919,9 +1919,17 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
 
   if (!options.deferSideEffects) {
     const durableSideEffects = deferManualApply || config.mapping?.durableSideEffectsEnabled;
-    const refreshBeforeQueue = !durableSideEffects;
-    if (refreshBeforeQueue) {
-      await orderPublic.refreshFulfillmentStatusesForOrder(preview.item.orderId);
+    let orderStatusError;
+    if (!durableSideEffects || options.manualApply) {
+      try {
+        await orderPublic.refreshFulfillmentStatusesForOrder(preview.item.orderId);
+      } catch (error) {
+        if (!durableSideEffects || !options.manualApply) throw error;
+        // Keep the durable handoff scheduled so it can reconcile the saved plan.
+        orderStatusError = error;
+      }
+    }
+    if (!durableSideEffects) {
       if (!options.manualApply) {
         await Promise.all([
           orderPublic.updateCostCenterStatusForOrder(preview.item.orderId),
@@ -1936,13 +1944,14 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
       orderItemId,
       preview.item.orderId,
       {
-        markReady: (!refreshBeforeQueue || selectionMode !== fulfillmentPlanSelectionModes.MANUAL) && markReady,
+        markReady: (durableSideEffects || selectionMode !== fulfillmentPlanSelectionModes.MANUAL) && markReady,
         triggerProduction: true,
-        deferOrderRefresh: Boolean(options.manualApply && refreshBeforeQueue),
+        deferOrderRefresh: Boolean(options.manualApply && !durableSideEffects),
         financeItemIds: deferManualApply ? affectedItems : undefined,
       },
       authContext,
     );
+    if (orderStatusError) throw orderStatusError;
   }
 
   timing.mark('sideEffects');

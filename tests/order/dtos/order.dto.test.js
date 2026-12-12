@@ -29,6 +29,17 @@ describe('order.dto', () => {
     expect(JSON.stringify(dto)).not.toContain('hidden');
     expect(toOrderDto({}).addressValidation).toBeNull();
   });
+  test('Workbench detail includes the saved cost center production line when available', () => {
+    const result = toOrderWorkbenchDto({ items: [{
+      order: { _id: 'order' },
+      items: [{ item: { _id: 'item' }, fulfillmentPlan: {
+        vendorCostCenter: { id: 'center', sku: 'ACSO2MT4', productionLine: 'ORM1' },
+      } }],
+    }] });
+    expect(result.items[0].items[0].mapping.vendorCostCenter).toMatchObject({
+      sku: 'ACSO2MT4', productionLine: 'ORM1',
+    });
+  });
   test('old projections can use the order channel and catalog Etsy identity', () => {
     const result = toOrderWorkbenchDto({ items: [{ order: { salesChannelCode: 'ETSY' }, items: [{ item: { externalItemId: 'tx' }, listing: { etsyListingId: '123' } }] }] });
     expect(result.items[0].items[0].item).toMatchObject({ salesChannelCode: 'ETSY', externalListingId: '123' });

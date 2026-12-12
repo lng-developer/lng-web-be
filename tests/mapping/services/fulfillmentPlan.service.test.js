@@ -1411,11 +1411,14 @@ describe('fulfillmentPlan.service', () => {
       expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
         orderId, orderItemId, triggerProduction: true, markReady: durable, deferOrderRefresh: !durable,
       }));
+      expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledTimes(1);
+      expect(orderPublic.refreshFulfillmentStatusesForOrder.mock.invocationCallOrder[0])
+        .toBeLessThan(enqueue.mock.invocationCallOrder[0]);
       if (queueResult.queued) {
         expect(productionPublic.createOrRecheckTaskForOrderItem).not.toHaveBeenCalled();
         await service.applyFulfillmentSideEffects(enqueue.mock.calls[0][0]);
       }
-      expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledTimes(durable ? 0 : 1);
+      expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledTimes(1);
       expect(orderPublic.updateCostCenterStatusForOrder).not.toHaveBeenCalled();
       expect(orderPublic.updatePsdStatusForOrder).not.toHaveBeenCalled();
       expect(orderPublic.markFulfillmentReady).toHaveBeenCalledTimes(durable ? 0 : 1);
@@ -1550,7 +1553,7 @@ describe('fulfillmentPlan.service', () => {
           financeItemIds: expect.arrayContaining([orderItemId, otherId]),
         }));
         expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
-        expect(orderPublic.refreshFulfillmentStatusesForOrder).not.toHaveBeenCalled();
+        expect(orderPublic.refreshFulfillmentStatusesForOrder).toHaveBeenCalledWith(orderId);
         expect(orderPublic.markFulfillmentReady).not.toHaveBeenCalled();
       } else {
         expect(enqueue.mock.calls[0][0]).not.toHaveProperty('financeItemIds');
@@ -1559,6 +1562,30 @@ describe('fulfillmentPlan.service', () => {
       }
     } finally {
       [config.redis.enabled, config.backgroundJobsEnabled, config.mapping.durableSideEffectsEnabled] = previous;
+      enqueue.mockRestore();
+    }
+  });
+
+  test('a failed status refresh retains durable manual Apply work for recovery', async () => {
+    const config = require('../../../src/config');
+    const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
+    const previous = [config.redis.enabled, config.backgroundJobsEnabled];
+    config.redis.enabled = true;
+    config.backgroundJobsEnabled = true;
+    const enqueue = jest.spyOn(queue, 'enqueueFulfillmentSideEffects')
+      .mockResolvedValue({ durable: true, queued: false });
+    const failure = new Error('status refresh unavailable');
+    orderPublic.refreshFulfillmentStatusesForOrder.mockRejectedValueOnce(failure);
+    try {
+      await expect(service.selectFulfillmentPlan(orderItemId, {
+        vendorProductId, vendorCostCenterId: costCenterId,
+      }, { permissions: ['MAPPING:WRITE'] })).rejects.toThrow(failure);
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({
+        orderItemId, financeItemIds: [orderItemId], deferOrderRefresh: false,
+      }));
+      expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
+    } finally {
+      [config.redis.enabled, config.backgroundJobsEnabled] = previous;
       enqueue.mockRestore();
     }
   });
