@@ -1782,7 +1782,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   if (!needsProductionOverride && isRematchRecovery) {
     needsProductionOverride = true;
   }
-  const deferManualApply = options.manualApply && !options.deferSideEffects && !needsProductionOverride
+  const deferManualApply = options.manualApply && !options.waitForSideEffects && !options.deferSideEffects && !needsProductionOverride
     && config.redis.enabled && config.backgroundJobsEnabled;
 
   const vendorProduct = await vendorPublic.getVendorProductById(payload.vendorProductId);
@@ -1870,7 +1870,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   if (!deferManualApply) {
     const financePublic = require('../../finance/public');
     for (const affectedItemId of affectedItems) {
-      if (config.finance?.durableRecalculationEnabled && config.redis.enabled) {
+      if (!options.waitForSideEffects && config.finance?.durableRecalculationEnabled && config.redis.enabled) {
         const request = await financePublic.requestSnapshotRecalculation({
           orderItemId: affectedItemId, reason: 'FULFILLMENT_PLAN_UPDATED',
         });
@@ -1919,17 +1919,18 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
 
   if (!options.deferSideEffects) {
     const durableSideEffects = deferManualApply || config.mapping?.durableSideEffectsEnabled;
+    const refreshBeforeQueue = options.waitForSideEffects || !durableSideEffects;
     let orderStatusError;
-    if (!durableSideEffects || options.manualApply) {
+    if (refreshBeforeQueue || options.manualApply) {
       try {
         await orderPublic.refreshFulfillmentStatusesForOrder(preview.item.orderId);
       } catch (error) {
-        if (!durableSideEffects || !options.manualApply) throw error;
+        if (refreshBeforeQueue) throw error;
         // Keep the durable handoff scheduled so it can reconcile the saved plan.
         orderStatusError = error;
       }
     }
-    if (!durableSideEffects) {
+    if (refreshBeforeQueue) {
       if (!options.manualApply) {
         await Promise.all([
           orderPublic.updateCostCenterStatusForOrder(preview.item.orderId),
@@ -1937,21 +1938,29 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
         ]);
       }
       if (selectionMode === fulfillmentPlanSelectionModes.MANUAL && markReady) {
-        await markFulfillmentReadyAfterPlan(orderItemId);
+        await markFulfillmentReadyAfterPlan(orderItemId, {
+          strict: options.waitForSideEffects,
+          allowBlockedReadiness: options.waitForSideEffects,
+        });
       }
     }
-    await scheduleFulfillmentSideEffects(
-      orderItemId,
-      preview.item.orderId,
-      {
-        markReady: (durableSideEffects || selectionMode !== fulfillmentPlanSelectionModes.MANUAL) && markReady,
-        triggerProduction: true,
-        deferOrderRefresh: Boolean(options.manualApply && !durableSideEffects),
-        financeItemIds: deferManualApply ? affectedItems : undefined,
-      },
-      authContext,
-    );
-    if (orderStatusError) throw orderStatusError;
+    if (options.waitForSideEffects) {
+      // A rematch already restarted Production above. First-time selection still needs a task.
+      if (!needsProductionOverride) await triggerProductionTaskForReadyPlan(orderItemId, plan, authContext, true);
+    } else {
+      await scheduleFulfillmentSideEffects(
+        orderItemId,
+        preview.item.orderId,
+        {
+          markReady: (!refreshBeforeQueue || selectionMode !== fulfillmentPlanSelectionModes.MANUAL) && markReady,
+          triggerProduction: true,
+          deferOrderRefresh: Boolean(options.manualApply && refreshBeforeQueue),
+          financeItemIds: deferManualApply ? affectedItems : undefined,
+        },
+        authContext,
+      );
+      if (orderStatusError) throw orderStatusError;
+    }
   }
 
   timing.mark('sideEffects');
@@ -1959,10 +1968,11 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   return toFulfillmentPlanDto(updatedPlans.get(String(orderItemId)) || plan);
 }
 
-async function selectFulfillmentPlan(orderItemId, payload = {}, authContext) {
+async function selectFulfillmentPlan(orderItemId, payload = {}, authContext, { waitForSideEffects = false } = {}) {
   return persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL, {
     lightweightCandidates: true,
     manualApply: true,
+    waitForSideEffects,
   });
 }
 

@@ -34,7 +34,7 @@ async function requeueStale(jobId, staleBefore) {
 }
 
 async function complete(jobId, result) {
-  return OrderRecheckJob.findByIdAndUpdate(jobId, {
+  return OrderRecheckJob.findOneAndUpdate({ _id: jobId, status: 'PROCESSING' }, {
     $set: { status: 'COMPLETED', result, finishedAt: new Date(), errorMessage: null },
     $unset: { activeKey: 1 },
   }, { returnDocument: 'after' }).lean();
@@ -47,4 +47,13 @@ async function fail(jobId, errorMessage) {
   }, { returnDocument: 'after' }).lean();
 }
 
-module.exports = { create, findById, findActive, claim, requeueStale, complete, fail };
+function failUnfinishedManualSelection(jobId, errorMessage, statuses = ['QUEUED', 'PROCESSING']) {
+  return OrderRecheckJob.updateOne({
+    _id: jobId, type: 'MANUAL_VENDOR_SELECTION', status: { $in: statuses },
+  }, {
+    $set: { status: 'FAILED', errorMessage, finishedAt: new Date() },
+    $unset: { activeKey: 1 },
+  });
+}
+
+module.exports = { create, findById, findActive, claim, requeueStale, complete, fail, failUnfinishedManualSelection };
