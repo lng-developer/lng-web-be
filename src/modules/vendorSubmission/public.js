@@ -31,6 +31,7 @@ const publicPort = {
   getByOrderItemId: service.getByOrderItemId,
   getByProviderExternalOrderId: service.getByProviderExternalOrderId,
   getByProductionTaskId: service.getByProductionTaskId,
+  findClaimedBundleOwnerForProductionTask: service.findClaimedBundleOwnerForProductionTask,
   listLatestByProductionTaskIds: service.listLatestByProductionTaskIds,
   listTrackingSiblingIds: repository.listTrackingSiblingIds,
   listSubmittedForTracking: service.listSubmittedForTracking,

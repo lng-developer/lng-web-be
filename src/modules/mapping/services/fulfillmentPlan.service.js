@@ -1,10 +1,12 @@
 const AppError = require('../../../shared/errors/appError');
 const { performance } = require('node:perf_hooks');
+const mongoose = require('mongoose');
 const config = require('../../../config');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const operationTimings = require('../../../shared/utils/operationTimings');
+const { withDistributedLock } = require('../../../shared/utils/distributedLock');
 const logger = require('../../../shared/utils/logger');
 const { parseSku } = require('../../../shared/utils/sku');
 const authPublic = require('../../auth/public');
@@ -14,6 +16,7 @@ const orderPublic = require('../../order/public');
 const vendorPublic = require('../../vendor/public');
 const fulfillmentSideEffectQueue = require('./fulfillmentSideEffectQueue.service');
 const repository = require('../repositories/fulfillmentPlan.repository');
+const sideEffectRequests = require('../repositories/fulfillmentSideEffectRequest.repository');
 const {
   costCenterMatchReasons,
   costCenterNormalizationPatterns,
@@ -419,9 +422,13 @@ function allocateOrderCostEstimates(plans = []) {
   return estimates;
 }
 
-async function applyOrderCostEstimates(orderId) {
-  const items = await orderPublic.listItemsByOrder(orderId);
-  const plans = await repository.listByOrderItemIds((items || []).map((item) => item._id || item.id));
+async function applyOrderCostEstimates(orderId, options = {}, savedPlan) {
+  const args = options.session ? [options] : [];
+  const items = await orderPublic.listItemsByOrder(orderId, ...args);
+  const itemIds = (items || []).map((item) => item._id || item.id);
+  const plans = savedPlan && itemIds.length === 1 && idEquals(itemIds[0], savedPlan.orderItemId)
+    ? [savedPlan]
+    : await repository.listByOrderItemIds(itemIds, ...args);
   const estimates = allocateOrderCostEstimates(plans);
   const updatedPlans = new Map();
   for (const plan of plans) {
@@ -429,9 +436,9 @@ async function applyOrderCostEstimates(orderId) {
     if (!estimate || JSON.stringify(estimate) === JSON.stringify(plan.snapshot?.costEstimate)) continue;
     const updatedPlan = await repository.upsertByOrderItem(plan.orderItemId, {
       snapshot: { ...plan.snapshot, costEstimate: estimate },
-    });
+    }, ...args);
     updatedPlans.set(String(plan.orderItemId), updatedPlan);
-    await syncWorkbenchFulfillmentPlan(updatedPlan);
+    await syncWorkbenchFulfillmentPlan(updatedPlan, options);
   }
   return updatedPlans;
 }
@@ -1762,6 +1769,39 @@ async function restartProductionForVendorChange(orderItemId, authContext) {
   }, { includeDisplayDetails: false });
 }
 
+async function saveManualSelectionForBackgroundSync(planFields, timeline, { markReady, restartProduction, authContext }) {
+  const { orderId, orderItemId } = planFields;
+  const saved = await withDistributedLock(`manual-vendor-selection:${orderId}`, async () => {
+    if (await sideEffectRequests.hasManualRequest(orderId)) {
+      throw conflict('The previous vendor selection is still synchronizing');
+    }
+    if (restartProduction) await prepareProductionForManualOverride(orderItemId, authContext);
+
+    const session = await mongoose.startSession();
+    try {
+      return await session.withTransaction(async () => {
+        const options = { session };
+        const plan = await repository.upsertByOrderItem(orderItemId, planFields, options);
+        const updatedPlans = await applyOrderCostEstimates(orderId, options, plan);
+        if (!updatedPlans.has(String(orderItemId))) await syncWorkbenchFulfillmentPlan(plan, options);
+        const request = await sideEffectRequests.request({
+          orderId, orderItemId, markReady, restartProduction, authContext, manualApply: true,
+          triggerProduction: true, financeItemIds: [...new Set([String(orderItemId), ...updatedPlans.keys()])],
+        }, options);
+        await orderPublic.appendTimeline(timeline, options);
+        return { plan: updatedPlans.get(String(orderItemId)) || plan, request };
+      });
+    } finally {
+      await session.endSession();
+    }
+  });
+  if (!saved) throw conflict('Vendor selection cannot be saved while the order is being submitted');
+  void fulfillmentSideEffectQueue.signalOrder(saved.request).catch((error) => {
+    logger.warn('mapping_manual_selection_sync_signal_failed', { orderId, error });
+  });
+  return { ...toFulfillmentPlanDto(saved.plan), backgroundSyncPending: true };
+}
+
 async function persistReadyPlan(orderItemId, payload = {}, authContext, selectionMode, options = {}) {
   const timing = operationTimings('mapping_selection_timing');
   assertSelectionPayload(payload);
@@ -1851,7 +1891,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     throw conflict('Fulfillment plan is blocked', toPreviewDto(preview, { includeCandidates: false }));
   }
 
-  if (needsProductionOverride) {
+  if (needsProductionOverride && !options.backgroundSync) {
     await prepareProductionForManualOverride(orderItemId, authContext);
   }
 
@@ -1862,7 +1902,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   const snapshotPreview = manualOverrideProductType
     ? { ...preview, productTypeGroupId: persistedProductTypeGroupId }
     : preview;
-  const plan = await repository.upsertByOrderItem(orderItemId, {
+  const planFields = {
     orderId: preview.item.orderId,
     orderItemId,
     shopId: preview.item.shopId,
@@ -1885,7 +1925,42 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     }),
     resolvedBy: authContext && authContext.accountId ? authContext.accountId : null,
     resolvedAt,
-  });
+  };
+  const timeline = {
+    orderId: preview.item.orderId,
+    orderItemId,
+    shopId: preview.item.shopId,
+    salesChannelCode: preview.item.salesChannelCode,
+    marketplaceCode: preview.item.marketplaceCode,
+    eventType: selectionMode === fulfillmentPlanSelectionModes.MANUAL
+      ? fulfillmentTimelineEvents.MANUAL_VENDOR_MATCHED
+      : fulfillmentTimelineEvents.PLAN_READY,
+    source: fulfillmentTimelineSources.MAPPING,
+    actorId: authContext && authContext.accountId ? authContext.accountId : null,
+    message: selectionMode === fulfillmentPlanSelectionModes.MANUAL ? 'Manual vendor matched' : null,
+    metadata: selectionMode === fulfillmentPlanSelectionModes.MANUAL ? {
+      selectionMode,
+      vendorId: toId(vendor),
+      vendorName: vendor.name || null,
+      vendorProductId: toId(vendorProduct),
+      vendorProductName: vendorProduct.name || null,
+      vendorCostCenterId: toId(costCenter),
+      vendorCostCenterCode: costCenter.code || null,
+      baseCostAmount: costCenter.baseCostAmount ?? null,
+      currency: costCenter.currency || null,
+    } : {},
+  };
+  const customizationBlocked = preview.blockingReasons.includes(fulfillmentBlockingReasons.CUSTOMIZATION_NOT_READY);
+  const markReady = preview.ready || (manualOverride && !customizationBlocked);
+  if (options.backgroundSync) {
+    const result = await saveManualSelectionForBackgroundSync(planFields, timeline, {
+      markReady, restartProduction: needsProductionOverride, authContext,
+    });
+    timing.finish({ orderItemId, selectionMode });
+    return result;
+  }
+
+  const plan = await repository.upsertByOrderItem(orderItemId, planFields);
 
   timing.mark('planWrite');
   await syncWorkbenchFulfillmentPlan(plan);
@@ -1912,36 +1987,9 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   }
 
 
-  await orderPublic.appendTimeline({
-    orderId: preview.item.orderId,
-    orderItemId,
-    shopId: preview.item.shopId,
-    salesChannelCode: preview.item.salesChannelCode,
-    marketplaceCode: preview.item.marketplaceCode,
-    eventType: selectionMode === fulfillmentPlanSelectionModes.MANUAL
-      ? fulfillmentTimelineEvents.MANUAL_VENDOR_MATCHED
-      : fulfillmentTimelineEvents.PLAN_READY,
-    source: fulfillmentTimelineSources.MAPPING,
-    actorId: authContext && authContext.accountId ? authContext.accountId : null,
-    message: selectionMode === fulfillmentPlanSelectionModes.MANUAL ? 'Manual vendor matched' : null,
-    metadata: selectionMode === fulfillmentPlanSelectionModes.MANUAL ? {
-      selectionMode,
-      vendorId: toId(vendor),
-      vendorName: vendor.name || null,
-      vendorProductId: toId(vendorProduct),
-      vendorProductName: vendorProduct.name || null,
-      vendorCostCenterId: toId(costCenter),
-      vendorCostCenterCode: costCenter.code || null,
-      baseCostAmount: costCenter.baseCostAmount ?? null,
-      currency: costCenter.currency || null,
-    } : {},
-  });
+  await orderPublic.appendTimeline(timeline);
 
   timing.mark('restartAndTimeline');
-  const customizationBlocked = preview.blockingReasons.includes(
-    fulfillmentBlockingReasons.CUSTOMIZATION_NOT_READY,
-  );
-  const markReady = preview.ready || (manualOverride && !customizationBlocked);
 
   if (!options.deferSideEffects) {
     const durableSideEffects = deferManualApply || config.mapping?.durableSideEffectsEnabled;
@@ -1994,11 +2042,22 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   return toFulfillmentPlanDto(updatedPlans.get(String(orderItemId)) || plan);
 }
 
-async function selectFulfillmentPlan(orderItemId, payload = {}, authContext, { waitForSideEffects = false } = {}) {
-  return persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL, {
-    manualApply: true,
-    waitForSideEffects,
+async function selectFulfillmentPlan(orderItemId, payload = {}, authContext, { waitForSideEffects = false, backgroundSync = false } = {}) {
+  const run = () => persistReadyPlan(orderItemId, payload, authContext, fulfillmentPlanSelectionModes.MANUAL, {
+    manualApply: true, waitForSideEffects, backgroundSync,
   });
+  if (backgroundSync || !config.mapping.manualApplyJobsEnabled) return run();
+
+  const item = await loadOrderItem(orderItemId);
+  assertCanAccessShop(item.shopId, MAPPING_WRITE, authContext);
+  const result = await withDistributedLock(`manual-vendor-selection:${item.orderId}`, async () => {
+    if (await sideEffectRequests.hasManualRequest(item.orderId)) {
+      throw conflict('The previous vendor selection is still synchronizing');
+    }
+    return run();
+  });
+  if (!result) throw conflict('Vendor selection cannot be saved while the order is being submitted');
+  return result;
 }
 
 async function resolveFulfillmentPlan(orderItemId, options = {}, authContext) {

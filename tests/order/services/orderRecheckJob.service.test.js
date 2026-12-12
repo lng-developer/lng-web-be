@@ -74,7 +74,7 @@ describe('orderRecheckJob.service', () => {
     mappingPublic.selectFulfillmentPlan.mockResolvedValue(plan);
     await service.processRecheckJob(jobId);
     expect(mappingPublic.selectFulfillmentPlan).toHaveBeenCalledWith(orderItemId, selection,
-      expect.objectContaining({ system: true, accountId: 'actor' }), { waitForSideEffects: true });
+      expect.objectContaining({ system: true, accountId: 'actor' }), { waitForSideEffects: true, backgroundSync: true });
     expect(repository.complete).toHaveBeenCalledWith(jobId, plan);
   });
 

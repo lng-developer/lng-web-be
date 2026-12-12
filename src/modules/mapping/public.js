@@ -2,6 +2,7 @@ const fulfillmentPlanService = require('./services/fulfillmentPlan.service');
 const mappingRuleService = require('./services/mappingRule.service');
 const fulfillmentPlanRepository = require('./repositories/fulfillmentPlan.repository');
 const sellerMappingBackfill = require('./services/sellerMappingBackfill.service');
+const { isVendorSelectionSyncPending } = require('./repositories/fulfillmentSideEffectRequest.repository');
 
 const publicPort = {
   startSellerMappingBackfillScheduler: sellerMappingBackfill.startSellerMappingBackfillScheduler,
@@ -19,6 +20,7 @@ const publicPort = {
   recheckBlockedFulfillmentPlansForListingVariant: fulfillmentPlanService.recheckBlockedFulfillmentPlansForListingVariant,
   searchVendorCandidatesForOrderItem: fulfillmentPlanService.searchVendorCandidatesForOrderItem,
   selectFulfillmentPlan: fulfillmentPlanService.selectFulfillmentPlan,
+  isVendorSelectionSyncPending,
   findRuleConflicts: mappingRuleService.findRuleConflicts,
   listAuthorableShops: mappingRuleService.listAuthorableShops,
   listRuleHistory: mappingRuleService.listRuleHistory,

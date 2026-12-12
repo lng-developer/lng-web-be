@@ -1,3 +1,6 @@
+jest.mock('../../../src/shared/utils/distributedLock', () => ({ withDistributedLock: jest.fn() }));
+jest.mock('../../../src/modules/mapping/public', () => ({ isVendorSelectionSyncPending: jest.fn() }));
+
 jest.mock('../../../src/modules/production/public', () => ({
   getTaskById: jest.fn(),
   getTasksByOrderId: jest.fn(),
@@ -78,6 +81,9 @@ jest.mock('../../../src/modules/vendorSubmission/services/submitAdapters/registr
 jest.mock('../../../src/modules/vendorSubmission/services/vendorOrderId.service', () => ({ allocate: jest.fn() }));
 const vendorOrderId = require('../../../src/modules/vendorSubmission/services/vendorOrderId.service');
 
+const config = require('../../../src/config');
+const mappingPublic = require('../../../src/modules/mapping/public');
+const { withDistributedLock } = require('../../../src/shared/utils/distributedLock');
 const productionPublic = require('../../../src/modules/production/public');
 const authPublic = require('../../../src/modules/auth/public');
 const orderPublic = require('../../../src/modules/order/public');
@@ -156,6 +162,8 @@ describe('vendorSubmission.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    withDistributedLock.mockImplementation(async (_key, run) => run());
+    mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(false);
     vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER');
     productionPublic.getTaskById.mockResolvedValue(readyTask);
     productionPublic.listTasks.mockResolvedValue({
@@ -1206,6 +1214,122 @@ describe('vendorSubmission.service', () => {
     repository.findById.mockResolvedValue({ ...submission, status: 'NEEDS_REVIEW' });
     await expect(service.retry(submissionId, {}, { system: true })).rejects.toMatchObject({ statusCode: 409 });
     expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
+  });
+
+  describe('deferred manual vendor selection guard', () => {
+    let previous;
+    beforeEach(() => {
+      previous = [config.mapping.manualApplyJobsEnabled, config.redis.enabled];
+      config.mapping.manualApplyJobsEnabled = true;
+      config.redis.enabled = true;
+      productionPublic.getTasksByOrderId.mockResolvedValue([readyTask]);
+    });
+    afterEach(() => {
+      [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
+    });
+
+    test('blocks actual dispatch for the order while a selection is pending', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(withDistributedLock).toHaveBeenCalledWith(`manual-vendor-selection:${orderId}`, expect.any(Function));
+      expect(mappingPublic.isVendorSelectionSyncPending).toHaveBeenCalledWith(orderId);
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(submitRegistry.getAdapter.mock.results[0].value.submitPayload).not.toHaveBeenCalled();
+    });
+
+    test('blocks claim when the order lock is already held', async () => {
+      withDistributedLock.mockResolvedValue(null);
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(mappingPublic.isVendorSelectionSyncPending).not.toHaveBeenCalled();
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('rejects a READY submission snapshot that predates the completed rematch', async () => {
+      productionPublic.getTasksByOrderId.mockResolvedValue([{ ...readyTask, vendorCostCenter: { id: 'new-center' } }]);
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('rejects a bundle whose sibling snapshot predates the completed rematch', async () => {
+      const sibling = {
+        ...readyTask,
+        id: 'sibling-task',
+        orderItemId: 'sibling-item',
+        vendorCostCenter: { id: 'new-sibling-center' },
+      };
+      productionPublic.getTasksByOrderId.mockResolvedValue([readyTask, sibling]);
+      repository.findById.mockResolvedValue({
+        ...submission,
+        payloadSnapshot: {
+          ...submission.payloadSnapshot,
+          bundledTaskIds: [productionTaskId, sibling.id],
+          bundledItems: [
+            { vendorProduct: readyTask.vendorProduct, vendorCostCenter: readyTask.vendorCostCenter, production: { taskId: productionTaskId } },
+            { vendorProduct: sibling.vendorProduct, vendorCostCenter: { id: 'old-sibling-center' }, production: { taskId: sibling.id } },
+          ],
+        },
+      });
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('blocks manual mark-submitted while the vendor selection is pending', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      await expect(service.markSubmitted(submissionId, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(repository.updateById).not.toHaveBeenCalled();
+      expect(repository.transitionStatus).not.toHaveBeenCalled();
+    });
+
+    test('claims the current vendor selection while holding the lock and releases before dispatch', async () => {
+      let held = false;
+      withDistributedLock.mockImplementation(async (_key, run) => {
+        held = true;
+        try {
+          return await run();
+        } finally {
+          held = false;
+        }
+      });
+      const claim = repository.claimReadyForSubmit.getMockImplementation();
+      repository.claimReadyForSubmit.mockImplementation(async (...args) => {
+        expect(held).toBe(true);
+        return claim(...args);
+      });
+      const adapter = submitRegistry.getAdapter();
+      adapter.submitPayload.mockImplementation(async () => {
+        expect(held).toBe(false);
+        return { externalId: 'MZ-LOCK-SAFE', response: { success: true } };
+      });
+
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .resolves.toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'MZ-LOCK-SAFE' });
+      expect(repository.claimReadyForSubmit).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+        taskIds: [productionTaskId],
+      }));
+    });
+
+    test('exposes the protected bundle owner to the rematch guard', async () => {
+      repository.findClaimedBundleOwner.mockResolvedValue({ _id: 'bundle-owner', status: 'SUBMITTING', unused: true });
+      await expect(service.findClaimedBundleOwnerForProductionTask(orderId, productionTaskId))
+        .resolves.toEqual({ id: 'bundle-owner', status: 'SUBMITTING' });
+      expect(repository.findClaimedBundleOwner).toHaveBeenCalledWith({ orderId, productionTaskId },
+        ['SUBMITTING', 'SUBMITTED', 'NEEDS_REVIEW']);
+    });
+
+    test('leaves dry-run and already-submitted reconciliation outside the gate', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+      repository.findById.mockResolvedValue({ ...submission, status: 'SUBMITTED' });
+      await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
+      expect(withDistributedLock).not.toHaveBeenCalled();
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(productionPublic.markSentToVendor).toHaveBeenCalled();
+    });
   });
 
   test.each(['MANGOTEE', 'PRINTWAY'])('%s dry run does not reserve an ID', async (provider) => {

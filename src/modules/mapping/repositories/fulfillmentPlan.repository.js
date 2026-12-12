@@ -78,11 +78,12 @@ async function updateSnapshot(orderItemId, snapshot, { session } = {}) {
   ).lean());
 }
 
-async function listByOrderItemIds(orderItemIds = []) {
+async function listByOrderItemIds(orderItemIds = [], { session } = {}) {
   if (!orderItemIds.length) return [];
-  const plans = await FulfillmentPlan.find({ orderItemId: { $in: orderItemIds } })
-    .select('orderId orderItemId listingId listingVariantId status selectionMode snapshot _packedBson blockingReasons checks resolvedAt createdAt updatedAt')
-    .lean();
+  const query = FulfillmentPlan.find({ orderItemId: { $in: orderItemIds } })
+    .select('orderId orderItemId listingId listingVariantId status selectionMode snapshot _packedBson blockingReasons checks resolvedAt createdAt updatedAt');
+  if (session) query.session(session);
+  const plans = await query.lean();
   return plans.map(readPlan);
 }
 
@@ -141,13 +142,14 @@ async function listBlockedOrderItemIdsForRuleScope(query = {}) {
     .lean();
 }
 
-async function upsertByOrderItem(orderItemId, payload) {
+async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
   const update = await planWrite(payload);
   return readPlan(await FulfillmentPlan.findOneAndUpdate(
     { orderItemId },
     update,
     {
       upsert: true,
+      session,
       returnDocument: 'after',
       runValidators: true,
       setDefaultsOnInsert: true,

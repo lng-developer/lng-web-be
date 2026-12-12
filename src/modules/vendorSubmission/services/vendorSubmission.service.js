@@ -5,6 +5,8 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const logger = require('../../../shared/utils/logger');
+const { withDistributedLock } = require('../../../shared/utils/distributedLock');
+const config = require('../../../config');
 const crypto = require('crypto');
 const authPublic = require('../../auth/public');
 const auditPublic = require('../../audit/public');
@@ -29,6 +31,54 @@ const {
 
 const SHOP_SCOPE_TYPE = 'shop';
 const VENDOR_OUTPUT_URL_TTL_SECONDS = 7 * 24 * 3600;
+
+function snapshotId(reference) {
+  return String(reference?._id || reference?.id || '');
+}
+
+async function assertCurrentVendorSelection(submission) {
+  const tasks = await productionPublic.getTasksByOrderId(submission.orderId, { system: true });
+  const byTask = new Map(tasks.map((task) => [snapshotId(task), task]));
+  const snapshot = submission.payloadSnapshot || {};
+  const matches = (taskId, productId, centerId, sku) => {
+    const task = byTask.get(String(taskId || ''));
+    const product = task?.vendorProductSnapshot || task?.vendorProduct;
+    const center = task?.vendorCostCenterSnapshot || task?.vendorCostCenter;
+    return task?.status === 'READY_TO_SEND_VENDOR'
+      && productId && snapshotId(product) === productId
+      && (centerId ? snapshotId(center) === centerId : sku && center?.sku === sku);
+  };
+  const primaryMatches = matches(
+    submission.productionTaskId,
+    snapshotId(snapshot.vendorProduct) || String(submission.vendorProductId || ''),
+    snapshotId(snapshot.vendorCostCenter) || String(submission.vendorCostCenterId || ''),
+  );
+  const bundleMatches = (snapshot.bundledItems || []).every((item) => matches(
+    item.production?.taskId, snapshotId(item.vendorProduct), snapshotId(item.vendorCostCenter),
+  ));
+  const fulfillmentGroupMatches = (snapshot.fulfillmentOrder?.items || []).every((item) => matches(
+    item.metadata?.productionTaskId, String(item.costCenterSnapshot?.vendorProductId || ''),
+    null, item.costCenterSnapshot?.vendorProductSKU,
+  ));
+  if (!primaryMatches || !bundleMatches || !fulfillmentGroupMatches) {
+    throw conflict('Vendor selection changed before dispatch. Refresh the production task and rebuild the submission.');
+  }
+}
+
+async function withCurrentVendorSelection(submission, update) {
+  if (!config.mapping.manualApplyJobsEnabled) return update();
+  if (!config.redis.enabled) throw conflict('Vendor selection lock is unavailable. Try again.');
+  const result = await withDistributedLock(`manual-vendor-selection:${String(submission.orderId)}`, async () => {
+    const mappingPublic = require('../../mapping/public');
+    if (await mappingPublic.isVendorSelectionSyncPending(submission.orderId)) {
+      throw conflict('Vendor selection is still being synchronized. Try again after it completes.');
+    }
+    await assertCurrentVendorSelection(submission);
+    return { updated: await update() };
+  });
+  if (!result) throw conflict('Vendor selection is being updated. Try again.');
+  return result.updated;
+}
 
 function appError(message, statusCode, code, details) {
   return new AppError(message, statusCode, true, code, details);
@@ -639,12 +689,16 @@ async function markSubmitted(submissionId, authContext) {
     throw conflict('Vendor submission is not ready to submit', { status: submission.status });
   }
 
-  const updated = await repository.updateById(submissionId, {
+  const patch = {
     status: vendorSubmissionStatuses.SUBMITTED,
     submittedBy: authContext?.accountId || null,
     submittedAt: new Date(),
     statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.SUBMITTED, authContext),
-  });
+  };
+  const updated = await withCurrentVendorSelection(submission, () => config.mapping.manualApplyJobsEnabled
+    ? repository.transitionStatus(submissionId, [vendorSubmissionStatuses.READY], patch)
+    : repository.updateById(submissionId, patch));
+  if (!updated) throw conflict('Vendor submission changed before confirmation');
   await recordSubmissionOperation({
     action: 'VENDOR_SUBMISSION_SUBMITTED', submission: updated, authContext,
     changes: { status: { from: submission.status, to: vendorSubmissionStatuses.SUBMITTED } },
@@ -1475,9 +1529,9 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     ...(fulfillmentOrder?.items || submission.payloadSnapshot?.fulfillmentOrder?.items || [])
       .map(item => item.metadata?.productionTaskId),
   ].filter(Boolean).map(String))];
-  let claimed = await repository.claimReadyForSubmit(submissionId, {
+  let claimed = await withCurrentVendorSelection(submission, () => repository.claimReadyForSubmit(submissionId, {
     provider, operationKey, claimedAt: new Date(), taskIds, version: submission.__v,
-  });
+  }));
   if (!claimed) throw conflict('Vendor submission is already being processed');
 
   let submitResult;
@@ -1623,6 +1677,15 @@ async function listLatestByProductionTaskIds(productionTaskIds = [], authContext
   return submissions.map((submission) => toVendorSubmissionDto(submission, { detail: true }));
 }
 
+async function findClaimedBundleOwnerForProductionTask(orderId, productionTaskId) {
+  const owner = await repository.findClaimedBundleOwner({ orderId, productionTaskId }, [
+    vendorSubmissionStatuses.SUBMITTING,
+    vendorSubmissionStatuses.SUBMITTED,
+    vendorSubmissionStatuses.NEEDS_REVIEW,
+  ]);
+  return owner ? { id: snapshotId(owner), status: owner.status } : null;
+}
+
 async function getByProductionTaskId(productionTaskId) {
   assertValidObjectId(productionTaskId, 'productionTaskId');
   return toVendorSubmissionDto(await repository.findByProductionTaskId(productionTaskId), { detail: true });
@@ -1677,6 +1740,7 @@ module.exports = {
   getByOrderItemId,
   getByProviderExternalOrderId,
   getByProductionTaskId,
+  findClaimedBundleOwnerForProductionTask,
   getPayloadPreview,
   getSubmission,
   listSubmissions,

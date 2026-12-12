@@ -80,6 +80,11 @@ jest.mock('../../../src/modules/mapping/repositories/fulfillmentPlan.repository'
   upsertByOrderItem: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/mapping/repositories/fulfillmentSideEffectRequest.repository', () => ({
+  request: jest.fn(),
+  hasManualRequest: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/mapping/services/mappingRule.service', () => ({
   buildNormalizedInputs: jest.fn(),
   listNormalizationRules: jest.fn(),
@@ -1484,6 +1489,34 @@ describe('fulfillmentPlan.service', () => {
       financeItemIds: [orderItemId], strict: true,
     });
     expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true }));
+  });
+
+  test('manual Apply commits the selected plan, Orders projection and durable sync work without waiting for Finance or Production', async () => {
+    const mongoose = require('mongoose');
+    const requests = require('../../../src/modules/mapping/repositories/fulfillmentSideEffectRequest.repository');
+    const session = { withTransaction: async (work) => work(), endSession: jest.fn() };
+    const startSession = jest.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    const signal = jest.spyOn(require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service'), 'signalOrder')
+      .mockResolvedValue({ queued: false });
+    requests.hasManualRequest.mockResolvedValue(false);
+    requests.request.mockResolvedValue({ orderId, manualApply: true, requestedVersion: 5 });
+    try {
+      const result = await service.selectFulfillmentPlan(orderItemId, {
+        vendorProductId, vendorCostCenterId: costCenterId,
+      }, { system: true }, { waitForSideEffects: true, backgroundSync: true });
+      expect(result.backgroundSyncPending).toBe(true);
+      expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.any(Object), { session });
+      expect(orderPublic.updateOrderWorkbenchItem).toHaveBeenCalledWith(orderId, orderItemId,
+        expect.objectContaining({ fulfillmentPlan: expect.any(Object) }), expect.objectContaining({ session }));
+      expect(requests.request).toHaveBeenCalledWith(expect.objectContaining({
+        orderId, orderItemId, manualApply: true, financeItemIds: [orderItemId],
+      }), { session });
+      expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
+      expect(productionPublic.createOrRecheckTaskForOrderItem).not.toHaveBeenCalled();
+    } finally {
+      startSession.mockRestore();
+      signal.mockRestore();
+    }
   });
 
   test.each([false, true])('manual select reads only the selected cost center and saves the plan (worker: %s)', async (waitForSideEffects) => {
