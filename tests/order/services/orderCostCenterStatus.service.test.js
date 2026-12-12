@@ -201,7 +201,7 @@ describe('orderCostCenterStatus.service', () => {
 
     await service.updateCostCenterStatusForOrder(orderId);
 
-    expect(mappingPublic.listFulfillmentPlansForOrderItems).toHaveBeenCalledWith(items.map((item) => item._id));
+    expect(mappingPublic.listFulfillmentPlansForOrderItems).toHaveBeenCalledWith(items.map((item) => item._id), { system: true });
     expect(orderRepository.updateCostCenterStatus).toHaveBeenCalledWith(orderId, 'MISSING');
   });
 });

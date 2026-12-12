@@ -347,6 +347,7 @@ describe('productionTask.service', () => {
     mockSession.withTransaction.mockImplementation(async (work) => work());
     require('mongoose').startSession.mockResolvedValue(mockSession);
     orderPublic.findById.mockResolvedValue(order);
+    orderPublic.assertMarketplaceAllowsFulfillment.mockImplementation((guardedOrderId) => orderPublic.findById(guardedOrderId));
     orderPublic.findOrdersByIds.mockResolvedValue([order]);
     orderPublic.findItemById.mockResolvedValue(item);
     orderPublic.findItemsByIds.mockResolvedValue([]);
@@ -698,7 +699,9 @@ describe('productionTask.service', () => {
     repository.findByOrderItem.mockResolvedValueOnce(current);
     repository.updateById.mockImplementation(async (id, patch) => ({ ...current, _id: id, ...patch }));
 
-    const result = await service.restartForVendorChange(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    const result = await service.restartForVendorChange(
+      orderItemId, { permissions: ['PRODUCTION:WRITE'] }, { includeDisplayDetails: false },
+    );
 
     expect(result.status).toBe('READY_TO_SEND_VENDOR');
     expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).toHaveBeenCalledWith(taskId, expect.objectContaining({

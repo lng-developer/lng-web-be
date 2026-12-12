@@ -798,9 +798,17 @@ async function summarizeByTeam(query = {}) {
 
 async function buildSnapshotPayload(orderItemId, authContext, session) {
   const item = await loadSnapshotItem(orderItemId);
-  const [existingSnapshot, sellerDimensions] = await Promise.all([
+  const loadFinancialInputs = () => Promise.all([
+    mappingPublic.getFulfillmentPlanForOrderItem(orderItemId),
+    shipmentPublic.getShipmentByOrderItem(orderItemId),
+    financeImportRepository.sumFeesByOrderItem(orderItemId),
+    financeImportRepository.sumRefundsByOrderItem(orderItemId),
+    financeImportRepository.hasAllocatedFeesByOrderItem(orderItemId),
+  ]);
+  const [existingSnapshot, sellerDimensions, financialInputs] = await Promise.all([
     session ? repository.findByOrderItem(orderItemId, { session }) : repository.findByOrderItem(orderItemId),
     resolveSellerDimensions(item),
+    authContext?.system === true ? loadFinancialInputs() : null,
   ]);
   financeAccess.assertSnapshotAccess(
     existingSnapshot || { shopId: item.shopId, ...sellerDimensions },
@@ -808,15 +816,8 @@ async function buildSnapshotPayload(orderItemId, authContext, session) {
     financePermissions.WRITE,
   );
 
-  const [fulfillmentPlan, shipment] = await Promise.all([
-    mappingPublic.getFulfillmentPlanForOrderItem(orderItemId),
-    shipmentPublic.getShipmentByOrderItem(orderItemId),
-  ]);
-  const [feeAmount, refundAmount, hasAllocatedFees] = await Promise.all([
-    financeImportRepository.sumFeesByOrderItem(orderItemId),
-    financeImportRepository.sumRefundsByOrderItem(orderItemId),
-    financeImportRepository.hasAllocatedFeesByOrderItem(orderItemId),
-  ]);
+  const [fulfillmentPlan, shipment, feeAmount, refundAmount, hasAllocatedFees] =
+    financialInputs || await loadFinancialInputs();
   const revenue = calculateRevenue(item, { feeAmount, refundAmount, hasAllocatedFees });
   const isCancelled = revenue.financialStatus === 'CANCELLED' || String(item.status || '').toUpperCase() === 'CANCELLED';
   const isZeroCost = isCancelled && existingSnapshot?.actualVendorTotalAmount == null

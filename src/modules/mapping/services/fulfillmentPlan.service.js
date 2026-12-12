@@ -1085,9 +1085,9 @@ function mergeSkuParsingConfig(rules = []) {
   };
 }
 
-async function buildPreview(orderItemId, authContext, options = {}) {
+async function buildPreview(orderItemId, authContext, options = {}, preloadedItem) {
   assertValidObjectId(orderItemId, 'orderItemId');
-  const item = await orderPublic.findItemById(orderItemId);
+  const item = preloadedItem === undefined ? await orderPublic.findItemById(orderItemId) : preloadedItem;
   if (!item) return emptyPreview(orderItemId);
   assertCanAccessShop(item.shopId, options.createMissingListing ? MAPPING_WRITE : MAPPING_READ, authContext);
   const orderPromise = item.orderId ? orderPublic.findById(item.orderId) : Promise.resolve(null);
@@ -1759,20 +1759,33 @@ async function restartProductionForVendorChange(orderItemId, authContext) {
     ...(authContext || {}),
     system: true,
     source: 'MAPPING_OVERRIDE',
-  });
+  }, { includeDisplayDetails: false });
 }
 
 async function persistReadyPlan(orderItemId, payload = {}, authContext, selectionMode, options = {}) {
   const timing = operationTimings('mapping_selection_timing');
   assertSelectionPayload(payload);
-  const preview = options.preview || await buildPreview(orderItemId, authContext, { ...options, timing });
+  const loadSelectedCatalog = () => Promise.all([
+    vendorPublic.getVendorProductById(payload.vendorProductId),
+    vendorPublic.listActiveVendorCostCentersByIds([payload.vendorCostCenterId]),
+  ]);
+  let item;
+  if (options.manualApply && options.waitForSideEffects && !options.preview) {
+    assertValidObjectId(orderItemId, 'orderItemId');
+    item = await orderPublic.findItemById(orderItemId);
+    if (item) assertCanAccessShop(item.shopId, MAPPING_WRITE, authContext);
+  }
+  const [preview, persistedSelection] = await Promise.all([
+    options.preview || buildPreview(orderItemId, authContext, { ...options, timing }, item),
+    item ? Promise.all([repository.findByOrderItem(orderItemId), loadSelectedCatalog()]) : null,
+  ]);
   timing.mark('finishPreview');
   if (!preview.item) {
     throw conflict('Fulfillment plan is blocked', toPreviewDto(preview, { includeCandidates: false }));
   }
   assertCanAccessShop(preview.item.shopId, MAPPING_WRITE, authContext);
 
-  const existingPlan = await repository.findByOrderItem(orderItemId);
+  const existingPlan = persistedSelection ? persistedSelection[0] : await repository.findByOrderItem(orderItemId);
   timing.mark('existingPlan');
   let needsProductionOverride = false;
   const isRematchRecovery = (existingPlan?.blockingReasons || []).includes('VENDOR_REMATCH_REQUIRED');
@@ -1793,11 +1806,13 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   const deferManualApply = options.manualApply && !options.waitForSideEffects && !options.deferSideEffects && !needsProductionOverride
     && config.redis.enabled && config.backgroundJobsEnabled;
 
-  const vendorProduct = await vendorPublic.getVendorProductById(payload.vendorProductId);
+  const [vendorProduct, [costCenter]] = persistedSelection?.[1] || await loadSelectedCatalog();
   if (!vendorProduct) {
     throw conflict('Selected vendor product is invalid', { blockingReasons: [fulfillmentBlockingReasons.SELECTED_VENDOR_PRODUCT_INVALID] });
   }
-  const vendor = await vendorPublic.getVendorById(toId(vendorProduct.vendorId));
+  const vendor = vendorProduct.vendorId?.status === 'ACTIVE'
+    ? vendorProduct.vendorId
+    : await vendorPublic.getVendorById(toId(vendorProduct.vendorId));
   if (!vendor) {
     throw conflict('Selected vendor product is invalid', { blockingReasons: [fulfillmentBlockingReasons.SELECTED_VENDOR_PRODUCT_INVALID] });
   }
@@ -1815,7 +1830,6 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   }
 
   timing.mark('vendor');
-  const [costCenter] = await vendorPublic.listActiveVendorCostCentersByIds([payload.vendorCostCenterId]);
   if (!idEquals(costCenter, payload.vendorCostCenterId)) {
     throw conflict('Selected vendor cost center is invalid', { blockingReasons: [fulfillmentBlockingReasons.SELECTED_VENDOR_COST_CENTER_INVALID] });
   }

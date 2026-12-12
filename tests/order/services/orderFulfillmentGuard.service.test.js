@@ -17,11 +17,12 @@ test('throws 404 if order is not found', async () => {
 });
 
 test('delegates to etsyOrderStatus.service when channel is ETSY', async () => {
-  orderRepo.findById.mockResolvedValue({ _id: 'order-1', salesChannelCode: 'ETSY' });
+  const order = { _id: 'order-1', salesChannelCode: 'ETSY' };
+  orderRepo.findById.mockResolvedValue(order);
   etsyStatus.assertCanFulfill.mockResolvedValue(undefined);
 
-  await assertMarketplaceAllowsFulfillment('order-1', 'item-1');
-  expect(etsyStatus.assertCanFulfill).toHaveBeenCalledWith('order-1', 'item-1');
+  await expect(assertMarketplaceAllowsFulfillment('order-1', 'item-1')).resolves.toBe(order);
+  expect(etsyStatus.assertCanFulfill).toHaveBeenCalledWith('order-1', 'item-1', order);
   expect(amazonStatus.assertCanFulfill).not.toHaveBeenCalled();
 });
 
@@ -30,7 +31,7 @@ test('delegates to amazonOrderStatus.service when channel is AMAZON', async () =
   orderRepo.findById.mockResolvedValue(order);
   amazonStatus.assertCanFulfill.mockResolvedValue(undefined);
 
-  await assertMarketplaceAllowsFulfillment('order-2', 'item-2');
+  await expect(assertMarketplaceAllowsFulfillment('order-2', 'item-2')).resolves.toBe(order);
   expect(amazonStatus.assertCanFulfill).toHaveBeenCalledWith('order-2', 'item-2', order);
   expect(etsyStatus.assertCanFulfill).not.toHaveBeenCalled();
 });
