@@ -571,6 +571,8 @@ Query:
 - `page`: default `1`
 - `limit`: max `100`
 
+Order and order item history show operator-requested mapping rechecks and fulfillment outcomes. Legacy automatic mapping rechecks are filtered before pagination and counting.
+
 Timeline event types include:
 
 - `ORDER_IMPORTED`
@@ -583,7 +585,10 @@ Timeline event types include:
 - `CUSTOMIZATION_PARSED`
 - `CUSTOMIZATION_NEEDS_REVIEW`
 - `MAPPING_PENDING`
+- `FULFILLMENT_PLAN_BLOCKED`
 - `FULFILLMENT_PLAN_READY`
+- `FULFILLMENT_PLAN_RECHECKED`
+- `PRODUCTION_MANUAL_FILE_CHECK_ADDED`
 - `PRODUCTION_TASK_CREATED`
 - `VENDOR_SUBMISSION_SENT`
 - `TRACKING_AVAILABLE`
@@ -611,6 +616,7 @@ Response item shape:
 ```
 
 `metadata.rawRecordId` and `metadata.rawRecordIds` are removed from API responses.
+New `PRODUCTION_MANUAL_FILE_CHECK_ADDED` events carry the production slot code in `message`.
 
 ### GET `/api/orders/items/:orderItemId/timeline`
 

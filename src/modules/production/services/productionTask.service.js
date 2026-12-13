@@ -1231,7 +1231,7 @@ async function loadTask(taskId) {
   return task;
 }
 
-async function appendProductionTimeline({ item, eventType, authContext, session, metadata = {} }) {
+async function appendProductionTimeline({ item, eventType, authContext, session, metadata = {}, message }) {
   const payload = {
     orderId: item.orderId,
     orderItemId: item._id || item.id,
@@ -1239,6 +1239,7 @@ async function appendProductionTimeline({ item, eventType, authContext, session,
     salesChannelCode: item.salesChannelCode,
     marketplaceCode: item.marketplaceCode,
     eventType,
+    ...(message ? { message } : {}),
     source: 'PRODUCTION',
     actorId: authContext?.accountId || null,
     metadata,
@@ -1246,12 +1247,12 @@ async function appendProductionTimeline({ item, eventType, authContext, session,
   await (session ? orderPublic.appendTimeline(payload, { session }) : orderPublic.appendTimeline(payload));
 }
 
-async function appendTaskTimeline(task, eventType, authContext, session) {
+async function appendTaskTimeline(task, eventType, authContext, session, message) {
   const item = session
     ? await orderPublic.findItemById(task.orderItemId, { session })
     : await orderPublic.findItemById(task.orderItemId);
   if (!item) throw notFound('Order item not found');
-  await appendProductionTimeline({ item, eventType, authContext, session });
+  await appendProductionTimeline({ item, eventType, authContext, session, message });
 }
 
 async function commitProductionMutation({
@@ -2421,7 +2422,7 @@ async function addManualFileCheck(taskId, payload = {}, authContext) {
     await repository.updateById(taskId, aggregate, { session });
     const result = { ...appended, ...aggregate };
     await transitionOrderItemStatus(task.orderItemId, orderItemStatusForProductionAggregate(aggregate, payload.outputAssetId ? 'upload' : 'manual'), session);
-    await appendTaskTimeline(result, 'PRODUCTION_MANUAL_FILE_CHECK_ADDED', authContext, session);
+    await appendTaskTimeline(result, 'PRODUCTION_MANUAL_FILE_CHECK_ADDED', authContext, session, slotKey);
     await recordProductionOperation({
       action: 'PRODUCTION_FILE_CHECK_ADDED', task: result, authContext, session,
       metadata: { slotKey, inputAssetPresent: Boolean(inputAssetId) },
