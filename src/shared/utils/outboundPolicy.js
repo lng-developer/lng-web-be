@@ -1,5 +1,9 @@
+const { AsyncLocalStorage } = require('node:async_hooks');
 const AppError = require('../errors/appError');
 const errorCodes = require('../constants/errorCodes');
+
+const developmentReadScope = new AsyncLocalStorage();
+let developmentFetch;
 
 function isOutboundBlocked() {
   const appEnv = process.env.APP_ENV || process.env.NODE_ENV || 'development';
@@ -16,6 +20,29 @@ function blockedError() {
 
 function assertOutboundAllowed() {
   if (isOutboundBlocked()) throw blockedError();
+}
+
+async function fetchReadOnly(resource, options, development) {
+  if (!isOutboundBlocked()) return globalThis.fetch(resource, options);
+  const appEnv = process.env.APP_ENV || process.env.NODE_ENV;
+  if (appEnv !== 'development' || !development?.enabled || !developmentFetch
+    || (options.method && options.method !== 'GET') || options.body != null) {
+    throw blockedError();
+  }
+
+  const url = new URL(resource);
+  const endpoint = new URL(development.endpoint);
+  if (url.protocol !== 'https:' || url.port || url.username || url.password
+    || url.origin !== endpoint.origin || url.pathname !== endpoint.pathname) {
+    throw blockedError();
+  }
+
+  return developmentReadScope.run(url.hostname, () => developmentFetch(url, {
+    method: 'GET',
+    headers: options.headers,
+    signal: options.signal,
+    redirect: 'error',
+  }));
 }
 
 let mongoOptions;
@@ -51,6 +78,7 @@ function install() {
     client.request = () => { throw blockedError(); };
     client.get = () => { throw blockedError(); };
   }
+  developmentFetch = globalThis.fetch.bind(globalThis);
   globalThis.fetch = async () => { throw blockedError(); };
   const net = require('net');
   const connect = net.Socket.prototype.connect;
@@ -58,10 +86,12 @@ function install() {
     const first = Array.isArray(args[0]) ? args[0][0] : args[0];
     const options = typeof first === 'object' && first !== null
       ? first : { port: first, host: typeof args[1] === 'string' ? args[1] : 'localhost' };
-    if (!options.path && allowedTcpDestination(options.host, options.port)) return connect.apply(this, args);
+    const readHost = developmentReadScope.getStore();
+    const allowedRead = readHost && options.host === readHost && Number(options.port) === 443;
+    if (!options.path && (allowedRead || allowedTcpDestination(options.host, options.port))) return connect.apply(this, args);
     process.nextTick(() => this.destroy(blockedError()));
     return this;
   };
 }
 
-module.exports = { allowedTcpDestination, assertOutboundAllowed, install, isOutboundBlocked };
+module.exports = { allowedTcpDestination, assertOutboundAllowed, fetchReadOnly, install, isOutboundBlocked };
