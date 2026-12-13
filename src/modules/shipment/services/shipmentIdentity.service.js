@@ -19,9 +19,10 @@ function deriveTrackingIdentity(submission = {}) {
       || submission.payloadSnapshot?.orderItemSnapshot?.externalOrderId
       || submission.payloadSnapshot?.externalOrderId
     : null;
-  const burgerprintsReference = provider === 'BURGERPRINTS' ? submission.payloadSnapshot?.vendorClientOrderId : null;
+  const vendorReference = ['BURGERPRINTS', 'BEEFUL'].includes(provider) ? submission.payloadSnapshot?.vendorClientOrderId : null;
+  if (provider === 'BEEFUL' && !vendorReference) throw validationError('Missing BeeFul order reference');
   const orderExternalOrderId = String(
-    burgerprintsReference
+    vendorReference
     || submission.payloadSnapshot?.merchizeExternalOrderId
     || submission.payloadSnapshot?.orderSnapshot?.externalOrderId
     || submission.payloadSnapshot?.orderItemSnapshot?.externalOrderId

@@ -166,6 +166,24 @@ function toVendorIntegrationConfigDto(config) {
   };
 }
 
+function toBeefulVariantDto(row) {
+  const { sku, variant_id, name, brand, style, size, color, colorCode, productCode, hex, stock,
+    height, length, width, weight, weight_unit, dimension_unit } = row;
+  return { sku, variant_id, name, brand, style, size, color, colorCode, productCode, hex, stock,
+    height, length, width, weight, weight_unit, dimension_unit };
+}
+
+function toBeefulOrderDto(order) {
+  const { code, strOrderId, status, shippingMethod, shippingProvider, trackingId, cost, chargeShippingFee } = order;
+  return {
+    code, strOrderId, status, shippingMethod, shippingProvider, trackingId, cost, chargeShippingFee,
+    ...(order.tracking && !order.tracking.deletedAt && { tracking: {
+      trackingNumber: order.tracking.trackingNumber, pickedUpAt: order.tracking.pickedUpAt, deliveredAt: order.tracking.deliveredAt,
+    } }),
+    items: Array.isArray(order.items) ? order.items.map(({ sku, quantity, cost }) => ({ sku, quantity, cost })) : [],
+  };
+}
+
 function toLenfulOrderDto(order) {
   if (!order) return null;
   return {
@@ -219,5 +237,7 @@ module.exports = {
   toVendorCostCenterDto,
   toVendorIntegrationConfigDto,
   toVendorProductDto,
+  toBeefulOrderDto,
+  toBeefulVariantDto,
   toLenfulOrderDto,
 };

@@ -17,7 +17,8 @@ const {
   updateVendorCostCenterSchema,
   updateVendorIntegrationConfigSchema,
   refreshVendorIntegrationCredentialSchema,
-  lenfulCatalogQuerySchema,
+  importBeefulCatalogSchema,
+  vendorCatalogQuerySchema,
   merchizeCatalogQuerySchema,
   importMerchizeCatalogProductsSchema,
   mangoteeCatalogQuerySchema,
@@ -27,7 +28,7 @@ const {
   printwayCatalogQuerySchema,
   importPrintwayCatalogProductsSchema,
   lenfulTrackingQuerySchema,
-  lenfulOrderQuerySchema,
+  vendorOrderQuerySchema,
   updateVendorSchema,
 } = require('../validators/vendor.validator');
 const { assertValid } = require('./requestValidation');
@@ -141,8 +142,28 @@ async function createVendorProduct(req, res) {
   res.status(httpStatus.CREATED).json({ success: true, data: await service.createVendorProduct(payload, auditAuth(req)) });
 }
 
+async function getBeefulProducts(req, res) {
+  res.status(httpStatus.OK).json({ success: true, data: await service.getBeefulProducts(req.params.vendorId) });
+}
+
+async function importBeefulCatalogProducts(req, res) {
+  const { styles } = assertValid(importBeefulCatalogSchema, req.body);
+  const data = await service.importBeefulCatalogProducts({ vendorId: req.params.vendorId, styles }, auditAuth(req));
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
+async function getBeefulCatalog(req, res) {
+  const query = assertValid(vendorCatalogQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ success: true, data: await service.getBeefulCatalog(req.params.vendorId, query) });
+}
+
+async function getBeefulOrder(req, res) {
+  const { orderNumber } = assertValid(vendorOrderQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ success: true, data: await service.getBeefulOrder(req.params.vendorId, orderNumber) });
+}
+
 async function getLenfulCatalog(req, res) {
-  const query = assertValid(lenfulCatalogQuerySchema, req.query);
+  const query = assertValid(vendorCatalogQuerySchema, req.query);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.getLenfulCatalog(req.params.vendorId, query),
@@ -239,7 +260,7 @@ async function getLenfulTracking(req, res) {
 }
 
 async function getLenfulOrder(req, res) {
-  const query = assertValid(lenfulOrderQuerySchema, req.query);
+  const query = assertValid(vendorOrderQuerySchema, req.query);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.getLenfulOrder(req.params.vendorId, query.orderNumber),
@@ -368,6 +389,10 @@ module.exports = {
   testVendorIntegrationConnection,
   deleteVendorIntegrationConfig,
   refreshVendorIntegrationCredential,
+  getBeefulProducts,
+  importBeefulCatalogProducts,
+  getBeefulCatalog,
+  getBeefulOrder,
   getLenfulCatalog,
   getMerchizeCatalog,
   importMerchizeCatalogProducts,

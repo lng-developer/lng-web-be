@@ -245,6 +245,7 @@ function getAdapter(adapterKey) {
   const provider = String(adapterKey || '').trim().toUpperCase();
   if (!provider) return null;
   if (provider === 'TWINKLPRINT') return require('./twinklprint.adapter');
+  if (provider === 'BEEFUL') return require('./beeful.adapter');
   if (provider === 'BURGERPRINTS') return Object.freeze({
     provider,
     async fetchCatalog({ credential, query = {} } = {}) {

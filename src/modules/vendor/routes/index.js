@@ -148,6 +148,10 @@ router.post(
   requireVendorWrite,
   asyncHandler(controller.refreshVendorIntegrationCredential),
 );
+router.get('/:vendorId/integration/beeful/products', authPublic.authenticate, requireVendorRead, asyncHandler(controller.getBeefulProducts));
+router.post('/:vendorId/integration/beeful/catalog/import', authPublic.authenticate, requireVendorWrite, asyncHandler(controller.importBeefulCatalogProducts));
+router.get('/:vendorId/integration/beeful/catalog', authPublic.authenticate, requireVendorRead, asyncHandler(controller.getBeefulCatalog));
+router.get('/:vendorId/integration/beeful/order', authPublic.authenticate, requireVendorRead, asyncHandler(controller.getBeefulOrder));
 router.get(
   '/:vendorId/integration/lenful/catalog',
   authPublic.authenticate,

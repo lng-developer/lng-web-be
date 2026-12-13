@@ -1,6 +1,7 @@
 jest.mock('../../../src/modules/vendor/repositories/vendor.repository', () => ({
   create: jest.fn(),
   createMany: jest.fn(),
+  listActiveBeefulIds: jest.fn().mockResolvedValue([]),
   findByCode: jest.fn(),
   findById: jest.fn(),
   findByProductAndCode: jest.fn(),

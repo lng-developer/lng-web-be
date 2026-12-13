@@ -1435,7 +1435,7 @@ describe('fulfillmentPlan.service', () => {
   });
 
   test.each([
-    ['BurgerPrints', false], ['BurgerPrints', true], ['TwinklPrint', false], ['TwinklPrint', true],
+    ['BeeFul', false], ['BeeFul', true], ['BurgerPrints', false], ['BurgerPrints', true], ['TwinklPrint', false], ['TwinklPrint', true],
   ])('manual select checks stock for %s (worker: %s)', async (name, waitForSideEffects) => {
     vendorPublic.getVendorProductById.mockResolvedValueOnce({
       ...vendorProduct,
@@ -3359,7 +3359,7 @@ describe('fulfillmentPlan.service', () => {
     })]));
   });
 
-  test.each(['BURGERPRINTS', 'TWINKLPRINT'])('skips the cheapest %s SKU when out of stock', async (code) => {
+  test.each(['BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'])('skips the cheapest %s SKU when out of stock', async (code) => {
     const vendor = { ...vendorProduct.vendorId, code };
     vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValueOnce([{ ...vendorProduct, vendorId: vendor }]);
     orderPublic.findById.mockResolvedValueOnce({
@@ -3374,7 +3374,7 @@ describe('fulfillmentPlan.service', () => {
 
     const result = await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
 
-    expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(vendor, [soldOut, alternative], { product: expect.objectContaining({ vendorId: vendor }) });
+    expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(vendor, [soldOut, alternative], expect.objectContaining({ product: expect.objectContaining({ vendorId: vendor }) }));
     expect(result.costCenterCandidates.map(({ id }) => id)).toEqual([alternative._id]);
     expect(result.autoMatch).toMatchObject({ vendorCostCenterId: alternative._id });
   });

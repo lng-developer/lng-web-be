@@ -107,6 +107,12 @@ async function findById(productId) {
   return withVendor(VendorProduct.findById(productId)).lean();
 }
 
+function findBeefulProducts(vendorId, styles) {
+  return VendorProduct.find({ vendorId, $or: [
+    { externalProductId: { $in: styles } }, { code: { $in: styles.map(style => 'PRODUCT_' + style) } },
+  ] }).lean();
+}
+
 async function findByCode({ vendorId, code, includeInactive = false } = {}) {
   const filter = { vendorId, code };
   if (!includeInactive) filter.status = recordStatuses.ACTIVE;
@@ -285,6 +291,7 @@ module.exports = {
   createMany,
   countAll,
   findById,
+  findBeefulProducts,
   findByCode,
   findByLegacyId,
   assignProductTypeGroupByLegacyIds,
