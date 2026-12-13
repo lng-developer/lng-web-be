@@ -59,6 +59,20 @@ test('automatic submission persists original quantities in both rows and the upl
   expect(saved.tsv.trim().split('\r\n').slice(1).map(line => line.split('\t')[2])).toEqual(['1', '1']);
 });
 
+test('queues selected Mangotee FASTUS tracking with the verified USPS service', async () => {
+  Object.assign(shipments[0], { provider: 'MANGOTEE', carrier: 'FASTUS', trackingNumber: '9214490123456700000018' });
+  commands.findAgentById.mockResolvedValue({ _id: 'agent', shopId });
+  commands.createCommand.mockResolvedValue({ _id: 'command' });
+  repository.updateById.mockResolvedValue({ _id: 'draft' });
+
+  await service.createSubmission({ shopId, shipmentIds: [shipmentIds[0]], agentId: 'agent', allowBacklogTrackingFallback: true }, auth);
+
+  const saved = repository.create.mock.calls[0][0];
+  expect(saved.rows).toMatchObject([{ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage' }]);
+  expect(saved.tsv).toContain('\tUSPS\t\t9214490123456700000018\tUSPS Ground Advantage\t');
+  expect(commands.createCommand).toHaveBeenCalledWith(expect.objectContaining({ type: 'UPLOAD_TRACKING', status: 'QUEUED' }));
+});
+
 test('preview does not group an unresolved item into an order-wide confirmation', async () => {
   items[0].marketplaceQuantity = null;
   shipments[1].trackingNumber = shipments[0].trackingNumber;
