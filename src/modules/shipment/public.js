@@ -54,6 +54,7 @@ const publicPort = {
   summarizeAmazonPendingPreview(...args) {
     return service().summarizeAmazonPendingPreview(...args);
   },
+  listTrackingOrders: repository.listTrackingOrders,
   updateMarketplaceConfirmation(...args) {
     return service().updateMarketplaceConfirmation(...args);
   },

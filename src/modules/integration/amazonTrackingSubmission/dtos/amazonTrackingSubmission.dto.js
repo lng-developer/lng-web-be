@@ -88,6 +88,26 @@ function toPreviewDto(data) {
   };
 }
 
+function toTrackingOrdersDto({ items, total, counts }) {
+  return {
+    items: items.map(order => ({
+      key: order._id.external ? `order:${order._id.external}` : `shipment:${toId(order._id.local)}`,
+      externalOrderId: order.externalOrderId || '',
+      shipByDate: order.shipByDate || null,
+      shipments: order.shipments.map(row => ({
+        id: toId(row._id),
+        trackingNumber: row.trackingNumber,
+        carrier: row.carrier || '',
+        shippedAt: row.reportedShippedAt || row.vendorShipDate || row.shippedAt || null,
+        status: ['CONFIRMED', 'SUBMITTED', 'FAILED'].includes(row.marketplaceConfirmationStatus)
+          ? row.marketplaceConfirmationStatus : 'PENDING',
+      })),
+    })),
+    total,
+    counts: { all: counts.all, pending: counts.pending, confirmed: counts.confirmed },
+  };
+}
+
 function toLeasedPayloadDto(sub) {
   if (!sub) return null;
   return {
@@ -122,5 +142,6 @@ module.exports = {
   toSubmissionDetailDto,
   toLeasedPayloadDto,
   toPreviewDto,
+  toTrackingOrdersDto,
   toCommandTrackingResultDto,
 };
