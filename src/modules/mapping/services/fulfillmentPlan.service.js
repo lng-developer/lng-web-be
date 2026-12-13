@@ -2175,7 +2175,7 @@ async function recheckFulfillmentPlan(orderItemId, options = {}, authContext) {
     recheck: true,
     lightweightCandidates: true,
   }, authContext);
-  if (plan?.orderId && authContext?.accountId) {
+  if (plan?.orderId && authContext?.accountId && (!authContext.system || options.recordRecheck === true)) {
     await orderPublic.appendTimeline({
       orderId: plan.orderId,
       orderItemId,

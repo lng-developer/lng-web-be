@@ -595,7 +595,9 @@ describe('fulfillmentPlan.service', () => {
 
     const first = await service.recheckFulfillmentPlan(orderItemId, {}, authContext);
     repository.findByOrderItem.mockResolvedValueOnce(first);
-    const second = await service.recheckFulfillmentPlan(orderItemId, {}, authContext);
+    const second = await service.recheckFulfillmentPlan(orderItemId, {}, {
+      system: true, source: 'CATALOG_VARIANT', accountId: '660000000000000000000001',
+    });
 
     expect(second.status).toBe('BLOCKED');
     expect(repository.upsertByOrderItem).toHaveBeenCalledTimes(2);
@@ -603,6 +605,16 @@ describe('fulfillmentPlan.service', () => {
     expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
       eventType: 'FULFILLMENT_PLAN_BLOCKED',
       metadata: { blockers: ['NO_VENDOR_COST_CENTER_CANDIDATE'] },
+    }));
+  });
+
+  test('a queued operator recheck records the requesting account', async () => {
+    const accountId = '660000000000000000000001';
+    await service.recheckFulfillmentPlan(orderItemId, { recordRecheck: true }, { system: true, accountId });
+
+    expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'FULFILLMENT_PLAN_RECHECKED',
+      actorId: accountId,
     }));
   });
 

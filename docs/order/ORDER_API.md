@@ -571,7 +571,7 @@ Query:
 - `page`: default `1`
 - `limit`: max `100`
 
-Order and order item history show operator-requested mapping rechecks and fulfillment outcomes. Legacy automatic mapping rechecks are filtered before pagination and counting.
+Order and order item history show operator-requested mapping rechecks and fulfillment outcomes. Legacy mapping rechecks with no recorded actor are filtered before pagination and counting.
 
 Timeline event types include:
 
