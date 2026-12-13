@@ -436,7 +436,7 @@ async function getFinanceOrderProfitability(query = {}, authContext) {
   return { ...result, items: (result.items || []).map(toFinanceOrderProfitabilityDto) };
 }
 
-async function getFinanceBySeller(query = {}, authContext) {
+async function getFinanceBySeller({ includeSellerAvatars, ...query } = {}, authContext) {
   const scopedQuery = applyReportScope(query, authContext, { financeDimensions: true });
   if (!scopedQuery) {
     return [];
@@ -447,10 +447,19 @@ async function getFinanceBySeller(query = {}, authContext) {
     financePublic.summarizeBySeller(scopedQuery, systemContext(authContext)),
     canReadAdsForScope ? financePublic.summarizeAdsBySeller(adsQuery, systemContext(authContext)) : Promise.resolve([]),
   ]);
-  const result = mergeSellerPerformanceWithAds(sellerRows, adsRows, { includeAdOnly: canReadAdsForScope, expectedDays: reportDayCount(query) }).map(
-    row => toFinanceBySellerDto(operatingScope(row, scopedQuery)),
-  );
-  return result;
+  const rows = mergeSellerPerformanceWithAds(sellerRows, adsRows, {
+    includeAdOnly: canReadAdsForScope,
+    expectedDays: reportDayCount(query),
+  });
+  if (!includeSellerAvatars) return rows.map(row => toFinanceBySellerDto(operatingScope(row, scopedQuery)));
+
+  const employeeCodes = [...new Set(rows.map(row => row.sellerEmployeeCode).filter(code => code && code !== 'UNASSIGNED'))];
+  const profiles = employeeCodes.length ? await hrPublic.listEmployeeProfilesByEmployeeCodes(employeeCodes) : [];
+  const avatarByCode = new Map(profiles.map(profile => [profile.employeeCode, profile.avatarUrl]));
+  return rows.map(row => toFinanceBySellerDto({
+    ...operatingScope(row, scopedQuery),
+    sellerAvatarUrl: avatarByCode.get(row.sellerEmployeeCode) || null,
+  }));
 }
 
 async function getFinanceSellerDaily(query = {}, authContext) {

@@ -179,6 +179,10 @@ Tracking shape:
 
 If no shipment exists for the item, `tracking` is `null`.
 
+### GET `/api/orders/workbench/details`
+
+Returns full workbench rows for a comma-separated `recordIds` list of 1 to 100 unique internal order IDs. It uses the workbench response shape and order read permissions. Orders outside the caller's scope and missing orders are omitted. The response has a single page.
+
 ### GET `/api/orders/:orderId`
 
 Returns one order if the caller can read the order shop.

@@ -115,6 +115,22 @@ describe('orderWorkbenchProjection.repository', () => {
     expect(result).toEqual({ items: [{ orderId: 'order-1' }], total: 7, page: 2, limit: 3, totalItems: 7 });
   });
 
+  test('scopes projected detail batches by exact order IDs and authorized shops', async () => {
+    const recordIds = ['660000000000000000000301', '660000000000000000000302'];
+    const shopIds = ['660000000000000000000201'];
+    const chain = {
+      sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
+    };
+    OrderWorkbenchProjection.find.mockReturnValue(chain);
+
+    await repository.findPage({ recordIds, shopIds, limit: recordIds.length });
+
+    const [filter] = OrderWorkbenchProjection.find.mock.calls[0];
+    expect(filter.orderId.$in.map(String)).toEqual(recordIds);
+    expect(filter.shopId.$in.map(String)).toEqual(shopIds);
+    expect(OrderWorkbenchProjection.aggregate.mock.calls[0][0][0]).toEqual({ $match: filter });
+  });
+
   test.each(['stable', 'deleted', 'changed'])('reads a large scoped page in selection order (%s)', async (scenario) => {
     const rows = Array.from({ length: 50 }, (_, index) => ({ _id: String(index), updatedAt: new Date(100) }));
     const page = (result) => ({

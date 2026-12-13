@@ -12,6 +12,8 @@ const mappingSkuNormalizeRuleSchema = new mongoose.Schema(
     salesChannelCode: { type: String, default: null, uppercase: true, trim: true, index: true },
     marketplaceCode: { type: String, default: null, uppercase: true, trim: true, index: true },
     configCode: { type: String, default: null, uppercase: true, trim: true, index: true },
+    asin: { type: String, default: null, uppercase: true, trim: true },
+    amazonAdsCampaignId: { type: String, default: null, trim: true },
     patternType: {
       type: String,
       enum: Object.values(skuNormalizePatternTypes),

@@ -161,6 +161,41 @@ describe('order routes', () => {
     warnSpy.mockRestore();
   });
 
+  test('GET /workbench/details returns full workbench rows for the requested batch', async () => {
+    const recordIds = ['660000000000000000000301', '660000000000000000000302'];
+    orderQueryService.listOrderWorkbench.mockResolvedValue({
+      items: [{ order: { _id: recordIds[0], externalOrderId: '114-1' }, items: [] }],
+      page: 1,
+      limit: 2,
+      total: 1,
+    });
+
+    const response = await request(createTestServer(), {
+      method: 'GET',
+      path: `/workbench/details?recordIds=${recordIds.join(',')}&view=table&limit=1`,
+      permissions: ['ORDERS:READ'],
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body.data.items).toMatchObject([{ order: { id: recordIds[0] }, items: [] }]);
+    expect(orderQueryService.listOrderWorkbench).toHaveBeenCalledWith(
+      { recordIds, page: 1, limit: recordIds.length },
+      expect.objectContaining({ permissions: ['ORDERS:READ'] }),
+      expect.objectContaining({ rid: 'workbench-request' }),
+    );
+  });
+
+  test.each([
+    { suffix: '', permissions: ['ORDERS:READ'], statusCode: 400 },
+    { suffix: '?recordIds=invalid', permissions: ['ORDERS:READ'], statusCode: 400 },
+    { suffix: '?recordIds=660000000000000000000301', permissions: [], statusCode: 403 },
+  ])('GET /workbench/details rejects invalid or unauthorized requests %#', async ({ suffix, permissions, statusCode }) => {
+    const response = await request(createTestServer(), { method: 'GET', path: `/workbench/details${suffix}`, permissions });
+
+    expect(response.statusCode).toBe(statusCode);
+    expect(orderQueryService.listOrderWorkbench).not.toHaveBeenCalled();
+  });
+
   test('GET /workbench returns compact order workspace rows', async () => {
     orderQueryService.listOrderWorkbench.mockResolvedValue({
       items: [{
