@@ -51,3 +51,13 @@ them. This is a Node application guard, not an OS firewall: shell programs, othe
 PM2 applications and previously issued browser commands/signed URLs are outside its
 scope. Do not point production-connected browser extensions at develop. New sandbox
 integrations require separate credentials/endpoints and a reviewed policy change.
+
+### Local employee avatars
+
+In development, the existing authenticated HR avatar endpoints can read a verified
+local copy of a Cloudinary avatar. Put the original image bytes under
+`<MEDIA_STORAGE_ROOT>/dev-avatars/<sha256>`, using the asset's stored lowercase
+SHA-256 as the filename with no extension. The default storage root is
+`storage/media`, which Git ignores. The file size and hash must match the current
+avatar asset. Keep copies in access-restricted local storage. Without a matching
+copy, the avatar endpoint responds with `204 No Content` so the UI uses initials.

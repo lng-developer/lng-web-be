@@ -42,6 +42,7 @@ jest.mock('../../../src/modules/design/public', () => ({ canReadSellerAsset: jes
 jest.mock('../../../src/modules/catalog/public', () => ({ canReadSellerAsset: jest.fn() }));
 
 const EventEmitter = require('events');
+const { createHash } = require('crypto');
 const fs = require('fs');
 const https = require('https');
 const os = require('os');
@@ -95,6 +96,38 @@ describe('mediaAsset.service', () => {
     }
 
     await fs.promises.rm(root, { recursive: true, force: true });
+  });
+
+  test.each([
+    ['chat.png', 'image/png', 12, 'cloudinary'],
+    ['chat.pdf', 'application/pdf', 10 * 1024 * 1024 + 1, 'wasabi'],
+  ])('stores a direct %s upload privately on disk in development', async (filename, mimeType, size, provider) => {
+    const restoreEnv = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      APP_ENV: 'development',
+      OUTBOUND_MODE: 'blocked',
+      MEDIA_STORAGE_PROVIDER: provider,
+    });
+    const bytes = Buffer.alloc(size, 0x41);
+    try {
+      const asset = await service.storeAsset({
+        stream: Readable.from([bytes]),
+        filename,
+        mimeType,
+        metadata: { source: 'MEDIA_UPLOAD', uploadedBy: '660000000000000000000901' },
+        maxBytes: bytes.length,
+      });
+
+      expect(asset).toMatchObject({ provider: 'local', size, metadata: { privateStorage: true } });
+      const stored = await fs.promises.readFile(path.join(root, asset.relativeStoragePath));
+      expect(createHash('sha256').update(stored).digest('hex')).toBe(asset.sha256);
+      expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
+      expect(wasabi.putObject).not.toHaveBeenCalled();
+      repository.findById.mockResolvedValue(asset);
+      await expect(service.getPublicDownloadUrl(asset._id)).rejects.toMatchObject({ statusCode: 403 });
+    } finally {
+      restoreEnv.restore();
+    }
   });
 
   test('streams a Wasabi upload with the correct length and digest', async () => {
@@ -432,6 +465,51 @@ describe('mediaAsset.service', () => {
     expect(repository.findById).toHaveBeenCalledWith('660000000000000000000901');
     expect(callback).toHaveBeenCalledTimes(1);
     expect(result).toEqual({ inspected: true });
+  });
+
+  test.each([
+    ['development', 'HR_AVATAR', 'original', true, 'original'],
+    ['development', 'HR_AVATAR', null, true, null],
+    ['development', 'HR_AVATAR', 'tampered', true, null],
+    ['development', 'HR_AVATAR', 'original', false, 'remote'],
+    ['development', 'DESIGN_SUBMISSION', 'original', true, 'remote'],
+    ['production', 'HR_AVATAR', 'original', true, 'remote'],
+  ])('reads an HR avatar in %s (%s, local bytes: %s, opt-in: %s)', async (appEnv, source, bytes, allowDevelopmentAvatar, expected) => {
+    const environment = jest.replaceProperty(process, 'env', { ...process.env, APP_ENV: appEnv });
+    try {
+      const sha256 = createHash('sha256').update('original').digest('hex');
+      const directory = path.join(root, 'dev-avatars');
+      const localPath = path.join(directory, sha256);
+      await fs.promises.mkdir(directory);
+      if (bytes !== null) await fs.promises.writeFile(localPath, bytes);
+      const asset = {
+        _id: '660000000000000000000901',
+        provider: 'cloudinary',
+        metadata: { source },
+        secureUrl: 'https://res.cloudinary.com/example/image/upload/avatar.png',
+        mimeType: 'image/png',
+        size: 8,
+        sha256,
+      };
+      repository.findById.mockResolvedValue(asset);
+      https.get.mockImplementationOnce(() => { throw new Error('remote read'); });
+      const read = service.withAssetLocalReadFile(
+        asset._id,
+        ({ localPath: filename }) => filename === null ? null : fs.promises.readFile(filename, 'utf8'),
+        { allowDevelopmentAvatar },
+      );
+
+      if (expected !== 'remote') {
+        await expect(read).resolves.toBe(expected);
+        expect(https.get).not.toHaveBeenCalled();
+      } else {
+        await expect(read).rejects.toThrow('remote read');
+        expect(https.get).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      https.get.mockReset();
+      environment.restore();
+    }
   });
 
   test('getAuthorizedAsset permits matching shop scope and global media reads', async () => {
