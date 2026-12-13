@@ -4,12 +4,13 @@ const {
   skuNormalizePatternTypes,
   skuNormalizeSegmentRoles,
 } = require('../constants/mappingRule.constants');
+const { amazonAdsCampaignAsin, isSellerRule } = require('./sellerMapping.helpers');
 
 function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
 }
 
-function applySkuNormalizeRules(sku, rules = []) {
+function applySkuNormalizeRules(sku, rules = [], { asin, campaignId, campaignName, amazonAds = false } = {}) {
   const originalSku = String(sku || '').trim().toUpperCase();
   const originalSegments = originalSku.split(skuSeparators.SEGMENT).filter(Boolean);
   const segments = originalSegments.map((value, originalIndex) => ({ value, originalIndex }));
@@ -17,16 +18,28 @@ function applySkuNormalizeRules(sku, rules = []) {
   const replacedSegments = [];
   const appliedRuleIds = [];
 
-  [...rules].sort((left, right) => {
+  const contextualAsin = amazonAds ? amazonAdsCampaignAsin(campaignName) : String(asin || '').trim().toUpperCase();
+  const rankRule = (rule) => {
+    if (amazonAds && rule.amazonAdsCampaignId) return rule.amazonAdsCampaignId === campaignId ? 2 : -1;
+    if (rule.asin) return rule.asin === contextualAsin ? 1 : -1;
+    return 0;
+  };
+  const applicable = rules.map((rule) => ({ rule, rank: rankRule(rule) })).filter(({ rank }) => rank >= 0);
+  let specificSellerApplied = false;
+  applicable.sort(({ rule: left, rank: leftRank }, { rule: right, rank: rightRank }) => {
+    if (leftRank !== rightRank) return rightRank - leftRank;
+    if (amazonAds) return (left.priority || 100) - (right.priority || 100);
     const leftMatchesConfig = left.configCode
       && originalSegments.includes(String(left.configCode).trim().toUpperCase());
     const rightMatchesConfig = right.configCode
       && originalSegments.includes(String(right.configCode).trim().toUpperCase());
     if (Boolean(leftMatchesConfig) !== Boolean(rightMatchesConfig)) return rightMatchesConfig ? 1 : -1;
     return (left.priority || 100) - (right.priority || 100);
-  }).forEach((rule) => {
+  }).forEach(({ rule, rank }) => {
     if (rule.patternType !== skuNormalizePatternTypes.SEGMENT) return;
-    if (rule.configCode && !originalSegments.includes(String(rule.configCode).trim().toUpperCase())) return;
+    if (!amazonAds && rule.configCode && !originalSegments.includes(String(rule.configCode).trim().toUpperCase())) return;
+    const sellerRule = isSellerRule(rule);
+    if (sellerRule && specificSellerApplied) return;
     const index = Number(rule.segmentIndex);
     const segment = segments.find((candidate) => candidate.originalIndex === index);
     const value = segment && segment.value;
@@ -44,6 +57,7 @@ function applySkuNormalizeRules(sku, rules = []) {
       replacedSegments.push({ index, from: value, to: replacementValue, role: rule.segmentRole || skuNormalizeSegmentRoles.OTHER });
       appliedRuleIds.push(toId(rule));
       segment.value = replacementValue;
+      if (sellerRule && rank > 0) specificSellerApplied = true;
     }
   });
 

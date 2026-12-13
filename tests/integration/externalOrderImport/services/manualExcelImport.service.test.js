@@ -403,13 +403,17 @@ describe('manualExcelImport.service', () => {
     });
 
     await service.importManualExcelOrderReport({
-      buffer: Buffer.from('order-id\torder-item-id\tsku\n113-1\tITEM-1\tJ2522-CNL-08012026-21'),
+      buffer: Buffer.from('order-id\torder-item-id\tsku\tasin\n113-1\tITEM-1\tJ2522-CNL-08012026-21\tB0H8RRF89J'),
       originalFilename: 'orders.txt',
       mimeType: 'text/plain',
       shopId,
       marketplaceCode: 'AMAZON_US',
     });
 
+    expect(mappingPublic.normalizeSkuForContext).toHaveBeenCalledWith(
+      'J2522-CNL-08012026-21',
+      expect.objectContaining({ asin: 'B0H8RRF89J' }),
+    );
     expect(rawRecordRepository.createMany).toHaveBeenCalledWith([expect.objectContaining({
       sku: 'J2522-CNL-08012026-21',
     })]);
