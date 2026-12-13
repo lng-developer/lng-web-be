@@ -21,9 +21,15 @@ function hasSellerCodes(rule) {
 
 function isAmazonAdsSellerRule(rule) {
   return isSellerRule(rule)
-    && !rule.configCode
+    && (rule.amazonAdsCampaignId || rule.asin || !rule.configCode)
     && (!rule.salesChannelCode || rule.salesChannelCode === 'AMAZON')
     && hasSellerCodes(rule);
+}
+
+function amazonAdsCampaignAsin(campaignName) {
+  const tokens = String(campaignName || '').toUpperCase().split(/[^A-Z0-9]+/);
+  const asins = [...new Set(tokens.filter((token) => /^[A-Z0-9]{10}$/.test(token)))];
+  return asins.length === 1 ? asins[0] : null;
 }
 
 function ordersEffectiveInstant(day) {
@@ -36,6 +42,7 @@ function isOrderRuleEffective(rule, orderedAt) {
 }
 
 module.exports = {
+  amazonAdsCampaignAsin,
   hasSellerCodes,
   isAmazonAdsSellerRule,
   isOrderRuleEffective,

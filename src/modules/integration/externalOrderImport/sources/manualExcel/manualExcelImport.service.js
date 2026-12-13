@@ -471,6 +471,7 @@ async function normalizeDtoSkus(dto) {
       salesChannelCode: dto.salesChannelCode,
       marketplaceCode: dto.marketplaceCode,
       orderedAt: dto.orderedAt,
+      asin: item.asin,
     });
     if (!result.appliedRuleIds.length || result.canonicalSku === result.originalSku) return item;
     return {

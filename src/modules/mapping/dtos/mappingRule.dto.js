@@ -86,6 +86,8 @@ function toSkuNormalizeRuleDto(rule) {
     salesChannelCode: rule.salesChannelCode || null,
     marketplaceCode: rule.marketplaceCode || null,
     configCode: rule.configCode || null,
+    asin: rule.asin || null,
+    amazonAdsCampaignId: rule.amazonAdsCampaignId || null,
     patternType: rule.patternType,
     segmentIndex: rule.segmentIndex,
     segmentRole: rule.segmentRole,
