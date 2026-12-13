@@ -311,9 +311,55 @@ async function list(query = {}) {
   return toPaginatedResult({ items: items.map(readSubmissionSnapshot), total, page, limit });
 }
 
-async function findFulfillmentRecords(ids) {
-  const items = await VendorSubmission.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
-  return items.map(readSubmissionSnapshot);
+const fulfillmentFields = [
+  'productionTaskId', 'orderId', 'orderItemId', 'shopId', 'fulfillmentPlanId', 'vendorProductId', 'vendorCostCenterId',
+  'status', 'provider', 'submitClaimedAt', 'submitAttemptCount', 'vendorExternalOrderId', 'vendorOrderCode',
+  'vendorCost', 'submittedBy', 'submittedAt', 'failedBy', 'failedAt', 'failureReason',
+  'cancelledBy', 'cancelledAt', 'cancelReason', 'updatedAt',
+  'payloadSnapshot.merchizeExternalOrderId', 'payloadSnapshot.vendorClientOrderId',
+  'payloadSnapshot.orderSnapshot.externalOrderId', 'payloadSnapshot.externalOrderId', 'payloadSnapshot._packedBson',
+  'payloadSnapshot.vendorProduct.name', 'payloadSnapshot.vendorProduct.code', 'payloadSnapshot.vendorProduct.vendorName',
+  'payloadSnapshot.vendorProduct.vendor.id', 'payloadSnapshot.vendorProduct.vendor._id', 'payloadSnapshot.vendorProduct.vendor.name',
+  'payloadSnapshot.vendorCostCenter.code', 'payloadSnapshot.vendorCostCenter.sku',
+  ...['orderItem', 'orderItemSnapshot', 'listing', 'listingSnapshot'].flatMap((key) =>
+    ['externalOrderId', 'title', 'sku'].map((field) => `payloadSnapshot.${key}.${field}`)),
+];
+
+const fulfillmentTableFields = [
+  'orderId', 'orderItemId', 'shopId', 'status', 'provider', 'vendorExternalOrderId',
+  'vendorOrderCode', 'submittedAt', 'failureReason', 'updatedAt',
+  'payloadSnapshot.vendorProduct.vendor.name', 'payloadSnapshot.vendorProduct.vendorName',
+];
+
+function fulfillmentResponse(statuses) {
+  const errors = (field) => ({ $cond: [{ $isArray: field }, { $slice: [field, 10] }, null] });
+  return { $cond: [
+    { $and: [{ $in: ['$status', statuses] }, { $ne: [{ $ifNull: ['$submittedResponse', null] }, null] }] },
+    { message: '$submittedResponse.message', errors: errors('$submittedResponse.errors'),
+      data: { errors: errors('$submittedResponse.data.errors') } },
+    '$$REMOVE',
+  ] };
+}
+
+const fulfillmentTableSnapshotFields = {
+  ...Object.fromEntries(fulfillmentTableFields.filter((field) => !field.includes('.')).map((field) => [field, `$${field}`])),
+  _id: '$_id',
+  payloadSnapshot: { vendorProduct: {
+    vendorName: '$payloadSnapshot.vendorProduct.vendorName',
+    vendor: { name: '$payloadSnapshot.vendorProduct.vendor.name' },
+  } },
+  submittedResponse: fulfillmentResponse([vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW]),
+};
+
+async function findFulfillmentRecords(ids, { table } = {}) {
+  const items = await VendorSubmission.aggregate([
+    { $match: { _id: { $in: ids.map(toObjectId) } } },
+    { $project: {
+      ...Object.fromEntries((table ? fulfillmentTableFields : fulfillmentFields).map((path) => [path, 1])),
+      submittedResponse: fulfillmentResponse([vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW]),
+    } },
+  ]);
+  return table ? items : items.map(readSubmissionSnapshot);
 }
 
 function findCancelledFulfillmentRecords(ids) {
@@ -656,6 +702,7 @@ function rewritePayloadStorage({ mode, ...options }) {
 }
 
 module.exports = {
+  fulfillmentTableSnapshotFields,
   rewritePayloadStorage,
   fulfillmentCollection: VendorSubmission.collection.name,
   findFulfillmentRecords,

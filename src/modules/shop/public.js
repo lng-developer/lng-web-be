@@ -43,6 +43,7 @@ async function listActiveShopOptions({ shopIds } = {}) {
 }
 
 const publicPort = {
+  get fulfillmentShopCollection() { return shopRepository.fulfillmentShopCollection; },
   findById,
   findByIds,
   assertShopIsActive,

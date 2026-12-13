@@ -1,4 +1,4 @@
-function toFulfillmentOrderDto(row, shopNames, children) {
+function toFulfillmentOrderDto(row, shopName, children) {
   let lastTrackingCheckedAt = null;
   for (const shipment of children.shipments) {
     if (!shipment.isCurrent || !shipment.lastCheckedAt) continue;
@@ -10,7 +10,7 @@ function toFulfillmentOrderDto(row, shopNames, children) {
     orderId: String(row._id.orderId),
     externalOrderId: row.externalOrderId || null,
     shopId: String(row._id.shopId),
-    shopName: shopNames.get(String(row._id.shopId)) || null,
+    shopName: shopName || null,
     itemCount: row.itemCount,
     updatedAt: row.updatedAt ?? null,
     lastSubmittedAt: row.lastSubmittedAt ?? null,

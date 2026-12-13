@@ -1,6 +1,6 @@
-const { shipmentPermissions, shipmentStatuses } = require('./constants/shipment.constants');
+const { shipmentPermissions, shipmentStatuses, SUPPORTED_TRACKING_PROVIDERS } = require('./constants/shipment.constants');
 const repository = require('./repositories/shipment.repository');
-const { toShipmentDto } = require('./dtos/shipment.dto');
+const { toShipmentDto, toFulfillmentShipmentTableDto } = require('./dtos/shipment.dto');
 const { getTrackingAdapter } = require('./services/vendorTrackingAdapterRegistry.service');
 const genericTrackingAdapter = require('./services/vendorTrackingAdapters/generic.adapter');
 
@@ -8,13 +8,19 @@ const service = () => require('./services/shipment.service');
 
 const publicPort = {
   trackingSyncPermission: shipmentPermissions.WRITE,
+  supportedTrackingProviders: SUPPORTED_TRACKING_PROVIDERS,
+  recheckSelectedShipments(...args) {
+    return service().recheckSelectedShipments(...args);
+  },
   fulfillmentReadSource: {
     permission: shipmentPermissions.READ,
     collection: repository.fulfillmentCollection,
     externalOrderIdFields: ['$externalOrderId'],
     statuses: shipmentStatuses,
     listByIds: repository.findFulfillmentRecords,
+    tableSnapshotFields: repository.fulfillmentTableSnapshotFields,
     toDto: toShipmentDto,
+    toTableDto: toFulfillmentShipmentTableDto,
   },
   ensureFromVendorSubmission(vendorSubmissionId, authContext = {}) {
     return service().createFromVendorSubmission(vendorSubmissionId, {

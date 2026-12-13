@@ -489,8 +489,17 @@ async function findByIds(shipmentIds = []) {
   return Shipment.find({ _id: { $in: shipmentIds } }).lean();
 }
 
-function findFulfillmentRecords(ids) {
-  return Shipment.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
+const fulfillmentTableFields = 'vendorSubmissionId orderId orderItemId shopId provider vendorExternalOrderId '
+  + 'carrier trackingNumber status lastCheckedAt updatedAt';
+const fulfillmentTableSnapshotFields = Object.fromEntries(
+  ['_id', ...fulfillmentTableFields.split(' ')].map((field) => [field, `$${field}`]),
+);
+
+function findFulfillmentRecords(ids, { table } = {}) {
+  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt reportedShippedAt vendorShipDate '
+    + 'deliveredAt note createdAt marketplaceConfirmationStatus marketplaceConfirmedAt marketplaceSubmissionId';
+  return Shipment.find({ _id: { $in: ids } })
+    .select(table ? fulfillmentTableFields : `${fulfillmentTableFields} ${detail}`).lean();
 }
 
 async function updateMarketplaceConfirmationIfCurrent(shipmentId, expectedStatus, patch) {
@@ -528,6 +537,7 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  fulfillmentTableSnapshotFields,
   withTrackingWrite,
   fulfillmentCollection: Shipment.collection.name,
   findFulfillmentRecords,
