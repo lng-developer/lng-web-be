@@ -175,7 +175,7 @@ jobs:
         with:
           node-version: 24
       - run: npm install -g npm@11.6.2
-      - name: Deploy isolated API-only develop release
+      - name: Deploy isolated develop release
         env:
           DEPLOY_SHA: ${{ github.sha }}
           ARTIFACT_DIR: ${{ runner.temp }}/be-develop-${{ github.run_id }}-${{ github.run_attempt }}

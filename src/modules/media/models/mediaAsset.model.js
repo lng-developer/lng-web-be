@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { storagePathFromProvider } = require('../utils/storagePath');
 
 const mediaAssetSchema = new mongoose.Schema(
   {
@@ -35,9 +36,12 @@ const mediaAssetSchema = new mongoose.Schema(
     },
     relativeStoragePath: {
       type: String,
-      required: true,
+      required() {
+        return !this.storagePathDerived || !storagePathFromProvider(this);
+      },
       trim: true,
     },
+    storagePathDerived: { type: Boolean },
     provider: {
       type: String,
       trim: true,

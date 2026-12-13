@@ -234,29 +234,32 @@ async function completeCommand(commandId, input, auth) {
   if (command.imageSyncJobId) await require('../../listingImageSync/public').dispatchJob(command.imageSyncJobId);
   const financeSource = financeSourceForCommand(command.type);
   if (financeSource && command.financeScheduleId) {
-    let computedNextRunAt = null;
     const financeSchedule = await repository.findFinanceScheduleById(command.financeScheduleId);
-    if (financeSource === 'TRANSACTIONS' && input.success && command.dateTo < yesterday(new Date())) {
-      computedNextRunAt = new Date(Date.now() + 60_000);
+    const now = new Date();
+    const isTransaction = financeSource === 'TRANSACTIONS';
+    let nextRunAt;
+    if (isTransaction && input.success && command.dateTo < yesterday(now)) {
+      nextRunAt = new Date(now.getTime() + 60_000);
+    } else if (isTransaction && financeSchedule?.scheduleType !== 'FIXED_TIMES') {
+      nextRunAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
     } else if (financeSchedule) {
-      computedNextRunAt = calculateNextRunAt({
+      nextRunAt = calculateNextRunAt({
         scheduleType: financeSchedule.scheduleType,
         intervalMinutes: financeSchedule.intervalMinutes,
         fixedTimes: financeSchedule.fixedTimes,
         timezone: financeSchedule.timezone,
-        now: new Date(),
+        now,
+        bufferSeconds: isTransaction ? 0 : undefined,
       });
     }
     await repository.markFinanceScheduleCompleted({
       agentId: command.agentId,
       source: financeSource,
-      now: new Date(),
+      now,
       success: input.success,
       errorMessage: input.errorMessage,
-      lastSuccessfulDate: input.success && financeSource === 'TRANSACTIONS' ? command.dateTo : null,
-      ...(financeSource === 'TRANSACTIONS' ? {
-        nextRunAt: new Date(Date.now() + (input.success && command.dateTo < yesterday(new Date()) ? 60_000 : 24 * 60 * 60 * 1000)),
-      } : computedNextRunAt ? { nextRunAt: computedNextRunAt } : {}),
+      lastSuccessfulDate: input.success && isTransaction ? command.dateTo : null,
+      ...(nextRunAt ? { nextRunAt } : {}),
     });
   }
   return command;

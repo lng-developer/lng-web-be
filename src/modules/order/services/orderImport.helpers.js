@@ -50,6 +50,11 @@ function normalizeTrimmed(value) {
   return String(value).trim();
 }
 
+function normalizeAmazonAsin(value) {
+  const asin = normalizeUpper(value);
+  return /^[A-Z0-9]{10}$/.test(asin) ? asin : undefined;
+}
+
 function parseEmployeeCodeFromSku(sku) {
   const [employeeCode] = String(sku || '').trim().split('-');
   return employeeCode ? employeeCode.toUpperCase() : null;
@@ -177,6 +182,7 @@ module.exports = {
   getOrderRawRecordIds,
   hasCustomization,
   listEmployeeCodesFromItems,
+  normalizeAmazonAsin,
   normalizeTrimmed,
   parseEmployeeCodeFromSku,
   validateDto,

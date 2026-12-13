@@ -48,6 +48,12 @@ const publicPort = {
   findShippedByShop(...args) {
     return service().findShippedByShop(...args);
   },
+  findAmazonPendingPreviewCandidates(...args) {
+    return service().findAmazonPendingPreviewCandidates(...args);
+  },
+  summarizeAmazonPendingPreview(...args) {
+    return service().summarizeAmazonPendingPreview(...args);
+  },
   updateMarketplaceConfirmation(...args) {
     return service().updateMarketplaceConfirmation(...args);
   },

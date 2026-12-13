@@ -24,7 +24,8 @@ describe('fulfillmentPlan.repository read models', () => {
     expect(query.session).toHaveBeenNthCalledWith(1, session);
     expect(query.session).toHaveBeenNthCalledWith(2, session);
     expect(FulfillmentPlan.findOneAndUpdate).toHaveBeenCalledWith(
-      { orderItemId: 'item' }, { $set: { snapshot: { orderItem: { quantity: 2 } } } },
+      { orderItemId: 'item' },
+      { $set: { snapshot: { orderItem: { quantity: 2 } } }, $unset: { _packedBson: 1 } },
       { session, returnDocument: 'after', runValidators: true },
     );
   });

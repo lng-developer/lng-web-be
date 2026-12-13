@@ -134,6 +134,7 @@ function toDesignTaskDto(task, {
   assetsById = {},
   detail = false,
   table = false,
+  workbench = false,
   profilesByAccountId = {},
   profilesByEmployeeCode = {},
   shopsById = {},
@@ -280,6 +281,20 @@ function toDesignTaskDto(task, {
   const identifier = listing?.salesChannelCode === 'ETSY' ? listing.etsyListingId : listing?.asin;
   const scaleFileSummary = scaleFileSummariesByChannel[listing?.salesChannelCode]?.[identifier];
   if (task.taskType === 'PSD_TEMPLATE' && scaleFileSummary) dto.scaleFileSummary = scaleFileSummary;
+  if (workbench) {
+    return {
+      id: dto.id, taskType: dto.taskType, status: dto.status, priority: dto.priority,
+      createdAt: dto.createdAt, brief: dto.brief, listing: dto.listing, shop: dto.shop,
+      assignedDesignerId, assignedDesigner: dto.assignedDesigner, requestedBy: dto.requestedBy,
+      seller: sellerDto, asinType: dto.asinType, thumbnailAsset: dto.thumbnailAsset,
+      approvedAssetId: dto.approvedAssetId, scaleFileSummary: dto.scaleFileSummary,
+      latestSubmission: dto.latestSubmission && {
+        note: dto.latestSubmission.note,
+        approvedAssetId: dto.latestSubmission.approvedAssetId,
+        assets: dto.latestSubmission.assets,
+      },
+    };
+  }
   return dto;
 }
 

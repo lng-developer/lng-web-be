@@ -7,13 +7,15 @@ const itemSchema = new mongoose.Schema({
   commandId: { type: mongoose.Schema.Types.ObjectId, default: null },
   errorCode: String,
   errorMessage: { type: String, maxlength: 300 },
+  startedAt: Date,
   completedAt: Date,
   resultToken: String,
   resultUntil: Date,
 });
 const schema = new mongoose.Schema({
   shopId: { type: mongoose.Schema.Types.ObjectId, required: true },
-  agentId: { type: mongoose.Schema.Types.ObjectId, required: true },
+  agentId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  autoAssign: { type: Boolean, default: false },
   activeShopKey: String,
   status: { type: String, enum: ['QUEUED', 'RUNNING', 'PAUSED', 'COMPLETED', 'COMPLETED_WITH_ERRORS'], default: 'QUEUED' },
   // ponytail: bounded embedded checkpoints; use an item collection above 10000 listings.

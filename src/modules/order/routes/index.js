@@ -107,7 +107,7 @@ router.get(
 router.get(
   '/recheck-jobs/:jobId',
   authPublic.authenticate,
-  requireOrderRead,
+  authPublic.authorizeAnyPermission('ORDERS:READ', 'ORDERS:WRITE', 'MAPPING:WRITE'),
   asyncHandler(orderController.getRecheckJob),
 );
 router.post(

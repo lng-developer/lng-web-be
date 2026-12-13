@@ -4,6 +4,14 @@ function readCount(lines, label) {
   return count && /^\d+$/.test(count) ? Number(count) : null;
 }
 
+const { amazonTrackingSubmissionStatuses } = require('../constants/amazonTrackingSubmission.constants');
+
+const terminalStatuses = [
+  amazonTrackingSubmissionStatuses.SUCCEEDED,
+  amazonTrackingSubmissionStatuses.PARTIAL_FAILED,
+  amazonTrackingSubmissionStatuses.FAILED,
+];
+
 function findRowIndex(rows, recordNumber, orderId, itemId) {
   const matches = row => row
     && (!orderId || row.externalOrderId === orderId)
@@ -44,6 +52,7 @@ function getAmazonTrackingOutcomes(submission) {
   const lines = report.split(/\r?\n/).map(line => line.split('\t').map(field => field.trim()));
   const processed = readCount(lines, 'number of records processed');
   const confirmed = readCount(lines, 'number of records successful');
+  const hasCompleteReportCounts = processed === submission.rowCount && confirmed != null && confirmed <= processed;
   const importedCount = confirmed ?? result.importedCount ?? 0;
   const failedCount = processed != null && confirmed != null && processed >= confirmed
     ? processed - confirmed : result.failedCount ?? 0;
@@ -74,7 +83,7 @@ function getAmazonTrackingOutcomes(submission) {
   }
 
   const failedRows = rowIssues.filter(list => list.some(issue => issue.severity === 'ERROR')).length;
-  const terminal = ['SUCCEEDED', 'FAILED'].includes(submission.status);
+  const terminal = terminalStatuses.includes(submission.status);
   // A complete reconciliation is required before marking rows omitted from the report as confirmed.
   const confirmedRemainder = terminal
     && (processed ?? submission.rowCount) === rows.length
@@ -86,7 +95,26 @@ function getAmazonTrackingOutcomes(submission) {
     status: list.some(issue => issue.severity === 'ERROR') ? 'FAILED'
       : confirmedRemainder ? 'CONFIRMED' : terminal ? 'UNREPORTED' : 'PENDING',
   }));
-  return { importedCount, failedCount, issues, rows, outcomes };
+  return { importedCount, failedCount, issues, rows, outcomes, hasCompleteReportCounts };
 }
 
-module.exports = { getAmazonTrackingOutcomes };
+function getShipmentOutcomes(submission, rows, outcomes) {
+  const byShipment = new Map();
+  for (const snapshot of submission.rows || []) {
+    rows.forEach((row, index) => {
+      if (row.externalOrderId !== snapshot.externalOrderId
+        || (row.externalItemId && row.externalItemId !== snapshot.externalItemId)
+        || row.trackingNumber !== snapshot.trackingNumber
+        || (row.carrierCode && row.carrierCode !== snapshot.carrierCode)) return;
+      const id = String(snapshot.shipmentId);
+      if (!byShipment.has(id)) byShipment.set(id, []);
+      byShipment.get(id).push(outcomes[index].status);
+    });
+  }
+  return {
+    failed: submission.shipmentIds.filter(id => byShipment.get(String(id))?.includes('FAILED')),
+    confirmed: submission.shipmentIds.filter(id => byShipment.get(String(id))?.every(status => status === 'CONFIRMED')),
+  };
+}
+
+module.exports = { getAmazonTrackingOutcomes, getShipmentOutcomes, terminalStatuses };

@@ -5,19 +5,27 @@ function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
 }
 
-async function recheckProductionForOrder(orderId, authContext = {}, source = 'ORDER_UNBLOCKED') {
+async function recheckProductionForOrder(orderId, authContext = {}, source = 'ORDER_UNBLOCKED', { existingOnly = false } = {}) {
   const productionPublic = require('../../production/public');
-  const items = await orderItemRepository.listAllByOrder(orderId);
-  const result = { checked: items.length, rechecked: 0, failed: 0, failures: [] };
+  const orderItemIds = existingOnly
+    ? (await productionPublic.getTasksByOrderId(orderId, { system: true }))
+      .filter((task) => task.status !== 'CANCELLED')
+      .map((task) => String(task.orderItemId))
+    : (await orderItemRepository.listAllByOrder(orderId)).map(toId);
+  const result = { checked: orderItemIds.length, rechecked: 0, failed: 0, failures: [] };
 
-  for (const item of items) {
-    const orderItemId = toId(item);
+  for (const orderItemId of orderItemIds) {
     try {
-      await productionPublic.createOrRecheckTaskForOrderItem(orderItemId, {
-        ...(authContext || {}),
-        system: true,
-        source,
-      });
+      const context = { ...authContext, system: true, source };
+      if (existingOnly) {
+        const task = await productionPublic.createOrRecheckTaskForOrderItem(orderItemId, context, {
+          existingOnly: true,
+          includeDisplayDetails: false,
+        });
+        if (!task) continue;
+      } else {
+        await productionPublic.createOrRecheckTaskForOrderItem(orderItemId, context);
+      }
       result.rechecked += 1;
     } catch (error) {
       result.failed += 1;
@@ -26,7 +34,10 @@ async function recheckProductionForOrder(orderId, authContext = {}, source = 'OR
         code: error?.code || 'PRODUCTION_RECHECK_FAILED',
         message: error?.message || 'Production recheck failed',
       });
-      logger.warn('Production recheck after order unblock skipped', { orderId, orderItemId, source, error });
+      const message = existingOnly
+        ? 'Production recheck after opening order case skipped'
+        : 'Production recheck after order unblock skipped';
+      logger.warn(message, { orderId, orderItemId, source, error });
     }
   }
 

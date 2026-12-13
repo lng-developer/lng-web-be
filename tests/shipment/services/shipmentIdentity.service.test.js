@@ -57,6 +57,29 @@ describe('shipmentIdentity.service', () => {
     }).orderExternalOrderId).toBe('111-1735702-9483436-R2');
   });
 
+  test.each(['', '-R2', '-R12'])('uses the submitted BurgerPrints reference for suffix %j', (suffix) => {
+    const externalOrderId = '111-1735702-9483436';
+    const vendorClientOrderId = externalOrderId + suffix;
+    expect(deriveTrackingIdentity({
+      ...identity,
+      provider: 'BURGERPRINTS',
+      vendorExternalOrderId: 'BP-100',
+      payloadSnapshot: {
+        ...identity.payloadSnapshot,
+        orderSnapshot: { externalOrderId },
+        vendorClientOrderId,
+      },
+    })).toMatchObject({ vendorExternalOrderId: 'BP-100', orderExternalOrderId: vendorClientOrderId });
+  });
+
+  test('falls back to the marketplace reference for a legacy BurgerPrints submission', () => {
+    expect(deriveTrackingIdentity({
+      ...identity,
+      provider: 'BURGERPRINTS',
+      externalOrderId: '111-1735702-9483436',
+    }).orderExternalOrderId).toBe('111-1735702-9483436');
+  });
+
   test('rejects compatibility fields that do not match persisted identity', () => {
     const derived = deriveTrackingIdentity(identity);
     expect(() => assertMatchingTrackingIdentity(derived, { provider: 'PRINTWAY' }))

@@ -1343,7 +1343,7 @@ async function buildNormalizedInputs({
   parsingConfig = {},
 } = {}) {
   const rawInputs = toRawInputs(customerInputs);
-  const rules = await normalizationRepository.listActiveForContext(context);
+  const rules = rawInputs.length ? await normalizationRepository.listActiveForContext(context) : [];
   const ruleInputs = rawInputs.flatMap((input) => {
     const matched = rules
       .filter((rule) => ruleMatches(rule, input))

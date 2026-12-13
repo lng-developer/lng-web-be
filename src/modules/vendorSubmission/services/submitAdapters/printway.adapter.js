@@ -99,7 +99,10 @@ function validatePayload(payload = {}) {
 }
 
 function externalIdFrom(body = {}) {
-  return firstValue(body.data?.pw_order_id, body.result?.order_id, body.pw_order_id, body.order_id, body.data?.order_name);
+  return firstValue(
+    body.data?.pwOrderId, body.data?.pw_order_id, body.result?.order_id,
+    body.pw_order_id, body.order_id, body.data?.order_name,
+  );
 }
 
 async function submitPayload(payload, { credential } = {}) {
@@ -125,7 +128,9 @@ async function submitPayload(payload, { credential } = {}) {
       response: body,
     });
   }
-  return { provider: PROVIDER, externalId: externalIdFrom(body), response: body };
+  const externalId = externalIdFrom(body);
+  if (!externalId) throw new Error('Printway order response is missing an order ID');
+  return { provider: PROVIDER, externalId, response: body };
 }
 
 module.exports = {

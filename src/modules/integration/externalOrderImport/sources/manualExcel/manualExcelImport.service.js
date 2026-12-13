@@ -722,8 +722,8 @@ async function importManualFileReport({
       failedCount,
       finishedAt: new Date(),
     });
-    await jobRepository.updateStatus(jobId, status, { finishedAt: new Date() });
-    await importSourceFile.compactCompletedJob({ _id: jobId, source, status, sourceFileId: toId(sourceFile) });
+    const finishedJob = await jobRepository.updateStatus(jobId, status, { finishedAt: new Date() });
+    await importSourceFile.compactCompletedJob(finishedJob);
 
     return {
       jobId,

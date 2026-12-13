@@ -53,6 +53,7 @@ jest.mock('../../../src/modules/finance/services/financeSnapshotQueue.service', 
 
 jest.mock('../../../src/modules/media/public', () => ({
   discardUnattachedAsset: jest.fn(),
+  getAsset: jest.fn(),
   storeAsset: jest.fn(),
   withAssetLocalReadFile: jest.fn(),
 }));
@@ -860,6 +861,65 @@ describe('financeImport.service', () => {
         metadata: expect.objectContaining({ preview: true, acceptedRows: 1, rejectedRows: 0 }),
       }), {});
       expect(repository.upsertAdsSpend).not.toHaveBeenCalled();
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test.each(['matching', 'changed', 'unavailable'])('references ledger raw only after read-back of the %s report', async (source) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'finance-ledger-evidence-'));
+    const filePath = path.join(directory, 'transactions.csv');
+    const remotePath = path.join(directory, 'stored.csv');
+    const report = 'date/time,type,order id,sku,total,selling fees\n2026-11-29,Order,114-1,SKU,12.34,-1.25';
+    fs.writeFileSync(filePath, report);
+    fs.writeFileSync(remotePath, source === 'changed' ? report.replace('12.34', '32.34') : report);
+    const previous = process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE;
+    process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE = 'true';
+    mediaPublic.withAssetLocalReadFile.mockImplementation(async (id, callback) => {
+      if (source === 'unavailable') throw new Error('Source file unavailable');
+      return callback({ mediaAsset: { _id: id, provider: 'wasabi', uploadStatus: 'READY' }, localPath: remotePath });
+    });
+    try {
+      await service.importTransactionsFromFile(filePath, { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+      expect(repository.upsertLedgerLine).toHaveBeenCalledWith(expect.objectContaining({ amount: 1234, currency: 'USD',
+        importBatchId: '660000000000000000140011' }));
+      const ledger = repository.upsertLedgerLine.mock.calls[0][0];
+      const fee = repository.upsertFeeLine.mock.calls[0][0];
+      expect(ledger.rawReference).toMatchObject({ importKey: 'transaction:2', dedupKey: expect.any(String) });
+      if (source === 'matching') {
+        expect(ledger.rawReference).toHaveProperty('sourceRowHash', expect.stringMatching(/^[\w-]{43}$/));
+        expect(ledger.rawReference).not.toHaveProperty('raw');
+      } else {
+        expect(ledger.rawReference).toHaveProperty('raw.total', '12.34');
+        expect(ledger.rawReference).not.toHaveProperty('sourceRowHash');
+      }
+      expect(fee.rawReference).toHaveProperty('raw.total', '12.34');
+      expect(fee.totalFeeAmount).toBe(125);
+    } finally {
+      if (previous === undefined) delete process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE;
+      else process.env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE = previous;
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    [{ provider: 'wasabi', uploadStatus: 'READY' }, false],
+    [{ provider: 'cloudinary', uploadStatus: 'READY' }, false],
+    [{ provider: 'wasabi', uploadStatus: 'READY', metadata: { expiresAt: '2027-01-01' } }, true],
+    [null, true],
+  ])('keeps raw Ads evidence inline only when the uploaded report is not durable (%j)', async (asset, keepsRaw) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'finance-ads-evidence-'));
+    const filePath = path.join(directory, 'ads.csv');
+    fs.writeFileSync(filePath, 'Date,Campaign Name,Currency,Spend\n"Apr 15, 2026",Campaign,USD,3.93');
+    mediaPublic.getAsset.mockResolvedValue(asset);
+    try {
+      await service.importAdsFromFile(filePath, { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+      expect(repository.createImportBatch).toHaveBeenCalledWith(expect.objectContaining({ sourceAssetId: '660000000000000000140010' }));
+      expect(repository.upsertAdsSpend).toHaveBeenCalledWith(expect.objectContaining({
+        importBatchId: '660000000000000000140011', spendAmount: 393,
+        rawReference: expect.objectContaining({ importKey: expect.any(String) }),
+      }));
+      expect(Object.hasOwn(repository.upsertAdsSpend.mock.calls[0][0].rawReference, 'raw')).toBe(keepsRaw);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

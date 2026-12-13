@@ -11,12 +11,13 @@ async function assertMarketplaceAllowsFulfillment(orderId, orderItemId) {
   }
 
   if (order.salesChannelCode === 'ETSY') {
-    return etsyOrderStatusService.assertCanFulfill(orderId, orderItemId);
+    await etsyOrderStatusService.assertCanFulfill(orderId, orderItemId, order);
   }
 
   if (order.salesChannelCode === 'AMAZON') {
-    return amazonOrderStatusService.assertCanFulfill(orderId, orderItemId, order);
+    await amazonOrderStatusService.assertCanFulfill(orderId, orderItemId, order);
   }
+  return order;
 }
 
 module.exports = {

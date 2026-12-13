@@ -1,9 +1,13 @@
 const AppError = require('../../../shared/errors/appError');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
+const shareInFlight = require('../../../shared/utils/shareInFlight');
 const authManager = require('../services/authManager.service');
 const extensionTokenService = require('../services/extensionToken.service');
 const requireAccountSetupComplete = require('./requireAccountSetupComplete');
+
+const pendingAccounts = new Map();
+const pendingProfiles = new Map();
 
 function extractBearerToken(req) {
   const authorization = req.get('authorization');
@@ -45,13 +49,20 @@ async function authenticate(req, res, next) {
 
     const payload = authManager.verifyAccessToken(token);
     const authTimings = {};
+    const tokenVersion = payload.tokenVersion ?? 0;
+    const isRead = req.method === 'GET';
+    const key = isRead ? JSON.stringify([payload.sub, tokenVersion]) : null;
+    const readAccount = () => authManager.getCurrentAccount(payload.sub, tokenVersion);
+    // Verify each JWT before sharing a pending read of its account and token version.
     const authModel = await measureAuthStage(authTimings, 'authAccount', () => (
-      authManager.getCurrentAccount(payload.sub, payload.tokenVersion ?? 0)
+      isRead ? shareInFlight(pendingAccounts, key, readAccount) : readAccount()
     ));
 
-    req.auth = authManager.buildAuthContext(authModel);
+    const authContext = authManager.buildAuthContext(authModel);
+    req.auth = isRead ? structuredClone(authContext) : authContext;
+    const readProfile = () => require('../../hr/public').getEmployeeProfileByAccountId(req.auth.accountId);
     const profile = await measureAuthStage(authTimings, 'employeeProfile', () => (
-      require('../../hr/public').getEmployeeProfileByAccountId(req.auth.accountId)
+      isRead ? shareInFlight(pendingProfiles, key, readProfile) : readProfile()
     ));
     req.auth.profileSetupRequired = !profile || !profile.isProfileUpdated;
     req.authTimings = authTimings;

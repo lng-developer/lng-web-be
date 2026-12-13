@@ -91,6 +91,7 @@ const orderItemParamSchema = Joi.object({
 });
 
 const listTasksQuerySchema = Joi.object({
+  projection: Joi.string().valid('table'),
   designType: Joi.string().trim().uppercase().valid('NORMAL', 'CUSTOM_IMAGE', 'UNCLASSIFIED'),
   view: Joi.string().trim().uppercase().valid('SCALE', 'QC'),
   status: Joi.any().custom(validateTaskStatus),
@@ -142,6 +143,8 @@ const exportTasksQuerySchema = listTasksQuerySchema.keys({
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(5000).default(5000),
 });
+
+const taskDetailQuerySchema = Joi.object({ projection: Joi.string().valid('summary', 'qc-summary') });
 
 const taskParamSchema = Joi.object({
   taskId: objectId.required(),
@@ -257,5 +260,6 @@ module.exports = {
   scaledOutputSchema,
   sentToVendorSchema,
   taskParamSchema,
+  taskDetailQuerySchema,
   validate,
 };

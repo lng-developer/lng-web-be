@@ -41,13 +41,15 @@ test('invalid earliest evidence never falls through to a later internal quantity
   expect(timeline.listQuantityUpdates).toHaveBeenCalledWith(['legacy'], { session });
 });
 
-test('replacement confirmation resolves original marketplace identity through its lineage', async () => {
+test('replacement-only confirmation resolves ancestors outside the selected items', async () => {
   items.findByIds.mockResolvedValueOnce([{ _id: 'replacement', shopId: 'shop', replacementOfOrderItemId: 'parent', quantity: 1 }])
     .mockResolvedValueOnce([{ _id: 'parent', shopId: 'shop', replacementOfOrderItemId: 'root' }])
     .mockResolvedValueOnce([{ _id: 'root', shopId: 'shop', externalOrderId: '111-1234567-1234567', externalItemId: '123', quantity: 2 }]);
-  expect(await service.findItemsForMarketplaceConfirmation(['replacement'])).toEqual([expect.objectContaining({
+  expect(await service.findItemsForMarketplaceConfirmation(['replacement'], { replacementsOnly: true })).toEqual([expect.objectContaining({
     marketplaceExternalOrderId: '111-1234567-1234567', marketplaceExternalItemId: '123', marketplaceQuantity: 2,
   })]);
+  expect(items.findByIds).toHaveBeenNthCalledWith(1, ['replacement'], expect.objectContaining({ replacementsOnly: true }));
+  expect(items.findByIds).toHaveBeenNthCalledWith(2, ['parent'], { select: expect.stringContaining('replacementOfOrderItemId') });
 });
 
 test('replacement with missing parent cannot use its internal identity', async () => {

@@ -4,7 +4,6 @@ const orderPublic = require("../../../order/public");
 const customizationPublic = require("../../../customization/public");
 const { withDistributedLock } = require("../../../../shared/utils/distributedLock");
 const productionPublic = require("../../../production/public");
-const listingImageSync = require("../../listingImageSync/public");
 const logger = require("../../../../shared/utils/logger");
 const rawRecordRepository = require("../repositories/externalOrderRawRecord.repository");
 const issueRepository = require("../repositories/externalOrderImportIssue.repository");
@@ -107,45 +106,6 @@ async function createFailureIssue(payload, error, step) {
     errorMessage: getErrorMessage(error),
     details: { orderId: payload.orderId, orderItemId: payload.orderItemId },
   });
-}
-
-async function enqueueImagesWhenImportJobIsReady(importJobId, shopId) {
-  if (!importJobId || !shopId) return;
-
-  try {
-    if (await rawRecordRepository.hasUnfinishedPostImportRecords(importJobId)) return;
-    const rawRecords = await rawRecordRepository.listAllByJob(importJobId, {
-      importStatus: "IMPORTED",
-    });
-    if (!rawRecords.length || rawRecords.some((record) => ![
-      externalOrderPostImportStatuses.COMPLETED,
-      externalOrderPostImportStatuses.SKIPPED,
-    ].includes(record.postImportStatus))) return;
-
-    const missingAsinItemIds = [...new Set(rawRecords
-      .filter((record) => !String(record.asin || "").trim() && record.orderItemId)
-      .map((record) => String(record.orderItemId)))];
-    const resolvedItems = missingAsinItemIds.length
-      ? await orderPublic.findItemsByIds(missingAsinItemIds) : [];
-    const resolvedAsins = new Map(resolvedItems
-      .filter((item) => String(item.shopId) === String(shopId) && item.salesChannelCode === "AMAZON")
-      .map((item) => [String(item._id), item.asin]));
-    const asins = [...new Set(rawRecords
-      .map((record) => (String(record.asin || "").trim()
-        || String(resolvedAsins.get(String(record.orderItemId)) || "").trim()).toUpperCase())
-      .filter(Boolean))];
-    if (asins.length) {
-      const BATCH_SIZE = 25;
-      for (let i = 0; i < asins.length; i += BATCH_SIZE) {
-        await listingImageSync.enqueueImportedOrderImages({
-          shopId,
-          asins: asins.slice(i, i + BATCH_SIZE),
-        });
-      }
-    }
-  } catch (error) {
-    logger.warn("listing_image_sync_enqueue_failed", { importJobId, shopId, error });
-  }
 }
 
 async function autoRequestPsdForFulfillmentPlan(result, payload) {
@@ -258,10 +218,6 @@ async function processPostImportMapping(
         postImportErrorCode: null,
         postImportErrorMessage: null,
       });
-      await enqueueImagesWhenImportJobIsReady(
-        payload.importJobId,
-        order?.shopId || item?.shopId || null,
-      );
       return { skipped: true, reason: "ORDER_TERMINAL" };
     };
     if (isTerminalOrderOrItem(order, item)) return await skipTerminal();
@@ -365,7 +321,6 @@ async function processPostImportMapping(
       postImportErrorCode: null,
       postImportErrorMessage: null,
     });
-    await enqueueImagesWhenImportJobIsReady(payload.importJobId, result?.shopId || order?.shopId);
     return { skipped: false, result };
   } catch (error) {
     const retrying = payload.deferred && !isFinalAttempt;
@@ -383,6 +338,5 @@ async function processPostImportMapping(
 
 module.exports = {
   LEASE_MS,
-  enqueueImagesWhenImportJobIsReady,
   processPostImportMapping,
 };

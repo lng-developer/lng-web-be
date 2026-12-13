@@ -26,6 +26,13 @@ function findAgentForToken(extensionTokenId, clientId) {
 }
 async function createCommand(payload) { return (await ExtensionCommand.create(payload)).toObject(); }
 function findCommandById(id) { return ExtensionCommand.findById(id).select('+leaseTokenHash').lean(); }
+async function releaseUnclaimedImageCommand(commandId, parentJobId, now) {
+  const result = await ExtensionCommand.updateOne(
+    { _id: commandId, imageSyncJobId: parentJobId, type: extensionCommandTypes.SYNC_LISTING_IMAGES, status: extensionCommandStatuses.QUEUED },
+    { $set: { status: extensionCommandStatuses.FAILED, completedAt: now, errorMessage: 'Image sync extension went offline before claiming the batch' }, $unset: { activeOrderKey: 1 } },
+  );
+  return result.modifiedCount === 1;
+}
 
 async function listCommands({ page, limit, shopIds, agentId }) {
   const filter = { shopId: { $in: shopIds }, ...(agentId ? { agentId } : {}) };
@@ -179,12 +186,15 @@ function upsertOrderSchedule({
   ).lean();
 }
 
-function hasActiveImportCommand(agentId) {
-  return ExtensionCommand.exists({
+function hasActiveImportCommand(agentId, { includeAgentLock = false } = {}) {
+  const activeCommand = {
     agentId,
     type: { $in: Object.values(extensionCommandTypes).filter((type) => type !== extensionCommandTypes.TEST_CONNECTION) },
     status: { $in: [extensionCommandStatuses.QUEUED, extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING] },
-  });
+  };
+  return ExtensionCommand.exists(includeAgentLock
+    ? { $or: [activeCommand, { activeOrderKey: String(agentId) }] }
+    : activeCommand);
 }
 
 function listDueFinanceSchedules(now) {
@@ -417,6 +427,7 @@ function upsertTrackingSchedule({
 module.exports = {
   findCompletedForLease,
   findCommandById,
+  releaseUnclaimedImageCommand,
   upsertAgent,
   listAgents,
   findAgentById,

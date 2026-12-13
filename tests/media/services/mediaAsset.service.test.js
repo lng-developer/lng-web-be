@@ -665,6 +665,23 @@ describe('mediaAsset.service', () => {
     expect(fs.existsSync(callbackPath)).toBe(false);
   });
 
+  test('withAssetLocalReadFile forwards a caller deadline without invoking the reader after cancellation', async () => {
+    repository.findById.mockResolvedValue({ provider: 'cloudinary', secureUrl: 'https://example.invalid/asset.csv' });
+    const controller = new AbortController();
+    const callback = jest.fn();
+    https.get.mockImplementation((_url, options) => {
+      const request = new EventEmitter();
+      process.nextTick(() => {
+        controller.abort();
+        request.emit('error', new Error(options.signal?.aborted ? 'Download aborted' : 'Abort signal was not forwarded'));
+      });
+      return request;
+    });
+    await expect(service.withAssetLocalReadFile('660000000000000000000901', callback, { signal: controller.signal }))
+      .rejects.toThrow('Download aborted');
+    expect(callback).not.toHaveBeenCalled();
+  });
+
   test('assertMediaAssetExists returns asset or throws controlled 404', async () => {
     repository.findById.mockResolvedValueOnce({ _id: '660000000000000000000901' });
     await expect(service.assertMediaAssetExists('660000000000000000000901'))

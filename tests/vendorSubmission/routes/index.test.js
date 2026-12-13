@@ -257,6 +257,20 @@ describe('vendorSubmission routes', () => {
     });
   });
 
+  test('passes the explicit direct resend option to retry', async () => {
+    service.retry.mockResolvedValue({ id: submissionId, status: 'SUBMITTED' });
+    const result = await request(createServer(), {
+      method: 'POST',
+      path: `/${submissionId}/retry`,
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['VENDOR_SUBMISSIONS:WRITE'] }) },
+      body: { reason: 'Vendor rejection resolved', resend: true },
+    });
+    expect(result.statusCode).toBe(200);
+    expect(service.retry).toHaveBeenCalledWith(submissionId, {
+      reason: 'Vendor rejection resolved', resend: true,
+    }, expect.objectContaining({ permissions: ['VENDOR_SUBMISSIONS:WRITE'] }));
+  });
+
   test('submit to vendor requires write permission and defaults to dry run', async () => {
     service.submitToVendor.mockResolvedValue({
       provider: 'MERCHIZE',

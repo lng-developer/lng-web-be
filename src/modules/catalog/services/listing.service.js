@@ -252,15 +252,17 @@ async function attachSellerRefs(listings = []) {
   });
 }
 
-async function listingResponse(result, timing) {
-  const items = await measureTiming(timing, 'shops', () => attachShopRefs(result.items || []));
-  const listingIds = items.map((item) => item._id || item.id).filter(Boolean);
-  const [statsById, variantStatsById, psdRequestedListingIds] = await Promise.all([
-    measureTiming(timing, 'sales', () => salesStatsByListingId(items)),
+async function listingResponse(result, timing, view) {
+  const listings = result.items || [];
+  const listingIds = listings.map((item) => item._id || item.id).filter(Boolean);
+  const [items, statsById, variantStatsById, psdRequestedListingIds] = await Promise.all([
+    measureTiming(timing, 'shops', () => attachShopRefs(listings)),
+    measureTiming(timing, 'sales', () => salesStatsByListingId(listings)),
     measureTiming(timing, 'variants', () => listingVariantRepository.summarizeByListings(listingIds)),
-    measureTiming(timing, 'psdRequests', () => activePsdListingIds(items)),
+    measureTiming(timing, 'psdRequests', () => activePsdListingIds(listings)),
   ]);
   return toPaginatedResponse({ ...result, items }, (item) => toListingDto(item, {
+    view,
     psdReadyCount: variantStatsById.get(toPlainId(item._id || item.id))?.ready || 0,
     psdRequested: psdRequestedListingIds.has(toPlainId(item._id || item.id)),
     psdVariantCount: variantStatsById.get(toPlainId(item._id || item.id))?.count || 0,
@@ -309,15 +311,15 @@ function sortListingsBySales(items = [], statsById = new Map(), sort = '') {
   });
 }
 
-async function listingSalesSortedResponse(query = {}) {
+async function listingSalesSortedResponse({ view, ...query } = {}) {
   const orderPublic = getOrderPublic();
   const salesResult = await orderPublic.listTopSalesByListing(query);
   const rows = Array.isArray(salesResult) ? salesResult : salesResult.items || [];
   const selectedIds = rows.map((row) => toPlainId(row.listingId)).filter(Boolean);
   const asins = rows.map((row) => row.asin).filter(Boolean);
   const [byIdListings, byAsinListings] = await Promise.all([
-    selectedIds.length ? listingRepository.findByIds(selectedIds) : [],
-    asins.length ? listingRepository.findByAsins(asins) : [],
+    selectedIds.length ? listingRepository.findByIds(selectedIds, view) : [],
+    asins.length ? listingRepository.findByAsins(asins, view) : [],
   ]);
   const allListings = [...byIdListings, ...byAsinListings];
   const listingById = new Map(allListings.map((item) => [toPlainId(item._id || item.id), item]));
@@ -347,14 +349,14 @@ async function listingSalesSortedResponse(query = {}) {
   const orderedItems = sortListingsBySales(selectedItems, statsById, query.sort);
   const [itemsWithShops, itemsWithSellers] = await Promise.all([
     attachShopRefs(orderedItems),
-    attachSellerRefs(orderedItems),
+    view === 'table' ? [] : attachSellerRefs(orderedItems),
   ]);
   const sellerByListingId = new Map(itemsWithSellers.map((item) => [toPlainId(item._id || item.id), item.seller]));
   const items = itemsWithShops.map((item) => ({
     ...item,
     seller: sellerByListingId.get(toPlainId(item._id || item.id)) || null,
   }));
-  const statsByAsin = salesStatsByAsinFromListingStats(items, statsById);
+  const statsByAsin = view === 'table' ? null : salesStatsByAsinFromListingStats(items, statsById);
   const listingIds = items.map((item) => item._id || item.id).filter(Boolean);
   const [variantStatsById, psdRequestedListingIds] = await Promise.all([
     listingVariantRepository.summarizeByListings(listingIds),
@@ -367,7 +369,8 @@ async function listingSalesSortedResponse(query = {}) {
     limit: Array.isArray(salesResult) ? rows.length : salesResult.limit,
     items,
   }, (item) => toListingDto(item, {
-    asinSalesStats: statsByAsin.get(String(item.asin || '').toUpperCase()) || emptySalesStats(),
+    view,
+    asinSalesStats: statsByAsin?.get(String(item.asin || '').toUpperCase()) || emptySalesStats(),
     psdReadyCount: variantStatsById.get(toPlainId(item._id || item.id))?.ready || 0,
     psdRequested: psdRequestedListingIds.has(toPlainId(item._id || item.id)),
     psdVariantCount: variantStatsById.get(toPlainId(item._id || item.id))?.count || 0,
@@ -474,7 +477,7 @@ async function listListings(query = {}, authContext = {}, timing = null) {
   if (canReadCatalogOverview(authContext)) {
     if (useSalesSort) return listingSalesSortedResponse(query);
     const result = await measureTiming(timing, 'listing', () => listingRepository.list(query));
-    return listingResponse(result, timing);
+    return listingResponse(result, timing, query.view);
   }
 
   const scopedShopIds = getScopedShopIds(authContext, CATALOG_READ);
@@ -482,7 +485,7 @@ async function listListings(query = {}, authContext = {}, timing = null) {
     const listingIds = await getAssignedListingIds(authContext);
     if (!listingIds.length) return emptyPaginatedResult(query);
     const result = await measureTiming(timing, 'listing', () => listingRepository.list({ ...query, listingIds }));
-    return listingResponse(result, timing);
+    return listingResponse(result, timing, query.view);
   }
   if (query.shopId && !scopedShopIds.includes(String(query.shopId))) return emptyPaginatedResult(query);
 
@@ -493,7 +496,7 @@ async function listListings(query = {}, authContext = {}, timing = null) {
   if (useSalesSort) return listingSalesSortedResponse(scopedQuery);
 
   const result = await measureTiming(timing, 'listing', () => listingRepository.list(scopedQuery));
-  return listingResponse(result, timing);
+  return listingResponse(result, timing, query.view);
 }
 
 function csvCell(value) {
@@ -684,10 +687,10 @@ async function getListingById(listingId) {
   return listingRepository.findById(listingId);
 }
 
-async function getListingsByIds(listingIds = []) {
+async function getListingsByIds(listingIds = [], { designSummary = false } = {}) {
   const uniqueIds = [...new Set((listingIds || []).filter(Boolean).map(String))];
   uniqueIds.forEach((listingId) => assertValidObjectId(listingId, 'listingId'));
-  return listingRepository.findByIds(uniqueIds);
+  return designSummary ? listingRepository.findDesignTaskRefs(uniqueIds) : listingRepository.findByIds(uniqueIds);
 }
 
 async function getListingSummariesByIds(listingIds = []) {
@@ -1011,6 +1014,7 @@ async function findOrCreateDraftListingForOrderItem(payload = {}, authContext = 
   const marketplaceCode = normalizeUpper(payload.marketplaceCode);
   const marketplaceIdentity = { salesChannelCode, marketplaceCode };
   const asin = normalizeUpper(payload.asin);
+  const exactAmazonIdentity = salesChannelCode === salesChannelCodes.AMAZON && /^[A-Z0-9]{10}$/.test(asin);
   const sku = normalizeUpper(payload.sku) || asin || (salesChannelCode === 'ETSY' ? normalizeText(payload.etsyListingId || payload.externalListingId) : null);
   const title = normalizeText(payload.title);
   const productImageUrl = normalizeUrl(payload.productImageUrl);
@@ -1023,15 +1027,19 @@ async function findOrCreateDraftListingForOrderItem(payload = {}, authContext = 
   await shopPublic.assertShopIsActive(shopId);
 
   const base = { shopId, salesChannelCode, marketplaceCode };
-  const existing = salesChannelCode === 'ETSY' ? await findEtsyListingIdentity(payload) : (asin && await listingRepository.findByAsin({ ...marketplaceIdentity, asin, includeInactive: true }))
-    || await listingRepository.findBySku({ ...base, sku, includeInactive: true });
-  if (existing) {
+  const findByAsin = () => listingRepository.findByAsin({ ...marketplaceIdentity, asin, includeInactive: true });
+  const findExisting = async () => salesChannelCode === 'ETSY'
+    ? findEtsyListingIdentity(payload)
+    : (asin && await findByAsin()) || await listingRepository.findBySku({
+      ...base, sku, includeInactive: true, withoutAsin: exactAmazonIdentity,
+    });
+  const enrich = async (existing) => {
     if (salesChannelCode === 'ETSY') {
       if (productImageUrl && !existing.productImageUrl) return await fillEtsyListingImage({ ...base, etsyListingId: existing.etsyListingId, productImageUrl }) || existing;
       return existing;
     }
     return enrichExistingListing(existing, { asin, sku: normalizeUpper(payload.sku), productImageUrl });
-  }
+  };
 
   const createPayload = {
     shopId,
@@ -1056,18 +1064,18 @@ async function findOrCreateDraftListingForOrderItem(payload = {}, authContext = 
   };
 
   try {
+    const existing = await findExisting();
+    if (existing) {
+      const listing = exactAmazonIdentity && !existing.asin
+        ? await listingRepository.claimAsin(existing._id || existing.id, asin)
+        : existing;
+      if (listing) return enrich(listing);
+    }
     return await listingRepository.create(createPayload);
   } catch (error) {
     if (error && error.code === 11000) {
-      const raced = salesChannelCode === 'ETSY' ? await findEtsyListingIdentity(payload) : (asin && await listingRepository.findByAsin({ ...marketplaceIdentity, asin, includeInactive: true }))
-        || await listingRepository.findBySku({ ...base, sku, includeInactive: true });
-      if (raced) {
-        if (salesChannelCode === 'ETSY') {
-          if (productImageUrl && !raced.productImageUrl) return await fillEtsyListingImage({ ...base, etsyListingId: raced.etsyListingId, productImageUrl }) || raced;
-          return raced;
-        }
-        return enrichExistingListing(raced, { asin, sku: normalizeUpper(payload.sku), productImageUrl });
-      }
+      const raced = exactAmazonIdentity ? await findByAsin() : await findExisting();
+      if (raced) return enrich(raced);
     }
     throw error;
   }

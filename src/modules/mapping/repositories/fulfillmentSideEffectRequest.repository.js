@@ -6,18 +6,36 @@ function due(now = new Date()) {
     $or: [{ leaseExpiresAt: null }, { leaseExpiresAt: { $lte: now } }] };
 }
 
-async function request({ orderId, orderItemId, markReady, triggerProduction, authContext = {} }) {
+async function request({ orderId, orderItemId, markReady, triggerProduction, financeItemIds,
+  manualApply, restartProduction, authContext = {} }, { session } = {}) {
   const itemKey = `items.${orderItemId}`;
   const patch = { nextAttemptAt: new Date(), blocked: false, attempts: 0, lastErrorCode: null,
     [`${itemKey}.orderItemId`]: String(orderItemId), [`${itemKey}.authContext`]: authContext,
     [`${itemKey}.markReady`]: Boolean(markReady), [`${itemKey}.triggerProduction`]: Boolean(triggerProduction) };
   const update = { $inc: { requestedVersion: 1 }, $set: patch, $setOnInsert: { orderId, completedVersion: 0 } };
+  if (manualApply) {
+    patch.manualApply = true;
+    patch[`${itemKey}.manualApply`] = true;
+    patch[`${itemKey}.restartProduction`] = Boolean(restartProduction);
+  }
+  if (financeItemIds?.length) {
+    update.$addToSet = { [`${itemKey}.financeItemIds`]: { $each: financeItemIds } };
+  }
   try {
-    return await Model.findOneAndUpdate({ orderId }, update, { upsert: true, returnDocument: 'after', setDefaultsOnInsert: false }).lean();
+    return await Model.findOneAndUpdate({ orderId }, update, { session, upsert: true, returnDocument: 'after', setDefaultsOnInsert: false }).lean();
   } catch (error) {
-    if (error.code !== 11000) throw error;
+    if (session || error.code !== 11000) throw error;
     return Model.findOneAndUpdate({ orderId }, update, { returnDocument: 'after' }).lean();
   }
+}
+
+function hasManualRequest(orderId) {
+  return Model.exists({ orderId, manualApply: true });
+}
+
+function isVendorSelectionSyncPending(orderId) {
+  return Model.exists({ orderId, manualApply: true,
+    $expr: { $gt: ['$requestedVersion', { $ifNull: ['$synchronizedVersion', 0] }] } });
 }
 
 function claim(orderId, leaseToken, leaseMs) {
@@ -40,10 +58,17 @@ async function renew(orderId, leaseToken, leaseMs) {
 async function complete(orderId, leaseToken, version) {
   const result = await Model.updateOne({ ...owned(orderId, leaseToken), requestedVersion: version }, {
     $set: { completedVersion: version, items: {}, leaseToken: null, leaseExpiresAt: null, attempts: 0, lastErrorCode: null },
+    $unset: { manualApply: 1, synchronizedVersion: 1 },
   });
   if (result.matchedCount) return true;
   await Model.updateOne(owned(orderId, leaseToken), { $set: { leaseToken: null, leaseExpiresAt: null } });
   return false;
+}
+
+async function markSynchronized(orderId, leaseToken, version) {
+  const result = await Model.updateOne({ ...owned(orderId, leaseToken), requestedVersion: version },
+    { $set: { synchronizedVersion: version } });
+  return result.matchedCount === 1;
 }
 
 async function fail(orderId, leaseToken, version, code, nextAttemptAt) {
@@ -54,8 +79,9 @@ async function fail(orderId, leaseToken, version, code, nextAttemptAt) {
   await Model.updateOne(owned(orderId, leaseToken), { $set: { leaseToken: null, leaseExpiresAt: null } });
 }
 
-function listDue(limit = 100) {
-  return Model.find(due()).sort({ nextAttemptAt: 1, _id: 1 }).limit(limit).select('orderId requestedVersion').lean();
+function listDue(limit = 100, { manualOnly = false } = {}) {
+  return Model.find({ ...due(), manualApply: manualOnly ? true : { $ne: true } })
+    .sort({ nextAttemptAt: 1, _id: 1 }).limit(limit).select('orderId requestedVersion manualApply').lean();
 }
 
-module.exports = { request, claim, renew, complete, fail, listDue };
+module.exports = { request, hasManualRequest, isVendorSelectionSyncPending, claim, renew, complete, markSynchronized, fail, listDue };

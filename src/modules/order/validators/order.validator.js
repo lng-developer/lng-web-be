@@ -248,6 +248,7 @@ function validate(schema, payload) {
 module.exports = {
   updateOrderItemQuantitySchema,
   listOrdersQuerySchema,
+  listWorkbenchQuerySchema: listOrdersQuerySchema.keys({ view: Joi.string().valid('table') }),
   exportOrdersQuerySchema,
   orderIdParamSchema,
   listOrderItemsQuerySchema,

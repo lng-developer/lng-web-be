@@ -560,7 +560,7 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
     const projectionPage = await measureWorkbenchStage(stageDurations, 'projection', () => (
       listWorkbenchProjections(query, authContext)
     ));
-    const projectionRows = await measureWorkbenchStage(stageDurations, 'scaleAssignees', () => (
+    const projectionRows = query.view === 'table' ? projectionPage.items : await measureWorkbenchStage(stageDurations, 'scaleAssignees', () => (
       enrichProjectionScaleAssignees(projectionPage.items || [])
     ));
     const items = projectionRows.map(toOrderWorkbenchRow);

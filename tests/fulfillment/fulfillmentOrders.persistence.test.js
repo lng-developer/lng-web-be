@@ -124,6 +124,23 @@ test('paginates whole orders and preserves every visible vendor and package', as
   expect(emptyPage.body.data).toMatchObject({ items: [], pagination: { total: 3, page: 4, limit: 1 } });
 });
 
+test('only joins order items when an unrestricted source record needs its order ID resolved', async () => {
+  const collection = mongoose.connection.collection('vendorsubmissions');
+  const aggregate = jest.spyOn(collection, 'aggregate');
+  try {
+    await list({ page: 1, limit: 20 }).expect(200);
+    const [pipeline] = aggregate.mock.calls[0];
+    const explain = await collection.collection.aggregate(pipeline).explain('executionStats');
+    const joinedItemCounts = (stages) => stages.flatMap((stage) => {
+      if (stage.$unionWith?.pipeline) return joinedItemCounts(stage.$unionWith.pipeline);
+      return stage.$lookup?.from === 'orderitems' ? [Number(stage.nReturned)] : [];
+    });
+    expect(joinedItemCounts(explain.stages)).toEqual([0, 2]);
+  } finally {
+    aggregate.mockRestore();
+  }
+});
+
 test('returns actionable BurgerPrints errors without exposing the vendor response', async () => {
   const { body } = await list({ progress: 'SUBMISSION_FAILED' }).expect(200);
   const failed = body.data.items[0].submissions.find((row) => row.status === 'FAILED');

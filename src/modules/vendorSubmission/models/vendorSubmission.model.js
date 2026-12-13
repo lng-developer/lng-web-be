@@ -55,6 +55,7 @@ const vendorSubmissionSchema = new Schema({
     default: null,
     index: true,
   },
+  dispatchTaskIds: { type: [String], default: undefined },
   submitOperationKey: { type: String, trim: true, default: null },
   submitClaimedAt: { type: Date, default: null },
   submitAttemptCount: { type: Number, min: 0, default: 0 },
@@ -168,6 +169,16 @@ vendorSubmissionSchema.index(
     },
   },
 );
+// One external order can cover several tasks. A competing single or bundled send
+// must lose its claim if even one task is already in a live dispatch.
+vendorSubmissionSchema.index({ dispatchTaskIds: 1 }, {
+  name: 'unique_live_dispatch_task', unique: true,
+  partialFilterExpression: {
+    dispatchTaskIds: { $exists: true },
+    status: { $in: ['SUBMITTING', 'SUBMITTED', 'NEEDS_REVIEW'] },
+  },
+});
+
 vendorSubmissionSchema.index({ shopId: 1, status: 1, updatedAt: -1 });
 vendorSubmissionSchema.index({ orderItemId: 1, status: 1 });
 vendorSubmissionSchema.index({ productionTaskId: 1, updatedAt: -1, _id: -1 });

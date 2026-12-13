@@ -570,6 +570,31 @@ async function upsertLedgerLine(payload) {
   }, payload, Boolean(transaction || settlementActivity));
 }
 
+function ledgerEvidenceFilter(restore) {
+  return restore
+    ? { 'rawReference.sourceRowHash': { $type: 'string' }, 'rawReference.raw': { $exists: false } }
+    : { 'rawReference.raw': { $type: 'object' }, 'rawReference.sourceRowHash': { $exists: false } };
+}
+
+function listLedgerEvidenceBatches(restore) {
+  return MarketplaceSettlementLedgerLine.distinct('importBatchId', ledgerEvidenceFilter(restore));
+}
+
+function streamLedgerEvidence(batchId, restore) {
+  return MarketplaceSettlementLedgerLine.find({ importBatchId: batchId, ...ledgerEvidenceFilter(restore) })
+    .select('importBatchId sourceRef shopId salesChannelCode marketplaceCode ledgerCategory amount currency rawReference')
+    .lean().cursor({ batchSize: 100 });
+}
+
+async function replaceLedgerEvidence(line, rawReference) {
+  const result = await MarketplaceSettlementLedgerLine.updateOne({
+    _id: line._id, importBatchId: line.importBatchId, sourceRef: line.sourceRef,
+    ledgerCategory: line.ledgerCategory, amount: line.amount, currency: line.currency,
+    rawReference: { $eq: line.rawReference },
+  }, { $set: { rawReference } }, { timestamps: false });
+  return result.modifiedCount === 1;
+}
+
 async function upsertFeeLine(payload) {
   const dedupKey = payload.rawReference?.dedupKey;
   return upsert(MarketplaceFeeLine, {
@@ -809,6 +834,9 @@ async function sumRefundsByOrderItem(orderItemId) {
 }
 
 module.exports = {
+  listLedgerEvidenceBatches,
+  streamLedgerEvidence,
+  replaceLedgerEvidence,
   refreshImportedAdsSeller,
   buildScopeFilter,
   completeImportBatch,

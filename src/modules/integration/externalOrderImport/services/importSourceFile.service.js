@@ -1,4 +1,7 @@
 const { Readable } = require('node:stream');
+const { createHash } = require('node:crypto');
+const { gzipSync, gunzipSync } = require('node:zlib');
+const { BSON } = require('mongoose').mongo;
 const media = require('../../../media/public');
 const logger = require('../../../../shared/utils/logger');
 const sourceFiles = require('../repositories/externalOrderImportSourceFile.repository');
@@ -7,6 +10,9 @@ const { calculateFileHash, calculateRecordHash } = require('../helpers/stableHas
 const { parseUploadedOrderReport } = require('../sources/manualExcel/manualExcel.parser');
 const { externalOrderImportSources } = require('../constants/externalOrderImportSources');
 const { externalOrderImportJobStatuses } = require('../constants/externalOrderImportStatuses');
+
+const MAX_ARCHIVE_BYTES = 1024 * 1024;
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 4 * MAX_ARCHIVE_BYTES;
 
 function objectStorageEnabled() {
   return process.env.EXTERNAL_ORDER_IMPORT_SOURCE_STORAGE === 'wasabi';
@@ -92,10 +98,38 @@ async function compactSkippedAmazonRows(job, { dryRun = false } = {}) {
   return removed;
 }
 
+async function archiveSkippedAmazonRows(job) {
+  if (job.source !== externalOrderImportSources.AMAZON_EXTENSION_REPORT
+      || job.status !== externalOrderImportJobStatuses.COMPLETED || !job.sourceFileId
+      || job.skippedArchiveSha256 || !(job.skippedCount > 0) || job.failedCount !== 0
+      || job.parsedCount !== job.totalRecords || job.importedCount + job.skippedCount !== job.totalRecords) return false;
+
+  const rows = [];
+  const encoded = [];
+  let bytes = 0;
+  for await (const row of rawRecords.streamSkippedAmazonRows(job._id)) {
+    const entry = BSON.serialize(row);
+    bytes += entry.length;
+    // shortcut: keep oversized jobs in MongoDB until reading archives by chunk is supported.
+    if (bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES || rows.length === job.skippedCount) return false;
+    rows.push(row);
+    encoded.push(entry);
+  }
+  if (rows.length !== job.skippedCount) return false;
+
+  const body = gzipSync(Buffer.concat(encoded, bytes));
+  if (body.length > MAX_ARCHIVE_BYTES) return false;
+  const skippedArchiveSha256 = createHash('sha256').update(body).digest('hex');
+  await media.storeSkippedImportArchive(String(job._id), skippedArchiveSha256, body);
+  await readArchivedSkippedRows({ ...job, skippedArchiveSha256 });
+  return rawRecords.publishSkippedAmazonArchive(job, rows, skippedArchiveSha256);
+}
+
 async function compactCompletedJob(job) {
   if (!objectStorageEnabled()) return;
+  if (job?.status !== externalOrderImportJobStatuses.COMPLETED) return;
   try {
-    await compactSkippedAmazonRows(job);
+    if (!await archiveSkippedAmazonRows(job)) await compactSkippedAmazonRows(job);
   } catch (error) {
     logger.warn('external_order_import_compaction_failed', { jobId: String(job._id), code: error.code, message: error.message });
   }
@@ -114,14 +148,11 @@ async function restoreRawRows(job, records) {
 }
 
 async function readArchivedSkippedRows(job) {
-  const { BSON } = require('mongoose').mongo;
-  const { gunzipSync } = require('node:zlib');
-  const { createHash } = require('node:crypto');
   const body = await media.readSkippedImportArchive(String(job._id), job.skippedArchiveSha256);
   if (createHash('sha256').update(body).digest('hex') !== job.skippedArchiveSha256) {
     throw new Error('Skipped import archive checksum mismatch');
   }
-  const bytes = gunzipSync(body, { maxOutputLength: 4 * 1024 * 1024 });
+  const bytes = gunzipSync(body, { maxOutputLength: MAX_ARCHIVE_UNCOMPRESSED_BYTES });
   const rows = [];
   const end = BSON.deserializeStream(bytes, 0, job.skippedCount, rows, 0, {});
   if (end !== bytes.length || rows.some(row => String(row.importJobId) !== String(job._id)
@@ -132,6 +163,7 @@ async function readArchivedSkippedRows(job) {
 }
 
 module.exports = {
+  archiveSkippedAmazonRows,
   readArchivedSkippedRows,
   archiveLegacySourceForJob,
   compactCompletedJob,

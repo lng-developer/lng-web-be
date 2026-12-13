@@ -29,6 +29,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
 jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository', () => ({
   bulkUpsertBurgerprints: jest.fn(),
   bulkAppendBurgerprintsShipping: jest.fn(),
+  bulkSetMangoteeProductionLines: jest.fn(),
   updateBurgerprintsFacilities: jest.fn(),
   countByProduct: jest.fn(),
   create: jest.fn(),
@@ -82,6 +83,7 @@ const catalogPublic = require('../../../src/modules/catalog/public');
 const vendorRepository = require('../../../src/modules/vendor/repositories/vendor.repository');
 const productRepository = require('../../../src/modules/vendor/repositories/vendorProduct.repository');
 const costCenterRepository = require('../../../src/modules/vendor/repositories/vendorCostCenter.repository');
+const VendorCostCenter = require('../../../src/modules/vendor/models/vendorCostCenter.model');
 const integrationRepository = require('../../../src/modules/vendor/repositories/vendorIntegrationConfig.repository');
 const integrationAdapterRegistry = require('../../../src/modules/vendor/services/vendorIntegrationAdapterRegistry.service');
 const migrationReviewRepository = require('../../../src/modules/vendor/repositories/vendorMigrationReview.repository');
@@ -124,6 +126,84 @@ describe('vendor.service', () => {
     ]);
     expect(results).toEqual([[choices[1]], [choices[1]], choices]);
     expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns scoped quotes while refreshing cold stock, then removes unavailable SKUs', async () => {
+    const burgerprintsId = '660000000000000000000598';
+    const vendor = { _id: burgerprintsId, code: 'BURGERPRINTS', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId: vendor, status: 'ACTIVE' });
+    costCenterRepository.listOptionsByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'FIRST', standardSize: 'L', standardColor: 'Blue' },
+      { _id: 'second', sku: 'SECOND', standardSize: 'L', standardColor: 'Blue' },
+    ]);
+    const settings = {
+      vendorId: burgerprintsId, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2',
+    };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (update) => update);
+    await service.updateVendorIntegrationConfig(burgerprintsId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const config = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...config, ...settings, status: 'CONNECTED' });
+    let completeStock;
+    const fetchOutOfStockSkus = jest.fn(() => new Promise(resolve => { completeStock = resolve; }));
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchOutOfStockSkus });
+
+    const query = { scope: 'selection', size: 'L', color: 'Blue' };
+    const first = await service.getVendorProductOptions(productId, query);
+    expect(first.stockRefreshing).toBe(true);
+    expect(first.candidates.map(row => row.sku)).toEqual(['FIRST', 'SECOND']);
+    await new Promise(resolve => setImmediate(resolve));
+    completeStock(new Set(['FIRST']));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const refreshed = await service.getVendorProductOptions(productId, query);
+    expect(refreshed.stockRefreshing).toBeUndefined();
+    expect(refreshed.candidates.map(row => row.sku)).toEqual(['SECOND']);
+    expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+  });
+
+  test('starts cold BurgerPrints stock lookup before the full quote rows arrive', async () => {
+    const burgerprintsId = '660000000000000000000595';
+    const vendor = { _id: burgerprintsId, code: 'BURGERPRINTS', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValueOnce({ _id: productId, vendorId: vendor, status: 'ACTIVE' });
+    const settings = {
+      vendorId: burgerprintsId, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2',
+    };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (update) => update);
+    await service.updateVendorIntegrationConfig(burgerprintsId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const config = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...config, ...settings, status: 'CONNECTED' });
+
+    let resolveRows;
+    costCenterRepository.listOptionsByProduct.mockReturnValueOnce(new Promise(resolve => { resolveRows = resolve; }));
+    let resolveStock;
+    const stock = new Promise(resolve => { resolveStock = resolve; });
+    const fetchOutOfStockSkus = jest.fn(() => stock);
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchOutOfStockSkus });
+
+    const reply = service.getVendorProductOptions(productId, {
+      orderedAt: '2026-01-01T00:00:00.000Z', size: 'L', color: 'Blue',
+    });
+    let completed = false;
+    void reply.then(() => { completed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    const startedEarly = fetchOutOfStockSkus.mock.calls.length;
+    resolveRows([
+      { _id: costCenterId, sku: 'FIRST', standardSize: 'L', standardColor: 'Blue' },
+      { _id: 'second', sku: 'SECOND', standardSize: 'L', standardColor: 'Blue' },
+    ]);
+    await new Promise(resolve => setImmediate(resolve));
+    const completedBeforeStock = completed;
+    resolveStock(new Set(['FIRST']));
+    const options = await reply;
+
+    expect(startedEarly).toBe(1);
+    expect(completedBeforeStock).toBe(false);
+    expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+    expect(options.allCandidates.map(row => row.sku)).toEqual(['SECOND']);
+    expect(options.candidates).toEqual(options.allCandidates);
+    expect(costCenterRepository.listOptionsByProduct).toHaveBeenCalledWith(productId, {
+      quoteOnly: true, withHistory: true,
+    });
   });
 
   test('resolves legacy BurgerPrints SKUs by product and preserves catalog case', async () => {
@@ -613,6 +693,20 @@ describe('vendor.service', () => {
     });
   });
 
+  test('does not load historical rates for non-BurgerPrints options with an order date', async () => {
+    costCenterRepository.listOptionsByProduct.mockResolvedValueOnce([
+      { _id: costCenterId, sku: 'PRINTWAY-SKU', baseCostAmount: 1299, currency: 'USD' },
+    ]);
+    const result = await service.getVendorProductOptions(productId, { orderedAt: '2026-01-01T00:00:00.000Z' });
+
+    expect(costCenterRepository.listOptionsByProduct).toHaveBeenCalledWith(productId, {
+      quoteOnly: true, withHistory: false,
+    });
+    expect(result.candidates).toEqual([
+      expect.objectContaining({ sku: 'PRINTWAY-SKU', baseCostAmount: 1299, currency: 'USD' }),
+    ]);
+  });
+
   test('product options use vendor dimensions when standard dimensions are missing', async () => {
     costCenterRepository.listOptionsByProduct.mockResolvedValue([
       { _id: costCenterId, vendorSize: '3,5 in', standardSize: null, vendorColor: null, standardColor: null },
@@ -626,6 +720,159 @@ describe('vendor.service', () => {
     expect(result.allCandidates).toHaveLength(2);
   });
 
+  test('manual MangoTee options show the catalog line for each legacy SKU', async () => {
+    const externalProductId = 'eb526723-52d3-41b3-894e-986eb99e856c';
+    const vendor = { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId: vendor, externalProductId, status: 'ACTIVE' });
+    costCenterRepository.listOptionsByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'ACSO2MT4', standardSize: '5,0 INCH', attributes: { production_line: 'ORM1' } },
+      { _id: 'other', sku: 'CTS-AC-0008', standardSize: '5 INCHES' },
+    ]);
+    const settings = { vendorId, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(vendorId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...encrypted, ...settings, status: 'CONNECTED' });
+    const fetchVariations = jest.fn().mockResolvedValue({
+      items: [{ sku: 'cts-ac-0008', production_line: 'ALPHA' }],
+      pagination: { pages: 1 },
+    });
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchVariations });
+
+    const options = await service.getVendorProductOptions(productId, { size: '5 INCHES' });
+    expect(options.candidates).toEqual([expect.objectContaining({ sku: 'CTS-AC-0008', productionLine: 'ALPHA' })]);
+    expect(options.allCandidates[0]).toEqual(expect.objectContaining({ sku: 'ACSO2MT4', productionLine: 'ORM1' }));
+    expect(fetchVariations).toHaveBeenCalledWith(expect.objectContaining({ productId: externalProductId }));
+  });
+
+  test('manual candidate searches expose the stored MangoTee line without calling the catalog', async () => {
+    costCenterRepository.search.mockResolvedValue({
+      items: [{
+        vendor: { _id: vendorId, code: 'MANGOTEE' },
+        vendorProduct: { _id: productId, externalProductId: 'product-external-id' },
+        vendorCostCenter: { _id: costCenterId, sku: 'CTS-AC-0008', attributes: { production_line: 'ALPHA' } },
+      }],
+      total: 1,
+      page: 1,
+      limit: 20,
+    });
+
+    const result = await service.searchVendorCostCenters({ sku: 'CTS-AC-0008' });
+    expect(result.items[0].vendorCostCenter).toMatchObject({ sku: 'CTS-AC-0008', productionLine: 'ALPHA' });
+    expect(integrationRepository.findByVendorId).not.toHaveBeenCalled();
+  });
+
+  test('manual MangoTee options and candidate search read only stored SKU lines', async () => {
+    const vendor = { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' };
+    const product = { _id: productId, vendorId: vendor, externalProductId: 'mangotee-id', status: 'ACTIVE' };
+    const variants = [
+      { _id: costCenterId, sku: 'LOCAL', attributes: { production_line: ' US1 ' } },
+      { _id: 'missing', sku: 'MISSING', attributes: {} },
+    ];
+    productRepository.findById.mockResolvedValue(product);
+    costCenterRepository.listOptionsByProduct.mockResolvedValue(variants);
+    costCenterRepository.search.mockResolvedValue({
+      items: variants.map(vendorCostCenter => ({ vendor, vendorProduct: product, vendorCostCenter })),
+      total: variants.length,
+    });
+
+    const preview = await service.getVendorProductOptions(productId, { localProductionLinesOnly: true });
+    const search = await service.searchVendorCostCenters({ vendorProductId: productId, localProductionLinesOnly: true });
+    expect(preview.allCandidates.map(row => row.productionLine)).toEqual(['US1', undefined]);
+    expect(search.items.map(row => row.vendorCostCenter.productionLine)).toEqual(['US1', undefined]);
+    expect(integrationRepository.findByVendorId).not.toHaveBeenCalled();
+    expect(integrationAdapterRegistry.getAdapter).not.toHaveBeenCalled();
+  });
+
+  test('backfills missing MangoTee SKU lines from complete pages without persisting ambiguous matches', async () => {
+    const id = '660000000000000000000597';
+    const vendor = { _id: id, code: 'MANGOTEE', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({
+      _id: productId, vendorId: vendor, externalProductId: 'external-uuid', status: 'ACTIVE',
+    });
+    const variants = [
+      { _id: costCenterId, sku: ' sku-one ', attributes: { color: 'blue' } },
+      { _id: 'ambiguous', sku: 'DUPE' },
+      { _id: 'already', sku: 'EXISTING', attributes: { production_line: 'ORM1' } },
+    ];
+    costCenterRepository.listActiveMatchProbesByProducts.mockResolvedValue(variants);
+    costCenterRepository.bulkSetMangoteeProductionLines.mockResolvedValue(1);
+    const settings = { vendorId: id, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(id, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValue({ ...encrypted, ...settings, status: 'CONNECTED' });
+    const fetchVariations = jest.fn(async ({ page }) => ({
+      items: page === 1
+        ? [{ sku: 'SKU-ONE', production_line: ' US1 ' }, { sku: 'DUPE', production_line: 'ALPHA' }]
+        : [{ sku: 'DUPE', production_line: 'ORM1' }, { sku: 'EXISTING', production_line: 'TIKTOK' }],
+      pagination: { pages: 2 },
+    }));
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchVariations });
+    try {
+      const dryRun = await service.backfillMangoteeProductionLines(productId);
+      expect(dryRun).toMatchObject({ scanned: 3, eligible: 1, unresolved: 1, updated: 0 });
+      expect(costCenterRepository.bulkSetMangoteeProductionLines).not.toHaveBeenCalled();
+      const applied = await service.backfillMangoteeProductionLines(productId, { apply: true });
+      expect(applied).toMatchObject({ eligible: 1, unresolved: 1, updated: 1 });
+      expect(costCenterRepository.bulkSetMangoteeProductionLines).toHaveBeenCalledWith(productId, [
+        { ...variants[0], productionLine: 'US1' },
+      ]);
+    } finally {
+      integrationRepository.findByVendorId.mockReset();
+      integrationAdapterRegistry.getAdapter.mockReset();
+    }
+  });
+
+  test('legacy MangoTee models resolve exact SKUs across catalog products and variation pages', async () => {
+    const vendor = { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({
+      _id: productId, vendorId: vendor, code: 'PRODUCT_5000', externalProductId: '5000', status: 'ACTIVE',
+    });
+    costCenterRepository.listOptionsByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'UNGT5N00L' },
+      { _id: 'tik', sku: 'TIK-SKU' },
+      { _id: 'ambiguous', sku: 'DUPLICATE' },
+    ]);
+    const config = { vendorId, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(vendorId, { ...config, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...encrypted, ...config, status: 'CONNECTED' });
+    const fetchCatalog = jest.fn().mockResolvedValue({ items: [
+      { id: 'canonical', name: 'Unisex T-shirt | Gildan 5000' },
+      { id: 'other-line', name: 'T-shirt Gildan 5000' },
+      { id: 'child-model', name: 'Youth T-shirt | Gildan 5000B' },
+    ] });
+    const variations = {
+      canonical: {
+        1: [{ sku: 'DUPLICATE', production_line: 'US1' }],
+        2: [{ sku: 'ungt5n00l', production_line: 'US1' }],
+      },
+      'other-line': { 1: [
+        { sku: 'TIK-SKU', production_line: 'TIKTOK' },
+        { sku: 'DUPLICATE', production_line: 'TIKTOK' },
+      ] },
+    };
+    const fetchVariations = jest.fn(async ({ productId: externalId, page }) => ({
+      items: variations[externalId]?.[page] || [],
+      pagination: { pages: externalId === 'canonical' ? 2 : 1 },
+    }));
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchCatalog, fetchVariations });
+
+    const results = await Promise.all([service.getVendorProductOptions(productId), service.getVendorProductOptions(productId)]);
+    for (const { allCandidates } of results) {
+      expect(allCandidates.map(({ sku, productionLine }) => [sku, productionLine])).toEqual([
+        ['UNGT5N00L', 'US1'], ['TIK-SKU', 'TIKTOK'], ['DUPLICATE', undefined],
+      ]);
+    }
+    expect(fetchCatalog).toHaveBeenCalledTimes(1);
+    expect(fetchCatalog).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ name: '5000' }) }));
+    expect(fetchVariations.mock.calls.map(([r]) => [r.productId, r.page])).toEqual([
+      ['canonical', 1], ['other-line', 1], ['canonical', 2],
+    ]);
+  });
+
   test('product options prefer standard dimensions and filter vendor color fallbacks consistently', async () => {
     costCenterRepository.listOptionsByProduct.mockResolvedValue([
       { _id: costCenterId, standardSize: 'M', vendorSize: 'Medium', standardColor: 'Black', vendorColor: 'BK' },
@@ -637,6 +884,66 @@ describe('vendor.service', () => {
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]).toMatchObject({ id: 'other', size: 'L', color: 'Red' });
     expect(result.allCandidates[0]).toMatchObject({ size: 'M', color: 'Black' });
+  });
+
+  test.each([
+    ['UV', null],
+    ['DTF', 'DTF'],
+  ])('imports MangoTee variants with %s technology and links the existing product', async (technology, printMethod) => {
+    const externalProductId = '8c14c598-5c90-42d0-ba1b-316e3aeb9e65';
+    const sku = `PROD-${externalProductId}`;
+    const product = { _id: productId, vendorId, code: sku.toUpperCase(), name: 'Acrylic Keychain' };
+    vendorRepository.findById.mockResolvedValue({ _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' });
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (config) => config);
+    await service.updateVendorIntegrationConfig(vendorId, {
+      providerKey: 'MANGOTEE',
+      authType: 'API_KEY',
+      accessToken: 'test-token',
+      baseUrl: 'https://v3.mangoteeprints.com/api/public/v1',
+    });
+    integrationRepository.findByVendorId.mockResolvedValue({
+      ...integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0],
+      status: 'CONNECTED',
+    });
+
+    const attributes = { print_areas: ['front'], print_tech: null };
+    const fetchVariations = jest.fn().mockResolvedValue({
+      items: [{ sku: 'AK002', size: '2 INCHES', price: '2.20', production_line: 'ORM1', attributes }],
+    });
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchVariations });
+    productRepository.findByCode.mockResolvedValue(product);
+    productRepository.update.mockImplementationOnce(async (id, patch) => ({ ...product, ...patch }));
+    costCenterRepository.findByProductAndCode.mockResolvedValue(null);
+    costCenterRepository.create.mockImplementationOnce(async (payload) => {
+      const center = new VendorCostCenter(payload);
+      await center.validate();
+      return center.toObject();
+    });
+
+    const input = {
+      vendorId,
+      products: [{ id: externalProductId, sku, name: product.name, attributes: { print_technology: technology } }],
+    };
+    const result = await service.importMangoteeCatalogProducts(input);
+
+    expect(result).toMatchObject({ createdProducts: 0, createdCostCenters: 1, failed: [] });
+    expect(productRepository.update).toHaveBeenCalledWith(productId, expect.objectContaining({ externalProductId }));
+    expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+      vendorProductId: productId,
+      sku: 'AK002',
+      baseCostAmount: 220,
+      printMethod,
+      attributes: { ...attributes, production_line: 'ORM1' },
+    }));
+
+    productRepository.findByCode.mockResolvedValue(await productRepository.update.mock.results[0].value);
+    costCenterRepository.findByProductAndCode.mockResolvedValue(await costCenterRepository.create.mock.results[0].value);
+    await expect(service.importMangoteeCatalogProducts(input)).resolves.toMatchObject({
+      createdProducts: 0,
+      createdCostCenters: 0,
+      failed: [],
+    });
+    expect(costCenterRepository.create).toHaveBeenCalledTimes(1);
   });
 
   test('updateVendorIntegrationConfig stores encrypted secrets and returns masked DTO', async () => {
@@ -906,6 +1213,30 @@ describe('vendor.service', () => {
         })]),
       }),
     ]);
+  });
+
+  test('MangoTee product sync refreshes the SKU line without replacing other attributes', async () => {
+    const externalProductId = 'eb526723-52d3-41b3-894e-986eb99e856c';
+    productRepository.findById.mockResolvedValue({
+      _id: productId, externalProductId, status: 'ACTIVE',
+      vendorId: { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' },
+    });
+    const settings = { vendorId, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(vendorId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...encrypted, ...settings, status: 'CONNECTED' });
+    const fetchVariations = jest.fn().mockResolvedValue({
+      items: [{ sku: 'CTS-AC-0008', production_line: 'ALPHA', price: '2.20' }],
+    });
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchVariations });
+    costCenterRepository.listByProduct.mockResolvedValueOnce([{ _id: costCenterId, sku: 'CTS-AC-0008' }]);
+    costCenterRepository.update.mockResolvedValueOnce({ _id: costCenterId });
+
+    await expect(service.syncVendorProductFromIntegration(productId, {})).resolves.toMatchObject({ updated: 1 });
+    const [, patch] = costCenterRepository.update.mock.calls[0];
+    expect(patch['attributes.production_line']).toBe('ALPHA');
+    expect(patch).not.toHaveProperty('attributes');
   });
 
   test('selects country and service rates without falling back to a different method', () => {

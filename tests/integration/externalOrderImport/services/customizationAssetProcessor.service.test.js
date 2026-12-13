@@ -12,7 +12,12 @@ jest.mock('../../../../src/modules/catalog/public', () => ({
   resolveListingDisplayImage: jest.requireActual('../../../../src/modules/catalog/services/listingImage.service').resolveListingDisplayImage,
 }));
 
+jest.mock('../../../../src/modules/integration/listingImageSync/public', () => ({
+  enqueueSoldListingImage: jest.fn().mockResolvedValue(null),
+}));
+
 jest.mock('../../../../src/modules/customization/public', () => ({
+  getByOrderItem: jest.fn(),
   parseForOrderItem: jest.fn(),
   downloadAssetsForOrderItem: jest.fn(),
   inspectDownloadedZipForOrderItem: jest.fn(),
@@ -35,6 +40,7 @@ jest.mock('../../../../src/modules/integration/externalOrderImport/services/post
 const orderPublic = require('../../../../src/modules/order/public');
 const catalogPublic = require('../../../../src/modules/catalog/public');
 const customizationPublic = require('../../../../src/modules/customization/public');
+const listingImageSync = require('../../../../src/modules/integration/listingImageSync/public');
 const issueRepository = require('../../../../src/modules/integration/externalOrderImport/repositories/externalOrderImportIssue.repository');
 const postImportMappingQueue = require('../../../../src/modules/integration/externalOrderImport/services/postImportMappingQueue.service');
 const { processCustomizationAssets } = require('../../../../src/modules/integration/externalOrderImport/services/customizationAssetProcessor.service');
@@ -53,6 +59,7 @@ describe('customizationAssetProcessor.service', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    customizationPublic.getByOrderItem.mockResolvedValue({ status: 'PENDING' });
     customizationPublic.parseForOrderItem.mockResolvedValue({ status: 'PARSED' });
     customizationPublic.downloadAssetsForOrderItem.mockResolvedValue({ downloadedCount: 1 });
     customizationPublic.inspectDownloadedZipForOrderItem.mockResolvedValue({ zipInspectionStatus: 'INSPECTED' });
@@ -67,6 +74,7 @@ describe('customizationAssetProcessor.service', () => {
       salesChannelCode: 'AMAZON',
       marketplaceCode: 'US',
       asin: 'B0TESTASIN',
+      quantity: 1,
       sku: 'SKU-1',
       title: 'Test listing',
       price: { currency: 'USD' },
@@ -101,13 +109,65 @@ describe('customizationAssetProcessor.service', () => {
     }));
   });
 
+  test.each(['image queue', 'Workbench projection'])(
+    'retries Listing image sync from the persisted extraction after a temporary %s error',
+    async (failure) => {
+      const previewUrl = 'https://m.media-amazon.com/images/I/preview.png';
+      const downloadedZip = {
+        type: 'CUSTOMIZED_URL', status: 'DOWNLOADED', sourceUrl: 'https://example.com/customization.zip',
+        metadata: { zipImageExtractionStatus: 'EXTRACTED' },
+      };
+      const extracted = {
+        _id: 'payload-1', status: 'PARSED', assets: [downloadedZip],
+        parsedData: { amazonCustomization: { customerInputs: {
+          orderId: payload.externalOrderId, orderItemId: payload.externalItemId, listingPreviewImageUrl: previewUrl,
+        } } },
+      };
+      customizationPublic.getByOrderItem.mockResolvedValueOnce({ status: 'PENDING' }).mockResolvedValueOnce(extracted);
+      customizationPublic.downloadAssetsForOrderItem.mockResolvedValueOnce({ downloadedCount: 1 })
+        .mockResolvedValueOnce({ downloadedCount: 0, assets: [downloadedZip], payload: extracted });
+      customizationPublic.extractZipImagesForOrderItem.mockResolvedValue({ payloadId: extracted._id, payload: extracted });
+      orderPublic.findItemById.mockResolvedValue({
+        status: 'CUSTOMIZATION_PARSED', shopId: 'shop-1', salesChannelCode: 'AMAZON', marketplaceCode: 'US',
+        asin: 'B0TESTASIN', sku: 'SKU-1', title: 'Test listing', quantity: 1, listingId: 'old-listing',
+      });
+      orderPublic.updateItemListingId.mockReset().mockResolvedValue({ id: 'item-1' });
+      listingImageSync.enqueueSoldListingImage.mockReset().mockResolvedValue(null);
+      if (failure === 'image queue') listingImageSync.enqueueSoldListingImage.mockRejectedValueOnce(new Error(failure));
+      else orderPublic.updateItemListingId.mockRejectedValueOnce(new Error(failure));
+
+      await expect(processCustomizationAssets({ ...payload })).rejects.toThrow(failure);
+      expect(postImportMappingQueue.enqueuePostImportMappingJob).not.toHaveBeenCalled();
+      orderPublic.findItemById.mockResolvedValue({
+        status: 'CUSTOMIZATION_PARSED', shopId: 'shop-1', salesChannelCode: 'AMAZON', marketplaceCode: 'US',
+        asin: 'B0TESTASIN', sku: 'SKU-1', title: 'Test listing', quantity: 1, listingId: 'listing-1',
+      });
+      await expect(processCustomizationAssets({ ...payload })).resolves.toMatchObject({ downloadedCount: 0 });
+
+      expect(listingImageSync.enqueueSoldListingImage).toHaveBeenCalledTimes(failure === 'image queue' ? 2 : 1);
+      expect(listingImageSync.enqueueSoldListingImage).toHaveBeenLastCalledWith({
+        shopId: 'shop-1', listingId: 'listing-1', asin: 'B0TESTASIN',
+      });
+      expect(orderPublic.updateItemListingId).toHaveBeenCalledTimes(2);
+      expect(orderPublic.updateItemListingId).toHaveBeenLastCalledWith('item-1', 'listing-1');
+      expect(customizationPublic.parseForOrderItem).toHaveBeenCalledTimes(1);
+      expect(customizationPublic.inspectDownloadedZipForOrderItem).toHaveBeenCalledTimes(1);
+      expect(customizationPublic.extractZipImagesForOrderItem).toHaveBeenCalledTimes(1);
+      expect(orderPublic.syncOrderWorkbenchListingImage).toHaveBeenCalledWith('listing-1', previewUrl);
+      expect(postImportMappingQueue.enqueuePostImportMappingJob).toHaveBeenCalledTimes(1);
+    },
+  );
+
   test('marks customization mismatch for review', async () => {
     customizationPublic.extractZipImagesForOrderItem.mockResolvedValue({
       payloadId: 'payload-1',
       payload: {
         parsedData: {
           amazonCustomization: {
-            customerInputs: { orderId: 'DIFFERENT', orderItemId: 'OTHER' },
+            customerInputs: {
+              orderId: 'DIFFERENT', orderItemId: 'OTHER', asin: 'B0TESTASIN',
+              listingPreviewImageUrl: 'https://m.media-amazon.com/images/I/preview.png',
+            },
           },
         },
       },
@@ -116,6 +176,8 @@ describe('customizationAssetProcessor.service', () => {
     await processCustomizationAssets(payload);
 
     expect(customizationPublic.markNeedsReview).toHaveBeenCalledWith('payload-1', expect.stringContaining('Customization JSON mismatch'));
+    expect(orderPublic.updateItemAsin).not.toHaveBeenCalled();
+    expect(catalogPublic.findOrCreateDraftListingForOrderItem).not.toHaveBeenCalled();
     expect(issueRepository.create).toHaveBeenCalledWith(expect.objectContaining({
       issueType: 'CUSTOMIZATION_MISMATCH',
       externalOrderId: '113-1',

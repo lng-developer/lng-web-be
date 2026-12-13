@@ -12,10 +12,10 @@ function getCatalogPublic() {
 }
 
 async function loadFulfillmentStatusContext(orderId) {
-  const items = await orderItemRepository.listAllByOrder(orderId);
+  const items = await orderItemRepository.listAllByOrder(orderId, { select: '_id listingId' });
   const orderItemIds = (items || []).map((item) => String(item._id || item.id));
   const plans = orderItemIds.length
-    ? await getMappingPublic().listFulfillmentPlansForOrderItems(orderItemIds)
+    ? await getMappingPublic().listFulfillmentPlansForOrderItems(orderItemIds, { system: true })
     : [];
   return { items: items || [], orderItemIds, plans: plans || [] };
 }

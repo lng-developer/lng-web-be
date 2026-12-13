@@ -15,7 +15,7 @@ jest.mock('../../src/modules/hr/public', () => ({
   listEmployeeProfilesByAccountIds: jest.fn(), listEmployeeProfilesByEmployeeCodes: jest.fn(),
 }));
 jest.mock('../../src/modules/organization/public', () => ({ listAccountOrganizationSummaries: jest.fn() }));
-jest.mock('../../src/modules/vendorSubmission/public', () => ({ listLatestByProductionTaskIds: jest.fn() }));
+jest.mock('../../src/modules/vendorSubmission/public', () => ({ listLatestByProductionTaskIds: jest.fn(), dispatchAfterQc: jest.fn() }));
 jest.mock('../../src/modules/order/public', () => ({
   assertMarketplaceAllowsFulfillment: jest.fn(),
   addressValidationStatuses: { VALID: 'VALID', OVERRIDDEN: 'OVERRIDDEN' },
@@ -40,6 +40,8 @@ const orderPublic = require('../../src/modules/order/public');
 const ProductionTask = require('../../src/modules/production/models/productionTask.model');
 const repository = require('../../src/modules/production/repositories/productionTask.repository');
 const service = require('../../src/modules/production/services/productionTask.service');
+
+const qcWorker = require('../../src/modules/production/services/qcDispatchScheduler.service');
 
 describe('Production concurrent mutation persistence', () => {
   let database;
@@ -98,6 +100,59 @@ describe('Production concurrent mutation persistence', () => {
     });
     shopPublic.findById.mockResolvedValue({ _id: shopId, name: 'Shop' });
   }
+
+  async function seedPendingQc() {
+    const _id = new mongoose.Types.ObjectId();
+    const orderItemId = new mongoose.Types.ObjectId();
+    const shopId = new mongoose.Types.ObjectId();
+    const orderId = new mongoose.Types.ObjectId();
+    await ProductionTask.collection.insertOne({
+      _id, orderItemId, orderId, shopId, status: 'QC_PENDING', scaleStatus: 'SCALED', qcStatus: 'PENDING', fileChecks: [],
+    });
+    orderPublic.findItemById.mockResolvedValue({ _id: orderItemId, orderId, shopId, status: 'IN_PRODUCTION' });
+    return String(_id);
+  }
+
+  test('approval commits before dispatch, survives a restart and concurrent workers claim only once', async () => {
+    const id = await seedPendingQc();
+    const approve = () => service.submitQc(id, { decision: 'PASSED' }, { system: true });
+    const result = await approve();
+    expect(result).toMatchObject({ qcStatus: 'PASSED', status: 'READY_TO_SEND_VENDOR' });
+    expect(result).not.toHaveProperty('qcDispatch');
+    await approve();
+    expect(auditPublic.record).toHaveBeenCalledTimes(1);
+    expect(vendorSubmissionPublic.dispatchAfterQc).not.toHaveBeenCalled();
+    const stamp = (await ProductionTask.findById(id).lean()).updatedAt;
+    expect((await Promise.all([qcWorker.processNext(), qcWorker.processNext()])).sort()).toEqual([false, true]);
+    expect(vendorSubmissionPublic.dispatchAfterQc).toHaveBeenCalledTimes(1);
+    expect(await ProductionTask.findById(id).lean()).toMatchObject({ updatedAt: stamp });
+    expect(await qcWorker.processNext()).toBe(false);
+  });
+
+  test('rolled back QC leaves no job, lost leases can be reclaimed and stale acknowledgements are ignored', async () => {
+    const id = await seedPendingQc();
+    auditPublic.record.mockRejectedValueOnce(new Error('audit unavailable'));
+    const approve = () => service.submitQc(id, { decision: 'PASSED' }, { system: true });
+    await expect(approve()).rejects.toThrow('audit unavailable');
+    expect(await qcWorker.processNext()).toBe(false);
+    await approve();
+    const expired = new Date(Date.now() - 1000);
+    const task = await repository.claimQcDispatch(new Date(), expired, 'old-claim');
+    const recovered = await repository.claimQcDispatch(new Date(), new Date(Date.now() + 60000), 'new-claim');
+    expect(recovered._id).toEqual(task._id);
+    const stale = await repository.finishQcDispatch(id, 'old-claim');
+    expect(stale.modifiedCount).toBe(0);
+    await repository.finishQcDispatch(id, 'new-claim', expired);
+    vendorSubmissionPublic.dispatchAfterQc.mockRejectedValueOnce(new Error('before vendor call'));
+    await qcWorker.processNext();
+    expect(await qcWorker.processNext()).toBe(false);
+    const stored = await ProductionTask.findById(id).lean();
+    expect(stored.qcDispatch.attempts).toBe(3);
+    expect(stored.qcDispatch.dueAt.getTime()).toBeGreaterThan(Date.now());
+    await ProductionTask.updateOne({ _id: id }, { $set: { 'qcDispatch.dueAt': expired } });
+    await qcWorker.processNext();
+    expect(await qcWorker.processNext()).toBe(false);
+  });
 
   test('recheck updates snapshots without replacing operational state', async () => {
     const orderId = new mongoose.Types.ObjectId();

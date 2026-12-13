@@ -1,8 +1,36 @@
 const ProductionTask = require('../models/productionTask.model');
+const readLargePage = require('../../../shared/utils/readLargePage');
+const shareInFlight = require('../../../shared/utils/shareInFlight');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
+const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const { productionQcStatuses, productionTaskStatuses } = require('../constants/production.constants');
+
+const { BSON } = mongoose.mongo;
+const pendingUrgencyTablePages = new Map();
+const inputPath = 'customizationSnapshot.customerInputs';
+
+function packCustomizationInputs(inputs) {
+  if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs)) return inputs;
+  return packBsonFields(inputs, ['texts', 'options']);
+}
+
+function withCustomizationInputs(task, customerInputs) {
+  return { ...task, customizationSnapshot: { ...task.customizationSnapshot, customerInputs } };
+}
+
+function readTask(task) {
+  const inputs = task?.customizationSnapshot?.customerInputs;
+  return inputs?._packedBson ? withCustomizationInputs(task, unpackBsonFields(inputs)) : task;
+}
+
+function writeTask(patch) {
+  if (process.env.PRODUCTION_TASK_CUSTOMIZATION_PACKED_WRITE !== 'true') return patch;
+  const inputs = patch.customizationSnapshot?.customerInputs;
+  const stored = packCustomizationInputs(inputs);
+  return stored === inputs ? patch : withCustomizationInputs(patch, stored);
+}
 
 const OUTPUT_UPLOADED_STATUSES = [
   productionTaskStatuses.QC_PENDING,
@@ -40,7 +68,10 @@ const LIST_SELECT = [
   'designTypeSource',
   'orderId',
   'orderItemId',
-  'orderSnapshot',
+  'orderSnapshot.status', 'orderSnapshot.caseStatus', 'orderSnapshot.addressValidationStatus',
+  'orderSnapshot.orderedAt', 'orderSnapshot.shipByDate', 'orderSnapshot.assignedStaffId',
+  'orderSnapshot.shippingService.level', 'orderSnapshot.shippingService.name',
+  'orderSnapshot.shippingAddress.name', 'orderSnapshot.buyer.name',
   'orderItemSnapshot',
   'shopId',
   'fulfillmentPlanId',
@@ -72,6 +103,15 @@ const LIST_SELECT = [
   'updatedAt',
 ].join(' ');
 
+const listProjection = Object.fromEntries(LIST_SELECT.split(' ').map(field => [field, 1]));
+
+const tableProjection = Object.fromEntries([
+  '_id', 'orderId', 'orderSnapshot.orderedAt', 'orderSnapshot.shipByDate',
+  'orderItemSnapshot.externalOrderId', 'orderItemSnapshot.salesChannelCode', 'orderItemSnapshot.sku',
+  'shopId', 'status', 'qcStatus', 'designType', 'assignedDesignUserId', 'listingVariantId',
+  'listingSnapshot.scaleDifficulty.level', 'createdAt', 'updatedAt',
+].map(field => [field, 1]));
+
 function addDateRange(filter, field, from, to) {
   if (!from && !to) return;
   filter[field] = {};
@@ -93,17 +133,17 @@ function parseSort(sort) {
 }
 
 async function findById(taskId) {
-  return ProductionTask.findById(taskId).lean();
+  return readTask(await ProductionTask.findById(taskId).lean());
 }
 
 async function findByOrderItem(orderItemId, { session } = {}) {
   const query = ProductionTask.findOne({ orderItemId });
   if (session) query.session(session);
-  return query.lean();
+  return readTask(await query.lean());
 }
 
 async function listByOrderItemIds(orderItemIds = []) {
-  return ProductionTask.find({ orderItemId: { $in: orderItemIds } }).lean();
+  return (await ProductionTask.find({ orderItemId: { $in: orderItemIds } }).lean()).map(readTask);
 }
 
 async function listSummariesByOrderItemIds(orderItemIds = []) {
@@ -119,35 +159,48 @@ function sellerCodeRegex(value) {
 
 async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeOrderCount = false, dateFrom, dateTo } = {}) {
   if (!groups.length || sellerCode === '') return [];
-  const branches = groups.flatMap((group) => group.listings.map(({ listingId, shopId }) => ({
-    asin: group.asin,
-    match: { shopId: toObjectId(shopId), $or: [
-      { 'listingSnapshot.id': String(listingId) },
-      { 'listingSnapshot._id': String(listingId) },
-      { 'listingSnapshot._id': toObjectId(listingId) },
-    ] },
-    condition: { $and: [
-      { $eq: ['$shopId', toObjectId(shopId)] },
-      { $or: [
-        { $eq: ['$listingSnapshot.id', String(listingId)] },
-        { $eq: [{ $toString: '$listingSnapshot._id' }, String(listingId)] },
-      ] },
-    ] },
-  })));
-  if (!branches.length) return [];
+  const shops = new Map();
+  for (const { asin, listings } of groups) {
+    for (const { listingId, shopId } of listings) {
+      const key = String(shopId);
+      if (!shops.has(key)) shops.set(key, { shopId: toObjectId(shopId), listings: new Map() });
+      const byId = shops.get(key).listings;
+      if (!byId.has(String(listingId))) byId.set(String(listingId), asin);
+    }
+  }
+  if (!shops.size) return [];
+  const matches = [];
+  const branches = [];
+  for (const { shopId, listings } of shops.values()) {
+    const ids = [...listings.keys()];
+    matches.push({ shopId, $or: [
+      { 'listingSnapshot.id': { $in: ids } },
+      { 'listingSnapshot._id': { $in: [...ids, ...ids.filter(id => mongoose.isValidObjectId(id)).map(toObjectId)] } },
+    ] });
+    // If old snapshots contain both IDs, keep the first matching group in caller order.
+    branches.push({ case: { $eq: ['$shopId', shopId] }, then: { $let: {
+      vars: { ids: { $literal: ids } },
+      in: { $let: {
+        vars: { current: { $indexOfArray: ['$$ids', '$listingSnapshot.id'] },
+          legacy: { $indexOfArray: ['$$ids', { $toString: '$listingSnapshot._id' }] } },
+        in: { $arrayElemAt: [{ $literal: [...listings.values()] }, { $min: [
+          { $cond: [{ $gte: ['$$current', 0] }, '$$current', ids.length] },
+          { $cond: [{ $gte: ['$$legacy', 0] }, '$$legacy', ids.length] },
+        ] }] },
+      } },
+    } } });
+  }
   const hasAsset = (field) => ({ $ne: [{ $ifNull: [field, null] }, null] });
   const filter = {
     status: { $ne: productionTaskStatuses.CANCELLED },
     'orderSnapshot.status': { $ne: 'CANCELLED' },
     ...(sellerCode ? { 'orderItemSnapshot.sku': sellerCodeRegex(sellerCode) } : {}),
-    $or: branches.map((branch) => branch.match),
+    $or: matches,
   };
   addDateRange(filter, 'createdAt', dateFrom && new Date(dateFrom), dateTo && new Date(dateTo));
   return ProductionTask.aggregate([
     { $match: filter },
-    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1, orderItemId: 1 } : {}), asin: { $switch: { branches: branches.map((branch) => ({
-      case: branch.condition, then: branch.asin,
-    })), default: null } }, checks: { $filter: {
+    { $project: { scaleStatus: 1, ...(includeOrderCount ? { orderId: 1, orderItemId: 1 } : {}), asin: { $switch: { branches, default: null } }, checks: { $filter: {
       input: { $ifNull: ['$fileChecks', []] }, as: 'check', cond: { $and: [
         { $eq: ['$$check.sourceType', 'CUSTOMER_IMAGE'] },
         { $or: [{ $eq: ['$$check.required', true] }, hasAsset('$$check.inputAssetId'),
@@ -183,6 +236,12 @@ async function summarizeScaleFilesByListings(groups = [], { sellerCode, includeO
         pendingOrderItemCount: { $size: { $setDifference: ['$pendingOrderItemIds', [null]] } },
       } : {}) } },
   ]);
+}
+
+function samplePsdBlockedTasks(limit) {
+  return ProductionTask.find({ blockers: 'PSD_MISSING' })
+    .select('orderItemId shopId blockers listingSnapshot.id listingSnapshot._id listingSnapshot.productImageUrl orderItemSnapshot.externalOrderId orderItemSnapshot.productImageUrl')
+    .limit(limit).lean();
 }
 
 async function listPsdBlockedByListingIds(listingIds = []) {
@@ -430,9 +489,10 @@ function mapCountRows(rows = []) {
   }, {});
 }
 
-function urgencyPipeline(filter, skip, limit) {
+function urgencyPipeline(filter, skip, limit, projection) {
   return [
     { $match: filter },
+    ...(projection ? [{ $project: projection }] : []),
     { $set: {
       queueClosed: { $cond: [{ $in: ['$status', ['SENT_TO_VENDOR', 'CANCELLED']] }, 1, 0] },
       queueDeadline: { $ifNull: ['$orderSnapshot.shipByDate', new Date('9999-12-31T00:00:00Z')] },
@@ -449,20 +509,35 @@ async function list(query = {}, { maxLimit = 100 } = {}) {
   const filter = buildFilter(query);
 
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit });
-  const [items, total] = await Promise.all([
-    query.sort === 'urgency'
-      ? ProductionTask.aggregate([...urgencyPipeline(filter, getPaginationOffset({ page, limit }), limit),
-        { $project: Object.fromEntries(LIST_SELECT.split(' ').map(field => [field, 1])) }])
-      : ProductionTask.find(filter)
-      .select(LIST_SELECT)
-      .sort(parseSort(query.sort))
-      .skip(getPaginationOffset({ page, limit }))
-      .limit(limit)
-      .lean(),
-    ProductionTask.countDocuments(filter),
-  ]);
+  const table = query.projection === 'table';
+  const skip = getPaginationOffset({ page, limit });
+  if (table && query.sort === 'urgency') {
+    const key = BSON.EJSON.stringify({ filter, page, limit });
+    return shareInFlight(pendingUrgencyTablePages, key, async () => {
+      const [items, total] = await Promise.all([
+        ProductionTask.aggregate(urgencyPipeline(filter, skip, limit, tableProjection)),
+        ProductionTask.countDocuments(filter),
+      ]);
+      return toPaginatedResult({ items, total, page, limit });
+    });
+  }
+  function readPage() {
+    if (query.sort !== 'urgency') {
+      const sorted = (fields = table ? tableProjection : LIST_SELECT) => ProductionTask.find(filter)
+        .select(fields).sort(parseSort(query.sort)).skip(skip).limit(limit).lean();
+      if (table) return sorted();
+      return readLargePage(limit, sorted, ids => ProductionTask.find({ $and: [filter, { _id: { $in: ids } }] })
+        .select(LIST_SELECT).lean());
+    }
+    return readLargePage(limit,
+      (fields = listProjection) => ProductionTask.aggregate([
+        ...urgencyPipeline(filter, skip, limit), { $project: fields },
+      ]),
+      ids => ProductionTask.aggregate([{ $match: filter }, { $match: { _id: { $in: ids } } }, { $project: listProjection }]));
+  }
+  const [items, total] = await Promise.all([readPage(), ProductionTask.countDocuments(filter)]);
 
-  return toPaginatedResult({ items, total, page, limit });
+  return toPaginatedResult({ items: table ? items : items.map(readTask), total, page, limit });
 }
 
 async function summarize(query = {}) {
@@ -705,17 +780,18 @@ async function summarizeQueueCounts(query = {}) {
 }
 
 async function listForExport(query = {}) {
-  if (query.sort === 'urgency') return ProductionTask.aggregate(urgencyPipeline(buildFilter(query), 0, Math.min(Number(query.limit || 1000), 5000)));
-  return ProductionTask.find(buildFilter(query))
-    .sort(parseSort(query.sort))
-    .limit(Math.min(Number(query.limit || 1000), 5000))
-    .lean();
+  const filter = buildFilter(query);
+  const limit = Math.min(Number(query.limit || 1000), 5000);
+  const tasks = await (query.sort === 'urgency'
+    ? ProductionTask.aggregate(urgencyPipeline(filter, 0, limit))
+    : ProductionTask.find(filter).sort(parseSort(query.sort)).limit(limit).lean());
+  return tasks.map(readTask);
 }
 
 async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     { orderItemId },
-    { $set: payload },
+    { $set: writeTask(payload) },
     {
       upsert: true,
       returnDocument: 'after',
@@ -723,11 +799,11 @@ async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
       setDefaultsOnInsert: true,
       session,
     },
-  ).lean();
+  ).lean());
 }
 
 async function cancelTask(taskId, { session, allowSentToVendor = false, patch = {} } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       _id: taskId,
       ...(allowSentToVendor ? {} : { status: { $ne: productionTaskStatuses.SENT_TO_VENDOR } }),
@@ -736,19 +812,19 @@ async function cancelTask(taskId, { session, allowSentToVendor = false, patch = 
       $set: {
         status: productionTaskStatuses.CANCELLED,
         'orderSnapshot.status': 'CANCELLED',
-        ...patch,
+        ...writeTask(patch),
       },
     },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function updateById(taskId, patch, { session } = {}) {
-  return ProductionTask.findByIdAndUpdate(
+  return readTask(await ProductionTask.findByIdAndUpdate(
     taskId,
-    { $set: patch },
+    { $set: writeTask(patch) },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function upsertByOrderItemWithResult(
@@ -756,7 +832,7 @@ async function upsertByOrderItemWithResult(
 ) {
   const result = await ProductionTask.findOneAndUpdate(
     { orderItemId },
-    { $set: payload, $setOnInsert: setOnInsert },
+    { $set: writeTask(payload), $setOnInsert: writeTask(setOnInsert) },
     {
       upsert: true,
       returnDocument: 'after',
@@ -766,19 +842,19 @@ async function upsertByOrderItemWithResult(
       session,
     },
   ).lean();
-  return { task: result.value, created: !result.lastErrorObject?.updatedExisting };
+  return { task: readTask(result.value), created: !result.lastErrorObject?.updatedExisting };
 }
 
 async function updateByIdIf(taskId, filter, patch, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     { _id: taskId, ...filter },
-    { $set: patch },
+    { $set: writeTask(patch) },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function updateScaledOutputIfMutable(taskId, patch, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       _id: taskId,
       status: {
@@ -792,7 +868,7 @@ async function updateScaledOutputIfMutable(taskId, patch, { session } = {}) {
     },
     { $set: patch },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 function mutableScaleFilter(taskId) {
@@ -810,19 +886,19 @@ function mutableScaleFilter(taskId) {
 }
 
 async function appendFileCheckIfMutable(taskId, fileCheck, { session, assignedDesignUserId } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     { ...mutableScaleFilter(taskId), 'fileChecks.slotKey': { $ne: fileCheck.slotKey },
       ...(assignedDesignUserId ? { assignedDesignUserId } : {}),
     },
     { $push: { fileChecks: fileCheck } },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
 }
 
 async function updateFileCheckOutputIfMutable(
   taskId, fileCheckId, expected, patch, { session, assignedDesignUserId } = {},
 ) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       ...mutableScaleFilter(taskId),
       ...(assignedDesignUserId ? { assignedDesignUserId } : {}),
@@ -839,7 +915,7 @@ async function updateFileCheckOutputIfMutable(
       runValidators: true,
       session,
     },
-  ).lean();
+  ).lean());
 }
 
 async function updateOrderAddressSnapshot(orderId, order = {}) {
@@ -854,13 +930,14 @@ async function updateOrderAddressSnapshot(orderId, order = {}) {
   );
 }
 
-function listQcPassedForWorkScore(limit) {
-  return ProductionTask.find({ qcStatus: productionQcStatuses.PASSED })
-    .sort({ _id: 1 }).limit(limit).lean();
+async function listQcPassedForWorkScore(limit) {
+  const tasks = await ProductionTask.find({ qcStatus: productionQcStatuses.PASSED }).sort({ _id: 1 }).limit(limit).lean();
+  return tasks.map(readTask);
 }
 
-function listByOrderId(orderId) {
-  return ProductionTask.find({ orderId }).sort({ createdAt: 1, _id: 1 }).lean();
+async function listByOrderId(orderId) {
+  const tasks = await ProductionTask.find({ orderId }).sort({ createdAt: 1, _id: 1 }).lean();
+  return tasks.map(readTask);
 }
 
 function findAssignedTaskReferencingInputAsset(assetId, assignedDesignUserId) {
@@ -885,22 +962,51 @@ function findSellerTaskReferencingAsset(assetId, orderItemIds) {
 }
 
 async function removeFileCheck(taskId, fileCheckId) {
-  return ProductionTask.findByIdAndUpdate(
+  return readTask(await ProductionTask.findByIdAndUpdate(
     taskId,
     { $pull: { fileChecks: { _id: fileCheckId, outputAssetId: null } } },
     { returnDocument: 'after' },
-  ).lean();
+  ).lean());
 }
 
 async function removeFileCheckIfMutable(taskId, fileCheckId, { session } = {}) {
-  return ProductionTask.findOneAndUpdate(
+  return readTask(await ProductionTask.findOneAndUpdate(
     {
       ...mutableScaleFilter(taskId),
       fileChecks: { $elemMatch: { _id: fileCheckId } },
     },
     { $pull: { fileChecks: { _id: fileCheckId } } },
     { returnDocument: 'after', runValidators: true, session },
-  ).lean();
+  ).lean());
+}
+
+async function rewriteCustomizationInputs({ mode, dryRun = true, limit = 0 }) {
+  if (!['pack', 'inline'].includes(mode)) throw new Error('Customization rewrite mode must be pack or inline');
+  const pack = mode === 'pack';
+  const filter = {
+    [`${inputPath}._packedBson`]: { $exists: !pack },
+    ...(pack && { $or: ['texts', 'options'].map((key) => ({ [`${inputPath}.${key}`]: { $exists: true } })) }),
+  };
+  const rows = ProductionTask.find(filter).select(`updatedAt ${inputPath}`).sort({ _id: 1 }).limit(limit).lean()
+    .cursor({ batchSize: 50 });
+  const result = { scanned: 0, eligible: 0, written: 0, conflicts: 0, beforeBytes: 0, afterBytes: 0 };
+  for await (const row of rows) {
+    result.scanned += 1;
+    const before = row.customizationSnapshot.customerInputs;
+    const after = pack ? packCustomizationInputs(before) : unpackBsonFields(before);
+    if (after === before) continue;
+    result.eligible += 1;
+    result.beforeBytes += BSON.calculateObjectSize(before);
+    result.afterBytes += BSON.calculateObjectSize(after);
+    if (dryRun) continue;
+
+    const saved = await ProductionTask.collection.updateOne({
+      _id: row._id, updatedAt: row.updatedAt ?? null, [inputPath]: { $eq: before },
+    }, { $set: { [inputPath]: after } });
+    result.written += saved.modifiedCount;
+    result.conflicts += 1 - saved.modifiedCount;
+  }
+  return result;
 }
 
 async function syncListingDisplayImage(listingId, productImageUrl) {
@@ -910,7 +1016,30 @@ async function syncListingDisplayImage(listingId, productImageUrl) {
   );
 }
 
+// Production disables autoIndex. Build only the sparse pending-job index.
+async function ensureQcDispatchIndex() {
+  await ProductionTask.collection.createIndex({ 'qcDispatch.dueAt': 1 }, { sparse: true });
+}
+
+async function claimQcDispatch(now, leaseUntil, claimId) {
+  return ProductionTask.findOneAndUpdate({ 'qcDispatch.dueAt': { $lte: now } }, {
+    $set: { 'qcDispatch.dueAt': leaseUntil, 'qcDispatch.claimId': claimId },
+    $inc: { 'qcDispatch.attempts': 1 },
+  }, { sort: { 'qcDispatch.dueAt': 1 }, returnDocument: 'after', timestamps: false })
+    .select('_id status qcStatus qcBy qcDispatch').lean();
+}
+
+function finishQcDispatch(taskId, claimId, retryAt) {
+  const update = retryAt
+    ? { $set: { 'qcDispatch.dueAt': retryAt }, $unset: { 'qcDispatch.claimId': 1 } }
+    : { $unset: { qcDispatch: 1 } };
+  return ProductionTask.updateOne({ _id: taskId, 'qcDispatch.claimId': claimId }, update, { timestamps: false });
+}
+
 module.exports = {
+  ensureQcDispatchIndex,
+  claimQcDispatch,
+  finishQcDispatch,
   syncListingDisplayImage,
   summarizeScaleFilesByListings,
   findSellerTaskReferencingAsset,
@@ -923,6 +1052,7 @@ module.exports = {
   listByOrderId,
   listPsdBlockedByListingId,
   listPsdBlockedByListingIds,
+  samplePsdBlockedTasks,
   listPsdBlockedByOrderItemIds,
   listPsdBlockedByExternalOrderId,
   listByOrderItemIds,
@@ -935,6 +1065,7 @@ module.exports = {
   appendFileCheckIfMutable,
   removeFileCheck,
   removeFileCheckIfMutable,
+  rewriteCustomizationInputs,
   updateFileCheckOutputIfMutable,
   updateScaledOutputIfMutable,
   updateOrderAddressSnapshot,

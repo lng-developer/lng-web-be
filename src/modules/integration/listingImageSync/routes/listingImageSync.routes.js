@@ -16,11 +16,13 @@ function receiveImage(req, res, next) {
 router.get('/schedules', auth.authenticate, read, asyncHandler(controller.listSchedules));
 router.put('/schedules/:agentId', auth.authenticate, write, asyncHandler(controller.upsertSchedule));
 router.get('/jobs', auth.authenticate, read, asyncHandler(controller.listJobs));
+router.get('/jobs/:jobId', auth.authenticate, read, asyncHandler(controller.getJob));
 router.post('/jobs', auth.authenticate, write, asyncHandler(controller.createJob));
 router.post('/jobs/:jobId/pause', auth.authenticate, write, asyncHandler(controller.pause));
 router.post('/jobs/:jobId/resume', auth.authenticate, write, asyncHandler(controller.resume));
 router.post('/jobs/:jobId/retry', auth.authenticate, write, asyncHandler(controller.retry));
 router.post('/agent/commands/:commandId/items/query', auth.authenticate, extensionOnly, asyncHandler(controller.getCommandItems));
+router.post('/agent/commands/:commandId/items/:itemId/start', auth.authenticate, extensionOnly, asyncHandler(controller.startItem));
 router.post('/agent/commands/:commandId/items/:itemId/result', auth.authenticate, extensionOnly, receiveImage, asyncHandler(controller.recordResult));
 router.post('/agent/commands/:commandId/pause', auth.authenticate, extensionOnly, asyncHandler(controller.pauseCommand));
 module.exports = router;

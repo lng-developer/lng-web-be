@@ -64,6 +64,7 @@ const cancelSchema = Joi.object({
 
 const retrySchema = Joi.object({
   reason: Joi.string().trim().max(1000).allow(null, ''),
+  resend: Joi.boolean(),
 });
 
 const submitToVendorSchema = Joi.object({
