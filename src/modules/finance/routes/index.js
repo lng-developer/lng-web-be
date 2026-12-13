@@ -11,6 +11,7 @@ const importController = require('../controllers/financeImport.controller');
 const cashFlowController = require('../controllers/financeCashFlow.controller');
 const adsShopMappingController = require('../controllers/adsShopMapping.controller');
 const adsUnassignedRowController = require('../controllers/adsUnassignedRow.controller');
+const monthlyRevenueTargetController = require('../controllers/monthlyRevenueTarget.controller');
 const { financePermissions } = require('../constants/finance.constants');
 
 const router = express.Router();
@@ -35,6 +36,20 @@ const upload = multer({
 router.get('/health', (req, res) => {
   res.status(200).json({ module: 'finance', status: 'ok' });
 });
+
+router.get(
+  '/monthly-revenue-targets/:month',
+  authPublic.authenticate,
+  requireRead,
+  asyncHandler(monthlyRevenueTargetController.get),
+);
+
+router.put(
+  '/monthly-revenue-targets/:month',
+  authPublic.authenticate,
+  requireRead,
+  asyncHandler(monthlyRevenueTargetController.save),
+);
 
 router.post(
   '/imports/transactions',

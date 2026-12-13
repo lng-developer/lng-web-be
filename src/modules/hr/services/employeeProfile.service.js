@@ -585,7 +585,7 @@ async function withProfileAvatar(profileId, authContext = {}, callback) {
   if (!hasGlobalEmployeePermission(authContext, employeeAvatarReadPermissions)) {
     assertCanAccessProfile(authContext, current, [hrPermissions.EMPLOYEE_READ, hrPermissions.EMPLOYEE_WRITE]);
   }
-  return mediaPublic.withAssetLocalReadFile(current.avatarAssetId, callback);
+  return mediaPublic.withAssetLocalReadFile(current.avatarAssetId, callback, { allowDevelopmentAvatar: true });
 }
 
 async function withMyProfileAvatar(authContext = {}, callback) {
@@ -596,7 +596,7 @@ async function withMyProfileAvatar(authContext = {}, callback) {
   if (!current || current.isDeleted || !current.avatarAssetId) {
     throw new AppError('Employee avatar not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
-  return mediaPublic.withAssetLocalReadFile(current.avatarAssetId, callback);
+  return mediaPublic.withAssetLocalReadFile(current.avatarAssetId, callback, { allowDevelopmentAvatar: true });
 }
 
 async function deleteProfile(profileId, authContext = {}) {

@@ -164,7 +164,7 @@ describe('employeeProfile service', () => {
       callback,
     );
 
-    expect(mediaPublic.withAssetLocalReadFile).toHaveBeenCalledWith(avatarAssetId, callback);
+    expect(mediaPublic.withAssetLocalReadFile).toHaveBeenCalledWith(avatarAssetId, callback, { allowDevelopmentAvatar: true });
     expect(result).toBe('streamed');
   });
 
@@ -187,7 +187,7 @@ describe('employeeProfile service', () => {
 
     const result = await service.withMyProfileAvatar({ accountId }, callback);
 
-    expect(mediaPublic.withAssetLocalReadFile).toHaveBeenCalledWith(avatarAssetId, callback);
+    expect(mediaPublic.withAssetLocalReadFile).toHaveBeenCalledWith(avatarAssetId, callback, { allowDevelopmentAvatar: true });
     expect(result).toBe('streamed');
   });
 

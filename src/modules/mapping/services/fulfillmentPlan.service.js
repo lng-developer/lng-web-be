@@ -1141,6 +1141,7 @@ async function buildPreview(orderItemId, authContext, options = {}, preloadedIte
   preview.skuNormalization = applySkuNormalizeRules(
     item.externalData?.originalSku || item.externalData?.skuNormalization?.originalSku || item.sku,
     skuNormalizeRules.filter((rule) => isOrderRuleEffective(rule, order?.orderedAt)),
+    { asin: item.asin },
   );
   const catalogSku = applySkuNormalizeRules(
     item.externalData?.originalSku || item.externalData?.skuNormalization?.originalSku || item.sku,

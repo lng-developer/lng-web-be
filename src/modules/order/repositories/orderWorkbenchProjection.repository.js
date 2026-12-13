@@ -60,6 +60,7 @@ function toDate(value) {
 function buildFilter(query = {}) {
   const filter = {};
   if (query.recordId) filter.orderId = toObjectId(query.recordId);
+  else if (query.recordIds?.length) filter.orderId = { $in: query.recordIds.map(toObjectId) };
   const directFields = ['shopId', 'status', 'salesChannelCode', 'marketplaceCode', 'externalAccountId', 'costCenterStatus', 'psdStatus', 'addressValidationStatus', 'caseStatus'];
   directFields.forEach((field) => {
     const source = field === 'externalAccountId' ? query.seller : query[field];
