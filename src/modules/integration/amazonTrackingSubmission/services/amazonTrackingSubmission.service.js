@@ -99,8 +99,13 @@ function buildTsvFeed(feedRows) {
   return { tsv, checksum, filename };
 }
 
-async function findConfirmationItems(shipments, options) {
+async function findConfirmationItems(shipments, options, parallelPreview = false) {
   const ids = [...new Set(shipments.map(s => s.orderItemId).filter(Boolean).map(String))];
+  if (parallelPreview && ids.length > 250 && process.env.MONGO_PAGE_READ_STRATEGY !== 'direct') {
+    const batchSize = Math.ceil(ids.length / 4);
+    const batches = Array.from({ length: 4 }, (_, i) => ids.slice(i * batchSize, (i + 1) * batchSize));
+    return (await Promise.all(batches.map(batch => orderPublic.findItemsForMarketplaceConfirmation(batch, options)))).flat();
+  }
   return ids.length ? orderPublic.findItemsForMarketplaceConfirmation(ids, options) : [];
 }
 
@@ -110,9 +115,9 @@ function marketplaceOrderId(shipment, item) {
 
 async function prepareFeedRows(shipments, {
   shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false, validateOnly = false,
-  orderItemById = null,
+  orderItemById = null, parallelPreview = false,
 } = {}) {
-  orderItemById ??= new Map((await findConfirmationItems(shipments)).map(i => [String(i._id || i.id), i]));
+  orderItemById ??= new Map((await findConfirmationItems(shipments, undefined, parallelPreview)).map(i => [String(i._id || i.id), i]));
 
   const missingDates = allowBacklogTrackingFallback ? shipments.filter(row =>
     row.provider && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
@@ -519,7 +524,8 @@ async function previewSubmission(payload, authContext) {
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:READ');
   const paged = Number.isInteger(payload.page);
   const keepSelectedItems = Array.isArray(payload.shipmentIds) && payload.shipmentIds.length > 0;
-  const options = { shopId: payload.shopId, keepSelectedItems, allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback };
+  const parallelPreview = paged && !keepSelectedItems && payload.filter !== 'PENDING';
+  const options = { shopId: payload.shopId, keepSelectedItems, allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback, parallelPreview };
   let shipments = [];
   let prepared;
   let mongoTotals;
@@ -538,7 +544,9 @@ async function previewSubmission(payload, authContext) {
         prepared = await preparePendingPreviewRows(shipments, options);
       }
     }
-    if (!prepared) shipments = await shipmentPublic.findShippedByShop(payload.shopId, { limit });
+    if (!prepared) shipments = await shipmentPublic.findShippedByShop(payload.shopId, {
+      limit, ...(parallelPreview ? { parallelPreview } : {}),
+    });
   } else if (typeof shipmentPublic.findReadyForMarketplaceUpload === 'function') {
     shipments = await shipmentPublic.findReadyForMarketplaceUpload(payload.shopId, { limit: 200 });
   }

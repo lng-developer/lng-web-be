@@ -1,6 +1,7 @@
 const Shipment = require('../models/shipment.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
+const { hydratePage } = require('../../../shared/utils/readLargePage');
 const { escapeRegex } = require('../../../shared/utils/search');
 const { shipmentStatuses, AMAZON_TRACKING_NUMBER_PATTERN, AMAZON_SHIPPING_SERVICES } = require('../constants/shipment.constants');
 
@@ -121,15 +122,26 @@ const amazonTrackingPendingProjection = Object.fromEntries([
 ]);
 
 async function findShippedByShop(shopId, {
-  limit = 200, pendingMarketplaceOnly = false, confirmedIdentityOnly = false, shipmentIds,
+  limit = 200, pendingMarketplaceOnly = false, confirmedIdentityOnly = false, shipmentIds, parallelPreview = false,
 } = {}) {
   const direction = pendingMarketplaceOnly ? 1 : -1;
-  const query = Shipment.find({
+  const filter = {
     shopId: toObjectId(shopId),
     status: shipmentStatuses.SHIPPED,
     ...(shipmentIds ? { _id: { $in: shipmentIds.map(toObjectId) } } : {}),
     ...(pendingMarketplaceOnly ? { marketplaceConfirmationStatus: { $in: [null, '', 'PENDING', 'FAILED'] } } : {}),
-  }, confirmedIdentityOnly ? amazonTrackingPendingProjection : amazonTrackingFields)
+  };
+  if (parallelPreview && limit === 0 && !confirmedIdentityOnly && process.env.MONGO_PAGE_READ_STRATEGY !== 'direct') {
+    const keys = await Shipment.find(filter, '_id updatedAt').sort({ shippedAt: direction, _id: direction }).lean();
+    if (!keys.length) return [];
+    if (keys.length > 250 && keys.every(key => key.updatedAt instanceof Date)) {
+      const rows = await hydratePage(keys, ids => Shipment.find(
+        { ...filter, _id: { $in: ids } }, `${amazonTrackingFields} updatedAt`,
+      ).lean().batchSize(ids.length));
+      if (rows) return rows;
+    }
+  }
+  const query = Shipment.find(filter, confirmedIdentityOnly ? amazonTrackingPendingProjection : amazonTrackingFields)
     .sort({ shippedAt: direction, _id: direction })
     .limit(limit)
     .lean();

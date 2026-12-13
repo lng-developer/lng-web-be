@@ -138,3 +138,50 @@ test('keeps the complete pending count when the bounded Mongo preview falls back
     history.mockRestore();
   }
 });
+
+test('parallel history reads match direct Confirmed and All results for a large shop', async () => {
+  const db = mongoose.connection.db;
+  const shopId = id();
+  const shippedAt = new Date('2026-12-03T12:00:00Z');
+  const rows = Array.from({ length: 280 }, (_, i) => {
+    const externalOrderId = `114-1234567-${String(Math.floor(i / 2)).padStart(7, '0')}`;
+    const item = { _id: id(), shopId, externalOrderId, externalItemId: String(i + 1), marketplaceQuantity: 2 };
+    return {
+      item,
+      shipment: {
+        _id: id(), vendorSubmissionId: id(), shopId, orderItemId: item._id, externalOrderId,
+        status: 'SHIPPED', marketplaceConfirmationStatus: i % 7 ? 'CONFIRMED' : 'PENDING',
+        shippedAt, reportedShippedAt: shippedAt, updatedAt: shippedAt,
+        carrier: 'USPS Ground Advantage', trackingNumber: '9214490374008505426627',
+      },
+    };
+  });
+  await db.collection('orderitems').insertMany(rows.map(row => row.item));
+  await db.collection('shipments').insertMany(rows.map(row => row.shipment));
+
+  const queries = [
+    { filter: 'CONFIRMED', page: 1 },
+    { filter: 'ALL', page: 2 },
+    { filter: 'CONFIRMED', page: 1, search: '5426627', rowStatus: 'statusConfirmed' },
+  ].map(query => ({ ...query, shopId: String(shopId), limit: 10 }));
+  const previousStrategy = process.env.MONGO_PAGE_READ_STRATEGY;
+  const order = require('../../src/modules/order/public');
+  const findItems = jest.spyOn(order, 'findItemsForMarketplaceConfirmation');
+  try {
+    process.env.MONGO_PAGE_READ_STRATEGY = 'direct';
+    const direct = await Promise.all(queries.map(query => service.previewSubmission(query, auth)));
+    expect(findItems).toHaveBeenCalledTimes(queries.length);
+    findItems.mockClear();
+
+    delete process.env.MONGO_PAGE_READ_STRATEGY;
+    const parallel = await Promise.all(queries.map(query => service.previewSubmission(query, auth)));
+    expect(findItems).toHaveBeenCalledTimes(4 * queries.length);
+    expect(parallel).toEqual(direct);
+    expect(parallel[0].items).toHaveLength(10);
+    expect(parallel[0].counts.all).toBe(140);
+  } finally {
+    findItems.mockRestore();
+    if (previousStrategy === undefined) delete process.env.MONGO_PAGE_READ_STRATEGY;
+    else process.env.MONGO_PAGE_READ_STRATEGY = previousStrategy;
+  }
+});
