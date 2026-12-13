@@ -33,6 +33,7 @@ fs.writeFileSync('ecosystem.develop.json', JSON.stringify({ apps: [{
   min_uptime: 10000, max_restarts: 5, kill_timeout: 10000,
   env: { APP_ENV: 'development', NODE_ENV: 'production', OUTBOUND_MODE: 'blocked', BACKGROUND_JOBS_ENABLED: 'false',
     MANUAL_VENDOR_APPLY_JOBS_ENABLED: 'true',
+    FULFILLMENT_ORDER_SNAPSHOT_ENABLED: 'true',
     TEAMS_SYNC_ENABLED: 'false', TEAMS_OUTBOX_ENABLED: 'false', SQL_ATTENDANCE_ENABLED: 'false',
     AMAZON_ADS_GMAIL_ENABLED: 'false' },
 }]}));
@@ -63,6 +64,7 @@ if (app?.pm2_env.pm_cwd !== process.cwd()
     || app.pm2_env.pm_exec_path !== require('path').join(process.cwd(), 'src/server.js')
     || app.pm2_env.BACKGROUND_JOBS_ENABLED !== 'false'
     || app.pm2_env.MANUAL_VENDOR_APPLY_JOBS_ENABLED !== 'true'
+    || app.pm2_env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED !== 'true'
     || app.pm2_env.OUTBOUND_MODE !== 'blocked') {
   throw new Error('PM2 did not activate the intended isolated develop release');
 }
