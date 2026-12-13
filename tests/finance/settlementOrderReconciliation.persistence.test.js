@@ -19,11 +19,13 @@ beforeAll(async () => {
 test('distinguishes missing and ambiguous Transaction coverage from explicitly matched periods', () => {
   const order = { externalOrderId: 'ORDER', currency: 'USD' };
   const activity = { ...order, transactionType: 'Order', amountType: 'ItemFees', amount: -125 };
-  const sale = { ...order, rawReference: { dedupKey: 'sale' }, transactionStatus: 'Released', settlementId: 'S1' };
+  const sale = { ...order, transactionType: 'Order Payment', rawReference: { dedupKey: 'sale' }, transactionStatus: 'Released', settlementId: 'S1' };
   const settlement = { settlementId: 'S1', periodEndAt: new Date('2026-11-25') };
   const evidence = {
     activities: [activity],
-    memberships: [{ _id: order, settlementIds: ['S1', 'S2'] }],
+    memberships: [{ _id: order, activities: [
+      { settlementId: 'S1', transactionType: 'Order' }, { settlementId: 'S2', transactionType: 'Order' },
+    ] }],
     transactions: [
       sale,
       { ...sale, transactionStatus: 'Deferred', rawReference: { dedupKey: 'deferred' }, settlementId: null },
@@ -43,6 +45,12 @@ test('distinguishes missing and ambiguous Transaction coverage from explicitly m
   const later = { ...unassigned, postedAt: new Date('2026-12-01') };
   expect(summarizeSettlementOrders({ ...evidence, transactions: [sale, later] }, settlement).items[0])
     .toMatchObject({ status: 'MATCHED' });
+  const split = [{ _id: order, activities: [
+    { settlementId: 'S1', transactionType: 'Order' }, { settlementId: 'S2', transactionType: 'Refund' },
+  ] }];
+  expect(summarizeSettlementOrders({ ...evidence, memberships: split, transactions: [
+    unassigned, { ...unassigned, transactionType: 'Refund', rawReference: { dedupKey: 'refund' } },
+  ] }, settlement).items[0]).toMatchObject({ status: 'MATCHED', feeDelta: 0 });
 });
 afterAll(async () => {
   await mongoose.disconnect();

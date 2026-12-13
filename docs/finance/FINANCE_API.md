@@ -119,7 +119,7 @@ Compares released Amazon Transaction fees and refunds against Settlement activit
 
 The response contains `items`, `pagination`, and unfiltered `counts` by status. Each item has `externalOrderId`, `currency`, `status`, `reasons`, `transactionFee`, `settlementFee`, `feeDelta`, `transactionRefund`, `settlementRefund`, and `refundDelta`. Monetary values are minor units. Deltas are Transaction minus Settlement. Transaction amounts and deltas are null when a safe comparison cannot be made.
 
-`MATCHED` means both amounts agree. `NEEDS_REVIEW` flags a difference or ambiguous evidence. `WAITING_TRANSACTION` means released Transaction data is unavailable. If a Transaction has no settlement ID, it can match only when there is no evidence of another settlement for that order and currency. Results reflect the latest imported data. The comparison does not create fee or refund records or change payout receipt status.
+`MATCHED` means both amounts agree. `NEEDS_REVIEW` flags a difference or ambiguous evidence. `WAITING_TRANSACTION` means released Transaction data is unavailable. If a Transaction has no settlement ID, the comparison uses the order's sale or refund activity only when that activity is associated with a single settlement. A sale and a refund can belong to separate settlements. Results reflect the latest imported data. The comparison does not create fee or refund records or change payout receipt status.
 
 ### GET `/api/finance/snapshots`
 

@@ -5,6 +5,11 @@ const orderKey = row => JSON.stringify([row.externalOrderId, row.currency]);
 const refundComponents = new Set(['PRINCIPAL', 'SHIPPING', 'GIFTWRAP']);
 const taxComponents = new Set(['TAX', 'SHIPPINGTAX', 'GIFTWRAPTAX']);
 
+function activityType(row) {
+  const type = normalize(row.transactionType);
+  return type === 'ORDERPAYMENT' ? 'ORDER' : type;
+}
+
 function groupOrders(rows) {
   const groups = new Map();
   for (const row of rows) {
@@ -50,16 +55,27 @@ function reconcileOrder(activities, transactions, memberships, fees, refunds, se
   const order = { externalOrderId, currency, settlementFee: amounts.fee, settlementRefund: amounts.refund };
   if (amounts.unsupported) return pendingOrReview(order, 'NEEDS_REVIEW', 'UNSUPPORTED_ACTIVITY');
 
+  const requiredTypes = new Set(activities.map(activityType));
   const released = transactions.filter(row => normalize(row.transactionStatus) === 'RELEASED');
   const currentId = String(settlement.settlementId);
   const periodEnd = settlement.periodEndAt || settlement.depositAt;
   const unassigned = released.filter(row => (!row.settlementId || row.settlementId === '---')
+    && requiredTypes.has(activityType(row))
     && (!periodEnd || !row.postedAt || new Date(row.postedAt) <= new Date(periodEnd)));
-  const otherSettlement = memberships.some(id => id !== currentId)
-    || released.some(row => row.settlementId && row.settlementId !== '---' && row.settlementId !== currentId);
-  if (unassigned.length && otherSettlement) return pendingOrReview(order, 'NEEDS_REVIEW', 'AMBIGUOUS_SETTLEMENT');
-  const matched = [...released.filter(row => row.settlementId === currentId), ...unassigned];
-  if (!matched.length) return pendingOrReview(order, 'WAITING_TRANSACTION', 'MISSING_RELEASED_TRANSACTION');
+  const assigned = released.filter(row => row.settlementId && row.settlementId !== '---');
+  const ambiguousTypes = new Set([...memberships, ...assigned]
+    .filter(row => row.settlementId !== currentId).map(activityType));
+  if (unassigned.some(row => ambiguousTypes.has(activityType(row)))) {
+    return pendingOrReview(order, 'NEEDS_REVIEW', 'AMBIGUOUS_SETTLEMENT');
+  }
+  const matched = [...assigned.filter(row => row.settlementId === currentId), ...unassigned];
+  const matchedTypes = new Set(matched.map(activityType));
+  if ([...requiredTypes].some(type => !matchedTypes.has(type))) {
+    return pendingOrReview(order, 'WAITING_TRANSACTION', 'MISSING_RELEASED_TRANSACTION');
+  }
+  if (matched.some(row => !requiredTypes.has(activityType(row)))) {
+    return pendingOrReview(order, 'NEEDS_REVIEW', 'UNSUPPORTED_ACTIVITY');
+  }
   if (matched.some(row => !row.rawReference?.dedupKey)) {
     return pendingOrReview(order, 'NEEDS_REVIEW', 'UNIDENTIFIED_TRANSACTION');
   }
@@ -84,7 +100,7 @@ function summarizeSettlementOrders(evidence, settlement, query = {}) {
   const transactions = groupOrders(evidence.transactions);
   const fees = groupOrders(evidence.fees);
   const refunds = groupOrders(evidence.refunds);
-  const memberships = new Map(evidence.memberships.map(row => [orderKey(row._id), row.settlementIds]));
+  const memberships = new Map(evidence.memberships.map(row => [orderKey(row._id), row.activities]));
   const counts = { MATCHED: 0, NEEDS_REVIEW: 0, WAITING_TRANSACTION: 0 };
   const items = [];
   for (const [key, rows] of groups) {

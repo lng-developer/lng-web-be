@@ -546,7 +546,10 @@ async function loadSettlementOrderEvidence(settlement) {
   const [memberships, transactions] = await Promise.all([
     MarketplaceSettlementLedgerLine.aggregate([
       { $match: { ...orderScope, ledgerCategory: 'SETTLEMENT_ACTIVITY', settlementId: { $type: 'string', $ne: '' } } },
-      { $group: { _id: { externalOrderId: '$externalOrderId', currency: '$currency' }, settlementIds: { $addToSet: '$settlementId' } } },
+      { $group: {
+        _id: { externalOrderId: '$externalOrderId', currency: '$currency' },
+        activities: { $addToSet: { settlementId: '$settlementId', transactionType: '$transactionType' } },
+      } },
     ]),
     MarketplaceSettlementLedgerLine.find({ ...orderScope, ledgerCategory: 'TRANSACTION' })
       .select('externalOrderId settlementId currency transactionType transactionStatus postedAt rawReference.dedupKey').lean(),
