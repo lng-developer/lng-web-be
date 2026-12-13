@@ -38,6 +38,7 @@ const publicPort = {
   listSubmittedHistoryForTracking: service.listSubmittedHistoryForTracking,
   listTrackingDiscoveryPage: service.listTrackingDiscoveryPage,
   recheckReadyProductionTasks: service.recheckReadyProductionTasks,
+  reconcileMerchizeImports: service.reconcileMerchizeImports,
   summarizePerformance: service.summarizePerformance,
   summarizePerformancePage: service.summarizePerformancePage,
 };
