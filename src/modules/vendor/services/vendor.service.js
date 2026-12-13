@@ -26,6 +26,7 @@ const {
   toVendorCostCenterDto,
   toCompactVendor,
   toVendorIntegrationConfigDto,
+  toBeefulOrderDto,
   toLenfulOrderDto,
 } = require('../dtos/vendor.dto');
 const {
@@ -1443,6 +1444,125 @@ async function importPrintwayCatalogProducts({
   return result;
 }
 
+function isBeefulVendor(vendor) {
+  return vendor?.providerKey === 'BEEFUL' || vendor?.code === 'BEEFUL';
+}
+
+const beefulInventory = new Map();
+
+function loadBeefulInventory(vendorId, fresh = false) {
+  const id = String(vendorId);
+  const cached = beefulInventory.get(id);
+  if (!fresh && cached?.expiresAt > Date.now()) return cached.promise;
+  const entry = { expiresAt: Date.now() + 5 * 60_000 };
+  entry.promise = getBeefulCredential(id)
+    .then(credential => integrationAdapterRegistry.getAdapter('BEEFUL').fetchInventory(credential))
+    .catch(error => {
+      entry.expiresAt = Date.now() + 30_000;
+      logger.warn('beeful_stock_unavailable', { vendorId: id, errorCode: error.code });
+      throw error;
+    });
+  beefulInventory.set(id, entry);
+  return entry.promise;
+}
+
+async function beefulStock(vendorId, fresh = false) {
+  try {
+    return (await loadBeefulInventory(vendorId, fresh)).stock;
+  } catch (error) {
+    if (fresh) throw error;
+    return new Map();
+  }
+}
+
+async function availableBeefulSkus(vendorId) {
+  const stock = await beefulStock(vendorId);
+  return [...stock.keys()].filter(sku => stock.get(sku) > 0);
+}
+
+async function getBeefulProducts(vendorId) {
+  const { styles } = await loadBeefulInventory(vendorId, true);
+  const items = [...styles].map(([id, rows]) => ({
+    id, name: rows[0].name, brand: rows.find(row => row.brand)?.brand || null,
+    total: rows.length, inStock: rows.filter(row => row.stock > 0).length,
+  }));
+  return { items: items.sort((a, b) => a.id.localeCompare(b.id)) };
+}
+
+async function importBeefulCatalogProducts({ vendorId, styles }, authContext) {
+  const inventory = await loadBeefulInventory(vendorId, true);
+  const existing = await productRepository.findBeefulProducts(vendorId, styles);
+  const selection = styles.map(style => {
+    const rows = inventory.styles.get(style);
+    if (!rows?.length) throw validationError('Unknown BeeFul style ' + style);
+    const code = 'PRODUCT_' + style;
+    const matches = existing.filter(product => product.externalProductId === style || product.code === code);
+    const product = matches[0];
+    if (matches.length > 1 || (product?.externalProductId && product.externalProductId !== style)) {
+      throw conflict('Conflicting BeeFul product for style ' + style);
+    }
+    return { style, code, product, rows };
+  });
+  const result = { total: 0, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
+  for (const { style, code, product, rows } of selection) {
+    const productId = product?._id || (await createVendorProduct({
+      vendorId, code, name: rows[0].name, externalProductId: style, currency: 'USD',
+    }, authContext)).id;
+    if (product) {
+      if (!product.externalProductId) await updateVendorProduct(productId, { externalProductId: style }, authContext);
+      result.updatedProducts++;
+    } else result.createdProducts++;
+    const variants = rows.map(row => ({
+      sku: row.sku, size: row.size, color: row.color, name: row.name + ' - ' + row.size + ' / ' + row.color,
+      beeful: { variantId: row.variant_id, stock: row.stock, style, brand: row.brand, productCode: row.productCode,
+        colorCode: row.colorCode, hex: row.hex, weight: row.weight, weightUnit: row.weight_unit,
+        width: row.width, height: row.height, length: row.length, dimensionUnit: row.dimension_unit },
+    }));
+    const saved = await costCenterRepository.bulkUpsertBeeful(vendorId, productId, variants);
+    result.createdCostCenters += saved.upsertedCount;
+    result.updatedCostCenters += saved.matchedCount;
+    result.total += variants.length;
+  }
+  result.created = result.createdProducts + result.createdCostCenters;
+  await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT',
+    entity: 'beeful-catalog-import:' + vendorId, authContext,
+    metadata: { vendorId, providerKey: 'BEEFUL', styles, total: result.total } });
+  return result;
+}
+
+async function getBeefulCredential(vendorId) {
+  await assertVendorActive(vendorId);
+  const credential = await getVendorIntegrationCredential(vendorId, 'BEEFUL', { refreshIfExpiring: false });
+  if (!credential) throw validationError('Connected BeeFul credentials are required');
+  return credential;
+}
+
+async function assertBeefulStock(credential, lines) {
+  const adapter = integrationAdapterRegistry.getAdapter('BEEFUL');
+  const inventory = await adapter.fetchInventory(credential);
+  adapter.assertStock(inventory.stock, lines);
+}
+
+async function createBeefulOrder(credential, payload) {
+  return integrationAdapterRegistry.getAdapter('BEEFUL').createOrder(credential, payload);
+}
+
+function getBeefulSubmittedOrder(externalId, options) {
+  return integrationAdapterRegistry.getAdapter('BEEFUL').fetchSubmittedOrder(externalId, options);
+}
+
+async function getBeefulCatalog(vendorId, query = {}) {
+  const credential = await getBeefulCredential(vendorId);
+  return integrationAdapterRegistry.getAdapter('BEEFUL').fetchCatalog({ credential, query });
+}
+
+async function getBeefulOrder(vendorId, orderNumber) {
+  const credential = await getBeefulCredential(vendorId);
+  const order = await integrationAdapterRegistry.getAdapter('BEEFUL').fetchOrder({ credential, orderNumber });
+  if (!order) throw notFound('BeeFul order not found');
+  return toBeefulOrderDto(order);
+}
+
 async function getLenfulCatalog(vendorId, query = {}) {
   const adapter = integrationAdapterRegistry.getAdapter('LENFUL');
   if (!adapter?.fetchCatalog) throw validationError('Lenful catalog adapter is not implemented');
@@ -2243,7 +2363,7 @@ async function assertTwinklprintStock(credential, items) {
   }
 }
 
-async function filterAvailableVendorCostCenters(vendor, rows, { waitForStock = true, product, fresh = false } = {}) {
+async function filterAvailableVendorCostCenters(vendor, rows, { waitForStock = true, product, fresh = false, quantity = 1, orderedAt } = {}) {
   if (isTwinklprintVendor(vendor) && rows.length) {
     const productCode = product?.externalProductId || product?.code;
     const printTech = product?.metadata?.twinklprint?.printTech || rows[0].metadata?.twinklprint?.printTech;
@@ -2253,6 +2373,15 @@ async function filterAvailableVendorCostCenters(vendor, rows, { waitForStock = t
         return new Map();
       });
     return rows.filter(row => twinklprintSkuAvailable(stock, row.sku, fresh));
+  }
+  if (isBeefulVendor(vendor) && rows.length) {
+    const priced = rows.filter(row => row.baseCostAmount > 0 && (!orderedAt || selectCostRate(row, orderedAt).baseCostAmount > 0));
+    if (!priced.length) {
+      if (fresh) throw conflict('Set the BeeFul SKU price effective on the order date before mapping', { sku: rows[0].sku });
+      return [];
+    }
+    const stock = await beefulStock(vendor._id || vendor.id, fresh);
+    return priced.filter(row => stock.get(normalizeCode(row.sku)) >= Math.max(1, quantity));
   }
   if (!isBurgerprintsVendor(vendor) || !rows.length) return rows;
   const vendorId = String(vendor._id || vendor.id || '');
@@ -2429,7 +2558,10 @@ async function getVendorProductOptions(productId, {
   const product = await assertActiveVendorProduct(productId);
   if (scope === 'dimensions') {
     const skus = isTwinklprintVendor(product.vendorId) ? await twinklprintAvailableSkus(product) : undefined;
-    const combinations = await costCenterRepository.listOptionDimensionsByProduct(productId, skus);
+    const combinations = isBeefulVendor(product.vendorId)
+      ? await costCenterRepository.listOptionDimensionsByProduct(productId,
+        await availableBeefulSkus(product.vendorId._id || product.vendorId.id), true)
+      : await costCenterRepository.listOptionDimensionsByProduct(productId, skus);
     if (isBurgerprintsVendor(product.vendorId) && combinations.length) {
       void getBurgerprintsOutOfStockSkus(String(product.vendorId._id || product.vendorId.id));
     }
@@ -2445,15 +2577,16 @@ async function getVendorProductOptions(productId, {
 
   const scopedSelection = scope === 'selection';
   const burgerprints = isBurgerprintsVendor(product.vendorId);
+  const withHistory = (burgerprints || isBeefulVendor(product.vendorId)) && Boolean(orderedAt);
   const stockVendorId = burgerprints ? String(product.vendorId._id || product.vendorId.id || '') : '';
   // Full options still wait for stock, so start that lookup alongside the quote read.
   if (!scopedSelection && stockVendorId) void getBurgerprintsOutOfStockSkus(stockVendorId);
   const costCenters = await costCenterRepository.listOptionsByProduct(productId, {
     quoteOnly: true,
-    withHistory: burgerprints && Boolean(orderedAt),
+    withHistory,
     ...(scopedSelection ? { size, color } : {}),
   });
-  const availableRows = filterAvailableVendorCostCenters(product.vendorId, costCenters, { product, waitForStock: !scopedSelection });
+  const availableRows = filterAvailableVendorCostCenters(product.vendorId, costCenters, { product, orderedAt, waitForStock: !scopedSelection });
   const stockRefreshing = scopedSelection && Boolean(burgerprintsStock.get(stockVendorId)?.refresh);
   const availableCostCenters = await availableRows;
   const rows = availableCostCenters.map((row) => ({
@@ -2470,7 +2603,7 @@ async function getVendorProductOptions(productId, {
   const mangotee = isMangoteeVendor(product.vendorId);
   const mangoLines = localProductionLinesOnly ? new Map() : await lookupMangoteeSkuLines(product, rows);
   const toCandidate = (row) => {
-    const rate = burgerprints && orderedAt ? selectCostRate(row, orderedAt) : row;
+    const rate = withHistory ? selectCostRate(row, orderedAt) : row;
     const productionLine = mangotee && (mangoteeLineName(row.attributes?.production_line) || mangoLines.get(normalizeCode(row.sku)));
     return {
       id: String(row._id || row.id),
@@ -2724,12 +2857,18 @@ async function assertActiveVendorProduct(productId) {
   return product;
 }
 
-async function listVendorCostCenters(productId, query = {}) {
-  await assertActiveVendorProduct(productId);
+async function listVendorCostCenters(productId, { freshStock, ...query } = {}) {
+  const product = await assertActiveVendorProduct(productId);
   const result = await costCenterRepository.list({
     ...query,
     vendorProductId: productId,
   });
+  if (isBeefulVendor(product.vendorId)) {
+    const stock = await beefulStock(product.vendorId._id || product.vendorId.id, freshStock);
+    return toPaginatedResponse(result, row => ({
+      ...toVendorCostCenterDto(row), stock: stock.get(normalizeCode(row.sku)) ?? null, priceMissing: !(row.baseCostAmount > 0),
+    }));
+  }
   return toPaginatedResponse(result, toVendorCostCenterDto);
 }
 
@@ -2793,6 +2932,13 @@ async function syncVendorProductFromIntegration(productId, authContext, { usePai
     await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT', entity: product, authContext,
       metadata: { ...result, usePaidSecondSide, missing: result.missing.slice(0, 100) } });
     return { ...result, items: [] };
+  }
+  if (provider === 'BEEFUL') {
+    const style = product.externalProductId || /^PRODUCT_(.+)$/.exec(product.code)?.[1];
+    if (!style) throw validationError('Set the BeeFul style as the external product ID before syncing');
+    const result = await importBeefulCatalogProducts({ vendorId: String(product.vendorId._id || product.vendorId.id),
+      styles: [style] }, authContext);
+    return { total: result.total, matched: result.total, updated: result.total, missing: [], items: [] };
   }
   if (provider === 'BURGERPRINTS') {
     const result = await syncBurgerprintsShipping(product, adapter);
@@ -3015,6 +3161,10 @@ async function searchVendorCostCenters({ localProductionLinesOnly = false, ...qu
   const stockFilters = await Promise.all(products
     .filter(product => isTwinklprintVendor(product.vendorId) && product.vendorId.status === recordStatuses.ACTIVE)
     .map(async product => ({ productId: product._id, skus: await twinklprintAvailableSkus(product) })));
+  const beeIds = await vendorRepository.listActiveBeefulIds(query.vendorId);
+  stockFilters.push(...await Promise.all(beeIds.map(async vendorId => ({
+    vendorId, skus: await availableBeefulSkus(vendorId),
+  }))));
   const result = await costCenterRepository.search({
     ...query,
     stockFilters,
@@ -3058,6 +3208,13 @@ module.exports = {
   updateVendorIntegrationConfig,
   deleteVendorIntegrationConfig,
   getVendorIntegrationCredential,
+  assertBeefulStock,
+  createBeefulOrder,
+  getBeefulSubmittedOrder,
+  getBeefulProducts,
+  importBeefulCatalogProducts,
+  getBeefulCatalog,
+  getBeefulOrder,
   getLenfulCatalog,
   getMerchizeCatalog,
   importMerchizeCatalogProducts,

@@ -95,6 +95,21 @@ describe('shipment.service', () => {
     expect(repository.updateMarketplaceConfirmationIfCurrent).not.toHaveBeenCalled();
   });
 
+  test('BeeFul keeps a printed label pending until the carrier picks it up', async () => {
+    let row = { ...shipment, provider: 'BEEFUL' };
+    repository.findActiveByVendorSubmission.mockImplementation(async () => row);
+    repository.findById.mockImplementation(async () => row);
+    repository.updatePendingTracking.mockImplementation(async (_id, patch) => (row = { ...row, ...patch }));
+    repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => (row = { ...row, ...patch }));
+    const tracking = { provider: 'BEEFUL', trackingNumber: '9234690384072900026671', carrier: 'USPS' };
+    await service.applyTrackingUpdate(vendorSubmissionId, tracking, { system: true });
+    expect(row).toMatchObject({ status: 'TRACKING_PENDING', trackingNumber: tracking.trackingNumber, shippedAt: null });
+    expect(orderPublic.transitionItemStatus).not.toHaveBeenCalled();
+    await service.applyTrackingUpdate(vendorSubmissionId, { ...tracking, shipmentStatus: 'SHIPPED',
+      reportedShippedAt: '2025-06-17T17:00:00Z', shippedAt: '2025-06-17T17:00:00Z' }, { system: true });
+    expect(row).toMatchObject({ status: 'SHIPPED', reportedShippedAt: new Date('2025-06-17T17:00:00Z') });
+  });
+
   test('ships a pending LNG Group package when its tracking and label date are present', async () => {
     const existing = {
       ...shipment, provider: 'LNG_GROUP', status: 'TRACKING_PENDING',
@@ -2214,7 +2229,11 @@ describe('shipment.service', () => {
       failed: 0,
       items: [],
     });
-    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledTimes(8);
+    const { SUPPORTED_TRACKING_PROVIDERS } = require('../../../src/modules/shipment/constants/shipment.constants');
+    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledTimes(SUPPORTED_TRACKING_PROVIDERS.length);
+    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'BEEFUL', limit: 25 }), expect.anything(),
+    );
     expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledWith(
       expect.objectContaining({ provider: 'TWINKLPRINT', limit: 25 }),
       expect.anything(),

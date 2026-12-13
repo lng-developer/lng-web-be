@@ -15,6 +15,7 @@ const orderPublic = require('../../order/public');
 const productionPublic = require('../../production/public');
 const mediaPublic = require('../../media/public');
 const vendorPublic = require('../../vendor/public');
+const { assertOutboundAllowed } = require('../../../shared/utils/outboundPolicy');
 const submitRegistry = require('./submitAdapters/registry');
 const vendorOrderId = require('./vendorOrderId.service');
 const {
@@ -785,6 +786,9 @@ async function bundleReadySiblingSubmissions(submission, authContext, provider) 
     })
   );
 
+  if (provider === 'BEEFUL' && submissions.some(entry => entry?.status !== vendorSubmissionStatuses.READY)) {
+    throw conflict('All BeeFul items must be ready before sending this order');
+  }
   const validSubmissions = submissions.filter((entry) => entry
     && (!['BURGERPRINTS', 'TWINKLPRINT'].includes(provider) || entry.status === vendorSubmissionStatuses.READY));
   if (validSubmissions.length <= 1) return submission;
@@ -792,7 +796,7 @@ async function bundleReadySiblingSubmissions(submission, authContext, provider) 
   const readySubmissions = await Promise.all(validSubmissions.map(refreshSubmissionVendorUrls));
   const bundledItems = readySubmissions.map((s) => s.payloadSnapshot);
   const bundledSubmissionIds = validSubmissions.map((s) => String(s.id || s._id));
-  const bundledTaskIds = ['BURGERPRINTS', 'TWINKLPRINT'].includes(provider)
+  const bundledTaskIds = ['BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'].includes(provider)
     ? validSubmissions.map((entry) => String(entry.productionTaskId))
     : vendorTasks.map((t) => String(t.id || t._id));
 
@@ -1173,7 +1177,8 @@ async function retry(submissionId, payload = {}, authContext) {
     throw conflict('Only failed vendor submissions can be retried', { status: submission.status });
   }
   if (payload.resend === true) {
-    if (!['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT'].includes(submission.provider)
+    if (submission.provider === 'BEEFUL') assertOutboundAllowed();
+    if (!['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT', 'BEEFUL'].includes(submission.provider)
       || submission.vendorExternalOrderId || submission.vendorOrderCode || submission.submittedAt) {
       throw conflict('This vendor submission must be reviewed before it can be resent');
     }
@@ -1304,7 +1309,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
               payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
-                ...(['BURGERPRINTS', 'MERCHIZE', 'TWINKLPRINT'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
+                ...(['BURGERPRINTS', 'MERCHIZE', 'TWINKLPRINT', 'BEEFUL'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
             submittedBy: authContext?.accountId || null,
@@ -1386,6 +1391,22 @@ async function syncBundledSiblingSubmissionsOnFailure(primarySubmission, error, 
   }
 }
 
+async function assertBeefulItems(snapshot, credential, lines) {
+  const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+  const ids = items.map(item => snapshotId(item.vendorCostCenter));
+  const centers = await vendorPublic.listActiveVendorCostCentersByIds(ids);
+  const byId = new Map(centers.map(row => [snapshotId(row), row]));
+  for (const [index, item] of items.entries()) {
+    const center = byId.get(ids[index]);
+    if (!center || String(center.vendorId) !== credential.vendorId
+      || String(center.vendorProductId) !== snapshotId(item.vendorProduct)
+      || center.sku?.trim().toUpperCase() !== lines[index]?.sku || !(center.baseCostAmount > 0)) {
+      throw validationError('Check BeeFul SKU mapping and price before submitting: ' + lines[index]?.sku);
+    }
+  }
+  await vendorPublic.assertBeefulStock(credential, lines);
+}
+
 async function assertBundleReady(submission, vendorId) {
   const submissionId = String(submission._id || submission.id);
   for (const id of submission.payloadSnapshot?.bundledSubmissionIds || []) {
@@ -1456,7 +1477,7 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
     })));
   }
   let taskImages;
-  if (adapter.provider === 'TWINKLPRINT') {
+  if (['TWINKLPRINT', 'BEEFUL'].includes(adapter.provider)) {
     const tasks = await productionPublic.getTasksByOrderId(submission.orderId, { system: true });
     taskImages = new Map(tasks.map(task => [
       snapshotId(task), task.listingSnapshot?.productImageUrl || task.orderItemSnapshot?.productImageUrl,
@@ -1580,6 +1601,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     throw validationError('Provider does not match mapped vendor');
   }
   const adapter = submitRegistry.getAdapter(provider);
+  if (provider === 'BEEFUL') assertOutboundAllowed();
 
   if (submission.status === vendorSubmissionStatuses.SUBMITTING && submission.merchizeImport?.stage === 'PENDING') {
     return toVendorSubmissionDto(submission, { detail: true });
@@ -1611,7 +1633,11 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   }
   const order = provider === 'BURGERPRINTS' ? await orderPublic.findById(submission.orderId) : undefined;
   const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order, metadata: integration.metadata };
-  const reserveClientId = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS', 'TWINKLPRINT'].includes(provider);
+  const reserveClientId = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'].includes(provider);
+  const beeCredential = provider === 'BEEFUL'
+    ? await vendorPublic.getVendorIntegrationCredential(vendorId, provider, { refreshIfExpiring: false })
+    : null;
+  if (provider === 'BEEFUL' && !beeCredential) throw validationError('BeeFul credentials are not configured');
 
   if (dryRun) {
     const submitPayload = await buildSubmitPayload(submission, payloadOptions);
@@ -1620,6 +1646,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
       const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
       await assertTwinklprintSubmissionStock(submission.payloadSnapshot, credential);
     }
+    if (beeCredential) await assertBeefulItems(submission.payloadSnapshot, beeCredential, submitPayload.line_items);
     return {
       provider: adapter.provider,
       dryRun: true,
@@ -1656,11 +1683,12 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     }
     const submitPayload = await buildSubmitPayload(claimed, payloadOptions);
     adapter.validatePayload(submitPayload);
-    const credential = burgerprintsCredential || await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
+    const credential = beeCredential || burgerprintsCredential || await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor credentials are not configured');
-    if (['BURGERPRINTS', 'TWINKLPRINT'].includes(provider)) await assertBundleReady(claimed, vendorId);
+    if (['BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'].includes(provider)) await assertBundleReady(claimed, vendorId);
     await orderPublic.assertMarketplaceAllowsFulfillment(claimed.orderId, claimed.orderItemId);
     if (provider === 'TWINKLPRINT') await assertTwinklprintSubmissionStock(claimed.payloadSnapshot, credential);
+    if (beeCredential) await assertBeefulItems(claimed.payloadSnapshot, beeCredential, submitPayload.line_items);
     dispatchStarted = true;
     submitResult = await adapter.submitPayload(submitPayload, { credential, idempotencyKey: operationKey });
   } catch (error) {
@@ -1847,7 +1875,7 @@ async function reconcile(submissionId, payload = {}, authContext) {
   });
   if (remoteFound) {
     await repairProductionHandoff(updated, authContext);
-    if (['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'TWINKLPRINT'].includes(updated.provider)) {
+    if (['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'].includes(updated.provider)) {
       await syncBundledSiblingSubmissionsOnSuccess(updated, {
         externalId: updated.vendorExternalOrderId,
       }, { provider: updated.provider }, authContext);

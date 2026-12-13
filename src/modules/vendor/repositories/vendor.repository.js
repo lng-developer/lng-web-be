@@ -34,6 +34,11 @@ async function findById(vendorId) {
   return Vendor.findById(vendorId).lean();
 }
 
+function listActiveBeefulIds(vendorId) {
+  return Vendor.find({ ...(vendorId && { _id: vendorId }), status: 'ACTIVE',
+    $or: [{ code: 'BEEFUL' }, { providerKey: 'BEEFUL' }] }).distinct('_id');
+}
+
 async function findByCode(code) {
   return Vendor.findOne({ code }).lean();
 }
@@ -75,6 +80,7 @@ async function update(vendorId, patch) {
 module.exports = {
   create,
   findById,
+  listActiveBeefulIds,
   findByCode,
   findByLegacyId,
   list,

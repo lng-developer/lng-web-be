@@ -100,7 +100,11 @@ const refreshVendorIntegrationCredentialSchema = Joi.object({
   providerKey: Joi.string().trim().uppercase().valid(...Object.values(vendorProviderKeys)).required(),
 });
 
-const lenfulCatalogQuerySchema = Joi.object({
+const importBeefulCatalogSchema = Joi.object({
+  styles: Joi.array().items(Joi.string().trim().uppercase().pattern(/^[A-Z0-9_.-]{1,60}$/)).unique().min(1).max(100).required(),
+});
+
+const vendorCatalogQuerySchema = Joi.object({
   q: Joi.string().trim().max(160).allow(''),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(250),
@@ -190,7 +194,7 @@ const lenfulTrackingQuerySchema = Joi.object({
   externalOrderId: Joi.string().trim().min(1).max(200).required(),
 });
 
-const lenfulOrderQuerySchema = Joi.object({
+const vendorOrderQuerySchema = Joi.object({
   orderNumber: Joi.string().trim().min(1).max(200).required(),
 });
 
@@ -303,6 +307,7 @@ const costRateUpdateSchema = Joi.object({
 );
 
 const listVendorCostCentersQuerySchema = Joi.object({
+  freshStock: Joi.boolean(),
   code: Joi.string().trim().uppercase().max(80),
   sku: Joi.string().trim().uppercase().max(120),
   standardSize: Joi.string().trim().max(80),
@@ -378,7 +383,8 @@ module.exports = {
   updateVendorSchema,
   updateVendorIntegrationConfigSchema,
   refreshVendorIntegrationCredentialSchema,
-  lenfulCatalogQuerySchema,
+  importBeefulCatalogSchema,
+  vendorCatalogQuerySchema,
   merchizeCatalogQuerySchema,
   importMerchizeCatalogProductsSchema,
   mangoteeCatalogQuerySchema,
@@ -388,7 +394,7 @@ module.exports = {
   printwayCatalogQuerySchema,
   importPrintwayCatalogProductsSchema,
   lenfulTrackingQuerySchema,
-  lenfulOrderQuerySchema,
+  vendorOrderQuerySchema,
   listVendorProductsQuerySchema,
   listVendorMigrationReviewsQuerySchema,
   assignVendorMigrationProductTypeGroupSchema,

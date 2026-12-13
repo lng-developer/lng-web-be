@@ -872,7 +872,8 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     reportedShippedAt: update.reportedShippedAt,
     vendorShipMethod: update.vendorShipMethod,
     vendorShipDate,
-    keepTrackingPending: update.provider === 'LNG_GROUP' && !lngReady,
+    keepTrackingPending: (update.provider === 'LNG_GROUP' && !lngReady)
+      || (update.provider === 'BEEFUL' && !nextStatus),
     useVendorLabelDate: lngReady,
     note: update.note || null,
   }, authContext, poll);
@@ -917,7 +918,8 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
     if (submission.status !== 'SUBMITTED' || trackingOrderKey(deriveTrackingIdentity(submission), submission.vendorExternalOrderId) !== siblingOf.key) return;
     const current = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
     if (!current || shouldSkipShipment(current)) return;
-    if (current.trackingNumber && (current.provider !== 'BURGERPRINTS' || current.trackingNumber !== siblingOf.trackingNumber)) return;
+    if (current.trackingNumber && (!['BURGERPRINTS', 'BEEFUL'].includes(current.provider)
+      || current.trackingNumber !== siblingOf.trackingNumber)) return;
   }
   const pending = poll?.pending;
   if (!pending && (poll || submission.status !== 'SUBMITTED')) {

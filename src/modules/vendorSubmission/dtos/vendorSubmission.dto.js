@@ -52,7 +52,7 @@ function toVendorSubmissionDto(submission, { detail = false } = {}) {
     vendorId: toId(vendor.id || vendor._id),
     vendorCostCenterId: toId(submission.vendorCostCenterId),
     status: submission.status,
-    provider: submission.provider || null,
+    provider: submission.provider || (vendor.code === 'BEEFUL' || vendor.providerKey === 'BEEFUL' ? 'BEEFUL' : null),
     submitClaimedAt: submission.submitClaimedAt || null,
     submitAttemptCount: submission.submitAttemptCount || 0,
     vendorExternalOrderId: submission.vendorExternalOrderId || null,

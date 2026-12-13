@@ -83,13 +83,15 @@ test('starts one serial worker per provider plus legacy drain and closes every w
   config.shipment.trackingQueueEnabled = true;
   try {
     const workers = worker.startVendorTrackingWorker();
-    expect(workers).toHaveLength(9);
+    const { SUPPORTED_TRACKING_PROVIDERS } = require('../../../src/modules/shipment/constants/shipment.constants');
+    expect(workers).toHaveLength(SUPPORTED_TRACKING_PROVIDERS.length + 1);
+    expect(createWorker).toHaveBeenCalledWith('vendor-tracking-beeful', expect.any(Function), { concurrency: 1 });
     expect(createWorker).toHaveBeenCalledWith('vendor-tracking-twinklprint', expect.any(Function), { concurrency: 1 });
     expect(createWorker).toHaveBeenCalledWith('vendor-tracking-mangotee', expect.any(Function), { concurrency: 1 });
     expect(createWorker).toHaveBeenCalledWith('vendor-tracking-burgerprints', expect.any(Function), { concurrency: 1 });
     expect(worker.startVendorTrackingWorker()).toBe(workers);
     await worker.stopVendorTrackingWorker();
-    expect(close).toHaveBeenCalledTimes(9);
+    expect(close).toHaveBeenCalledTimes(workers.length);
   } finally { config.shipment.trackingQueueEnabled = false; }
 });
 

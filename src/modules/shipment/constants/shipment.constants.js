@@ -90,6 +90,7 @@ const SUPPORTED_TRACKING_PROVIDERS = Object.freeze([
   'TWINKLPRINT',
   'MANGOTEE',
   'BURGERPRINTS',
+  'BEEFUL',
 ]);
 
 module.exports = {
