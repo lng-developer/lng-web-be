@@ -21,6 +21,8 @@ const {
   merchizeCatalogQuerySchema,
   importMerchizeCatalogProductsSchema,
   mangoteeCatalogQuerySchema,
+  syncVendorProductSchema,
+  importTwinklprintCatalogProductsSchema,
   importMangoteeCatalogProductsSchema,
   printwayCatalogQuerySchema,
   importPrintwayCatalogProductsSchema,
@@ -175,6 +177,16 @@ async function getMangoteeCatalog(req, res) {
   });
 }
 
+async function getTwinklprintCatalog(req, res) {
+  const query = assertValid(mangoteeCatalogQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ data: await service.getTwinklprintCatalog(req.params.vendorId, query) });
+}
+
+async function importTwinklprintCatalogProducts(req, res) {
+  const { products } = assertValid(importTwinklprintCatalogProductsSchema, req.body);
+  res.status(httpStatus.OK).json({ data: await service.importTwinklprintCatalogProducts({ vendorId: req.params.vendorId, products }, auditAuth(req)) });
+}
+
 async function getBurgerprintsCatalog(req, res) {
   const query = assertValid(mangoteeCatalogQuerySchema, req.query);
   res.status(httpStatus.OK).json({ data: await service.getBurgerprintsCatalog(req.params.vendorId, query) });
@@ -301,7 +313,9 @@ async function listVendorCostCenters(req, res) {
 }
 
 async function syncVendorProduct(req, res) {
-  res.status(httpStatus.OK).json({ success: true, data: await service.syncVendorProductFromIntegration(req.params.id, auditAuth(req)) });
+  const options = assertValid(syncVendorProductSchema, req.body || {});
+  const data = await service.syncVendorProductFromIntegration(req.params.id, auditAuth(req), options);
+  res.status(httpStatus.OK).json({ success: true, data });
 }
 
 async function createVendorCostCenter(req, res) {
@@ -358,6 +372,8 @@ module.exports = {
   getMerchizeCatalog,
   importMerchizeCatalogProducts,
   getMangoteeCatalog,
+  getTwinklprintCatalog,
+  importTwinklprintCatalogProducts,
   getBurgerprintsCatalog,
   importBurgerprintsCatalogProducts,
   importMangoteeCatalogProducts,

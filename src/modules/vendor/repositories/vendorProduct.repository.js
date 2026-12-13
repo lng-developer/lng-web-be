@@ -230,6 +230,16 @@ async function listActiveByProductTypeGroup(productTypeGroupId) {
   }).sort({ code: 1, _id: 1 })).lean();
 }
 
+async function listTwinklprintStockProducts({ vendorId, vendorProductId, productTypeGroupId, includeDifferentProductType }) {
+  return withVendor(VendorProduct.find({
+    status: recordStatuses.ACTIVE,
+    'metadata.twinklprint': { $exists: true },
+    ...(vendorId && { vendorId }),
+    ...(vendorProductId && { _id: vendorProductId }),
+    ...(productTypeGroupId && !includeDifferentProductType && { productTypeGroupId }),
+  }).select('vendorId code externalProductId metadata.twinklprint.printTech')).lean();
+}
+
 async function listActiveByVendor(vendorId, { productTypeGroupId } = {}) {
   return VendorProduct.find({
     vendorId,
@@ -249,6 +259,14 @@ async function listActiveByIds(productIds = []) {
   })).lean();
 }
 
+async function saveTwinklprintShipping(product, snapshot, session) {
+  return VendorProduct.updateOne(
+    { _id: product._id, __v: product.__v ?? { $exists: false } },
+    { $set: { 'metadata.twinklprint.shipping': snapshot }, $inc: { __v: 1 } },
+    { session },
+  );
+}
+
 async function update(productId, patch) {
   return withVendor(VendorProduct.findByIdAndUpdate(
     productId,
@@ -262,6 +280,7 @@ async function deleteById(productId) {
 }
 
 module.exports = {
+  saveTwinklprintShipping,
   create,
   createMany,
   countAll,
@@ -275,6 +294,7 @@ module.exports = {
   cursorAllForExport,
   listActiveByProductTypeGroup,
   listActiveByVendor,
+  listTwinklprintStockProducts,
   listActiveByIds,
   update,
   deleteById,

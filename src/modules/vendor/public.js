@@ -1,6 +1,11 @@
 const service = require('./services/vendor.service');
 
+const twinklprint = require('./services/twinklprint.adapter');
+
 const publicPort = {
+  getTwinklprintOrder: twinklprint.getOrder,
+  createTwinklprintOrder: twinklprint.createOrder,
+  placeTwinklprintOrder: twinklprint.placeOrder,
   getVendorById: service.getVendorById,
   findVendorByCode: service.findVendorByCode,
   getVendorProductById: service.getVendorProductById,
@@ -12,6 +17,7 @@ const publicPort = {
   getVendorProductOptions: service.getVendorProductOptions,
   isBurgerprintsVendor: service.isBurgerprintsVendor,
   filterAvailableVendorCostCenters: service.filterAvailableVendorCostCenters,
+  assertTwinklprintStock: service.assertTwinklprintStock,
   resolveBurgerprintsCatalogSkus: service.resolveBurgerprintsCatalogSkus,
   getBurgerprintsStandardShipping: service.getBurgerprintsStandardShipping,
   getBurgerprintsShipping: service.getBurgerprintsShipping,

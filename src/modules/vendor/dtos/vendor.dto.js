@@ -1,3 +1,5 @@
+const twinklprintFees = require('../utils/twinklprintFees');
+
 function toId(value) {
   return value === undefined || value === null ? null : String(value);
 }
@@ -117,6 +119,7 @@ function toVendorCostCenterDto(costCenter, { detail = false } = {}) {
     facilityName: costCenter.metadata?.burgerprints?.partnerName || null,
     importTaxAmount: costCenter.importTaxAmount,
     additionalCosts: costCenter.additionalCosts || {},
+    ...(costCenter.metadata?.twinklprint && { printSurcharges: twinklprintFees(costCenter.metadata.twinklprint) }),
     status: costCenter.status,
   };
 

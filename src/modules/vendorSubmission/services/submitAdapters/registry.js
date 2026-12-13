@@ -1,3 +1,4 @@
+const twinklprint = require('./twinklprint.adapter');
 const merchize = require('./merchize.adapter');
 const burgerprints = require('./burgerprints.adapter');
 const printway = require('./printway.adapter');
@@ -10,6 +11,7 @@ const errorCodes = require('../../../../shared/constants/errorCodes');
 const httpStatus = require('../../../../shared/constants/httpStatus');
 
 const adapters = new Map([
+  [twinklprint.provider, twinklprint],
   [merchize.provider, merchize],
   [burgerprints.provider, burgerprints],
   [printway.provider, printway],

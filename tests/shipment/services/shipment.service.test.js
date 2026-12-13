@@ -2214,7 +2214,11 @@ describe('shipment.service', () => {
       failed: 0,
       items: [],
     });
-    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledTimes(7);
+    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledTimes(8);
+    expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'TWINKLPRINT', limit: 25 }),
+      expect.anything(),
+    );
     expect(vendorSubmissionPublic.listSubmittedForTracking).toHaveBeenCalledWith(
       expect.objectContaining({ provider: 'LNG_GROUP', limit: 25 }),
       expect.anything(),

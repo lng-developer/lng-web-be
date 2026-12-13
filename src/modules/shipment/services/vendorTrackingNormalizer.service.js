@@ -4,6 +4,7 @@ const PROVIDER_ALIASES = Object.freeze([
   ['MERCHFOX', ['merchfox', 'merch fox']],
   ['MERCHIZE', ['merchize']],
   ['PRINTWAY', ['printway', 'print way', 'pw']],
+  ['TWINKLPRINT', ['twinklprint', 'twinkl print']],
   ['MANGOTEE', ['mangotee', 'mango tee']],
   ['SS88', ['ss88', 'mmoseller']],
   ['LUXURY_PRO', ['luxurypro', 'luxury pro']],

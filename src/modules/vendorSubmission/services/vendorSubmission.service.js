@@ -1,4 +1,4 @@
-const { persistSubmittedVendorCost, trySyncSubmittedCosts } = require('./vendorOrderCost.service');
+const { matchesVendorItems, persistSubmittedVendorCost, trySyncSubmittedCosts } = require('./vendorOrderCost.service');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
@@ -239,11 +239,11 @@ async function refreshSubmissionOrderSnapshot(submission) {
   return updateReadySnapshot(submission._id || submission.id, nextSnapshot);
 }
 
-async function refreshSubmissionVendorCostCenter(submission) {
+async function refreshSubmissionVendorCostCenter(submission, provider) {
   const snapshot = submission.payloadSnapshot || {};
   const snapshots = [snapshot, ...(snapshot.bundledItems || [])];
   const ids = [...new Set(snapshots
-    .filter((item) => !item.vendorCostCenter?.sku)
+    .filter((item) => provider === 'TWINKLPRINT' || !item.vendorCostCenter?.sku)
     .map((item) => item.vendorCostCenter?.id || item.vendorCostCenter?._id)
     .filter(Boolean).map(String))];
   if (!ids.length) return submission;
@@ -251,8 +251,15 @@ async function refreshSubmissionVendorCostCenter(submission) {
   const byId = new Map((rows || []).map((row) => [String(row.id || row._id), row]));
   const refresh = (item) => {
     const current = item.vendorCostCenter;
-    if (current?.sku) return item;
+    if (current?.sku && provider !== 'TWINKLPRINT') return item;
     const row = byId.get(String(current?.id || current?._id));
+    if (provider === 'TWINKLPRINT') {
+      if (!row?.metadata?.twinklprint?.printTech || (current.sku && current.sku !== row.sku)) {
+        throw validationError('Refresh the TwinklPrint catalog and verify SKU availability before submitting');
+      }
+      return { ...item, vendorCostCenter: { ...current, sku: row.sku, printMethod: row.printMethod,
+        metadata: { twinklprint: { printTech: row.metadata.twinklprint.printTech } } } };
+    }
     if (!row) return item;
     return { ...item, vendorCostCenter: {
       ...stripUnsafe(row), id: String(row.id || row._id), _id: String(row.id || row._id),
@@ -779,13 +786,13 @@ async function bundleReadySiblingSubmissions(submission, authContext, provider) 
   );
 
   const validSubmissions = submissions.filter((entry) => entry
-    && (provider !== 'BURGERPRINTS' || entry.status === vendorSubmissionStatuses.READY));
+    && (!['BURGERPRINTS', 'TWINKLPRINT'].includes(provider) || entry.status === vendorSubmissionStatuses.READY));
   if (validSubmissions.length <= 1) return submission;
 
   const readySubmissions = await Promise.all(validSubmissions.map(refreshSubmissionVendorUrls));
   const bundledItems = readySubmissions.map((s) => s.payloadSnapshot);
   const bundledSubmissionIds = validSubmissions.map((s) => String(s.id || s._id));
-  const bundledTaskIds = provider === 'BURGERPRINTS'
+  const bundledTaskIds = ['BURGERPRINTS', 'TWINKLPRINT'].includes(provider)
     ? validSubmissions.map((entry) => String(entry.productionTaskId))
     : vendorTasks.map((t) => String(t.id || t._id));
 
@@ -1166,7 +1173,7 @@ async function retry(submissionId, payload = {}, authContext) {
     throw conflict('Only failed vendor submissions can be retried', { status: submission.status });
   }
   if (payload.resend === true) {
-    if (!['MANGOTEE', 'PRINTWAY'].includes(submission.provider)
+    if (!['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT'].includes(submission.provider)
       || submission.vendorExternalOrderId || submission.vendorOrderCode || submission.submittedAt) {
       throw conflict('This vendor submission must be reviewed before it can be resent');
     }
@@ -1297,7 +1304,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
               payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
-                ...(['BURGERPRINTS', 'MERCHIZE'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
+                ...(['BURGERPRINTS', 'MERCHIZE', 'TWINKLPRINT'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
             submittedBy: authContext?.accountId || null,
@@ -1379,7 +1386,7 @@ async function syncBundledSiblingSubmissionsOnFailure(primarySubmission, error, 
   }
 }
 
-async function assertBurgerprintsBundleReady(submission, vendorId) {
+async function assertBundleReady(submission, vendorId) {
   const submissionId = String(submission._id || submission.id);
   for (const id of submission.payloadSnapshot?.bundledSubmissionIds || []) {
     if (String(id) === submissionId) continue;
@@ -1388,7 +1395,7 @@ async function assertBurgerprintsBundleReady(submission, vendorId) {
     if (sibling?.status !== vendorSubmissionStatuses.READY
       || String(sibling.orderId) !== String(submission.orderId)
       || String(vendor?.id || vendor?._id || '') !== vendorId) {
-      throw conflict('BurgerPrints bundle contains a submission that is no longer ready');
+      throw conflict('Vendor bundle contains a submission that is no longer ready');
     }
     await orderPublic.assertMarketplaceAllowsFulfillment(sibling.orderId, sibling.orderItemId);
   }
@@ -1428,7 +1435,7 @@ async function mangoteePreferredCarrier(payload, snapshot = {}) {
   return supportsCarrier ? String(snapshot.preferredCarrier || '').trim() || 'auto' : null;
 }
 
-async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order }) {
+async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order, metadata }) {
   const readySubmission = await refreshSubmissionVendorUrls(submission);
   let catalogSkus;
   if (burgerprintsCredential) {
@@ -1448,7 +1455,14 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
       sku: item.vendorCostCenter?.sku,
     })));
   }
-  const payload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
+  let taskImages;
+  if (adapter.provider === 'TWINKLPRINT') {
+    const tasks = await productionPublic.getTasksByOrderId(submission.orderId, { system: true });
+    taskImages = new Map(tasks.map(task => [
+      snapshotId(task), task.listingSnapshot?.productImageUrl || task.orderItemSnapshot?.productImageUrl,
+    ]));
+  }
+  const payload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order, metadata, taskImages });
   if (adapter.validateImageSizes) {
     adapter.validatePayload(payload);
     await adapter.validateImageSizes(payload, readySubmission.payloadSnapshot, mediaPublic.getAsset);
@@ -1458,6 +1472,79 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
     if (carrier) return { ...payload, preferred_carrier: carrier };
   }
   return payload;
+}
+
+async function assertTwinklprintSubmissionStock(snapshot, credential) {
+  if (!credential) throw validationError('Vendor credentials are not configured');
+  const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
+  await vendorPublic.assertTwinklprintStock(credential, items.map(item => ({
+    productCode: item.vendorProduct?.code || item.vendorProductSnapshot?.code,
+    sku: item.vendorCostCenter?.sku,
+    printTech: item.vendorCostCenter?.metadata?.twinklprint?.printTech,
+  })));
+}
+
+async function placeTwinklprintOrder(submissionId, { vendorExternalOrderId, expectedTotalAmount }, authContext) {
+  const submission = await loadSubmission(submissionId);
+  assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
+  const vendor = submission.payloadSnapshot?.vendorProduct?.vendor;
+  const vendorId = String(vendor?.id || vendor?._id || '');
+  const payable = row => row.provider === 'TWINKLPRINT' && row.status === vendorSubmissionStatuses.SUBMITTED
+    && row.vendorExternalOrderId === vendorExternalOrderId && row.payloadSnapshot?.vendorClientOrderId === vendorExternalOrderId
+    && row.submittedResponse?.order_id === vendorExternalOrderId && row.submittedResponse.placed === false
+    && row.submittedResponse.status === 'New' && row.submittedResponse.awaitingPaymentAmount === expectedTotalAmount
+    && row.vendorCost?.totalAmount == null && snapshotId(row.payloadSnapshot.vendorProduct?.vendor) === vendorId;
+  if (!vendorId || !payable(submission)) throw conflict('This submission is not awaiting TwinklPrint payment');
+
+  const members = await repository.listCostBundle(submission);
+  const ids = new Set(members.map(snapshotId));
+  const owner = members.find(row => {
+    if (ids.size > 1 && row.payloadSnapshot?.bundledItems?.length !== ids.size) return false;
+    const expected = new Set([snapshotId(row), ...(row.payloadSnapshot?.bundledSubmissionIds || []).map(String)]);
+    return expected.size === ids.size && [...expected].every(id => ids.has(id));
+  });
+  if (!owner || !ids.has(String(submissionId)) || !members.every(payable)) {
+    throw conflict('Verify the TwinklPrint order and all bundled submissions before payment');
+  }
+  const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, 'TWINKLPRINT');
+  if (!credential) throw validationError('TwinklPrint credentials are not configured');
+  const order = await vendorPublic.getTwinklprintOrder(vendorExternalOrderId, { credential });
+  if (order.OrderId !== vendorExternalOrderId || moneyToMinorUnits(order.total) !== expectedTotalAmount
+    || !matchesVendorItems(members, order.items)) {
+    throw conflict('TwinklPrint order items or total changed. Verify the order before payment');
+  }
+  let paidStatus = order.Status;
+  if (order.Status === 'New' && !order.payment_id && !order.charge) {
+    for (const row of members) await orderPublic.assertMarketplaceAllowsFulfillment(row.orderId, row.orderItemId);
+    await assertTwinklprintSubmissionStock(owner.payloadSnapshot, credential);
+    const anchor = members.reduce((a, b) => snapshotId(a) < snapshotId(b) ? a : b);
+    if (!await repository.claimTwinklprintPlace(anchor, new Date())) {
+      throw conflict('TwinklPrint payment is already in progress or the order changed');
+    }
+    try {
+      const receipt = await vendorPublic.placeTwinklprintOrder(credential, vendorExternalOrderId);
+      if (receipt?.order_id !== vendorExternalOrderId || receipt.status !== 'Confirmed') throw new Error();
+      paidStatus = receipt.status;
+    } catch (error) {
+      // Leave the claim in place on an ambiguous result. A later attempt must read the vendor order again.
+      if (!error.insufficientBalance) throw conflict('Verify TwinklPrint payment before trying again');
+      paidStatus = null;
+    }
+  } else if (!['Confirmed', 'Producing', 'Shipped', 'Delivered'].includes(order.Status)) {
+    throw conflict('TwinklPrint order cannot be placed in its current state');
+  }
+
+  const count = await repository.finishTwinklprintPlace(members, paidStatus);
+  if (count !== members.length) throw conflict('TwinklPrint payment state changed. Refresh the order');
+  await recordSubmissionOperation({
+    action: paidStatus ? 'VENDOR_SUBMISSION_PAYMENT_CONFIRMED' : 'VENDOR_SUBMISSION_PAYMENT_PENDING',
+    submission, authContext, metadata: { provider: 'TWINKLPRINT', vendorExternalOrderId, expectedTotalAmount },
+  });
+  if (!paidStatus) return toVendorSubmissionDto(submission);
+  await syncVendorCosts(owner);
+  const response = { ...submission.submittedResponse, placed: true, status: paidStatus };
+  delete response.awaitingPaymentAmount;
+  return toVendorSubmissionDto({ ...submission, submittedResponse: response });
 }
 
 async function submitToVendor(submissionId, payload = {}, authContext) {
@@ -1505,7 +1592,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   if (!submission.payloadSnapshot?.bundledItems?.length) {
     submission = await bundleReadySiblingSubmissions(submission, authContext, provider);
   }
-  submission = await refreshSubmissionVendorCostCenter(submission);
+  submission = await refreshSubmissionVendorCostCenter(submission, provider);
   const fulfillmentOrder = await refreshLngFulfillmentOrder(submission, authContext);
   if (fulfillmentOrder) {
     submission = await updateReadySnapshot(submissionId, {
@@ -1523,11 +1610,16 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     throw validationError('Vendor credentials are not configured');
   }
   const order = provider === 'BURGERPRINTS' ? await orderPublic.findById(submission.orderId) : undefined;
-  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order };
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order, metadata: integration.metadata };
+  const reserveClientId = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS', 'TWINKLPRINT'].includes(provider);
 
   if (dryRun) {
     const submitPayload = await buildSubmitPayload(submission, payloadOptions);
     adapter.validatePayload(submitPayload);
+    if (provider === 'TWINKLPRINT') {
+      const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
+      await assertTwinklprintSubmissionStock(submission.payloadSnapshot, credential);
+    }
     return {
       provider: adapter.provider,
       dryRun: true,
@@ -1550,7 +1642,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   let submitResult;
   let dispatchStarted = false;
   try {
-    if (['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider)) {
+    if (reserveClientId) {
       const vendorClientOrderId = await vendorOrderId.allocate(claimed, provider, vendorId);
       const reserved = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         payloadSnapshot: {
@@ -1566,8 +1658,9 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     adapter.validatePayload(submitPayload);
     const credential = burgerprintsCredential || await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor credentials are not configured');
-    if (provider === 'BURGERPRINTS') await assertBurgerprintsBundleReady(claimed, vendorId);
+    if (['BURGERPRINTS', 'TWINKLPRINT'].includes(provider)) await assertBundleReady(claimed, vendorId);
     await orderPublic.assertMarketplaceAllowsFulfillment(claimed.orderId, claimed.orderItemId);
+    if (provider === 'TWINKLPRINT') await assertTwinklprintSubmissionStock(claimed.payloadSnapshot, credential);
     dispatchStarted = true;
     submitResult = await adapter.submitPayload(submitPayload, { credential, idempotencyKey: operationKey });
   } catch (error) {
@@ -1581,7 +1674,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
       });
       throw error;
     }
-    const knownUnsent = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider) && !dispatchStarted;
+    const knownUnsent = reserveClientId && !dispatchStarted;
     if (knownUnsent || (!ambiguousResponse && (error?.details?.response || error?.statusCode === 400))) {
       const failed = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         status: vendorSubmissionStatuses.FAILED,
@@ -1754,7 +1847,7 @@ async function reconcile(submissionId, payload = {}, authContext) {
   });
   if (remoteFound) {
     await repairProductionHandoff(updated, authContext);
-    if (['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS'].includes(updated.provider)) {
+    if (['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'TWINKLPRINT'].includes(updated.provider)) {
       await syncBundledSiblingSubmissionsOnSuccess(updated, {
         externalId: updated.vendorExternalOrderId,
       }, { provider: updated.provider }, authContext);
@@ -1852,6 +1945,7 @@ module.exports = {
   reconcileMerchizeImports,
   reconcile,
   retry,
+  placeTwinklprintOrder,
   submitToVendor,
   summarizePerformance,
   summarizePerformancePage,

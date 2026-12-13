@@ -22,8 +22,9 @@ test('each provider gets its own bounded queue after durable discovery', async (
   const add = jest.fn().mockResolvedValue({});
   createQueue.mockReturnValue({ add, close: jest.fn() });
   const result = await queue.discoverAndEnqueue(50);
-  expect(result).toMatchObject({ queued: 7, failedProviders: [] });
+  expect(result).toMatchObject({ queued: 8, failedProviders: [] });
   expect(createQueue).toHaveBeenCalledWith('vendor-tracking-lng_group');
+  expect(createQueue).toHaveBeenCalledWith('vendor-tracking-twinklprint');
   expect(createQueue).toHaveBeenCalledWith('vendor-tracking-mangotee');
   expect(createQueue).toHaveBeenCalledWith('vendor-tracking-burgerprints');
   expect(polls.due).toHaveBeenCalledWith(50, expect.any(Date), 'MANGOTEE');
@@ -32,10 +33,10 @@ test('each provider gets its own bounded queue after durable discovery', async (
 test('one failed provider does not block the others; retry preserves job ID', async () => {
   const add = jest.fn().mockRejectedValueOnce(new Error('redis unavailable')).mockResolvedValue({});
   createQueue.mockReturnValue({ add, close: jest.fn() });
-  expect(await queue.discoverAndEnqueue(1)).toMatchObject({ queued: 6, failedProviders: ['LNG_GROUP'] });
+  expect(await queue.discoverAndEnqueue(1)).toMatchObject({ queued: 7, failedProviders: ['LNG_GROUP'] });
   await queue.discoverAndEnqueue(1);
   const [name, data, options] = add.mock.calls[0];
-  expect(add.mock.calls[7]).toEqual([name, { ...data, discoveryId: expect.any(String) }, options]);
-  expect(add.mock.calls[7][1].discoveryId).not.toBe(data.discoveryId);
+  expect(add.mock.calls[8]).toEqual([name, { ...data, discoveryId: expect.any(String) }, options]);
+  expect(add.mock.calls[8][1].discoveryId).not.toBe(data.discoveryId);
   expect(add.mock.calls[1][1].discoveryId).toBe(data.discoveryId);
 });

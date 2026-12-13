@@ -7,7 +7,7 @@ const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.cons
 const adapter = require('./submitAdapters/registry');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 
-const detailProviders = new Set(['BURGERPRINTS', 'MANGOTEE', 'MERCHIZE']);
+const detailProviders = new Set(['BURGERPRINTS', 'MANGOTEE', 'MERCHIZE', 'TWINKLPRINT']);
 const legacyRetryDelayMs = 5 * 60 * 1000;
 const retryDelaysMinutes = [15, 60, 360, 1440];
 
@@ -25,9 +25,17 @@ function money(value) {
 
 function lineKey(sku, quantity) {
   if (typeof sku !== 'string' || !sku.trim() || !Number.isSafeInteger(quantity) || quantity < 1) {
-    throw new Error('Incomplete BurgerPrints item identity');
+    throw new Error('Incomplete vendor item identity');
   }
   return JSON.stringify([sku.trim().toUpperCase(), quantity]);
+}
+
+function matchesVendorItems(members, items) {
+  if (!Array.isArray(items) || items.length !== members.length) return false;
+  const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku,
+    Number(snap.fulfillQty ?? snap.orderItemSnapshot?.quantity ?? snap.orderItem?.quantity))).sort();
+  const actual = items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
+  return isDeepStrictEqual(actual, expected);
 }
 
 function buildBurgerprintsCosts(detail, members, externalId, reference, capturedAt, { lineIds, shareDuplicateShipping } = {}) {
@@ -177,10 +185,10 @@ async function syncSubmittedCosts(submission, members, options = {}) {
     credential, reference, vendorOrderCode: submission.vendorOrderCode || owner?.vendorOrderCode,
   });
   const now = new Date();
-  if (legacyMango) {
-    const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku, Number(snap.fulfillQty))).sort();
-    const actual = detail.items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
-    if (!isDeepStrictEqual(actual, expected) || detail.payment_status !== 'paid') throw new Error('Unverified MangoTee replacement membership');
+  if (legacyMango || provider === 'TWINKLPRINT') {
+    if (!matchesVendorItems(members, detail.items) || (legacyMango && detail.payment_status !== 'paid')) {
+      throw new Error('Unverified vendor order membership');
+    }
   }
   const costs = provider === 'BURGERPRINTS' ? buildBurgerprintsCosts(detail, members, externalId, reference, now, options)
     : buildOrderTotalCost(detail, submission, members, now);
@@ -272,4 +280,4 @@ async function retryPendingCosts() {
   for (const row of rows) await trySyncSubmittedCosts(row);
 }
 
-module.exports = { persistSubmittedVendorCost, reconcileSubmittedCosts, trySyncSubmittedCosts, retryPendingCosts };
+module.exports = { matchesVendorItems, persistSubmittedVendorCost, reconcileSubmittedCosts, trySyncSubmittedCosts, retryPendingCosts };

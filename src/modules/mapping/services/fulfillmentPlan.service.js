@@ -1409,9 +1409,7 @@ async function buildPreview(orderItemId, authContext, options = {}, preloadedIte
     const rows = (costCentersByProductId.get(toId(productId)) || [])
       .filter((row) => supportsPrintMethod(row, preview.printMethod));
     const vendor = product.vendorId || product.vendor;
-    const availableRows = vendorPublic.isBurgerprintsVendor(vendor)
-      ? await vendorPublic.filterAvailableVendorCostCenters(vendor, rows)
-      : rows;
+    const availableRows = await vendorPublic.filterAvailableVendorCostCenters(vendor, rows, { product });
     const singleColorProduct = hasAtMostOneProductColor(rows);
     return availableRows.map((row) => ({
       ...row,
@@ -1888,9 +1886,10 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   if (!idEquals(costCenter.vendorProductId, payload.vendorProductId) || !idEquals(costCenter.vendorId, vendorProduct.vendorId)) {
     throw conflict('Selected vendor cost center is invalid', { blockingReasons: [fulfillmentBlockingReasons.SELECTED_VENDOR_COST_CENTER_INVALID] });
   }
-  if (vendorPublic.isBurgerprintsVendor(vendor)
-      && !(await vendorPublic.filterAvailableVendorCostCenters(vendor, [costCenter])).length) {
-    throw conflict('BurgerPrints SKU is out of stock', { sku: costCenter.sku });
+  const available = await vendorPublic.filterAvailableVendorCostCenters(vendor, [costCenter], { product: vendorProduct, fresh: true });
+  if (!available.length) {
+    const name = vendorPublic.isBurgerprintsVendor(vendor) ? 'BurgerPrints' : 'TwinklPrint';
+    throw conflict(name + ' SKU is out of stock', { sku: costCenter.sku });
   }
 
   timing.mark('selectedRateAndStock');

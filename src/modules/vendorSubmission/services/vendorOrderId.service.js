@@ -8,7 +8,7 @@ async function allocate(submission, provider, vendorId) {
     || snapshot.externalOrderId || submission.orderId);
   const history = await repository.listHistory(submission.orderId, provider, vendorId);
   const submissionId = String(submission._id || submission.id);
-  const dispatchIds = new Set([submissionId, ...(provider === 'BURGERPRINTS'
+  const dispatchIds = new Set([submissionId, ...(['BURGERPRINTS', 'TWINKLPRINT'].includes(provider)
     ? (snapshot.bundledSubmissionIds || []).map(String)
     : [])]);
   if (history.some((row) => String(row._id) !== submissionId

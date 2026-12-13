@@ -105,6 +105,20 @@ async function createMany(payloads = []) {
   return hydrateCostCenters(costCenters.map((costCenter) => costCenter.toObject()));
 }
 
+async function bulkUpsertTwinklprint(vendorId, vendorProductId, rows, session) {
+  const batch = await prepareWrites(rows);
+  return VendorCostCenter.bulkWrite(batch.map(({ twinklprint, id, version, ...row }) => ({
+    updateOne: {
+      filter: { vendorId, vendorProductId, code: row.sku, ...(id && { _id: id, __v: versionFilter(version) }) },
+      update: {
+        ...compactedUpdate({ ...row, 'metadata.twinklprint': twinklprint }),
+        ...(!id && { $setOnInsert: { standardSize: row.vendorSize, standardColor: row.vendorColor } }),
+      },
+      upsert: !id,
+    },
+  })), { ordered: false, session });
+}
+
 async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
   if (!rows.length) return { upsertedCount: 0, modifiedCount: 0 };
   const operations = rows.map((row) => ({ updateOne: {
@@ -265,12 +279,13 @@ function optionDimension(value, standardField, vendorField) {
   ] };
 }
 
-function listOptionDimensionsByProduct(vendorProductId) {
+function listOptionDimensionsByProduct(vendorProductId, skus) {
   const dimension = (standard, fallback) => ({
     $cond: [{ $in: [{ $ifNull: [standard, null] }, [null, '']] }, { $ifNull: [fallback, null] }, standard],
   });
   return VendorCostCenter.aggregate([
-    { $match: { vendorProductId: maybeObjectId(vendorProductId), status: recordStatuses.ACTIVE } },
+    { $match: { vendorProductId: maybeObjectId(vendorProductId), status: recordStatuses.ACTIVE,
+      ...(skus && { sku: { $in: skus } }) } },
     { $group: { _id: {
       size: dimension('$standardSize', '$vendorSize'),
       color: dimension('$standardColor', '$vendorColor'),
@@ -345,8 +360,15 @@ function buildSearchMatch({
   size,
   color,
   status,
+  stockFilters,
 } = {}) {
   const match = {};
+  if (stockFilters?.length) {
+    match.$or = [
+      { vendorProductId: { $nin: stockFilters.map(row => maybeObjectId(row.productId)) } },
+      ...stockFilters.map(row => ({ vendorProductId: maybeObjectId(row.productId), sku: { $in: row.skus } })),
+    ];
+  }
   if (status) match.status = status;
   if (vendorProductId) match.vendorProductId = maybeObjectId(vendorProductId);
   setRegex(match, 'sku', sku);
@@ -422,10 +444,12 @@ async function search({
   status = recordStatuses.ACTIVE,
   includeDifferentProductType = false,
   includeTotal = true,
+  stockFilters,
 } = {}) {
   const scopedProductSearch = !q && (vendorId || vendorProductId || (productTypeGroupId && !includeDifferentProductType));
   if (scopedProductSearch) {
     return searchScopedProducts({
+      stockFilters,
       page,
       limit,
       vendorId,
@@ -440,7 +464,7 @@ async function search({
     });
   }
 
-  const match = buildSearchMatch({ vendorProductId, sku, lngCode, size, color, status });
+  const match = buildSearchMatch({ vendorProductId, sku, lngCode, size, color, status, stockFilters });
 
   const qOr = [];
   ['code', 'name', 'sku', 'lngCode', 'standardSize', 'standardColor', 'vendorSize', 'vendorColor'].forEach((path) => {
@@ -662,6 +686,7 @@ async function deleteByProduct(vendorProductId) {
 }
 
 module.exports = {
+  bulkUpsertTwinklprint,
   bulkUpsertBurgerprints,
   bulkAppendBurgerprintsShipping,
   updateBurgerprintsFacilities,
