@@ -70,6 +70,12 @@ async function listUnmatchedOrderItems(req, res) {
 async function selectFulfillmentPlan(req, res) {
   const payload = assertValid(selectFulfillmentPlanSchema, req.body);
   if (config.mapping.manualApplyJobsEnabled && config.redis.enabled && req.get('Prefer') === 'respond-async') {
+    if (req.query.waitForSave === 'true') {
+      const data = await service.selectFulfillmentPlan(req.params.orderItemId, payload, req.auth, {
+        waitForSideEffects: true, backgroundSync: true,
+      });
+      return res.status(httpStatus.OK).json({ success: true, data });
+    }
     const job = await require('../../order/public').requestRecheckJob(
       req.params.orderItemId, 'MANUAL_VENDOR_SELECTION', req.auth, payload,
     );

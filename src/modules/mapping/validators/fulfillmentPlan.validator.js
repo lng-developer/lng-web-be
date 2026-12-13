@@ -23,8 +23,8 @@ function validate(schema, payload) {
 }
 
 const selectFulfillmentPlanSchema = Joi.object({
-  vendorProductId: objectId.required(),
-  vendorCostCenterId: objectId.required(),
+  vendorProductId: objectId.lowercase().required(),
+  vendorCostCenterId: objectId.lowercase().required(),
 });
 
 const searchVendorCandidatesSchema = Joi.object({
