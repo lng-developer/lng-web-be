@@ -72,9 +72,14 @@ async function uploadMyProfileAvatar(req, res) {
 
 async function streamProfileAvatar(req, res, readAvatar) {
   await readAvatar(async ({ mediaAsset, localPath }) => {
+    res.setHeader('Vary', 'Authorization, Cookie');
+    if (localPath === null) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.status(httpStatus.NO_CONTENT).end();
+      return;
+    }
     // Revalidate private avatars so replacements and access changes take effect.
     res.setHeader('Cache-Control', 'private, no-cache');
-    res.setHeader('Vary', 'Authorization, Cookie');
     const assetId = mediaAsset._id || mediaAsset.id;
     if (assetId) {
       const etag = `"${createHash('sha256').update(JSON.stringify([String(assetId), mediaAsset.updatedAt, mediaAsset.size])).digest('hex')}"`;
