@@ -155,6 +155,7 @@ Returns the order list plus compact joined item context for the fulfillment work
 
 Each item may include:
 
+- the current SKU and, when available, the recorded original SKU in the full workbench detail
 - compact customization customer inputs
 - selected mapping/vendor cost center
 - production status, `scaleBy` (`employeeCode` and `name`), and `qcBy`

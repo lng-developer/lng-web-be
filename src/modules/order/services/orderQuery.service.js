@@ -15,6 +15,7 @@ const orderCaseRepository = require('../repositories/orderCase.repository');
 const orderTimelineService = require('./orderTimeline.service');
 const orderWorkbenchProjectionRepository = require('../repositories/orderWorkbenchProjection.repository');
 const { toOrderWorkbenchRow } = require('../dtos/orderWorkbenchProjection.dto');
+const { toOriginalSku } = require('../dtos/orderItem.dto');
 const { parseEmployeeCodeFromSku } = require('./orderImport.helpers');
 
 function emptyPaginatedResult(query = {}) {
@@ -241,32 +242,43 @@ function getProjectionScaleByAccountId(production = null) {
   return null;
 }
 
-async function enrichProjectionScaleAssignees(rows = []) {
-  const accountIds = [...new Set(rows.flatMap((row) => (row.items || [])
-    .map((item) => getProjectionScaleByAccountId(item.production))
-    .filter(Boolean)))];
-  if (accountIds.length === 0) return rows;
-
-  const profiles = await hrPublic.listEmployeeProfilesByAccountIds(accountIds);
+async function enrichProjectionDetails(rows, stageDurations) {
+  const entries = rows.flatMap((row) => row.items || []);
+  const accountIds = [...new Set(entries.map((entry) => getProjectionScaleByAccountId(entry.production)).filter(Boolean))];
+  const legacyItemIds = [...new Set(entries
+    .filter((entry) => entry.orderItemId && !Object.hasOwn(entry.item || {}, 'originalSku'))
+    .map((entry) => String(entry.orderItemId)))];
+  const [profiles, sourceItems] = await Promise.all([
+    measureWorkbenchStage(stageDurations, 'scaleAssignees', () => (
+      accountIds.length ? hrPublic.listEmployeeProfilesByAccountIds(accountIds) : []
+    )),
+    legacyItemIds.length ? measureWorkbenchStage(stageDurations, 'originalSkus', () => (
+      orderItemRepository.findByIds(legacyItemIds, {
+        select: '_id externalData.originalSku externalData.skuNormalization.originalSku',
+      })
+    )) : [],
+  ]);
   const profileByAccountId = new Map((profiles || [])
     .filter((profile) => profile?.accountId)
     .map((profile) => [String(profile.accountId), profile]));
+  const originalSkuByItemId = new Map(sourceItems.map((item) => [String(item._id), toOriginalSku(item)]));
+  if (!profileByAccountId.size && !originalSkuByItemId.size) return rows;
 
   return rows.map((row) => ({
     ...row,
-    items: (row.items || []).map((item) => {
-      const accountId = getProjectionScaleByAccountId(item.production);
-      const profile = accountId ? profileByAccountId.get(accountId) : null;
-      if (!profile) return item;
+    items: (row.items || []).map((entry) => {
+      const profile = profileByAccountId.get(getProjectionScaleByAccountId(entry.production));
+      const originalSku = originalSkuByItemId.get(String(entry.orderItemId));
       return {
-        ...item,
-        production: {
-          ...item.production,
+        ...entry,
+        ...(originalSku ? { item: { ...entry.item, originalSku } } : {}),
+        ...(profile ? { production: {
+          ...entry.production,
           scaleBy: {
             employeeCode: profile.employeeCode || null,
             name: profile.fullName || null,
           },
-        },
+        } } : {}),
       };
     }),
   }));
@@ -560,9 +572,9 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
     const projectionPage = await measureWorkbenchStage(stageDurations, 'projection', () => (
       listWorkbenchProjections(query, authContext)
     ));
-    const projectionRows = query.view === 'table' ? projectionPage.items : await measureWorkbenchStage(stageDurations, 'scaleAssignees', () => (
-      enrichProjectionScaleAssignees(projectionPage.items || [])
-    ));
+    const projectionRows = query.view === 'table'
+      ? projectionPage.items
+      : await enrichProjectionDetails(projectionPage.items || [], stageDurations);
     const items = projectionRows.map(toOrderWorkbenchRow);
     warnIfWorkbenchSlow(startedAt, {
       orderCount: items.length,

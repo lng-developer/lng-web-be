@@ -7,6 +7,7 @@ jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
 
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({
   findById: jest.fn(),
+  findByIds: jest.fn(),
   listByOrder: jest.fn(),
   listAllByOrder: jest.fn(),
   listByOrderIds: jest.fn(),
@@ -113,6 +114,7 @@ describe('orderQuery.service summary and expanded reads', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    orderItemRepository.findByIds.mockResolvedValue([]);
     database.getMongoConnectionTelemetry.mockResolvedValue({
       pingMs: 24,
       driverRoundTripMs: 31,
@@ -966,6 +968,45 @@ describe('orderQuery.service summary and expanded reads', () => {
       });
       expect(customizationPublic.listOrderItemCustomizationViews).not.toHaveBeenCalled();
     } finally {
+      if (previous === undefined) delete process.env.ORDER_WORKBENCH_PROJECTION_READ;
+      else process.env.ORDER_WORKBENCH_PROJECTION_READ = previous;
+    }
+  });
+
+  test('loads original SKUs in one batch for legacy workbench details only', async () => {
+    const previous = process.env.ORDER_WORKBENCH_PROJECTION_READ;
+    process.env.ORDER_WORKBENCH_PROJECTION_READ = 'true';
+    const auth = { permissions: ['ORDERS:READ'] };
+    const page = {
+      items: [{
+        order: { _id: orderId },
+        items: [
+          { orderItemId: itemId, item: { _id: itemId, sku: 'J2608-ACO-C3' } },
+          { orderItemId: secondItemId, item: { _id: secondItemId, sku: 'J2608-ACO-C4' } },
+          { orderItemId: thirdItemId, item: { _id: thirdItemId, sku: 'J2605-ACO-C5', originalSku: null } },
+        ],
+      }],
+      total: 1,
+    };
+    projectionRepository.findPage.mockResolvedValue(page);
+    orderItemRepository.findByIds.mockResolvedValueOnce([
+      { _id: itemId, externalData: { originalSku: 'J2605-ACO-C3', payload: 'internal' } },
+      { _id: secondItemId, externalData: { skuNormalization: { originalSku: 'J2605-ACO-C4' } } },
+    ]);
+
+    try {
+      const result = await service.listOrderWorkbench({}, auth);
+      expect(result.items[0].items.map(({ item }) => item.originalSku))
+        .toEqual(['J2605-ACO-C3', 'J2605-ACO-C4', null]);
+      expect(result.items[0].items[0].item).not.toHaveProperty('externalData');
+      expect(orderItemRepository.findByIds).toHaveBeenCalledTimes(1);
+      expect(orderItemRepository.findByIds).toHaveBeenCalledWith([itemId, secondItemId], {
+        select: '_id externalData.originalSku externalData.skuNormalization.originalSku',
+      });
+      await service.listOrderWorkbench({ view: 'table' }, auth);
+      expect(orderItemRepository.findByIds).toHaveBeenCalledTimes(1);
+    } finally {
+      projectionRepository.findPage.mockReset();
       if (previous === undefined) delete process.env.ORDER_WORKBENCH_PROJECTION_READ;
       else process.env.ORDER_WORKBENCH_PROJECTION_READ = previous;
     }

@@ -1,4 +1,5 @@
 const { deriveOrderItemWorkflow } = require('../services/orderWorkflow.service');
+const { toMarketplaceItemFields, toOriginalSku } = require('./orderItem.dto');
 
 function toId(value) {
   return value === undefined || value === null ? null : String(value);
@@ -214,7 +215,7 @@ function toExpandedOrderSummary(order = {}) {
 
 function toExpandedOrderItem(item = {}) {
   return {
-    ...require('./orderItem.dto').toMarketplaceItemFields(item),
+    ...toMarketplaceItemFields(item),
     id: toId(item._id || item.id),
     externalItemId: item.externalItemId,
     sku: item.sku || null,
@@ -530,7 +531,7 @@ function toWorkbenchItem(row = {}) {
 
   return {
     item: {
-      ...require('./orderItem.dto').toMarketplaceItemFields({
+      ...toMarketplaceItemFields({
         ...item,
         salesChannelCode: item.salesChannelCode || row.order?.salesChannelCode,
         externalListingId: item.externalListingId || row.listing?.etsyListingId,
@@ -539,6 +540,7 @@ function toWorkbenchItem(row = {}) {
       orderId: toId(item.orderId),
       externalItemId: item.externalItemId || null,
       sku: item.sku || null,
+      originalSku: toOriginalSku(item),
       title: item.title || null,
       asin: item.asin || row.listing?.asin || null,
       quantity: item.quantity || 0,

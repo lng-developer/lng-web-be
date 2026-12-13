@@ -149,7 +149,11 @@ test('maps three ASINs and their campaigns independently, before the default sel
   ];
   await Rule.create({ ...writeable, status: 'ACTIVE', priority: 1 });
   const earlierItem = await seedItem(new Date(+orderCutoff - 1), undefined, { asin: assignments[0].asin });
-  const unrelatedItem = await seedItem(orderCutoff, undefined, { asin: 'B012345678' });
+  const unrelatedItem = await seedItem(orderCutoff, undefined, {
+    asin: 'B012345678',
+    sku: nextSku,
+    externalData: { originalSku: sourceSku },
+  });
   const unrelatedAds = await seedAds(adsCutoff, '100000004', 500, 'J2605-B0HB4SYS43X');
   const ambiguousAds = await seedAds(adsCutoff, '100000005', 250, 'J2605-B0HBBN933R-B0HB4SYS43');
   const secondCampaign = await seedAds(adsCutoff, '100000006', 300, 'J2605-BR-B0HBBN933R Copy 1');
@@ -205,9 +209,10 @@ test('maps three ASINs and their campaigns independently, before the default sel
   expect(await mapping.normalizeAmazonAdsSellerRows([{
     campaignId: '100000004', sellerEmployeeCode: 'J2605', reportDate: adsCutoff,
   }], identity)).toEqual([expect.objectContaining({ sellerEmployeeCode: 'J2504' })]);
-  for (const itemId of [earlierItem, unrelatedItem]) {
-    expect(await OrderItem.findById(itemId).lean()).toMatchObject({ sku: sourceSku });
-  }
+  expect(await OrderItem.findById(earlierItem).lean()).toMatchObject({ sku: sourceSku });
+  const unmapped = await OrderItem.findById(unrelatedItem).lean();
+  expect(unmapped).toMatchObject({ sku: nextSku, externalData: { originalSku: sourceSku } });
+  expect(unmapped.externalData.sellerMapping).toBeUndefined();
   expect(await Ads.findById(secondCampaign._id).lean()).toMatchObject({
     sellerEmployeeCode: 'J2508', spendAmount: 300,
   });
