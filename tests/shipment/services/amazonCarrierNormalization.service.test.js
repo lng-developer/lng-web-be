@@ -45,6 +45,24 @@ describe('Amazon tracking normalization', () => {
       .toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', shipDate: '2026-12-04' });
   });
 
+  it('maps Mangotee FASTUS with a valid USPS Ground Advantage Global Direct Entry barcode', () => {
+    const row = { ...input, provider: 'MANGOTEE', carrier: 'FASTUS', trackingNumber: '9214490123456700000018' };
+    expect(normalizeForAmazon(row, { ...options, allowBacklogTrackingFallback: true }))
+      .toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', trackingFallbackApplied: true });
+    expect(normalizeForAmazon(row, options)).toMatchObject({ carrierCode: '', shipMethod: '' });
+  });
+
+  it.each([
+    ['MANGOTEE', 'FASTUS', '9212490123456700000010'],
+    ['MANGOTEE', 'FASTUS', '9214490123456700000019'],
+    ['MANGOTEE', 'supplier', '9214490123456700000018'],
+    ['MERCHIZE', 'FASTUS', '9214490123456700000018'],
+  ])('keeps %s / %s / %s outside the FASTUS mapping', (provider, carrier, trackingNumber) => {
+    expect(normalizeForAmazon({ ...input, provider, carrier, trackingNumber }, {
+      ...options, allowBacklogTrackingFallback: true,
+    })).toMatchObject({ carrierCode: '', shipMethod: '', trackingFallbackApplied: false });
+  });
+
   it.each(['MERCHIZE', 'MANGOTEE', 'LENFUL', 'PRINTWAY', 'MERCHFOX'])('uses tracking evidence for %s', provider => {
     const row = { provider, firstSeen: '2026-11-17T01:00:00Z', vendorShipDate: '2026-11-17' };
     const backlog = { ...options, allowBacklogTrackingFallback: true };

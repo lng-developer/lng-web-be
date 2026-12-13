@@ -10,6 +10,22 @@ function backlogShipMethod(carrier, trackingNumber) {
   return '';
 }
 
+function backlogShipMethodForProvider(provider, carrier, trackingNumber) {
+  if (provider === 'MANGOTEE' && carrier === 'fastus') {
+    // USPS IMpb channel 92 and service type 144 identify Ground Advantage Global Direct Entry.
+    if (!/^921449\d{16}$/.test(trackingNumber)) return '';
+    const checksum = [...trackingNumber].reduce((sum, digit, index) => (
+      sum + Number(digit) * (index % 2 === 0 ? 3 : 1)
+    ), 0);
+    return checksum % 10 === 0 ? 'USPS Ground Advantage' : '';
+  }
+
+  if (provider === 'LNG_GROUP' || (['BURGERPRINTS', 'MERCHIZE'].includes(provider) && carrier === 'usps')) {
+    return backlogShipMethod(carrier, trackingNumber);
+  }
+  return '';
+}
+
 function normalizeForAmazon(
   { carrier, trackingNumber, reportedShippedAt, vendorShipDate, shippedAt, firstSeen, provider } = {},
   { now = new Date(), allowBacklogTrackingFallback = false } = {},
@@ -19,8 +35,7 @@ function normalizeForAmazon(
     .find(service => service.toLowerCase() === reportedService) || '';
   const validTracking = AMAZON_TRACKING_NUMBER_PATTERN.test(String(trackingNumber || '')) ? String(trackingNumber) : '';
   const fallback = !explicitMethod && allowBacklogTrackingFallback
-    && (provider === 'LNG_GROUP' || (['BURGERPRINTS', 'MERCHIZE'].includes(provider) && reportedService === 'usps'))
-    ? backlogShipMethod(reportedService, validTracking)
+    ? backlogShipMethodForProvider(provider, reportedService, validTracking)
     : '';
   const shipMethod = explicitMethod || fallback;
   const carrierCode = AMAZON_SHIPPING_SERVICES[shipMethod] || '';
