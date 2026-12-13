@@ -31,7 +31,7 @@ beforeEach(() => {
   order.findItemsByIds.mockImplementation(async () => items);
   order.findItemsForMarketplaceConfirmation.mockImplementation(async () => items);
   order.listItemsByOrderIds.mockImplementation(async () => items);
-  shipment.findByIds.mockImplementation(async () => shipments);
+  shipment.findByIds.mockImplementation(async (ids) => shipments.filter(({ _id }) => ids.includes(_id)));
   repository.create.mockImplementation(async (data) => ({ _id: 'draft', ...data }));
 });
 
@@ -150,4 +150,13 @@ test('replacement tracking uses the original Amazon order and item for any vendo
   shipments[0].provider = 'ANY_VENDOR';
   const result = await service.previewSubmission({ shopId, shipmentIds: [shipmentIds[0]] }, auth);
   expect(result.tsv.trim().split('\r\n')[1].split('\t').slice(0, 3)).toEqual(['113-9411149-2297056', '175559378622321', '1']);
+});
+
+test('selected preview refuses missing shipments and shipments from another shop', async () => {
+  const selection = { shopId, shipmentIds };
+  shipments[1].shopId = '507f1f77bcf86cd799439099';
+  await expect(service.previewSubmission(selection, auth)).rejects.toThrow('Select existing shipments from the same shop');
+  shipments.pop();
+  await expect(service.previewSubmission(selection, auth)).rejects.toThrow('Select existing shipments from the same shop');
+  expect(order.findItemsByIds).not.toHaveBeenCalled();
 });

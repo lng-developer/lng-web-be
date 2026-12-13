@@ -11,7 +11,7 @@ const repository = require('../repositories/amazonTrackingSubmission.repository'
 const extensionCommandRepository = require('../../extensionCommand/repositories/extensionCommand.repository');
 const { extensionCommandTypes, extensionCommandStatuses } = require('../../extensionCommand/constants/extensionCommand.constants');
 const { amazonTrackingSubmissionStatuses } = require('../constants/amazonTrackingSubmission.constants');
-const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto, toCommandTrackingResultDto } = require('../dtos/amazonTrackingSubmission.dto');
+const { toSubmissionDto, toSubmissionDetailDto, toLeasedPayloadDto, toPreviewDto, toTrackingOrdersDto, toCommandTrackingResultDto } = require('../dtos/amazonTrackingSubmission.dto');
 const { getAmazonTrackingOutcomes, getShipmentOutcomes, terminalStatuses } = require('./amazonTrackingReport');
 
 const forbidden = () => new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
@@ -520,6 +520,12 @@ async function prepareMongoPendingPreview(options) {
   return { rows: preview.rows, prepared, totals: preview };
 }
 
+async function listTrackingOrders(query, authContext) {
+  assertUserShopAccess(authContext, query.shopId, 'ORDERS:READ');
+  const { orderCollection } = orderPublic.fulfillmentOrderIdentity;
+  return toTrackingOrdersDto(await shipmentPublic.listTrackingOrders(query, orderCollection));
+}
+
 async function previewSubmission(payload, authContext) {
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:READ');
   const paged = Number.isInteger(payload.page);
@@ -531,6 +537,9 @@ async function previewSubmission(payload, authContext) {
   let mongoTotals;
   if (keepSelectedItems) {
     shipments = await shipmentPublic.findByIds(payload.shipmentIds);
+    if (shipments.length !== payload.shipmentIds.length || shipments.some(row => String(row.shopId) !== String(payload.shopId))) {
+      throw badRequest('Select existing shipments from the same shop');
+    }
   } else if (typeof shipmentPublic.findShippedByShop === 'function') {
     const limit = paged ? 0 : 200;
     if (paged && payload.filter === 'PENDING') {
@@ -896,6 +905,7 @@ module.exports = {
   createSubmission,
   planScheduledBatch,
   previewSubmission,
+  listTrackingOrders,
   failSubmissionByCommandId,
   getLeasedPayload,
   markSubmitted,

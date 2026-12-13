@@ -264,6 +264,93 @@ async function summarizeAmazonPendingPreview(shopId, { orderItemCollection, repl
   return { rows: preview.rows, counts: { all, pending, confirmed }, totalShipments, totalOrders, confirmedOrders };
 }
 
+async function listTrackingOrders({ shopId, page, limit, filter, status, search, sort }, orderCollection) {
+  const scope = { shopId: toObjectId(shopId), status: shipmentStatuses.SHIPPED, trackingNumber: /\S/ };
+  const statusMatches = [];
+  if (filter === 'PENDING') statusMatches.push({ $ne: ['$confirmation', 'CONFIRMED'] });
+  if (filter === 'CONFIRMED') statusMatches.push({ $eq: ['$confirmation', 'CONFIRMED'] });
+  if (status) statusMatches.push({ $eq: ['$confirmation', status] });
+  const included = statusMatches.length ? { $and: statusMatches } : true;
+  const asString = input => ({ $convert: { input, to: 'string', onError: '', onNull: '' } });
+  const searchMatches = search ? { $or: ['$marketplaceOrderId', '$trackingNumber', '$carrier'].map(input => ({
+    $regexMatch: { input: asString(input), regex: escapeRegex(search), options: 'i' },
+  })) } : true;
+  const ordering = sort
+    ? [{ $set: { missingDeadline: { $eq: ['$shipByDate', null] } } }, {
+      $sort: { missingDeadline: 1, shipByDate: sort === '-shipByDate' ? -1 : 1, newest: -1, _id: 1 },
+    }]
+    : [{ $sort: { newest: -1, _id: 1 } }];
+
+  const [result] = await Shipment.aggregate([
+    { $match: scope },
+    { $project: {
+      orderId: 1, externalOrderId: 1, trackingNumber: 1, carrier: 1, shippedAt: 1, marketplaceConfirmationStatus: 1,
+      orderKey: { $convert: { input: '$orderId', to: 'objectId', onError: null, onNull: null } },
+    } },
+    { $lookup: {
+      from: orderCollection,
+      localField: 'orderKey',
+      foreignField: '_id',
+      pipeline: [{ $match: { shopId: scope.shopId } }, { $project: {
+        _id: 0, externalOrderId: 1, shipByDate: 1, 'externalData.replacement.rootExternalOrderId': 1,
+      } }],
+      as: 'order',
+    } },
+    { $set: { order: { $first: '$order' } } },
+    { $set: {
+      marketplaceOrderId: { $ifNull: [
+        '$order.externalData.replacement.rootExternalOrderId', '$order.externalOrderId', '$externalOrderId', '',
+      ] },
+      confirmation: { $cond: [
+        { $in: ['$marketplaceConfirmationStatus', ['CONFIRMED', 'SUBMITTED', 'FAILED']] },
+        '$marketplaceConfirmationStatus', 'PENDING',
+      ] },
+    } },
+    { $group: {
+      _id: { $cond: [{ $ne: ['$marketplaceOrderId', ''] }, { external: '$marketplaceOrderId' }, {
+        local: { $ifNull: ['$orderId', '$_id'] },
+      }] },
+      externalOrderId: { $first: '$marketplaceOrderId' },
+      shipByDate: { $min: '$order.shipByDate' },
+      newest: { $max: { $cond: [included, '$shippedAt', null] } },
+      confirmed: { $max: { $cond: [{ $eq: ['$confirmation', 'CONFIRMED'] }, 1, 0] } },
+      pending: { $max: { $cond: [{ $ne: ['$confirmation', 'CONFIRMED'] }, 1, 0] } },
+      matched: { $max: { $cond: [{ $and: [included, searchMatches] }, 1, 0] } },
+      shipmentIds: { $push: { $cond: [included, '$_id', null] } },
+    } },
+    { $facet: {
+      counts: [{ $group: { _id: null, all: { $sum: 1 }, pending: { $sum: '$pending' }, confirmed: { $sum: '$confirmed' } } }],
+      total: [{ $match: { matched: 1 } }, { $count: 'orders' }],
+      items: [
+        { $match: { matched: 1 } },
+        ...ordering,
+        { $skip: getPaginationOffset({ page, limit }) },
+        { $limit: limit },
+        { $lookup: {
+          from: Shipment.collection.name,
+          localField: 'shipmentIds',
+          foreignField: '_id',
+          pipeline: [
+            { $match: scope },
+            { $sort: { shippedAt: -1, _id: -1 } },
+            { $project: {
+              trackingNumber: 1, carrier: 1, reportedShippedAt: 1, vendorShipDate: 1, shippedAt: 1,
+              marketplaceConfirmationStatus: 1,
+            } },
+          ],
+          as: 'shipments',
+        } },
+        { $project: { externalOrderId: 1, shipByDate: 1, shipments: 1 } },
+      ],
+    } },
+  ]);
+  return {
+    items: result?.items || [],
+    total: result?.total[0]?.orders || 0,
+    counts: result?.counts[0] || { all: 0, pending: 0, confirmed: 0 },
+  };
+}
+
 async function list(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const filter = buildFilter(query);
@@ -455,6 +542,7 @@ module.exports = {
   findShippedByShop,
   findAmazonPendingPreviewCandidates,
   summarizeAmazonPendingPreview,
+  listTrackingOrders,
   updateMarketplaceConfirmation,
   updateMarketplaceConfirmationIfCurrent,
   findByOrderItem,
