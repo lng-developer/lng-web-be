@@ -558,6 +558,20 @@ describe('productionTask.service', () => {
     expect(result).toMatchObject({ designType: 'NORMAL', designTypeSource: 'AUTO' });
   });
 
+  test('rechecks an existing Need Scale task into Blocked while the order has an open case', async () => {
+    const current = { _id: taskId, orderItemId, status: 'NEED_SCALE', fileChecks: [], blockers: [] };
+    repository.findByOrderItem.mockResolvedValue(current);
+    repository.updateById.mockImplementation(async (id, patch) => ({ ...current, ...patch }));
+    orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ ...order, caseStatus: 'OPEN' });
+
+    const result = await service.createOrRecheckTaskForOrderItem(
+      orderItemId, { system: true, source: 'ORDER_CASE_OPENED' }, { existingOnly: true, includeDisplayDetails: false },
+    );
+
+    expect(result).toMatchObject({ id: taskId, status: 'BLOCKED', blockers: expect.arrayContaining(['OPEN_CASE']) });
+    expect(repository.upsertByOrderItemWithResult).not.toHaveBeenCalled();
+  });
+
   test('recheck preserves a manual design type', async () => {
     repository.findByOrderItem.mockResolvedValue({ _id: taskId, designType: 'NORMAL', designTypeSource: 'MANUAL', status: 'NEED_SCALE', fileChecks: [] });
     repository.updateById.mockImplementation(async (id, patch) => ({ _id: id, designType: 'NORMAL', designTypeSource: 'MANUAL', ...patch }));

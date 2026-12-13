@@ -3,6 +3,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { normalizePagination } = require('../../../shared/utils/pagination');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const logger = require('../../../shared/utils/logger');
 const orderAccess = require('./orderAccess.service');
 const { addressValidationStatuses, caseStatuses, orderCaseStatuses } = require('../constants/orderStatuses');
 const { orderTimelineEventTypes } = require('../constants/orderTimelineEventTypes');
@@ -177,6 +178,13 @@ async function createOrderCase(payload = {}, authContext = {}) {
     });
     return toOrderCaseDto(created);
   });
+  try {
+    await orderProductionRecheckService.recheckProductionForOrder(
+      payload.orderId, authContext, 'ORDER_CASE_OPENED', { existingOnly: true },
+    );
+  } catch (error) {
+    logger.warn('Production recheck after opening order case failed', { orderId: payload.orderId, error });
+  }
   await orderNotificationService.notifyAssignedStaff({
     order,
     actorAccountId: authContext.accountId || null,
