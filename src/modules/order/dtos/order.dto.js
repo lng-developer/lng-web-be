@@ -346,6 +346,7 @@ function toWorkbenchProduction(production = null) {
     scaleStatus: production.scaleStatus || null,
     qcStatus: production.qcStatus || null,
     scaleBy: toWorkbenchScaleBy(production),
+    ...(production.scaleWorkers?.length ? { scaleWorkers: production.scaleWorkers.map(toWorkbenchAssignee) } : {}),
     qcBy: toId(production.qcBy),
     ...(production.qcByUser ? { qcByUser: production.qcByUser } : {}),
     ...(production.scaledOutputs?.length ? { scaledOutputs: production.scaledOutputs } : {}),

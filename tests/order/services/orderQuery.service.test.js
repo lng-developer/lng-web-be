@@ -96,6 +96,7 @@ const shopPublic = require('../../../src/modules/shop/public');
 const logger = require('../../../src/shared/utils/logger');
 const database = require('../../../src/config/database');
 const service = require('../../../src/modules/order/services/orderQuery.service');
+const { packWorkbenchItem } = require('../../../src/modules/order/utils/workbenchItemStorage');
 
 describe('orderQuery.service summary and expanded reads', () => {
   const orderId = '660000000000000000000301';
@@ -1007,6 +1008,71 @@ describe('orderQuery.service summary and expanded reads', () => {
       expect(orderItemRepository.findByIds).toHaveBeenCalledTimes(1);
     } finally {
       projectionRepository.findPage.mockReset();
+      if (previous === undefined) delete process.env.ORDER_WORKBENCH_PROJECTION_READ;
+      else process.env.ORDER_WORKBENCH_PROJECTION_READ = previous;
+    }
+  });
+
+  test('resolves actual scale workers from packed outputs without a task assignee', async () => {
+    const previous = process.env.ORDER_WORKBENCH_PROJECTION_READ;
+    const workerId = '660000000000000000000905';
+    const worker = { accountId: workerId, employeeCode: 'J2617', fullName: 'Scale contributor' };
+    const outputs = ['FRONT', 'RIGHT_SLEEVE'].map(slotKey => ({
+      slotKey, outputWorkerId: workerId, outputAssetId: '660000000000000000000808',
+    }));
+    const packed = packWorkbenchItem({
+      orderItemId: itemId,
+      item: { _id: itemId, originalSku: null },
+      production: { assignedDesignUserId: null, qcPreviewFileChecks: outputs },
+    });
+    expect(packed.production._packedBson).toBeDefined();
+    process.env.ORDER_WORKBENCH_PROJECTION_READ = 'true';
+    projectionRepository.findPage.mockResolvedValueOnce({
+      items: [{ order: { _id: orderId }, items: [packed] }],
+      total: 1,
+    });
+    hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValueOnce([worker]);
+
+    try {
+      const result = await service.listOrderWorkbench({}, { permissions: ['ORDERS:READ'] });
+      expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledTimes(1);
+      expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([workerId]);
+      expect(result.items[0].items[0].production.scaleWorkers)
+        .toEqual([{ employeeCode: worker.employeeCode, name: worker.fullName }]);
+      expect(packed.production).not.toHaveProperty('scaleWorkers');
+    } finally {
+      if (previous === undefined) delete process.env.ORDER_WORKBENCH_PROJECTION_READ;
+      else process.env.ORDER_WORKBENCH_PROJECTION_READ = previous;
+    }
+  });
+
+  test('resolves scale workers in source workbench rows', async () => {
+    const previous = process.env.ORDER_WORKBENCH_PROJECTION_READ;
+    const workerId = '660000000000000000000905';
+    process.env.ORDER_WORKBENCH_PROJECTION_READ = 'false';
+    orderRepository.listWorkbench.mockResolvedValueOnce({
+      items: [{ _id: orderId, shopId, items: [{ _id: itemId, orderId }] }],
+      total: 1,
+    });
+    productionPublic.listWorkbenchTaskSummariesByOrderItemIds.mockResolvedValueOnce([{
+      orderItemId: itemId,
+      assignedDesignUserId: null,
+      scaledOutputs: [
+        { outputWorkerId: workerId, outputAssetId: '660000000000000000000808' },
+        { outputWorkerId: '660000000000000000000906', outputAssetId: null },
+        { sourceType: 'PSD_TEMPLATE', outputWorkerId: '660000000000000000000907', outputAssetId: '660000000000000000000809' },
+      ],
+    }]);
+    hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValueOnce([
+      { accountId: workerId, employeeCode: 'J2617', fullName: 'Scale contributor' },
+    ]);
+
+    try {
+      const result = await service.listOrderWorkbench({}, { permissions: ['ORDERS:READ'] });
+      expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([workerId]);
+      expect(result.items[0].items[0].production.scaleWorkers)
+        .toEqual([{ employeeCode: 'J2617', name: 'Scale contributor' }]);
+    } finally {
       if (previous === undefined) delete process.env.ORDER_WORKBENCH_PROJECTION_READ;
       else process.env.ORDER_WORKBENCH_PROJECTION_READ = previous;
     }

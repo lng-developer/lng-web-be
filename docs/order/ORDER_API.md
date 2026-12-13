@@ -159,6 +159,7 @@ Each item may include:
 - compact customization customer inputs
 - selected mapping/vendor cost center
 - production status, `scaleBy` (`employeeCode` and `name`), and `qcBy`
+- `production.scaleWorkers` lists distinct employees credited on completed scale outputs
 - shipment tracking summary
 
 Tracking shape:
