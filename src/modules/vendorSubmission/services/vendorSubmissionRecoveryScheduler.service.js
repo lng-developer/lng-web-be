@@ -26,6 +26,9 @@ async function runOnce() {
     if (running) return null;
     running = true;
     try {
+      await vendorSubmissionPublic.reconcileMerchizeImports(Math.min(limit(), 5)).catch((error) => {
+        logger.warn('merchize_import_recovery_failed', { errorCode: error.code || null });
+      });
       const result = await vendorSubmissionPublic.recheckReadyProductionTasks(
         { limit: limit() },
         { system: true, source: 'VENDOR_SUBMISSION_RECOVERY_SCHEDULER' },

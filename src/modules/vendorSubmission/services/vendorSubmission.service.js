@@ -804,6 +804,7 @@ async function dispatchAfterQc(productionTaskId, authContext) {
     ? await repository.findClaimedBundleOwner(own) || own
     : own;
   if (existing?.status === vendorSubmissionStatuses.SUBMITTING) {
+    if (existing.merchizeImport?.stage === 'PENDING') return;
     // A lost HTTP reply or a crashed worker may have left a real vendor order.
     // Only reconciliation may release a claim after dispatch.
     if (existing.submitClaimedAt && Date.now() - new Date(existing.submitClaimedAt).getTime() < 15 * 60000) {
@@ -1265,7 +1266,7 @@ async function syncVendorCosts(primary) {
   await trySyncSubmittedCosts(primary);
 }
 
-async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitResult, adapter, authContext) {
+async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitResult, adapter, authContext, retryHandoff = false) {
   const bundledSubmissionIds = Array.isArray(primarySubmission.payloadSnapshot?.bundledSubmissionIds)
     ? primarySubmission.payloadSnapshot.bundledSubmissionIds.filter((id) => String(id) !== String(primarySubmission._id || primarySubmission.id))
     : [];
@@ -1276,6 +1277,10 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
   for (const siblingId of bundledSubmissionIds) {
     try {
       const sibling = await repository.findById(siblingId);
+      if (retryHandoff && sibling?.status === vendorSubmissionStatuses.SUBMITTED
+          && sibling.vendorExternalOrderId === submitResult.externalId) {
+        await repairProductionHandoff(sibling, authContext);
+      }
       if (sibling && sibling.status !== vendorSubmissionStatuses.SUBMITTED) {
         const siblingUpdated = await repository.transitionStatus(
           siblingId,
@@ -1317,6 +1322,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
         }
       }
     } catch (siblingError) {
+      if (retryHandoff) throw siblingError;
       logger.error('Failed to sync sibling bundled submission on success', {
         siblingId,
         primarySubmissionId: primarySubmission._id || primarySubmission.id,
@@ -1443,6 +1449,10 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
     })));
   }
   const payload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
+  if (adapter.validateImageSizes) {
+    adapter.validatePayload(payload);
+    await adapter.validateImageSizes(payload, readySubmission.payloadSnapshot, mediaPublic.getAsset);
+  }
   if (adapter.provider === 'MANGOTEE') {
     const carrier = await mangoteePreferredCarrier(payload, readySubmission.payloadSnapshot);
     if (carrier) return { ...payload, preferred_carrier: carrier };
@@ -1484,6 +1494,9 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   }
   const adapter = submitRegistry.getAdapter(provider);
 
+  if (submission.status === vendorSubmissionStatuses.SUBMITTING && submission.merchizeImport?.stage === 'PENDING') {
+    return toVendorSubmissionDto(submission, { detail: true });
+  }
   if (submission.status !== vendorSubmissionStatuses.READY) {
     throw conflict('Vendor submission is not ready to submit', { status: submission.status });
   }
@@ -1608,6 +1621,22 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     }
     throw error;
   }
+  if (adapter.provider === 'MERCHIZE' && (submitResult.importPending
+      || ['pending', 'processing'].includes(submitResult.response?.data?.status))) {
+    const receiptId = String(submitResult.externalId || '').trim();
+    const waiting = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
+      status: receiptId ? vendorSubmissionStatuses.SUBMITTING : vendorSubmissionStatuses.NEEDS_REVIEW,
+      submittedResponse: stripUnsafe(submitResult.response || null),
+      ...(receiptId ? {
+        vendorExternalOrderId: receiptId,
+        merchizeImport: { receiptId, stage: 'PENDING' },
+        submittedBy: authContext?.accountId || null,
+      } : { failureReason: 'Merchize accepted the request without an import receipt. Verify before retrying.' }),
+    });
+    if (!waiting) throw conflict('Vendor submission state changed during submit');
+    return toVendorSubmissionDto(waiting, { detail: true });
+  }
+
   const updated = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
     status: vendorSubmissionStatuses.SUBMITTED,
     provider: adapter.provider,
@@ -1629,6 +1658,74 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   await syncVendorCosts(updated);
 
   return toVendorSubmissionDto(updated, { detail: true });
+}
+
+async function finalizeMerchizeHandoff(row, authContext) {
+  await repairProductionHandoff(row, authContext);
+  await syncBundledSiblingSubmissionsOnSuccess(row, {
+    externalId: row.vendorExternalOrderId, response: row.submittedResponse,
+  }, { provider: 'MERCHIZE' }, authContext, true);
+  await syncVendorCosts(row);
+  await repository.updateMerchizeImport(row, { merchizeImport: null });
+}
+
+async function reconcileMerchizeImports(limit) {
+  const authContext = { system: true, source: 'VENDOR_SUBMISSION_RECOVERY_SCHEDULER' };
+  const rows = await repository.listMerchizeImports(limit);
+  const counts = { checked: rows.length, failed: 0, submitted: 0 };
+  for (const row of rows) {
+    let active = row;
+    try {
+      if (row.merchizeImport.stage === 'HANDOFF') {
+        await finalizeMerchizeHandoff(row, { ...authContext, accountId: row.submittedBy });
+        continue;
+      }
+      const snapshot = row.payloadSnapshot || {};
+      const vendorId = snapshotId(snapshot.vendorProduct?.vendor);
+      const adapter = submitRegistry.getAdapter('MERCHIZE');
+      const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, 'MERCHIZE', { refreshIfExpiring: false });
+      const reference = snapshot.vendorClientOrderId || snapshot.merchizeExternalOrderId;
+      const result = await adapter.fetchImportResult(row.merchizeImport.receiptId, { credential, reference });
+      if (result.status === 'pending') {
+        await repository.updateMerchizeImport(row, {});
+        continue;
+      }
+      const failed = result.status === 'failed';
+      const status = failed ? vendorSubmissionStatuses.FAILED : vendorSubmissionStatuses.SUBMITTED;
+      const detail = failed ? null : await adapter.fetchOrderDetail(row.vendorExternalOrderId, {
+        credential, reference, identifier: result.identifier,
+      });
+      const reason = failed ? result.failureReason : 'Merchize confirmed order import';
+      active = await repository.updateMerchizeImport(row, {
+        status,
+        statusHistory: appendStatusHistory(row, status, authContext, reason),
+        ...(failed ? {
+          failedAt: new Date(), failureReason: reason, merchizeImport: null,
+        } : {
+          submittedAt: new Date(), vendorOrderCode: detail.code,
+          merchizeImport: { ...row.merchizeImport, stage: 'HANDOFF' },
+        }),
+      });
+      if (!active) continue;
+      await recordSubmissionOperation({
+        action: failed ? 'VENDOR_SUBMISSION_FAILED' : 'VENDOR_SUBMISSION_SUBMITTED',
+        submission: active, authContext,
+        changes: { status: { from: row.status, to: status } },
+        metadata: { provider: 'MERCHIZE' },
+      });
+      if (failed) counts.failed += 1;
+      else {
+        await finalizeMerchizeHandoff(active, { ...authContext, accountId: active.submittedBy });
+        counts.submitted += 1;
+      }
+    } catch (error) {
+      logger.warn('merchize_import_reconciliation_delayed', {
+        submissionId: String(row._id), phase: active?.merchizeImport?.stage, errorCode: error.code || null,
+      });
+      if (active?.merchizeImport) await repository.updateMerchizeImport(active, {});
+    }
+  }
+  return counts;
 }
 
 async function reconcile(submissionId, payload = {}, authContext) {
@@ -1752,6 +1849,7 @@ module.exports = {
   markSubmitted,
   recheckProductionTask,
   recheckReadyProductionTasks,
+  reconcileMerchizeImports,
   reconcile,
   retry,
   submitToVendor,

@@ -4,6 +4,7 @@ const errorCodes = require('../../../../shared/constants/errorCodes');
 const {
   createSubmissionSchema,
   previewSubmissionSchema,
+  listTrackingOrdersQuerySchema,
   listSubmissionsQuerySchema,
   commandTrackingResultParamsSchema,
   leasePayloadBodySchema,
@@ -30,6 +31,12 @@ async function createSubmission(req, res) {
 async function previewSubmission(req, res) {
   const payload = assertValid(previewSubmissionSchema, req.body);
   const data = await service.previewSubmission(payload, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
+async function listTrackingOrders(req, res) {
+  const query = assertValid(listTrackingOrdersQuerySchema, req.query);
+  const data = await service.listTrackingOrders(query, req.auth);
   res.status(httpStatus.OK).json({ success: true, data });
 }
 
@@ -90,6 +97,7 @@ async function markTerminal(req, res) {
 module.exports = {
   createSubmission,
   previewSubmission,
+  listTrackingOrders,
   listSubmissions,
   getSubmission,
   updateManualStatus,

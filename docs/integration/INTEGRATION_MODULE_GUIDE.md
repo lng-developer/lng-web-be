@@ -11,6 +11,12 @@ Current integration surfaces:
 
 `GET /api/integration/health` reports the top-level module health. SQL Attendance is mounted under the HR URL because it is an HR operator surface, but its external adapter and cursor state remain owned by Integration.
 
+## Tracking Center
+
+`GET /api/integration/amazon-tracking-submissions/tracking-orders` lists shipped orders with recorded tracking for one authorized shop. It accepts `shopId`, `page`, `limit`, `filter` (`PENDING`, `CONFIRMED`, or `ALL`), and optional `status`, `search`, and `sort` (`shipByDate` or `-shipByDate`). Search matches the marketplace order ID, tracking number, or recorded carrier. The response contains `items`, the filtered order `total`, and shop-level `counts` by tab. An order with confirmed and unconfirmed shipments counts in both tabs and once in All.
+
+Each item contains `key`, `externalOrderId`, `shipByDate`, and `shipments`. The shipment records contain `id`, `trackingNumber`, `carrier`, `shippedAt`, and `status`. The list uses recorded fields. On demand, Portal passes selected shipment IDs to `POST /api/integration/amazon-tracking-submissions/preview` to validate a TSV export or prepare an Etsy command. Creating an Amazon submission validates its selected shipment IDs on the server.
+
 ## Boundary
 
 ```mermaid

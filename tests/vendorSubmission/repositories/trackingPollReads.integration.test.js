@@ -35,3 +35,28 @@ test('latest shipment determines poll eligibility and submissions without a ship
   const rows = await repository.listSubmittedForTracking({ provider: 'MERCHIZE' });
   expect(rows.map(row => String(row._id)).sort()).toEqual([ids[0], ids[2]].map(String).sort());
 });
+
+test('a late importer result cannot change the order after a manual Merchize link', async () => {
+  const saved = await VendorSubmission.create({
+    orderId: new mongoose.Types.ObjectId(), orderItemId: new mongoose.Types.ObjectId(),
+    shopId: new mongoose.Types.ObjectId(), productionTaskId: new mongoose.Types.ObjectId(),
+    provider: 'MERCHIZE', status: 'SUBMITTING', vendorExternalOrderId: 'receipt-old',
+    merchizeImport: { receiptId: 'receipt-old', stage: 'PENDING' },
+  });
+  const [oldAttempt] = await repository.listMerchizeImports(10);
+  expect(String(oldAttempt._id)).toBe(String(saved._id));
+  const pending = await repository.updateMerchizeImport(oldAttempt, {});
+  expect(pending).toMatchObject({ status: 'SUBMITTING', vendorExternalOrderId: 'receipt-old' });
+
+  // Intentionally retain the old import marker to exercise the identity guard.
+  await VendorSubmission.collection.updateOne({ _id: saved._id }, { $set: { vendorExternalOrderId: 'manual-order' } });
+  await expect(repository.updateMerchizeImport(pending, { status: 'FAILED', merchizeImport: null })).resolves.toBeNull();
+  await VendorSubmission.collection.updateOne({ _id: saved._id }, {
+    $set: { status: 'SUBMITTED', vendorExternalOrderId: 'manual-order', vendorOrderCode: 'RV-55246-57532' },
+  });
+  await expect(repository.updateMerchizeImport(pending, { status: 'FAILED', merchizeImport: null })).resolves.toBeNull();
+  expect(await VendorSubmission.findById(saved._id).lean()).toMatchObject({
+    status: 'SUBMITTED', vendorExternalOrderId: 'manual-order', vendorOrderCode: 'RV-55246-57532',
+  });
+  expect(await repository.listMerchizeImports(10)).toHaveLength(0);
+});
