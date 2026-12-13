@@ -1,4 +1,4 @@
-const { cleanString, trackingDates, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
+const { cleanString, trackingDates, trackingMethod, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
 
 function manualAllocation() {
   return Object.assign(new Error('BURGERPRINTS returned multiple tracking numbers requiring manual review'),
@@ -78,6 +78,7 @@ module.exports = Object.freeze({
       const { shippedAt, vendorShipDate } = shipmentDates(rows, detail, trackingNumber, numbers.size === 1);
       return {
         provider: 'BURGERPRINTS', externalOrderId, trackingNumber,
+        ...trackingMethod(tracking),
         carrier: cleanString(tracking.tracking_carrier), trackingUrl: cleanString(tracking.url),
         shippedAt, reportedShippedAt: shippedAt, vendorShipDate, vendorStatus: '',
       };

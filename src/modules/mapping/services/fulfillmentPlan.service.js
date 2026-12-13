@@ -2175,7 +2175,7 @@ async function recheckFulfillmentPlan(orderItemId, options = {}, authContext) {
     recheck: true,
     lightweightCandidates: true,
   }, authContext);
-  if (plan?.orderId) {
+  if (plan?.orderId && authContext?.accountId && (!authContext.system || options.recordRecheck === true)) {
     await orderPublic.appendTimeline({
       orderId: plan.orderId,
       orderItemId,
@@ -2184,7 +2184,7 @@ async function recheckFulfillmentPlan(orderItemId, options = {}, authContext) {
       marketplaceCode: plan.marketplaceCode,
       eventType: fulfillmentTimelineEvents.PLAN_RECHECKED,
       source: fulfillmentTimelineSources.MAPPING,
-      actorId: authContext?.accountId || null,
+      actorId: authContext.accountId,
       metadata: {
         status: plan.status || null,
         selectionMode: plan.selectionMode || null,

@@ -4,7 +4,7 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const shopPublic = require('../../shop/public');
 const orderQueryService = require('./orderQuery.service');
 const repository = require('../repositories/orderWorkbenchProjection.repository');
-const { toMarketplaceItemFields } = require('../dtos/orderItem.dto');
+const { toMarketplaceItemFields, toOriginalSku } = require('../dtos/orderItem.dto');
 const { packWorkbenchItem, unpackWorkbenchItem, compactWorkbenchItem, compactWritesEnabled } = require('../utils/workbenchItemStorage');
 
 const ITEM_PATCH_FIELDS = new Set([
@@ -89,7 +89,7 @@ function buildBaseProjection(order, items = []) {
     case: null,
     items: (items || []).map((item) => ({
       orderItemId: item._id || item.id,
-      item: { ...pick(item, ITEM_FIELDS), ...toMarketplaceItemFields(item) },
+      item: { ...pick(item, ITEM_FIELDS), originalSku: toOriginalSku(item), ...toMarketplaceItemFields(item) },
       seller: null,
       listing: null,
       customization: null,

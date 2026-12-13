@@ -31,8 +31,25 @@ beforeEach(() => {
   order.findItemsByIds.mockImplementation(async () => items);
   order.findItemsForMarketplaceConfirmation.mockImplementation(async () => items);
   order.listItemsByOrderIds.mockImplementation(async () => items);
-  shipment.findByIds.mockImplementation(async () => shipments);
+  shipment.findByIds.mockImplementation(async (ids) => shipments.filter(({ _id }) => ids.includes(_id)));
   repository.create.mockImplementation(async (data) => ({ _id: 'draft', ...data }));
+});
+
+test('maps a split shipment to the US confirmation columns with the actual carrier and service', async () => {
+  Object.assign(shipments[0], { carrier: 'DHL eCommerce', vendorShipMethod: 'DHL Parcel Expedited', trackingNumber: 'GM0123456789' });
+  const preview = await service.previewSubmission({ shopId, shipmentIds: [shipmentIds[0]] }, auth);
+  const [headers, line] = preview.tsv.split('\r\n').map(row => row.split('\t'));
+  expect(headers).toHaveLength(19);
+  expect(line).toHaveLength(headers.length);
+  expect(headers.slice(0, 9)).toEqual([
+    'order-id', 'order-item-id', 'quantity', 'ship-date', 'carrier-code', 'carrier-name',
+    'tracking-number', 'ship-method', 'transparency_code',
+  ]);
+  expect(line.slice(0, 8)).toEqual([
+    shipments[0].externalOrderId, items[0].externalItemId, '1', '2026-11-25',
+    'DHL eCommerce', '', 'GM0123456789', 'DHL Parcel Expedited',
+  ]);
+  expect(line.slice(8).every(value => value === '')).toBe(true);
 });
 
 test('manual TSV exports one Amazon pack while internal quantities are two', async () => {
@@ -57,6 +74,42 @@ test('automatic submission persists original quantities in both rows and the upl
   const saved = repository.create.mock.calls[0][0];
   expect(saved.rows.map(row => row.quantity)).toEqual([1, 1]);
   expect(saved.tsv.trim().split('\r\n').slice(1).map(line => line.split('\t')[2])).toEqual(['1', '1']);
+});
+
+test.each([
+  ['FASTUS', '9214490123456700000018'],
+  ['USPS', '9214490123456700000018'],
+  ['supplier', '4201234567899214490123456700000018'],
+])('queues selected Mangotee %s tracking with the verified USPS service', async (carrier, trackingNumber) => {
+  Object.assign(shipments[0], { provider: 'MANGOTEE', carrier, trackingNumber });
+  commands.findAgentById.mockResolvedValue({ _id: 'agent', shopId });
+  commands.createCommand.mockResolvedValue({ _id: 'command' });
+  repository.updateById.mockResolvedValue({ _id: 'draft' });
+
+  await service.createSubmission({ shopId, shipmentIds: [shipmentIds[0]], agentId: 'agent', allowBacklogTrackingFallback: true }, auth);
+
+  const saved = repository.create.mock.calls[0][0];
+  expect(saved.rows).toMatchObject([{
+    carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', trackingNumber: '9214490123456700000018',
+  }]);
+  expect(saved.tsv).toContain('\tUSPS\t\t9214490123456700000018\tUSPS Ground Advantage\t');
+  expect(commands.createCommand).toHaveBeenCalledWith(expect.objectContaining({ type: 'UPLOAD_TRACKING', status: 'QUEUED' }));
+});
+
+test.each([
+  ['FedEx', null, 'TRACK1', 'missing_ship_method'],
+  ['USPS', 'UPS Ground', 'TRACK1', 'carrier_method_mismatch'],
+  ['UPS', 'UPS Ground', '9214490123456700000018', 'tracking_carrier_mismatch'],
+  ['USPS', 'USPS Priority Mail', '9214490123456700000018', 'tracking_method_mismatch'],
+])('keeps %s visible but blocks an incomplete or conflicting shipment (%s)', async (carrier, vendorShipMethod, trackingNumber, issue) => {
+  Object.assign(shipments[0], { provider: 'LENFUL', carrier, vendorShipMethod, trackingNumber });
+  commands.findAgentById.mockResolvedValue({ _id: 'agent', shopId });
+  const payload = { shopId, shipmentIds: [shipmentIds[0]], agentId: 'agent', allowBacklogTrackingFallback: true };
+  const preview = await service.previewSubmission(payload, auth);
+  expect(preview.items[0]).toMatchObject({ carrierCode: carrier, issues: [issue], isReady: false });
+  expect(preview.rowCount).toBe(0);
+  await expect(service.createSubmission(payload, auth)).rejects.toThrow(issue);
+  expect(repository.create).not.toHaveBeenCalled();
 });
 
 test('preview does not group an unresolved item into an order-wide confirmation', async () => {
@@ -150,4 +203,13 @@ test('replacement tracking uses the original Amazon order and item for any vendo
   shipments[0].provider = 'ANY_VENDOR';
   const result = await service.previewSubmission({ shopId, shipmentIds: [shipmentIds[0]] }, auth);
   expect(result.tsv.trim().split('\r\n')[1].split('\t').slice(0, 3)).toEqual(['113-9411149-2297056', '175559378622321', '1']);
+});
+
+test('selected preview refuses missing shipments and shipments from another shop', async () => {
+  const selection = { shopId, shipmentIds };
+  shipments[1].shopId = '507f1f77bcf86cd799439099';
+  await expect(service.previewSubmission(selection, auth)).rejects.toThrow('Select existing shipments from the same shop');
+  shipments.pop();
+  await expect(service.previewSubmission(selection, auth)).rejects.toThrow('Select existing shipments from the same shop');
+  expect(order.findItemsByIds).not.toHaveBeenCalled();
 });

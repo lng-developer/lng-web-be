@@ -138,3 +138,181 @@ test('keeps the complete pending count when the bounded Mongo preview falls back
     history.mockRestore();
   }
 });
+
+test('parallel history reads match direct Confirmed and All results for a large shop', async () => {
+  const db = mongoose.connection.db;
+  const shopId = id();
+  const shippedAt = new Date('2026-12-03T12:00:00Z');
+  const rows = Array.from({ length: 280 }, (_, i) => {
+    const externalOrderId = `114-1234567-${String(Math.floor(i / 2)).padStart(7, '0')}`;
+    const item = { _id: id(), shopId, externalOrderId, externalItemId: String(i + 1), marketplaceQuantity: 2 };
+    return {
+      item,
+      shipment: {
+        _id: id(), vendorSubmissionId: id(), shopId, orderItemId: item._id, externalOrderId,
+        status: 'SHIPPED', marketplaceConfirmationStatus: i % 7 ? 'CONFIRMED' : 'PENDING',
+        shippedAt, reportedShippedAt: shippedAt, updatedAt: shippedAt,
+        carrier: 'USPS Ground Advantage', trackingNumber: '9214490374008505426627',
+      },
+    };
+  });
+  await db.collection('orderitems').insertMany(rows.map(row => row.item));
+  await db.collection('shipments').insertMany(rows.map(row => row.shipment));
+
+  const queries = [
+    { filter: 'CONFIRMED', page: 1 },
+    { filter: 'ALL', page: 2 },
+    { filter: 'CONFIRMED', page: 1, search: '5426627', rowStatus: 'statusConfirmed' },
+  ].map(query => ({ ...query, shopId: String(shopId), limit: 10 }));
+  const previousStrategy = process.env.MONGO_PAGE_READ_STRATEGY;
+  const order = require('../../src/modules/order/public');
+  const findItems = jest.spyOn(order, 'findItemsForMarketplaceConfirmation');
+  try {
+    process.env.MONGO_PAGE_READ_STRATEGY = 'direct';
+    const direct = await Promise.all(queries.map(query => service.previewSubmission(query, auth)));
+    expect(findItems).toHaveBeenCalledTimes(queries.length);
+    findItems.mockClear();
+
+    delete process.env.MONGO_PAGE_READ_STRATEGY;
+    const parallel = await Promise.all(queries.map(query => service.previewSubmission(query, auth)));
+    expect(findItems).toHaveBeenCalledTimes(4 * queries.length);
+    expect(parallel).toEqual(direct);
+    expect(parallel[0].items).toHaveLength(10);
+    expect(parallel[0].counts.all).toBe(140);
+  } finally {
+    findItems.mockRestore();
+    if (previousStrategy === undefined) delete process.env.MONGO_PAGE_READ_STRATEGY;
+    else process.env.MONGO_PAGE_READ_STRATEGY = previousStrategy;
+  }
+});
+
+test('lists tracked orders with database pagination, grouped replacement shipments and exact tab counts', async () => {
+  const db = mongoose.connection.db;
+  const shopId = id();
+  const otherShopId = id();
+  const orderA = id();
+  const replacement = id();
+  const orderB = id();
+  const orderC = id();
+  const earlier = new Date('2026-12-10T12:00:00Z');
+  const later = new Date('2026-12-11T12:00:00Z');
+  const shipment = (orderId, externalOrderId, trackingNumber, fields = {}) => ({
+    _id: id(), vendorSubmissionId: id(), shopId, orderId, status: 'SHIPPED', externalOrderId,
+    trackingNumber, carrier: 'Carrier A', shippedAt: earlier, ...fields,
+  });
+  await db.collection('orders').insertMany([
+    { _id: orderA, shopId, externalOrderId: 'ORDER-A', shipByDate: later },
+    { _id: replacement, shopId, externalOrderId: 'ORDER-A-R1', shipByDate: later,
+      externalData: { replacement: { rootExternalOrderId: 'ORDER-A' } } },
+    { _id: orderB, shopId, externalOrderId: 'ORDER-B', shipByDate: earlier },
+    { _id: orderC, shopId, externalOrderId: 'ORDER-C' },
+  ]);
+  await db.collection('shipments').insertMany([
+    shipment(orderA, 'ORDER-A', 'TRACK-A', { marketplaceConfirmationStatus: 'CONFIRMED' }),
+    shipment(replacement, 'ORDER-A-R1', 'TRACK-R1', { shippedAt: later }),
+    shipment(orderB, 'ORDER-B', 'TRACK-PENDING', { marketplaceConfirmationStatus: 'SUBMITTED' }),
+    shipment(orderC, 'ORDER-C', 'TRACK-NO-DATE', { marketplaceConfirmationStatus: 'FAILED' }),
+    shipment(id(), 'EMPTY', '   '),
+    shipment(id(), 'NOT-SHIPPED', 'TRACK-DRAFT', { status: 'TRACKING_PENDING' }),
+    shipment(orderA, 'ORDER-A', 'TRACK-OTHER-SHOP', { shopId: otherShopId }),
+  ]);
+  const query = { shopId: String(shopId), page: 1, limit: 1, filter: 'PENDING', sort: 'shipByDate' };
+  const validation = jest.spyOn(shipmentPublic, 'normalizeTrackingForAmazon');
+  try {
+    const first = await service.listTrackingOrders(query, auth);
+    expect(first).toMatchObject({
+      counts: { all: 3, pending: 3, confirmed: 1 }, total: 3,
+      items: [{ externalOrderId: 'ORDER-B', shipments: [{ trackingNumber: 'TRACK-PENDING', status: 'SUBMITTED' }] }],
+    });
+    const second = await service.listTrackingOrders({ ...query, page: 2 }, auth);
+    expect(second.items).toMatchObject([
+      { externalOrderId: 'ORDER-A', shipByDate: later, shipments: [{ trackingNumber: 'TRACK-R1', status: 'PENDING' }] },
+    ]);
+    const third = await service.listTrackingOrders({ ...query, page: 3 }, auth);
+    expect(third.items[0].externalOrderId).toBe('ORDER-C');
+    const descending = await service.listTrackingOrders({ ...query, sort: '-shipByDate' }, auth);
+    expect(descending.items[0].externalOrderId).toBe('ORDER-A');
+    expect(await service.listTrackingOrders({ ...query, filter: 'CONFIRMED' }, auth)).toMatchObject({
+      total: 1, items: [{ externalOrderId: 'ORDER-A', shipments: [{ trackingNumber: 'TRACK-A', status: 'CONFIRMED' }] }],
+    });
+    const match = await service.listTrackingOrders({ ...query, filter: 'ALL', search: 'TRACK-R1' }, auth);
+    expect(match.total).toBe(1);
+    expect(match.items[0].shipments.map(row => row.trackingNumber)).toEqual(['TRACK-R1', 'TRACK-A']);
+    expect(match.counts).toEqual(first.counts);
+    expect(await service.listTrackingOrders({ ...query, status: 'FAILED', search: '.*' }, auth))
+      .toMatchObject({ total: 0, items: [] });
+    expect(await service.listTrackingOrders({ ...query, status: 'FAILED' }, auth))
+      .toMatchObject({ total: 1, items: [{ externalOrderId: 'ORDER-C' }] });
+    expect(validation).not.toHaveBeenCalled();
+  } finally {
+    validation.mockRestore();
+  }
+});
+
+test('previews outgoing Amazon fields and errors only for shipments on the current list page', async () => {
+  const shopId = id();
+  const readyId = id();
+  const trackingNumber = '9214490123456700000018';
+  const defaults = { shopId, status: 'SHIPPED', carrier: 'supplier', provider: 'MANGOTEE', reportedShippedAt: new Date('2026-12-10T12:00:00Z') };
+  await mongoose.connection.db.collection('shipments').insertMany([
+    { ...defaults, _id: readyId, vendorSubmissionId: id(), externalOrderId: 'ORDER-READY',
+      shippedAt: new Date('2026-12-11T12:00:00Z'), trackingNumber: '420123456789' + trackingNumber },
+    { ...defaults, _id: id(), vendorSubmissionId: id(), externalOrderId: 'ORDER-BLOCKED',
+      shippedAt: new Date('2026-12-10T12:00:00Z'), trackingNumber: 'TRACKBLOCKED' },
+  ]);
+  const query = { shopId: String(shopId), page: 1, limit: 1, filter: 'PENDING', includeAmazonPreview: true };
+  const normalize = jest.spyOn(shipmentPublic, 'normalizeTrackingForAmazon');
+  try {
+    const page = await service.listTrackingOrders(query, auth);
+    expect(normalize).toHaveBeenCalledTimes(1);
+    expect(page.total).toBe(2);
+    const fieldValues = page.items[0].shipments[0].amazonPreview;
+    expect(fieldValues).toMatchObject({
+      isReady: true, issues: [], externalOrderId: 'ORDER-READY', trackingNumber,
+      carrierCode: 'USPS', shipDate: '2026-12-10', shipMethod: 'USPS Ground Advantage',
+    });
+    const payload = await service.previewSubmission({
+      shopId: String(shopId), shipmentIds: [String(readyId)], allowBacklogTrackingFallback: true,
+    }, auth);
+    const [header, line] = payload.tsv.split('\r\n').map(row => row.split('\t'));
+    const fields = ['order-id', 'tracking-number', 'carrier-code', 'ship-date', 'ship-method'];
+    expect(fields.map(field => line[header.indexOf(field)])).toEqual([
+      fieldValues.externalOrderId, fieldValues.trackingNumber, fieldValues.carrierCode,
+      fieldValues.shipDate, fieldValues.shipMethod,
+    ]);
+    const blocked = await service.listTrackingOrders({ ...query, page: 2 }, auth);
+    expect(blocked.items[0].shipments[0].amazonPreview).toMatchObject({
+      isReady: false, issues: ['missing_carrier', 'missing_ship_method'],
+    });
+  } finally {
+    normalize.mockRestore();
+  }
+});
+
+test('keeps a known carrier visible and uses only a supported reported service in Amazon exports', async () => {
+  const shopId = id();
+  const base = { shopId, status: 'SHIPPED', carrier: 'fedex', provider: 'PRINTWAY',
+    reportedShippedAt: new Date('2026-12-10T12:00:00Z'), shippedAt: new Date('2026-12-10T12:00:00Z') };
+  const rows = [
+    { ...base, _id: id(), vendorSubmissionId: id(), externalOrderId: 'A', trackingNumber: 'TRACK1234', vendorShipMethod: 'FedEx Ground' },
+    { ...base, _id: id(), vendorSubmissionId: id(), externalOrderId: 'B', trackingNumber: 'TRACK5678' },
+  ];
+  await mongoose.connection.db.collection('shipments').insertMany(rows);
+  const query = { shopId: String(shopId), page: 1, limit: 10, filter: 'PENDING', includeAmazonPreview: true };
+  const page = await service.listTrackingOrders(query, auth);
+  const previews = page.items.map(order => order.shipments[0].amazonPreview);
+  expect(previews).toEqual(expect.arrayContaining([
+    expect.objectContaining({ externalOrderId: 'A', carrierCode: 'FedEx', shipMethod: 'FedEx Ground', isReady: true }),
+    expect.objectContaining({ externalOrderId: 'B', carrierCode: 'FedEx', shipMethod: '', issues: ['missing_ship_method'], isReady: false }),
+  ]));
+  const preview = await service.previewSubmission({ shopId: query.shopId, shipmentIds: rows.map(row => String(row._id)) }, auth);
+  expect(preview.rowCount).toBe(1);
+  expect(preview.tsv).toContain('TRACK1234\tFedEx Ground');
+  expect(preview.tsv).not.toContain('TRACK5678');
+});
+
+test('denies tracking list access outside the authorized shop', async () => {
+  const query = { shopId: String(id()), page: 1, limit: 10, filter: 'ALL' };
+  await expect(service.listTrackingOrders(query, { tokenType: 'EXTENSION' })).rejects.toMatchObject({ statusCode: 403 });
+  await expect(service.listTrackingOrders(query, { permissions: [], scopes: [] })).rejects.toMatchObject({ statusCode: 403 });
+});

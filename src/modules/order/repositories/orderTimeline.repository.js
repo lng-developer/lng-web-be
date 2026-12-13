@@ -1,5 +1,13 @@
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
+const { orderTimelineEventTypes } = require('../constants/orderTimelineEventTypes');
+const { orderTimelineSources } = require('../constants/orderTimelineSources');
 const OrderTimeline = require('../models/orderTimeline.model');
+
+const automaticMappingRecheck = {
+  eventType: orderTimelineEventTypes.FULFILLMENT_PLAN_RECHECKED,
+  source: orderTimelineSources.MAPPING,
+  actorId: null,
+};
 
 async function create(payload, { session } = {}) {
   if (session) {
@@ -19,7 +27,7 @@ async function createOnce(payload, { session } = {}) {
 }
 
 async function listByOrder(orderId, { page = 1, limit = 20 } = {}) {
-  const filter = { orderId };
+  const filter = { orderId, $nor: [automaticMappingRecheck] };
   const [items, total] = await Promise.all([
     OrderTimeline.find(filter)
       .sort({ createdAt: -1, _id: -1 })
@@ -33,7 +41,7 @@ async function listByOrder(orderId, { page = 1, limit = 20 } = {}) {
 }
 
 async function listByOrderItem(orderItemId, { page = 1, limit = 20 } = {}) {
-  const filter = { orderItemId };
+  const filter = { orderItemId, $nor: [automaticMappingRecheck] };
   const [items, total] = await Promise.all([
     OrderTimeline.find(filter)
       .sort({ createdAt: -1, _id: -1 })

@@ -1,34 +1,98 @@
-const { SUPPORTED_TRACKING_PROVIDERS, AMAZON_SHIPPING_SERVICES, AMAZON_TRACKING_NUMBER_PATTERN } = require('../constants/shipment.constants');
+const { SUPPORTED_TRACKING_PROVIDERS, AMAZON_SHIPPING_SERVICES, AMAZON_CARRIER_CODES, AMAZON_TRACKING_NUMBER_PATTERN } = require('../constants/shipment.constants');
 const pacificDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
 });
 
-function backlogShipMethod(carrier, trackingNumber) {
-  const forwarder = ['', 'viettel_post', 'gke_logistics'].includes(carrier);
-  if ((forwarder || carrier === 'usps') && /^92\d{20}$/.test(trackingNumber)) return 'USPS Ground Advantage';
-  if ((forwarder || carrier === 'uniuni') && /^UUS[A-Z0-9]{16}$/i.test(trackingNumber)) return 'UniUni Standard';
+const shippingKey = value => String(value || '').trim().toLowerCase().replace(/[\s_-]+/g, ' ');
+const carriers = new Map(AMAZON_CARRIER_CODES.map(code => [shippingKey(code), code]));
+carriers.set('yunexpress', 'Yun Express');
+carriers.set('dhl express', 'DHL');
+carriers.set('dhl ecommerce us', 'DHL eCommerce');
+const methods = new Map(Object.keys(AMAZON_SHIPPING_SERVICES).map(method => [shippingKey(method), method]));
+methods.set('ups surepost', 'UPS Ground Saver');
+const uniuniTracking = /^UUS[A-Z0-9]{16}$/i;
+
+// PostalPro Appendix I (2026-06-24) and USPS Global Direct Entry Table B.
+// Only outbound services with a known mapping. Keep leading zeros in each STC.
+const uspsServiceCodes = {
+  'USPS Ground Advantage': [
+    '001', '021', '073', '109', '144', '145', '152', '153', '159', '160', '164', '166',
+    '174', '175', '177', '179', '180', '184', '185', '186', '194', '195', '196', '209',
+    '211', '212', '213', '214', '215', '220', '223', '329', '344', '345', '346', '347',
+    '348', '349', '352', '355', '356', '358', '359', '361', '362', '363', '365', '367',
+    '368', '370', '376', '382', '383', '386', '394', '406', '603', '861', '928', '929',
+    '931', '932', '936', '937', '967', '968', '974', '975',
+  ],
+  'USPS Priority Mail': [
+    '026', '032', '033', '052', '053', '055', '058', '061', '063', '072', '075', '078',
+    '079', '088', '089', '106', '107', '108', '112', '113', '114', '115', '116', '120',
+    '121', '124', '125', '323', '602', '681', '682', '683', '684', '687', '688', '689',
+    '690', '772', '773', '774', '775', '776', '777', '893', '896', '910',
+  ],
+  'USPS Parcel Select': [
+    '076', '395', '483', '612', '613', '615', '616', '619', '624', '628', '640', '646',
+    '691', '692', '696', '697', '698', '699', '895',
+  ],
+  'USPS Priority Mail Express': [
+    '090', '091', '093', '665', '701', '712', '714', '716', '718', '720', '724', '725',
+    '726', '727', '729', '730', '731', '732', '760', '761', '762', '763', '764', '817',
+    '919', '920', '921',
+  ],
+  'USPS Media Mail': [
+    '490', '491', '493', '494', '497', '502', '518', '520', '965', '977',
+  ],
+};
+const uspsMethods = new Map(Object.entries(uspsServiceCodes)
+  .flatMap(([method, codes]) => codes.map(code => [code, method])));
+
+function uspsBarcode(barcode) {
+  const trackingNumber = barcode.match(/^(?:420\d{5}(?:\d{4})?)?(9[234]\d{20})$/)?.[1];
+  if (!trackingNumber) return null;
+  const checksum = [...trackingNumber].reduce((sum, digit, index) => (
+    sum + Number(digit) * (index % 2 === 0 ? 3 : 1)
+  ), 0);
+  if (checksum % 10 !== 0) return null;
+  const method = uspsMethods.get(trackingNumber.slice(2, 5));
+  return method ? { trackingNumber, method } : null;
+}
+
+function backlogShipMethod(provider, carrier, trackingNumber, usps) {
+  const forwarder = provider === 'LNG_GROUP' && ['', 'viettel post', 'gke logistics'].includes(carrier);
+  const mangotee = provider === 'MANGOTEE' && ['fastus', 'supplier'].includes(carrier)
+    && usps?.trackingNumber.startsWith('921449');
+  if (usps && (carrier === 'usps' || forwarder || mangotee)) return usps.method;
+  if ((forwarder || carrier === 'uniuni') && uniuniTracking.test(trackingNumber)) return 'UniUni Standard';
   return '';
 }
 
 function normalizeForAmazon(
-  { carrier, trackingNumber, reportedShippedAt, vendorShipDate, shippedAt, firstSeen, provider } = {},
+  { carrier, vendorShipMethod, trackingNumber, reportedShippedAt, vendorShipDate, shippedAt, firstSeen, provider } = {},
   { now = new Date(), allowBacklogTrackingFallback = false } = {},
 ) {
-  const reportedService = String(carrier || '').trim().toLowerCase();
-  const explicitMethod = Object.keys(AMAZON_SHIPPING_SERVICES)
-    .find(service => service.toLowerCase() === reportedService) || '';
+  const reported = shippingKey(carrier);
+  const reportedCode = carriers.get(reported);
+  // Older shipments can have a full service name in the carrier field.
+  const legacyMethod = methods.get(reported);
+  const service = shippingKey(vendorShipMethod);
+  const directCode = reportedCode || AMAZON_SHIPPING_SERVICES[legacyMethod];
+  const explicitMethod = service
+    ? methods.get(service) || (directCode && methods.get(shippingKey(directCode + ' ' + service)))
+    : legacyMethod;
   const validTracking = AMAZON_TRACKING_NUMBER_PATTERN.test(String(trackingNumber || '')) ? String(trackingNumber) : '';
-  const fallback = !explicitMethod && allowBacklogTrackingFallback
-    && (provider === 'LNG_GROUP' || (['BURGERPRINTS', 'MERCHIZE'].includes(provider) && reportedService === 'usps'))
-    ? backlogShipMethod(reportedService, validTracking)
-    : '';
-  const shipMethod = explicitMethod || fallback;
-  const carrierCode = AMAZON_SHIPPING_SERVICES[shipMethod] || '';
-  const matchedCarrier = AMAZON_SHIPPING_SERVICES[backlogShipMethod('', validTracking)];
-  const trackingCarrierMismatch = Boolean(explicitMethod && matchedCarrier
-    && ['USPS', 'UniUni'].includes(carrierCode) && carrierCode !== matchedCarrier);
-  // LNG Group's package date is authoritative for existing shipments.
+  const usps = uspsBarcode(validTracking);
   const supported = SUPPORTED_TRACKING_PROVIDERS.includes(provider);
+  const fallback = !service && !explicitMethod && supported && allowBacklogTrackingFallback
+    ? backlogShipMethod(provider, reported, validTracking, usps) : '';
+  const shipMethod = explicitMethod || fallback;
+  const methodCarrier = AMAZON_SHIPPING_SERVICES[shipMethod];
+  const carrierCode = directCode || methodCarrier || '';
+  const carrierMethodMismatch = Boolean(methodCarrier && carrierCode !== methodCarrier);
+  const trackingCarrierMismatch = Boolean(carrierCode && (
+    (uniuniTracking.test(validTracking) && carrierCode !== 'UniUni')
+    || (usps && carrierCode !== 'USPS')
+    || (carrierCode === 'UniUni' && /^92\d{20}$/.test(validTracking))
+  ));
+  // LNG Group's package date is authoritative for existing shipments.
   const label = supported && vendorShipDate;
   const vendorDate = (provider === 'LNG_GROUP' && label) || reportedShippedAt || label;
   const estimated = !vendorDate && allowBacklogTrackingFallback && supported && firstSeen;
@@ -47,8 +111,10 @@ function normalizeForAmazon(
     carrierCode,
     carrierName: '',
     shipMethod,
-    trackingNumber: validTracking,
+    trackingNumber: carrierCode === 'USPS' && usps ? usps.trackingNumber : validTracking,
     trackingCarrierMismatch,
+    carrierMethodMismatch,
+    trackingMethodMismatch: Boolean(usps && methodCarrier === 'USPS' && shipMethod !== usps.method),
     trackingFallbackApplied: Boolean(fallback),
     shipDate: validShipDate,
   };

@@ -881,6 +881,22 @@ describe('shipment.service', () => {
     expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
   });
 
+  test('records a service arriving later and clears it when tracking changes', async () => {
+    const existing = { ...shipment, status: 'SHIPPED', provider: 'PRINTWAY', carrier: 'FedEx',
+      trackingNumber: 'TRACK1234', trackingUrl: 'https://example.com/track', shippedAt: new Date('2025-12-08') };
+    repository.findActiveByVendorSubmission.mockResolvedValue(existing);
+    repository.findById.mockResolvedValue(existing);
+    await service.applyTrackingUpdate(vendorSubmissionId, {
+      provider: 'PRINTWAY', trackingNumber: 'TRACK1234', vendorShipMethod: 'FedEx Ground',
+    }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId,
+      expect.objectContaining({ carrier: 'FedEx', vendorShipMethod: 'FedEx Ground', trackingUrl: existing.trackingUrl }));
+    repository.findById.mockResolvedValue({ ...existing, vendorShipMethod: 'FedEx Ground' });
+    await service.updateTracking(shipmentId, { carrier: 'FedEx', trackingNumber: 'TRACK5678' }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenLastCalledWith(shipmentId,
+      expect.objectContaining({ vendorShipMethod: null }));
+  });
+
   test('backfills a matching BurgerPrints label without recording an actual handoff', async () => {
     const existing = { ...shipment, status: 'SHIPPED', provider: 'BURGERPRINTS', carrier: 'usps',
       trackingNumber: '9235990374015300614928', trackingUrl: null, shippedAt: new Date('2025-12-08') };

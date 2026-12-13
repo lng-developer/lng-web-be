@@ -57,6 +57,13 @@ function toShipmentSummaryDto(shipment) {
   };
 }
 
+function toFulfillmentShipmentTableDto(shipment) {
+  const { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
+    carrier, trackingNumber, status, lastCheckedAt } = toShipmentDto(shipment);
+  return { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
+    carrier, trackingNumber, status, lastCheckedAt };
+}
+
 function toPaginatedResponse(result = {}) {
   return {
     items: (result.items || []).map(toShipmentDto),
@@ -104,6 +111,7 @@ module.exports = {
   toPaginatedResponse,
   toShipmentDto,
   toShipmentSummaryDto,
+  toFulfillmentShipmentTableDto,
   toWebhookLogDto,
   toWebhookLogPageDto,
 };

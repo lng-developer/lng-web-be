@@ -8,6 +8,8 @@ const mockAttachListener = jest.fn();
 const mockDetachListener = jest.fn();
 const mockStartScheduler = jest.fn();
 const mockStopScheduler = jest.fn();
+const mockStartFulfillmentOrderSnapshotScheduler = jest.fn();
+const mockStopFulfillmentOrderSnapshotScheduler = jest.fn();
 const mockListen = jest.fn();
 const mockStartWorker = jest.fn();
 const mockStartManualVendorSelectionWorker = jest.fn();
@@ -53,6 +55,10 @@ jest.mock('../../src/runtime/schedulers', () => ({
     registerStop(mockStopScheduler);
     await mockStartScheduler();
   },
+}));
+jest.mock('../../src/modules/fulfillment/services/fulfillmentOrderSnapshotScheduler.service', () => ({
+  startFulfillmentOrderSnapshotScheduler: mockStartFulfillmentOrderSnapshotScheduler,
+  stopFulfillmentOrderSnapshotScheduler: mockStopFulfillmentOrderSnapshotScheduler,
 }));
 jest.mock('../../src/modules/order/workers/orderRecheckJob.worker', () => ({
   startManualVendorSelectionWorker: mockStartManualVendorSelectionWorker,
@@ -142,6 +148,26 @@ test('dev starts only manual selection and sync workers with outbound and genera
   await shutdown();
   expect(mockCloseWorker).toHaveBeenCalledTimes(2);
   expect(mockStopManualSelectionSyncRecovery).toHaveBeenCalledTimes(1);
+});
+
+test('dev can enable the Fulfillment snapshot while general jobs and outbound stay blocked', async () => {
+  const previous = process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+  process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = 'true';
+  try {
+    const { shutdown } = await boot('combined', {
+      backgroundJobsEnabled: false, outboundEnabled: false,
+      mapping: { manualApplyJobsEnabled: true },
+    });
+    expect(mockStartFulfillmentOrderSnapshotScheduler).toHaveBeenCalledTimes(1);
+    expect(mockStartScheduler).not.toHaveBeenCalled();
+    expect(mockStartWorker).not.toHaveBeenCalled();
+    expect(mockAttachListener).not.toHaveBeenCalled();
+    await shutdown();
+    expect(mockStopFulfillmentOrderSnapshotScheduler).toHaveBeenCalledTimes(1);
+  } finally {
+    if (previous === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+    else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
+  }
 });
 
 test('combined rejects durable queues when Redis is disabled', async () => {

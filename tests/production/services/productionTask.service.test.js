@@ -1634,6 +1634,7 @@ describe('productionTask.service', () => {
     expect(orderPublic.transitionItemStatus).toHaveBeenCalled();
     expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
       eventType: 'PRODUCTION_MANUAL_FILE_CHECK_ADDED',
+      message: 'FRONT',
     }), { session: mockSession });
     expect(result.fileChecks[0].slotKey).toBe('FRONT');
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({

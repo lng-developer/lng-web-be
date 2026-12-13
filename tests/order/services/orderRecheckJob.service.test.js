@@ -119,14 +119,20 @@ describe('orderRecheckJob.service', () => {
     ['MAPPING', 'recheckFulfillmentPlan'],
     ['PRODUCTION', 'createOrRecheckTaskForOrderItem'],
   ])('processes only the requested %s job', async (type, method) => {
-    repository.claim.mockResolvedValue({ _id: '660000000000000000000301', orderItemId, shopId, type, requestedBy: null });
+    const requestedBy = '660000000000000000000801';
+    repository.claim.mockResolvedValue({ _id: jobId, orderItemId, shopId, type, requestedBy });
     repository.complete.mockImplementation(async (_id, result) => ({ _id, orderItemId, shopId, type, status: 'COMPLETED', result }));
     mappingPublic.recheckFulfillmentPlan.mockResolvedValue({ status: 'READY' });
     productionPublic.createOrRecheckTaskForOrderItem.mockResolvedValue({ status: 'NEED_SCALE' });
 
-    await service.processRecheckJob('660000000000000000000301');
+    await service.processRecheckJob(jobId);
 
     expect(type === 'MAPPING' ? mappingPublic[method] : productionPublic[method]).toHaveBeenCalled();
     expect(type === 'MAPPING' ? productionPublic.createOrRecheckTaskForOrderItem : mappingPublic.recheckFulfillmentPlan).not.toHaveBeenCalled();
+    if (type === 'MAPPING') {
+      expect(mappingPublic.recheckFulfillmentPlan).toHaveBeenCalledWith(
+        orderItemId, expect.objectContaining({ recordRecheck: true }), expect.objectContaining({ accountId: requestedBy }),
+      );
+    }
   });
 });

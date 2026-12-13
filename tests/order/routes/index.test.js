@@ -210,7 +210,7 @@ describe('order routes', () => {
         },
         shop: { _id: '660000000000000000000201', name: 'Acc1', status: 'ACTIVE' },
         items: [{
-          item: { id: '660000000000000000000401', sku: 'J2520-NK' },
+          item: { id: '660000000000000000000401', sku: 'J2520-NK', externalData: { originalSku: 'J2605-NK' } },
           seller: {
             employeeCode: 'J2508',
             name: 'Nguyen Duc Son',
@@ -274,7 +274,7 @@ describe('order routes', () => {
             shop: { id: '660000000000000000000201', name: 'Acc1' },
           },
           items: [{
-            item: { id: '660000000000000000000401', sku: 'J2520-NK' },
+            item: { id: '660000000000000000000401', sku: 'J2520-NK', originalSku: 'J2605-NK' },
             seller: { employeeCode: 'J2508', name: 'Nguyen Duc Son' },
             customization: {
               status: 'PARSED',

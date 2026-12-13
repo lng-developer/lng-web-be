@@ -221,7 +221,9 @@ async function receiveVendorWebhook(provider, req) {
     const isLateCancellation = shipmentStatus === shipmentStatuses.CANCELLED
       && [shipmentStatuses.DELIVERED, shipmentStatuses.RETURNED].includes(existing?.status);
     const trackingChanged = normalized.trackingNumber
-      && existing?.trackingNumber !== normalized.trackingNumber;
+      && (existing?.trackingNumber !== normalized.trackingNumber
+        || (existing?.status === shipmentStatuses.SHIPPED && normalized.vendorShipMethod
+          && normalized.vendorShipMethod !== existing.vendorShipMethod));
     const statusOnlyTransition = [shipmentStatuses.CANCELLED, shipmentStatuses.RETURNED].includes(shipmentStatus);
     const canApplyStatus = existing && (!trackingChanged || statusOnlyTransition) && (
       existing.status === shipmentStatus
@@ -324,9 +326,11 @@ async function receiveVendorWebhook(provider, req) {
 
     const shipment = await shipmentService.createFromVendorSubmission(submission.id, webhookAuthContext(), guardedWrite);
     const updated = await shipmentService.updateTracking(shipment.id, {
-      carrier: normalized.carrier || normalizeProviderKey(provider),
+      carrier: normalized.carrier || (existing?.trackingNumber === normalized.trackingNumber && existing.carrier)
+        || normalizeProviderKey(provider),
+      vendorShipMethod: normalized.vendorShipMethod,
       trackingNumber: normalized.trackingNumber,
-      trackingUrl: normalized.trackingUrl || null,
+      trackingUrl: normalized.trackingUrl || (normalized.vendorShipMethod && existing?.trackingNumber === normalized.trackingNumber && existing.trackingUrl) || null,
       note: `Vendor webhook: ${normalizeProviderKey(provider)}`,
     }, webhookAuthContext(), guardedWrite);
     const finalShipment = shipmentStatus && shipmentStatus !== shipmentStatuses.SHIPPED
