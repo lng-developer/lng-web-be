@@ -26,6 +26,15 @@ describe('vendorTrackingAdapterRegistry.service', () => {
     ] }] })).toMatchObject({ vendorShipDate: '2025-12-07T10:01:49.000Z' });
   });
 
+  test('keeps service and carrier together on the selected tracking', () => {
+    const row = { trackingNumber: 'TRACK001', carrier: 'FedEx', ship_method: 'FedEx Ground' };
+    const expected = { carrier: 'FedEx', vendorShipMethod: 'FedEx Ground' };
+    expect(normalizeLenfulTracking('A', { data: [{ ...row, company: 'FedEx', order_number: 'A' }] })).toMatchObject(expected);
+    expect(normalizePrintwayTracking('A', { data: [{ order_name: 'A', trackings: [row] }] })).toMatchObject(expected);
+    expect(merchizeAdapter.normalizeMerchizeTracking('A', { data: { ...row, external_number: 'A' } })).toMatchObject(expected);
+    expect(lngGroupAdapter.normalizeLngGroupTracking('A', { data: { packages: [row] } })).toMatchObject(expected);
+  });
+
   test('Merchize reports shipment time ahead of order creation', () => {
     const row = { external_number: 'A', tracking_number: '87654321', created: '2025-12-01',
       shipped_at: '2025-12-07T10:01:49Z' };
@@ -135,7 +144,7 @@ describe('vendorTrackingAdapterRegistry.service', () => {
         code: 0,
         data: {
           status: 'SHIPPED',
-          tracking: { carrier: 'USPS', number: '9400111899', url: 'https://track.example/9400111899' },
+          tracking: { carrier: 'USPS', shippingMethod: 'USPS Priority Mail', number: '9400111899', url: 'https://track.example/9400111899' },
         },
       }),
     });
@@ -149,6 +158,7 @@ describe('vendorTrackingAdapterRegistry.service', () => {
     })).resolves.toEqual({
       provider: 'MERCHFOX',
       externalOrderId: 'AMZ-1',
+      vendorShipMethod: 'USPS Priority Mail',
       carrier: 'USPS',
       trackingNumber: '9400111899',
       trackingUrl: 'https://track.example/9400111899',

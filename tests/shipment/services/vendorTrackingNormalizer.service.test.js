@@ -14,6 +14,7 @@ describe('vendorTrackingNormalizer.service', () => {
           tracking: {
             trackingNumber: '9400111899223850000001',
             carrierName: 'USPS',
+            shipping_method: 'USPS Priority Mail',
             url: 'https://tools.usps.com/track/9400111899223850000001',
           },
           status: 'shipped',
@@ -25,6 +26,7 @@ describe('vendorTrackingNormalizer.service', () => {
       provider: 'LENFUL',
       trackingNumber: '9400111899223850000001',
       carrier: 'USPS',
+      vendorShipMethod: 'USPS Priority Mail',
       trackingUrl: 'https://tools.usps.com/track/9400111899223850000001',
       vendorStatus: 'shipped',
       shipped: true,

@@ -1,4 +1,4 @@
-const { selectTracking, cleanString, trackingDates, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
+const { selectTracking, cleanString, trackingDates, trackingMethod, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
 
 function normalizeMangoteeTracking(externalOrderId, payload = {}) {
   const data = payload.data || payload;
@@ -34,6 +34,7 @@ function normalizeMangoteeTracking(externalOrderId, payload = {}) {
     ...trackingDates(data),
     provider: 'MANGOTEE',
     externalOrderId,
+    ...trackingMethod(trackingEvent, data),
     carrier: cleanString(
       trackingEvent.carrier
       || data.preferred_carrier

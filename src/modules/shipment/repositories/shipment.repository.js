@@ -83,7 +83,10 @@ const marketplaceServicePatterns = Object.keys(AMAZON_SHIPPING_SERVICES)
 
 function validMarketplaceTrackingFields() {
   return {
-    carrier: { $in: marketplaceServicePatterns },
+    $or: [
+      { vendorShipMethod: { $in: marketplaceServicePatterns } },
+      { vendorShipMethod: null, carrier: { $in: marketplaceServicePatterns } },
+    ],
     trackingNumber: AMAZON_TRACKING_NUMBER_PATTERN,
     reportedShippedAt: { $type: 'date', $lte: new Date() },
   };
@@ -111,7 +114,7 @@ async function findReadyForMarketplaceUpload(shopId, { limit = 100 } = {}) {
 const amazonTrackingIdentityFields = ['orderItemId', 'externalOrderId'];
 const amazonTrackingDetailFields = [
   'orderId', 'shopId', 'status', 'carrier', 'trackingNumber', 'provider', 'reportedShippedAt',
-  'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt',
+  'vendorShipMethod', 'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt',
 ];
 const amazonTrackingFields = [...amazonTrackingIdentityFields, ...amazonTrackingDetailFields].join(' ');
 const amazonTrackingPendingProjection = Object.fromEntries([
@@ -264,7 +267,7 @@ async function summarizeAmazonPendingPreview(shopId, { orderItemCollection, repl
   return { rows: preview.rows, counts: { all, pending, confirmed }, totalShipments, totalOrders, confirmedOrders };
 }
 
-async function listTrackingOrders({ shopId, page, limit, filter, status, search, sort }, orderCollection) {
+async function listTrackingOrders({ shopId, page, limit, filter, status, search, sort, includeAmazonPreview }, orderCollection) {
   const scope = { shopId: toObjectId(shopId), status: shipmentStatuses.SHIPPED, trackingNumber: /\S/ };
   const statusMatches = [];
   if (filter === 'PENDING') statusMatches.push({ $ne: ['$confirmation', 'CONFIRMED'] });
@@ -336,6 +339,9 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
             { $project: {
               trackingNumber: 1, carrier: 1, reportedShippedAt: 1, vendorShipDate: 1, shippedAt: 1,
               marketplaceConfirmationStatus: 1,
+              ...(includeAmazonPreview && {
+                shopId: 1, status: 1, provider: 1, vendorShipMethod: 1, orderId: 1, orderItemId: 1, externalOrderId: 1,
+              }),
             } },
           ],
           as: 'shipments',
