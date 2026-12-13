@@ -84,6 +84,7 @@ function buildTrackingFilter(query = {}) {
   };
   const filter = {
     status: vendorSubmissionStatuses.SUBMITTED,
+    'merchizeImport.stage': { $ne: 'HANDOFF' },
     $or: provider && provider !== 'MANGOTEE'
       ? [completeIdentity]
       : [completeIdentity, legacyMangoteeIdentity],
@@ -189,7 +190,8 @@ function listPendingVendorCosts(limit, now, legacyCheckedBefore) {
 
 function quarantineStaleClaim(id, claimedAt, now) {
   const reason = 'Worker stopped before the vendor outcome was recorded';
-  return VendorSubmission.updateOne({ _id: id, status: 'SUBMITTING', submitClaimedAt: claimedAt || null }, {
+  return VendorSubmission.updateOne({ _id: id, status: 'SUBMITTING', submitClaimedAt: claimedAt || null,
+    'merchizeImport.stage': { $ne: 'PENDING' } }, {
     $set: { status: 'NEEDS_REVIEW', failedAt: now, failureReason: reason },
     $push: { statusHistory: { status: 'NEEDS_REVIEW', at: now, reason } },
     $inc: { __v: 1 },
@@ -198,7 +200,7 @@ function quarantineStaleClaim(id, claimedAt, now) {
 
 function findQcDispatchState(productionTaskId) {
   return VendorSubmission.findOne({ productionTaskId, status: { $ne: 'CANCELLED' } })
-    .select('_id orderId productionTaskId status submitClaimedAt').lean();
+    .select('_id orderId productionTaskId status submitClaimedAt merchizeImport').lean();
 }
 
 function findClaimedBundleOwner(submission, statuses = ['SUBMITTING', 'SUBMITTED', 'FAILED', 'NEEDS_REVIEW']) {
@@ -210,7 +212,33 @@ function findClaimedBundleOwner(submission, statuses = ['SUBMITTING', 'SUBMITTED
     ],
     submitClaimedAt: { $type: 'date' },
     status: { $in: statuses },
-  }).select('_id status submitClaimedAt').lean();
+  }).select('_id status submitClaimedAt merchizeImport').lean();
+}
+
+async function listMerchizeImports(limit) {
+  const rows = await VendorSubmission.find({
+    provider: 'MERCHIZE',
+    $or: [
+      { status: 'SUBMITTING', 'merchizeImport.stage': 'PENDING', vendorOrderCode: null },
+      { status: 'SUBMITTED', 'merchizeImport.stage': 'HANDOFF' },
+    ],
+    $expr: { $eq: ['$vendorExternalOrderId', '$merchizeImport.receiptId'] },
+  }).sort({ updatedAt: 1, _id: 1 }).limit(limit).lean();
+  return rows.map(readSubmissionSnapshot);
+}
+
+async function updateMerchizeImport(submission, patch) {
+  const { receiptId, stage } = submission.merchizeImport;
+  return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate({
+    _id: submission._id,
+    provider: 'MERCHIZE',
+    status: submission.status,
+    vendorExternalOrderId: receiptId,
+    vendorOrderCode: submission.vendorOrderCode || null,
+    'merchizeImport.receiptId': receiptId,
+    'merchizeImport.stage': stage,
+    ...(Number.isInteger(submission.__v) && { __v: submission.__v }),
+  }, { $set: patch, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true }).lean());
 }
 
 async function findActiveByProductionTask(productionTaskId) {
@@ -647,6 +675,8 @@ module.exports = {
   findClaimedBundleOwner,
   findQcDispatchState,
   quarantineStaleClaim,
+  listMerchizeImports,
+  updateMerchizeImport,
   findById,
   findByOrderItemId,
   findByProviderExternalOrderId,

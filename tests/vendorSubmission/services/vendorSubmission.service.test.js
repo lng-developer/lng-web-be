@@ -58,6 +58,8 @@ jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.r
   findClaimedBundleOwner: jest.fn(),
   findQcDispatchState: jest.fn(),
   quarantineStaleClaim: jest.fn(),
+  listMerchizeImports: jest.fn(),
+  updateMerchizeImport: jest.fn(),
   listPendingVendorCosts: jest.fn(),
   recordVendorCostCheck: jest.fn(),
   saveSubmittedVendorCost: jest.fn(),
@@ -825,6 +827,80 @@ describe('vendorSubmission.service', () => {
     expect(sent.bundledItems.map(i => i.vendorCostCenter.sku)).toEqual(['CCBTH700M', 'CCBTH700S', 'CCBTH700M']);
     expect(sent.bundledItems.map(i => i.fulfillQty)).toEqual([1, 2, 1]);
     expect(adapter.submitPayload).not.toHaveBeenCalled();
+  });
+
+
+  test('guards a Merchize live submit with the final image validation before the vendor call', async () => {
+    const adapter = submitRegistry.getAdapter();
+    adapter.validateImageSizes = jest.fn().mockRejectedValue(Object.assign(new Error('Merchize image must not exceed 10 MB'), { statusCode: 400 }));
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('10 MB');
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
+  });
+
+  test('keeps a pending Merchize receipt in SUBMITTING without handing off production', async () => {
+    const adapter = submitRegistry.getAdapter();
+    adapter.submitPayload.mockResolvedValue({ provider: 'MERCHIZE', externalId: 'receipt-a', response: { success: true, data: { _id: 'receipt-a', status: 'pending' } } });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).resolves.toMatchObject({
+      status: 'SUBMITTING', vendorExternalOrderId: 'receipt-a',
+    });
+    expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({
+      merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' },
+    }));
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])('handles a late import error without touching a changed manual link (changed=%s)', async (changed) => {
+    const row = { ...submission, status: 'SUBMITTING', provider: 'MERCHIZE', vendorExternalOrderId: 'receipt-a',
+      merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' } };
+    repository.listMerchizeImports.mockResolvedValue([row]);
+    const adapter = submitRegistry.getAdapter();
+    adapter.fetchImportResult = jest.fn().mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValue({ status: 'failed', failureReason: 'Merchize image must not exceed 10 MB' });
+    repository.updateMerchizeImport.mockImplementation(async (_row, patch) => changed ? null : { ...row, ...patch });
+
+    await expect(service.reconcileMerchizeImports(10)).resolves.toMatchObject({ failed: 0, submitted: 0 });
+    expect(repository.updateMerchizeImport).toHaveBeenLastCalledWith(row, {});
+    await expect(service.reconcileMerchizeImports(10)).resolves.toEqual(expect.objectContaining({ failed: changed ? 0 : 1 }));
+    expect(repository.updateMerchizeImport).toHaveBeenCalledWith(row, expect.objectContaining({
+      status: 'FAILED', failureReason: 'Merchize image must not exceed 10 MB',
+    }));
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    if (changed) expect(auditPublic.record).not.toHaveBeenCalled();
+  });
+
+  test('hands off to Production only after both the import and the matching vendor order are confirmed', async () => {
+    const row = { ...submission, status: 'SUBMITTING', provider: 'MERCHIZE', vendorExternalOrderId: 'receipt-a',
+      payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: '113-TEST-ORDER' },
+      merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' } };
+    repository.listMerchizeImports.mockResolvedValue([row]);
+    repository.updateMerchizeImport.mockImplementation(async (current, patch) => ({ ...current, ...patch }));
+    const adapter = submitRegistry.getAdapter();
+    adapter.fetchImportResult = jest.fn().mockResolvedValue({ status: 'pending' });
+    adapter.fetchOrderDetail = jest.fn().mockRejectedValueOnce(new Error('Matching vendor order is unavailable'))
+      .mockResolvedValueOnce({ code: 'RV-example' });
+
+    await service.reconcileMerchizeImports(10);
+    expect(adapter.fetchOrderDetail).not.toHaveBeenCalled();
+    adapter.fetchImportResult.mockResolvedValue({ status: 'done', identifier: 'original-import' });
+    await service.reconcileMerchizeImports(10);
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    await expect(service.reconcileMerchizeImports(10)).resolves.toMatchObject({ submitted: 1 });
+    expect(adapter.fetchOrderDetail).toHaveBeenCalledWith('receipt-a', expect.objectContaining({
+      reference: '113-TEST-ORDER', identifier: 'original-import',
+    }));
+    expect(productionPublic.markSentToVendor).toHaveBeenCalledTimes(1);
+    expect(shipmentPublic.ensureFromVendorSubmission).toHaveBeenCalledTimes(1);
+    expect(repository.updateMerchizeImport).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'SUBMITTED', vendorOrderCode: 'RV-example' }), { merchizeImport: null },
+    );
+  });
+
+  test('leaves a known Merchize receipt under scheduler ownership when QC dispatch runs again', async () => {
+    repository.findQcDispatchState.mockResolvedValue({ ...submission, status: 'SUBMITTING',
+      provider: 'MERCHIZE', merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' } });
+    await service.dispatchAfterQc(productionTaskId, { system: true });
+    expect(repository.quarantineStaleClaim).not.toHaveBeenCalled();
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
   });
 
   test('submit to vendor defaults to dry run and does not mutate submission', async () => {

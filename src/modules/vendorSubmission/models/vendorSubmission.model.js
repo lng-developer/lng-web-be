@@ -70,6 +70,13 @@ const vendorSubmissionSchema = new Schema({
     type: Schema.Types.Mixed,
     default: null,
   },
+  merchizeImport: {
+    type: new Schema({
+      receiptId: { type: String, required: true },
+      stage: { type: String, enum: ['PENDING', 'HANDOFF'], required: true },
+    }, { _id: false }),
+    default: null,
+  },
   vendorCostCheckedAt: { type: Date, default: null },
   vendorCostNextCheckAt: { type: Date, default: null },
   vendorCostAttempts: { type: Number, default: 0 },
