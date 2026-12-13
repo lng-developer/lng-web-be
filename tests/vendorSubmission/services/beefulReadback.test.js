@@ -90,3 +90,8 @@ test('BeeFul rejects contradictory tracking numbers or an unrelated order', asyn
   order.strOrderId = 'BF2';
   await expect(tracking()).rejects.toThrow(/mismatched/);
 });
+
+test('BeeFul tracking requires the vendor reference even if a marketplace order ID is available', () => {
+  const payloadSnapshot = { ...rows[0].payloadSnapshot, vendorClientOrderId: null, externalOrderId: 'ABC' };
+  expect(() => deriveTrackingIdentity({ ...rows[0], payloadSnapshot })).toThrow('Vendor tracking identity is incomplete');
+});

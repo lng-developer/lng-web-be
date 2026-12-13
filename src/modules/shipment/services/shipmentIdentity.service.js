@@ -20,7 +20,6 @@ function deriveTrackingIdentity(submission = {}) {
       || submission.payloadSnapshot?.externalOrderId
     : null;
   const vendorReference = ['BURGERPRINTS', 'BEEFUL'].includes(provider) ? submission.payloadSnapshot?.vendorClientOrderId : null;
-  if (provider === 'BEEFUL' && !vendorReference) throw validationError('Missing BeeFul order reference');
   const orderExternalOrderId = String(
     vendorReference
     || submission.payloadSnapshot?.merchizeExternalOrderId
@@ -40,7 +39,7 @@ function deriveTrackingIdentity(submission = {}) {
     orderId: String(submission.orderId || ''),
     orderItemId: String(submission.orderItemId || ''),
   };
-  if (Object.values(requiredIdentity).some((value) => !value)) {
+  if (Object.values(requiredIdentity).some((value) => !value) || (provider === 'BEEFUL' && !vendorReference?.trim())) {
     throw validationError('Vendor tracking identity is incomplete');
   }
   const identity = {
