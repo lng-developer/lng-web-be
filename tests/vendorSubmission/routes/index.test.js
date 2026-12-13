@@ -304,6 +304,18 @@ describe('vendorSubmission routes', () => {
     });
   });
 
+  test('requires write access, a vendor reference and the displayed amount for Place', async () => {
+    const path = '/' + submissionId + '/place';
+    const body = { vendorExternalOrderId: 'TEST-1', expectedTotalAmount: 1100 };
+    const post = (permission, data) => request(createServer(), { method: 'POST', path, body: data,
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: [permission] }) } });
+    expect((await post('VENDOR_SUBMISSIONS:READ', body)).statusCode).toBe(403);
+    expect((await post('VENDOR_SUBMISSIONS:WRITE', {})).statusCode).toBe(400);
+    service.placeTwinklprintOrder.mockResolvedValueOnce({ status: 'SUBMITTED' });
+    expect((await post('VENDOR_SUBMISSIONS:WRITE', body)).statusCode).toBe(200);
+    expect(service.placeTwinklprintOrder).toHaveBeenCalledWith(submissionId, body, expect.any(Object));
+  });
+
   test('forwards explicit dryRun false to the submit service', async () => {
     service.submitToVendor.mockResolvedValueOnce({ status: 'SUBMITTED', provider: 'MERCHIZE' });
 

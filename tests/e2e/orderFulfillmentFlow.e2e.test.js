@@ -83,6 +83,7 @@ jest.mock('../../src/modules/vendor/public', () => ({
   listActiveVendorCostCenterMatchProbesByProductIds: jest.fn(),
   listActiveVendorProductsByProductTypeGroup: jest.fn(),
   isBurgerprintsVendor: jest.fn().mockReturnValue(false),
+  filterAvailableVendorCostCenters: async (_vendor, rows) => rows,
 }));
 
 jest.mock('../../src/modules/media/public', () => ({

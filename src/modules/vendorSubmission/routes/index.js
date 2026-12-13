@@ -76,6 +76,13 @@ router.post(
 );
 
 router.post(
+  '/:id/place',
+  authPublic.authenticate,
+  requireWrite,
+  asyncHandler(controller.placeTwinklprintOrder),
+);
+
+router.post(
   '/:id/reconcile',
   authPublic.authenticate,
   requireWrite,

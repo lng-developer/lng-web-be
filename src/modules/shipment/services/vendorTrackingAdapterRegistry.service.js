@@ -1,4 +1,6 @@
 const { normalizeProviderKey } = require('./vendorTrackingNormalizer.service');
+const twinklprintAdapter = require('./vendorTrackingAdapters/twinklprint.adapter');
+const beefulAdapter = require('./vendorTrackingAdapters/beeful.adapter');
 const genericAdapter = require('./vendorTrackingAdapters/generic.adapter');
 const lenfulAdapter = require('./vendorTrackingAdapters/lenful.adapter');
 const merchfoxAdapter = require('./vendorTrackingAdapters/merchfox.adapter');
@@ -10,6 +12,8 @@ const lngGroupAdapter = require('./vendorTrackingAdapters/lngGroup.adapter');
 
 function getTrackingAdapter(provider) {
   const providerKey = normalizeProviderKey(provider);
+  if (providerKey === 'TWINKLPRINT') return twinklprintAdapter;
+  if (providerKey === 'BEEFUL') return beefulAdapter;
   if (providerKey === 'LENFUL') return lenfulAdapter;
   if (providerKey === 'MERCHFOX') return merchfoxAdapter;
   if (providerKey === 'MERCHIZE') return merchizeAdapter;

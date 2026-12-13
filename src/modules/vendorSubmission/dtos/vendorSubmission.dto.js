@@ -52,7 +52,7 @@ function toVendorSubmissionDto(submission, { detail = false } = {}) {
     vendorId: toId(vendor.id || vendor._id),
     vendorCostCenterId: toId(submission.vendorCostCenterId),
     status: submission.status,
-    provider: submission.provider || null,
+    provider: submission.provider || (vendor.code === 'BEEFUL' || vendor.providerKey === 'BEEFUL' ? 'BEEFUL' : null),
     submitClaimedAt: submission.submitClaimedAt || null,
     submitAttemptCount: submission.submitAttemptCount || 0,
     vendorExternalOrderId: submission.vendorExternalOrderId || null,
@@ -76,6 +76,11 @@ function toVendorSubmissionDto(submission, { detail = false } = {}) {
     cancelledAt: submission.cancelledAt || null,
     cancelReason: submission.cancelReason || null,
   };
+
+  const amount = submission.submittedResponse?.awaitingPaymentAmount;
+  if (dto.provider === 'TWINKLPRINT' && dto.status === vendorSubmissionStatuses.SUBMITTED
+    && dto.vendorExternalOrderId && submission.vendorCost?.totalAmount == null
+    && Number.isSafeInteger(amount) && amount > 0) dto.awaitingPaymentAmount = amount;
 
   if (detail) {
     dto.payloadSnapshot = stripUnsafe(submission.payloadSnapshot || {});
@@ -126,11 +131,12 @@ function toFulfillmentSubmissionDto(submission) {
 
 function toFulfillmentSubmissionTableDto(submission) {
   const {
-    id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason, failureDetails,
+    id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason, failureDetails, awaitingPaymentAmount,
   } = toFulfillmentSubmissionDto(submission);
   return {
     id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason,
     ...(failureDetails && { failureDetails }),
+    ...(awaitingPaymentAmount && { awaitingPaymentAmount }),
   };
 }
 

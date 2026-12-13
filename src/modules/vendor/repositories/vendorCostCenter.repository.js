@@ -105,6 +105,34 @@ async function createMany(payloads = []) {
   return hydrateCostCenters(costCenters.map((costCenter) => costCenter.toObject()));
 }
 
+async function bulkUpsertTwinklprint(vendorId, vendorProductId, rows, session) {
+  const batch = await prepareWrites(rows);
+  return VendorCostCenter.bulkWrite(batch.map(({ twinklprint, id, version, ...row }) => ({
+    updateOne: {
+      filter: { vendorId, vendorProductId, code: row.sku, ...(id && { _id: id, __v: versionFilter(version) }) },
+      update: {
+        ...compactedUpdate({ ...row, 'metadata.twinklprint': twinklprint }),
+        ...(!id && { $setOnInsert: { standardSize: row.vendorSize, standardColor: row.vendorColor } }),
+      },
+      upsert: !id,
+    },
+  })), { ordered: false, session });
+}
+
+async function bulkUpsertBeeful(vendorId, vendorProductId, rows) {
+  // Older BeeFul imports have generated internal codes. The vendor SKU stays stable.
+  return VendorCostCenter.bulkWrite(rows.map(row => ({ updateOne: {
+    filter: { vendorId, vendorProductId, sku: row.sku },
+    update: {
+      $set: { vendorSize: row.size, vendorColor: row.color, 'metadata.beeful': row.beeful },
+      $setOnInsert: { code: row.sku, name: row.name, standardSize: row.size, standardColor: row.color,
+        status: recordStatuses.ACTIVE, currency: 'USD', baseCostAmount: 0 },
+      $inc: { __v: 1 },
+    },
+    upsert: true,
+  } })), { ordered: false });
+}
+
 async function bulkUpsertBurgerprints(vendorId, vendorProductId, rows) {
   if (!rows.length) return { upsertedCount: 0, modifiedCount: 0 };
   const operations = rows.map((row) => ({ updateOne: {
@@ -230,7 +258,7 @@ async function listActiveMatchProbesByProducts(vendorProductIds = []) {
     vendorProductId: { $in: vendorProductIds },
     status: recordStatuses.ACTIVE,
   })
-    .select('_id vendorProductId vendorId code sku lngCode vendorSize vendorColor standardSize standardColor printMethod attributes metadata.burgerprints.printMethod')
+    .select('_id vendorProductId vendorId code sku baseCostAmount lngCode vendorSize vendorColor standardSize standardColor printMethod attributes metadata.burgerprints.printMethod')
     .lean();
 }
 
@@ -265,12 +293,13 @@ function optionDimension(value, standardField, vendorField) {
   ] };
 }
 
-function listOptionDimensionsByProduct(vendorProductId) {
+function listOptionDimensionsByProduct(vendorProductId, skus, requirePrice = false) {
   const dimension = (standard, fallback) => ({
     $cond: [{ $in: [{ $ifNull: [standard, null] }, [null, '']] }, { $ifNull: [fallback, null] }, standard],
   });
   return VendorCostCenter.aggregate([
-    { $match: { vendorProductId: maybeObjectId(vendorProductId), status: recordStatuses.ACTIVE } },
+    { $match: { vendorProductId: maybeObjectId(vendorProductId), status: recordStatuses.ACTIVE,
+      ...(skus && { sku: { $in: skus } }), ...(requirePrice && { baseCostAmount: { $gt: 0 } }) } },
     { $group: { _id: {
       size: dimension('$standardSize', '$vendorSize'),
       color: dimension('$standardColor', '$vendorColor'),
@@ -345,8 +374,22 @@ function buildSearchMatch({
   size,
   color,
   status,
+  stockFilters,
 } = {}) {
   const match = {};
+  if (stockFilters?.length) {
+    match.$or = [
+      {
+        vendorProductId: { $nin: stockFilters.filter(row => row.productId).map(row => maybeObjectId(row.productId)) },
+        vendorId: { $nin: stockFilters.filter(row => row.vendorId).map(row => maybeObjectId(row.vendorId)) },
+      },
+      ...stockFilters.map(row => ({
+        ...(row.productId ? { vendorProductId: maybeObjectId(row.productId) }
+          : { vendorId: maybeObjectId(row.vendorId), baseCostAmount: { $gt: 0 } }),
+        sku: { $in: row.skus },
+      })),
+    ];
+  }
   if (status) match.status = status;
   if (vendorProductId) match.vendorProductId = maybeObjectId(vendorProductId);
   setRegex(match, 'sku', sku);
@@ -422,10 +465,12 @@ async function search({
   status = recordStatuses.ACTIVE,
   includeDifferentProductType = false,
   includeTotal = true,
+  stockFilters,
 } = {}) {
   const scopedProductSearch = !q && (vendorId || vendorProductId || (productTypeGroupId && !includeDifferentProductType));
   if (scopedProductSearch) {
     return searchScopedProducts({
+      stockFilters,
       page,
       limit,
       vendorId,
@@ -440,7 +485,7 @@ async function search({
     });
   }
 
-  const match = buildSearchMatch({ vendorProductId, sku, lngCode, size, color, status });
+  const match = buildSearchMatch({ vendorProductId, sku, lngCode, size, color, status, stockFilters });
 
   const qOr = [];
   ['code', 'name', 'sku', 'lngCode', 'standardSize', 'standardColor', 'vendorSize', 'vendorColor'].forEach((path) => {
@@ -662,6 +707,8 @@ async function deleteByProduct(vendorProductId) {
 }
 
 module.exports = {
+  bulkUpsertTwinklprint,
+  bulkUpsertBeeful,
   bulkUpsertBurgerprints,
   bulkAppendBurgerprintsShipping,
   updateBurgerprintsFacilities,
