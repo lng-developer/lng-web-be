@@ -480,6 +480,22 @@ describe('finance routes', () => {
     );
   });
 
+  test('GET order reconciliation validates filters and forwards finance read scope', async () => {
+    const id = '660000000000000000140010';
+    const path = `/settlements/${id}/order-reconciliation`;
+    const auth = { permissions: ['FINANCE:READ'] };
+    const headers = { 'X-Auth-Context': JSON.stringify(auth) };
+    settlementService.getSettlementOrderReconciliation.mockResolvedValue({
+      items: [], pagination: { total: 0, page: 1, limit: 10 }, counts: { MATCHED: 0, NEEDS_REVIEW: 0, WAITING_TRANSACTION: 0 },
+    });
+    expect((await request(createServer(), { method: 'GET', path })).statusCode).toBe(403);
+    expect((await request(createServer(), { method: 'GET', path: `${path}?status=UNKNOWN`, headers })).statusCode).toBe(400);
+    expect((await request(createServer(), { method: 'GET', path: `${path}?status=NEEDS_REVIEW&limit=10`, headers })).statusCode).toBe(200);
+    expect(settlementService.getSettlementOrderReconciliation).toHaveBeenCalledWith(
+      id, { status: 'NEEDS_REVIEW', limit: 10 }, auth,
+    );
+  });
+
   test('GET import batch detail requires FINANCE:READ', async () => {
     const batchId = '660000000000000000140004';
     importService.getImportBatch.mockResolvedValue({ id: batchId, status: 'COMPLETED' });
