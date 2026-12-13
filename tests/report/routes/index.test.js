@@ -190,7 +190,10 @@ describe('report routes', () => {
 
   test('finance seller reports use report read permission', async () => {
     const headers = { 'X-Auth-Context': JSON.stringify(auth) };
-    const bySeller = await request(createServer(), { path: `/finance/by-seller?shopId=${shopId}`, headers });
+    const bySeller = await request(createServer(), {
+      path: `/finance/by-seller?shopId=${shopId}&includeSellerAvatars=true`,
+      headers,
+    });
     const byTeam = await request(createServer(), { path: `/finance/by-team?shopId=${shopId}`, headers });
     const sellerDaily = await request(createServer(), {
       path: `/finance/seller-daily?shopId=${shopId}&dateFrom=2026-07-01&dateTo=2026-07-11`,
@@ -200,7 +203,10 @@ describe('report routes', () => {
     expect(bySeller.statusCode).toBe(200);
     expect(byTeam.statusCode).toBe(200);
     expect(sellerDaily.statusCode).toBe(200);
-    expect(service.getFinanceBySeller).toHaveBeenCalledWith(expect.objectContaining({ shopId }), auditedAuth());
+    expect(service.getFinanceBySeller).toHaveBeenCalledWith(
+      expect.objectContaining({ shopId, includeSellerAvatars: true }),
+      auditedAuth(),
+    );
     expect(service.getFinanceByTeam).toHaveBeenCalledWith(expect.objectContaining({ shopId }), auditedAuth());
     expect(service.getFinanceSellerDaily).toHaveBeenCalledWith(
       expect.objectContaining({ shopId, dateFrom: expect.any(Date), dateTo: expect.any(Date) }),
