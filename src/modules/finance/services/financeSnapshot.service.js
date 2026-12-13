@@ -32,6 +32,7 @@ const { toFinanceSnapshotDto, toOrderFinanceSummaryDto, toPaginatedResponse, toO
 const { isDeepStrictEqual } = require('node:util');
 const requests = require('../repositories/financeRecalculationRequest.repository');
 const pendingSnapshotPages = new Map();
+const reportDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
 
 async function withOrderGuard(orderId, work) {
   await requests.prepareGuard(orderId);
@@ -693,7 +694,7 @@ function toDate(value) {
 }
 
 function reportDateKey(value) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value));
+  return reportDateFormatter.format(new Date(value));
 }
 
 function countDays(dateFrom, dateTo) {
