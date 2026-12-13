@@ -14,6 +14,16 @@ const {
 } = require('../constants/orderStatuses');
 
 const objectIdSchema = Joi.string().hex().length(24);
+const workbenchDetailsQuerySchema = Joi.object({
+  recordIds: Joi.string()
+    .max(2499)
+    .pattern(/^[a-f\d]{24}(?:,[a-f\d]{24}){0,99}$/i)
+    .custom((value, helpers) => {
+      const ids = value.toLowerCase().split(',');
+      return new Set(ids).size === ids.length ? ids : helpers.error('any.invalid');
+    })
+    .required(),
+});
 const allowedOrderSortFields = new Set([
   'orderedAt',
   'shipByDate',
@@ -249,6 +259,7 @@ module.exports = {
   updateOrderItemQuantitySchema,
   listOrdersQuerySchema,
   listWorkbenchQuerySchema: listOrdersQuerySchema.keys({ view: Joi.string().valid('table') }),
+  workbenchDetailsQuerySchema,
   exportOrdersQuerySchema,
   orderIdParamSchema,
   listOrderItemsQuerySchema,

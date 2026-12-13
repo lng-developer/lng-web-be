@@ -1,4 +1,5 @@
 jest.mock('../../../src/modules/order/models/orderItem.model', () => ({
+  collection: { name: 'orderitems' },
   countDocuments: jest.fn(),
   distinct: jest.fn(),
   aggregate: jest.fn(),
@@ -6,7 +7,12 @@ jest.mock('../../../src/modules/order/models/orderItem.model', () => ({
   findOne: jest.fn(),
   updateMany: jest.fn(),
 }));
+jest.mock('../../../src/modules/order/models/order.model', () => ({
+  collection: { name: 'orders' },
+  aggregate: jest.fn(),
+}));
 
+const Order = require('../../../src/modules/order/models/order.model');
 const OrderItem = require('../../../src/modules/order/models/orderItem.model');
 const repository = require('../../../src/modules/order/repositories/orderItem.repository');
 
@@ -42,25 +48,58 @@ test('uses a direct indexed snapshot join to find uncovered Finance items', asyn
   ]);
 });
 
+test('uses the order date before item and snapshot lookups for bounded Finance coverage', async () => {
+  Order.aggregate.mockResolvedValueOnce([]);
+  const dateFrom = new Date('2026-12-06T17:00:00Z');
+  const dateTo = new Date('2026-12-13T16:59:59Z');
+  await repository.pageFinanceItems({ dateFrom, dateTo, currency: 'USD' }, undefined, 500, {
+    snapshotCollection: 'financesnapshots',
+  });
+
+  const [stages] = Order.aggregate.mock.calls.at(-1);
+  expect(stages[0]).toEqual({ $match: { orderedAt: { $gte: dateFrom, $lte: dateTo } } });
+  expect(stages.find(stage => stage.$lookup?.as === 'orderItem').$lookup).toMatchObject({
+    from: 'orderitems',
+    localField: '_id',
+    foreignField: 'orderId',
+    pipeline: expect.arrayContaining([{ $match: { 'price.currency': 'USD' } }]),
+  });
+  expect(stages.findIndex(stage => stage.$lookup?.as === 'financeSnapshot')).toBeGreaterThan(
+    stages.findIndex(stage => stage.$lookup?.as === 'orderItem'),
+  );
+});
+
+test.each([
+  ['a wide date range', { dateFrom: '2026-06-01', dateTo: '2026-12-13' }],
+  ['a selected shop', { dateFrom: '2026-12-06', dateTo: '2026-12-13', shopId: identity.shopId }],
+  ['an authorized shop scope', { dateFrom: '2026-12-06', dateTo: '2026-12-13', shopIds: [identity.shopId] }],
+])('keeps Finance coverage with %s on the item-driven scan', async (_label, query) => {
+  OrderItem.aggregate.mockClear().mockResolvedValueOnce([]);
+  await repository.pageFinanceItems(query, undefined, 500, {
+    snapshotCollection: 'financesnapshots',
+  });
+  expect(OrderItem.aggregate).toHaveBeenCalledTimes(1);
+});
+
 test('shares only overlapping Finance coverage reads with the same scope and page', async () => {
-  OrderItem.aggregate.mockClear();
+  Order.aggregate.mockClear();
   let finish;
   const firstResult = [{ _id: 'first' }];
-  OrderItem.aggregate.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+  Order.aggregate.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
     .mockResolvedValueOnce([]);
 
-  const query = { shopId: identity.shopId, dateFrom: '2026-10-01', dateTo: '2026-12-12' };
+  const query = { dateFrom: '2026-10-01', dateTo: '2026-12-12' };
   const options = { snapshotCollection: 'financesnapshots' };
   const first = repository.pageFinanceItems(query, undefined, 500, options);
   const second = repository.pageFinanceItems({ ...query, adsAccessOr: [] }, undefined, 500, options);
-  const separate = repository.pageFinanceItems({ ...query, shopId: '660000000000000000000202' }, undefined, 500, options);
+  const separate = repository.pageFinanceItems({ ...query, currency: 'USD' }, undefined, 500, options);
   finish(firstResult);
 
   await expect(Promise.all([first, second, separate])).resolves.toEqual([firstResult, firstResult, []]);
-  expect(OrderItem.aggregate).toHaveBeenCalledTimes(2);
-  OrderItem.aggregate.mockResolvedValueOnce([]);
+  expect(Order.aggregate).toHaveBeenCalledTimes(2);
+  Order.aggregate.mockResolvedValueOnce([]);
   await expect(repository.pageFinanceItems(query, undefined, 500, options)).resolves.toEqual([]);
-  expect(OrderItem.aggregate).toHaveBeenCalledTimes(3);
+  expect(Order.aggregate).toHaveBeenCalledTimes(3);
 });
 
 test('bulk listing references fetch only item and listing ids as lean objects', async () => {

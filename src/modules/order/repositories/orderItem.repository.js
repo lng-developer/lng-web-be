@@ -1,5 +1,6 @@
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const mongoose = require('mongoose');
+const Order = require('../models/order.model');
 const OrderItem = require('../models/orderItem.model');
 
 function toObjectId(value) {
@@ -93,6 +94,7 @@ async function pageIds(after, limit) {
 }
 
 const pendingFinanceItemPages = new Map();
+const MAX_FINANCE_ORDER_DATE_WINDOW_MS = 90 * 86400000;
 
 async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollection } = {}) {
   const { dateFrom, dateTo, ...scope } = query;
@@ -106,23 +108,46 @@ async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollec
   const dates = {};
   if (dateFrom) dates.$gte = new Date(dateFrom);
   if (dateTo) dates.$lte = new Date(dateTo);
-  const pipeline = [
+  const snapshotStages = snapshotCollection ? [
+    { $lookup: {
+      from: snapshotCollection,
+      localField: '_id',
+      foreignField: 'orderItemId',
+      as: 'financeSnapshot',
+    } },
+    { $match: { 'financeSnapshot.0': { $exists: false } } },
+  ] : [];
+  const itemFields = { _id: 1, orderId: 1, shopId: 1, salesChannelCode: 1, marketplaceCode: 1, sku: 1, price: 1 };
+  // Start from indexed purchase dates for short reports without a narrower item index.
+  const dateWindowMs = dates.$lte - dates.$gte;
+  const startFromOrders = snapshotCollection && dateWindowMs >= 0 && dateWindowMs <= MAX_FINANCE_ORDER_DATE_WINDOW_MS &&
+    !filter.shopId && !filter.orderId && !filter.externalOrderId && !filter.$or &&
+    !query.orderItemId && !Array.isArray(query.orderItemIds);
+  const source = startFromOrders ? Order : OrderItem;
+  const sourceStages = startFromOrders ? [
+    { $match: { orderedAt: dates } },
+    { $project: { _id: 1, orderedAt: 1 } },
+    { $lookup: {
+      from: OrderItem.collection.name,
+      localField: '_id',
+      foreignField: 'orderId',
+      as: 'orderItem',
+      pipeline: [{ $match: filter }, { $project: itemFields }],
+    } },
+    { $unwind: '$orderItem' },
+    { $replaceWith: { $mergeObjects: ['$orderItem', { orderedAt: '$orderedAt' }] } },
+    ...snapshotStages,
+  ] : [
     { $match: filter },
-    ...(snapshotCollection ? [
-      { $lookup: {
-        from: snapshotCollection,
-        localField: '_id',
-        foreignField: 'orderItemId',
-        as: 'financeSnapshot',
-      } },
-      { $match: { 'financeSnapshot.0': { $exists: false } } },
-    ] : []),
-    { $lookup: { from: 'orders', localField: 'orderId', foreignField: '_id', as: 'parent' } },
+    ...snapshotStages,
+    { $lookup: { from: Order.collection.name, localField: 'orderId', foreignField: '_id', as: 'parent' } },
     { $set: { orderedAt: { $arrayElemAt: ['$parent.orderedAt', 0] } } },
     ...(Object.keys(dates).length ? [{ $match: { orderedAt: dates } }] : []),
+  ];
+  const pipeline = [
+    ...sourceStages,
     { $sort: { _id: 1 } }, { $limit: limit },
-    { $project: { _id: 1, orderId: 1, shopId: 1, salesChannelCode: 1, marketplaceCode: 1,
-      sku: 1, price: 1, orderedAt: 1, currency: '$price.currency' } },
+    { $project: { ...itemFields, orderedAt: 1, currency: '$price.currency' } },
   ];
   if (!snapshotCollection) return OrderItem.aggregate(pipeline);
 
@@ -130,7 +155,7 @@ async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollec
   const key = mongoose.mongo.BSON.EJSON.stringify(pipeline);
   const pending = pendingFinanceItemPages.get(key);
   if (pending) return pending;
-  const rows = Promise.resolve(OrderItem.aggregate(pipeline)).finally(() => pendingFinanceItemPages.delete(key));
+  const rows = Promise.resolve(source.aggregate(pipeline)).finally(() => pendingFinanceItemPages.delete(key));
   pendingFinanceItemPages.set(key, rows);
   return rows;
 }
