@@ -41,7 +41,7 @@ function hashRawLedgerRow(raw) {
 function referenceLedgerRaw(reference, verifiedSource) {
   const { raw, ...keys } = reference;
   // The historical adjustment repair script still reads this source field.
-  if (!verifiedSource || !keys.importKey || !raw || String(raw['adjustment-id'] ?? '').trim()) return reference;
+  if (!verifiedSource || !(keys.sourceRowKey ?? keys.importKey) || !raw || String(raw['adjustment-id'] ?? '').trim()) return reference;
   const sourceRowHash = hashRawLedgerRow(raw);
   if (BSON.calculateObjectSize({ sourceRowHash }) >= BSON.calculateObjectSize({ raw })) return reference;
   return { ...keys, sourceRowHash };
