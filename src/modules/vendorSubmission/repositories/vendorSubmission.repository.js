@@ -337,7 +337,13 @@ function fulfillmentResponse(statuses) {
     { $and: [{ $in: ['$status', statuses] }, { $ne: [{ $ifNull: ['$submittedResponse', null] }, null] }] },
     { message: '$submittedResponse.message', errors: errors('$submittedResponse.errors'),
       data: { errors: errors('$submittedResponse.data.errors') } },
-    '$$REMOVE',
+    { $cond: [
+      { $and: [{ $eq: ['$provider', 'TWINKLPRINT'] }, { $eq: ['$status', 'SUBMITTED'] },
+        { $eq: [{ $ifNull: ['$vendorCost.totalAmount', null] }, null] },
+        { $gt: ['$submittedResponse.awaitingPaymentAmount', 0] }] },
+      { awaitingPaymentAmount: '$submittedResponse.awaitingPaymentAmount' },
+      '$REMOVE',
+    ] },
   ] };
 }
 
@@ -625,6 +631,37 @@ async function transitionStatus(submissionId, fromStatuses, patch, session) {
   ).lean());
 }
 
+function twinklprintPaymentFilter(row) {
+  return {
+    orderId: row.orderId, shopId: row.shopId, provider: 'TWINKLPRINT', status: vendorSubmissionStatuses.SUBMITTED,
+    vendorExternalOrderId: row.vendorExternalOrderId, 'payloadSnapshot.vendorClientOrderId': row.vendorExternalOrderId,
+    'submittedResponse.placed': false, 'submittedResponse.awaitingPaymentAmount': row.submittedResponse.awaitingPaymentAmount,
+  };
+}
+
+async function claimTwinklprintPlace(anchor, now) {
+  // All lines in one vendor order contend on the same document, even without Redis.
+  const result = await VendorSubmission.updateOne({
+    ...twinklprintPaymentFilter(anchor), _id: anchor._id, 'vendorCost.totalAmount': null,
+    $or: [{ 'submittedResponse.placeClaimedAt': null },
+      { 'submittedResponse.placeClaimedAt': { $lt: new Date(now.getTime() - 120000) } }],
+  }, { $set: { 'submittedResponse.placeClaimedAt': now }, $inc: { __v: 1 } });
+  return result.modifiedCount === 1;
+}
+
+async function finishTwinklprintPlace(members, paidStatus) {
+  const result = await VendorSubmission.updateMany({
+    ...twinklprintPaymentFilter(members[0]), _id: { $in: members.map(row => row._id) },
+  }, {
+    $unset: { 'submittedResponse.placeClaimedAt': 1, ...(paidStatus && { 'submittedResponse.awaitingPaymentAmount': 1 }) },
+    ...(paidStatus && { $set: {
+      'submittedResponse.placed': true, 'submittedResponse.status': paidStatus, vendorCostNextCheckAt: null,
+    } }),
+    $inc: { __v: 1 },
+  });
+  return result.matchedCount;
+}
+
 async function recordVendorCostCheck(submissionId, { provider, vendorExternalOrderId, previousCheckedAt, checkedAt, nextCheckAt }) {
   return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate(
     {
@@ -711,6 +748,8 @@ module.exports = {
   findTrackingContextById,
   listCostBundle,
   listPendingVendorCosts,
+  claimTwinklprintPlace,
+  finishTwinklprintPlace,
   recordVendorCostCheck,
   saveSubmittedVendorCost,
   recordVendorOrderCode,

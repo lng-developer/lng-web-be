@@ -21,6 +21,7 @@ const {
   merchizeCatalogQuerySchema,
   importMerchizeCatalogProductsSchema,
   mangoteeCatalogQuerySchema,
+  syncVendorProductSchema,
   importTwinklprintCatalogProductsSchema,
   importMangoteeCatalogProductsSchema,
   printwayCatalogQuerySchema,
@@ -312,7 +313,9 @@ async function listVendorCostCenters(req, res) {
 }
 
 async function syncVendorProduct(req, res) {
-  res.status(httpStatus.OK).json({ success: true, data: await service.syncVendorProductFromIntegration(req.params.id, auditAuth(req)) });
+  const options = assertValid(syncVendorProductSchema, req.body || {});
+  const data = await service.syncVendorProductFromIntegration(req.params.id, auditAuth(req), options);
+  res.status(httpStatus.OK).json({ success: true, data });
 }
 
 async function createVendorCostCenter(req, res) {

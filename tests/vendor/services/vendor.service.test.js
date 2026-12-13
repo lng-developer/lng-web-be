@@ -19,6 +19,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
   cursorAllForExport: jest.fn(),
   listActiveByIds: jest.fn(),
   listActiveByProductTypeGroup: jest.fn(),
+  listTwinklprintStockProducts: jest.fn().mockResolvedValue([]),
   listActiveByVendor: jest.fn(),
   listUnassignedForMigration: jest.fn(),
   assignProductTypeGroupByLegacyIds: jest.fn(),
@@ -27,6 +28,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
 }));
 
 jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository', () => ({
+  bulkUpsertTwinklprint: jest.fn(),
   bulkUpsertBurgerprints: jest.fn(),
   bulkAppendBurgerprintsShipping: jest.fn(),
   bulkSetMangoteeProductionLines: jest.fn(),
@@ -44,6 +46,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository'
   listActiveByIds: jest.fn(),
   listFacilitiesByIds: jest.fn(),
   listOptionsByProduct: jest.fn(),
+  listOptionDimensionsByProduct: jest.fn(),
   search: jest.fn(),
   update: jest.fn(),
   updateIfVersion: jest.fn(),
@@ -123,21 +126,146 @@ describe('vendor.service', () => {
     const ok = data => ({ ok: true, json: async () => ({ data, pagination: { total: 1 } }) });
     global.fetch = jest.fn().mockResolvedValueOnce(ok(['DTG Print'])).mockResolvedValueOnce(ok(['14x16']))
       .mockResolvedValueOnce(ok(['Standard'])).mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee' }]))
-      .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 12, size: 'L', color: 'Red', stock: false }]));
+      .mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', category: 'Shirt', sub_category: 'Unisex',
+        url_images: 'https://example.com/t.jpg', print_services: [{ name: 'Second Side', print_tech: 'DTF Print' }] }]))
+      .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 12, size: 'L', color: 'Red', stock: false,
+        print_services: [{ name: 'Second Side', service_price: 3.6, price: 13.32, print_tech: 'DTF Print' }] }]));
     try {
       await expect(service.testVendorIntegrationConnection(vendorId)).resolves.toMatchObject({ status: 'CONNECTED' });
       await expect(service.getVendorIntegrationAssignment(vendorId)).resolves.toMatchObject({ metadata });
       const catalog = await service.getTwinklprintCatalog(vendorId, { q: 'Tee' });
       expect(catalog.items).toMatchObject([{ id: 'T1', name: 'Tee' }]);
-      productRepository.create.mockResolvedValueOnce({ _id: productId, vendorId, name: 'Tee' });
+      productRepository.findByCode.mockResolvedValueOnce({ _id: productId, vendorId, name: 'Tee', metadata: { keep: true } });
+      productRepository.update.mockImplementationOnce(async (_, patch) => ({ ...patch, _id: productId, vendorId }));
+      costCenterRepository.listByProduct.mockResolvedValueOnce([]);
+      costCenterRepository.bulkUpsertTwinklprint.mockResolvedValueOnce({ upsertedCount: 0, modifiedCount: 1, matchedCount: 1 });
       await expect(service.importTwinklprintCatalogProducts({ vendorId, products: catalog.items }))
-        .resolves.toMatchObject({ createdCostCenters: 1, failed: [] });
-      expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({
-        sku: 'TEE-L', baseCostAmount: 1200, printMethod: 'DTG', status: 'INACTIVE',
+        .resolves.toMatchObject({ updatedProducts: 1, updatedCostCenters: 1, failed: [] });
+      expect(productRepository.update).toHaveBeenCalledWith(productId, expect.objectContaining({
+        imageUrl: 'https://example.com/t.jpg', metadata: { keep: true, twinklprint: expect.objectContaining({
+          category: 'Shirt', subCategory: 'Unisex', printTech: 'DTF Print',
+        }) },
       }));
+      expect(costCenterRepository.bulkUpsertTwinklprint).toHaveBeenCalledWith(vendorId, productId, [expect.objectContaining({
+        sku: 'TEE-L', baseCostAmount: 1200, printMethod: 'DTF', status: 'INACTIVE',
+        additionalCosts: { twoSidedPrintAmount: 360 },
+        twinklprint: expect.objectContaining({ stock: false, printTech: 'DTF Print',
+          printServices: [expect.objectContaining({ name: 'Second Side', service_price: 3.6 })] }),
+      })]);
+      const prior = { _id: costCenterId, __v: 2, code: 'TEE-L', sku: 'TEE-L', currency: 'USD', baseCostAmount: 1200,
+        metadata: { twinklprint: { printTech: 'DTF Print' } }, domesticShipping: { economyAmount: 500 },
+        additionalCosts: { twoPositionPrintAmount: 250, twoSidedPrintAmount: 0 } };
+      const services = [0, 3.6, 3.6].map(service_price => ({ name: 'Second Side', print_tech: 'DTF Print', service_price }));
+      services.push({ name: 'Second Side', print_tech: 'DTG Print', service_price: 7 });
+      const product = { _id: productId, externalProductId: 'T1', code: 'T1', status: 'ACTIVE',
+        vendorId: { _id: vendorId, status: 'ACTIVE', code: 'TWINKLPRINT' } };
+      for (const usePaidSecondSide of [false, true]) {
+        productRepository.findById.mockResolvedValueOnce(product);
+        costCenterRepository.listByProduct.mockResolvedValueOnce([prior, { sku: 'MISSING' }]);
+        costCenterRepository.bulkUpsertTwinklprint.mockResolvedValueOnce({ upsertedCount: 0, modifiedCount: 1, matchedCount: 1 });
+        global.fetch.mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', print_services: [{ print_tech: 'DTF Print' }] }]))
+          .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 12, print_services: services }]));
+        await expect(service.syncVendorProductFromIntegration(productId, {}, { usePaidSecondSide }))
+          .resolves.toMatchObject({ matched: 1, updated: 1, missing: ['MISSING'] });
+        const [saved] = costCenterRepository.bulkUpsertTwinklprint.mock.calls.at(-1)[2];
+        if (!usePaidSecondSide) {
+          expect(saved.additionalCosts).toBeUndefined();
+          expect(saved.costRateHistory).toBeUndefined();
+        } else {
+          expect(saved.additionalCosts).toEqual({ twoPositionPrintAmount: 250, twoSidedPrintAmount: 360 });
+          expect(saved.costRateHistory).toHaveLength(2);
+          expect(saved.costRateHistory[0].additionalCosts.twoSidedPrintAmount).toBe(0);
+          expect(saved.costRateHistory[1].domesticShipping.economyAmount).toBe(500);
+        }
+      }
+      productRepository.findById.mockResolvedValueOnce(product);
+      costCenterRepository.listByProduct.mockResolvedValueOnce([prior]);
+      global.fetch.mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', print_services: [{ print_tech: 'DTG Print' }] }]))
+        .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 15 }]));
+      await expect(service.syncVendorProductFromIntegration(productId, {})).rejects.toThrow('print technology changed');
+      expect(costCenterRepository.bulkUpsertTwinklprint).toHaveBeenCalledTimes(3);
     } finally {
       global.fetch = originalFetch;
       integrationRepository.findByVendorId.mockReset();
+    }
+  });
+
+  test('checks TwinklPrint variants by product and technology, refreshes before dispatch and rejects unknown stock', async () => {
+    const adapter = require('../../../src/modules/vendor/services/twinklprint.adapter');
+    integrationAdapterRegistry.getAdapter.mockReturnValue(adapter);
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async patch => patch);
+    await service.updateVendorIntegrationConfig(vendorId, {
+      mode: 'NATIVE', adapterKey: 'TWINKLPRINT', baseUrl: adapter.baseUrl, authType: 'API_KEY',
+      accessToken: 'only-for-test', metadata: { printTech: 'DTG Print', printSize: '14x16', shippingMethod: 'Standard' },
+    });
+    const stored = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValue({ ...stored, status: 'CONNECTED' });
+    const vendor = { _id: vendorId, providerKey: 'TWINKLPRINT', status: 'ACTIVE' };
+    const product = { _id: productId, vendorId: vendor, status: 'ACTIVE', externalProductId: 'TEE',
+      metadata: { twinklprint: { printTech: 'DTF Print' } } };
+    const rows = ['BLUE', 'RED', 'GRAY', 'BLACK', 'MISSING'].map(sku => ({ sku, vendorSize: 'L', vendorColor: sku }));
+    productRepository.findById.mockResolvedValue(product);
+    costCenterRepository.listOptionsByProduct.mockResolvedValue(rows);
+    const original = global.fetch;
+    const page = (data, total = data.length) => ({ ok: true, json: async () => ({ data, pagination: { total } }) });
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(page([{ sku: 'blue', stock: true }, { sku: 'RED', stock: false, status: 'Active' }], 4))
+      .mockResolvedValueOnce(page([{ sku: 'GRAY', stock: null }, { sku: 'BLACK', stock: true, status: 'Disabled' }], 4));
+    try {
+      const [available, options] = await Promise.all([
+        service.filterAvailableVendorCostCenters(vendor, rows, { product }),
+        service.getVendorProductOptions(productId),
+      ]);
+      expect(available).toEqual([rows[0]]);
+      expect(options.options.colors).toEqual(['BLUE']);
+      costCenterRepository.listOptionDimensionsByProduct.mockResolvedValueOnce([{ size: 'L', color: 'BLUE' }]);
+      await service.getVendorProductOptions(productId, { scope: 'dimensions' });
+      expect(costCenterRepository.listOptionDimensionsByProduct).toHaveBeenCalledWith(productId, ['BLUE']);
+      productRepository.listTwinklprintStockProducts.mockResolvedValueOnce([product]);
+      costCenterRepository.search.mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 2 });
+      await service.searchVendorCostCenters({ vendorProductId: productId, limit: 2 });
+      expect(costCenterRepository.search).toHaveBeenCalledWith(expect.objectContaining({
+        stockFilters: [{ productId, skus: ['BLUE'] }],
+      }));
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls[1][0]).toContain('/skus/TEE?page=2&limit=1000&print_tech=DTF+Print');
+      const credential = { vendorId, accessToken: 'only-for-test' };
+      const blue = { productCode: 'TEE', sku: 'BLUE', printTech: 'DTF Print' };
+      const red = { ...blue, sku: 'RED' };
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: false }, { sku: 'RED', stock: true }]));
+      await expect(service.assertTwinklprintStock(credential, [red, blue])).rejects.toThrow(/BLUE.*out of stock/);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(await service.filterAvailableVendorCostCenters(vendor, rows, { product })).toEqual([rows[1]]);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: null }]));
+      await expect(service.assertTwinklprintStock(credential, [blue])).rejects.toThrow(/verify.*BLUE/);
+      fetch.mockResolvedValueOnce(page([{ sku: 'RED', stock: true }]));
+      await expect(service.assertTwinklprintStock(credential, [blue])).rejects.toThrow(/verify.*BLUE/);
+      fetch.mockRejectedValueOnce(new Error('offline'));
+      await expect(service.assertTwinklprintStock(credential, [blue])).rejects.toThrow();
+      expect(await service.filterAvailableVendorCostCenters(vendor, rows, { product })).toEqual([]);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: null }]));
+      await expect(service.filterAvailableVendorCostCenters(vendor, [rows[0]], { product, fresh: true }))
+        .rejects.toThrow(/verify.*BLUE/);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: true }]));
+      await expect(service.assertTwinklprintStock(credential, [blue])).resolves.toBeUndefined();
+    } finally {
+      global.fetch = original;
+      integrationRepository.findByVendorId.mockReset();
+    }
+  });
+
+  test('rejects an incomplete or repeated TwinklPrint stock page even after a matching SKU', async () => {
+    const adapter = require('../../../src/modules/vendor/services/twinklprint.adapter');
+    const original = global.fetch;
+    const page = data => ({ ok: true, json: async () => ({ data, pagination: { total: 2 } }) });
+    global.fetch = jest.fn().mockResolvedValue(page([{ sku: 'BLUE', stock: true }]));
+    try {
+      const check = () => adapter.fetchStock({ accessToken: 'test' }, 'TEE', 'DTF Print');
+      await expect(check()).rejects.toThrow(/Invalid TwinklPrint SKU/);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: true }])).mockResolvedValueOnce(page([]));
+      await expect(check()).rejects.toThrow(/Incomplete TwinklPrint SKU list/);
+    } finally {
+      global.fetch = original;
     }
   });
 

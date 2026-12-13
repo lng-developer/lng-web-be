@@ -30,6 +30,14 @@ function lineKey(sku, quantity) {
   return JSON.stringify([sku.trim().toUpperCase(), quantity]);
 }
 
+function matchesVendorItems(members, items) {
+  if (!Array.isArray(items) || items.length !== members.length) return false;
+  const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku,
+    Number(snap.fulfillQty ?? snap.orderItemSnapshot?.quantity ?? snap.orderItem?.quantity))).sort();
+  const actual = items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
+  return isDeepStrictEqual(actual, expected);
+}
+
 function buildBurgerprintsCosts(detail, members, externalId, reference, capturedAt, { lineIds, shareDuplicateShipping } = {}) {
   const currency = detail.currency;
   if (detail.id !== externalId || detail.reference_id !== reference || !/^[A-Z]{3}$/.test(currency ?? '')
@@ -178,9 +186,7 @@ async function syncSubmittedCosts(submission, members, options = {}) {
   });
   const now = new Date();
   if (legacyMango || provider === 'TWINKLPRINT') {
-    const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku, Number(snap.fulfillQty ?? snap.orderItemSnapshot?.quantity ?? snap.orderItem?.quantity))).sort();
-    const actual = detail.items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
-    if (!isDeepStrictEqual(actual, expected) || (legacyMango && detail.payment_status !== 'paid')) {
+    if (!matchesVendorItems(members, detail.items) || (legacyMango && detail.payment_status !== 'paid')) {
       throw new Error('Unverified vendor order membership');
     }
   }
@@ -274,4 +280,4 @@ async function retryPendingCosts() {
   for (const row of rows) await trySyncSubmittedCosts(row);
 }
 
-module.exports = { persistSubmittedVendorCost, reconcileSubmittedCosts, trySyncSubmittedCosts, retryPendingCosts };
+module.exports = { matchesVendorItems, persistSubmittedVendorCost, reconcileSubmittedCosts, trySyncSubmittedCosts, retryPendingCosts };

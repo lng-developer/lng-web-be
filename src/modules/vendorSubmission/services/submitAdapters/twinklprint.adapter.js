@@ -11,6 +11,7 @@ const media = Joi.string().uri({ scheme: ['https', 'http'] });
 const required = Joi.string().trim().required();
 const itemSchema = Joi.object({
   sku: required.max(50), quantity: Joi.number().integer().min(1).max(1000).required(), print_tech: required,
+  note: Joi.string().max(500),
   front_url: media, mockup_front_url: media, print_size_front: Joi.string(),
   back_url: media, mockup_back_url: media, print_size_back: Joi.string(),
   left_sleeve: media, mockup_left_sleeve: media, right_sleeve: media, mockup_right_sleeve: media,
@@ -19,46 +20,56 @@ const itemSchema = Joi.object({
   .and('right_sleeve', 'mockup_right_sleeve');
 const schema = Joi.object({
   OrderId: required.pattern(/^(?!\.{1,2}$)[A-Za-z0-9#_+.\-]{1,64}$/), shipping_method: required,
-  FirstName: required.max(50), LastName: Joi.string().allow('').max(50), Phone: required.pattern(/^(?=.*\d)[^*]+$/),
+  FirstName: required.max(50), LastName: Joi.string().allow('').max(50),
+  Phone: required.pattern(/^\(?\+?\d{1,4}\)?[\s.-]?(\(\d{1,5}\)|\d{1,5})?[\s.-]?\d{1,4}[\s.-]?\d{1,4}[\s.-]?\d{1,9}$/),
   AddressLine1: required.max(50), AddressLine2: Joi.string().allow('').max(50),
   City: required, StateOrRegion: required, CountryCode: required.length(2),
   Zip: Joi.when('CountryCode', { is: 'US', then: required.pattern(/^\d{5}(-\d{4})?$/), otherwise: required }),
   items: Joi.array().items(itemSchema).min(1).required(),
 });
 
-function buildItem(snapshot, metadata) {
+function buildItem(snapshot, metadata, taskImage) {
+  const printTech = snapshot.vendorCostCenter?.metadata?.twinklprint?.printTech;
+  if (!printTech) throw invalid('Sync the TwinklPrint catalog for this SKU before submitting');
   const item = snapshot.orderItemSnapshot || snapshot.orderItem || {};
   const listing = snapshot.listing || snapshot.listingSnapshot || {};
   const result = { sku: snapshot.vendorCostCenter?.sku, quantity: Number(snapshot.fulfillQty ?? item.quantity),
-    print_tech: metadata.printTech };
+    print_tech: printTech };
   for (const file of snapshot.fileChecks || []) {
     const url = file.outputVendorUrl || file.outputUrl;
     if (!url) continue;
     const slot = slots[String(file.slotKey).toUpperCase()];
     if (!slot || result[slot]) throw invalid('TwinklPrint unsupported or duplicate artwork slot');
     result[slot] = url;
-    result['mockup_' + slot] = file.mockupUrl || listing.previewVendorUrl || item.productImageUrl || listing.thumbnailUrl;
+    result['mockup_' + slot] = file.mockupUrl || listing.previewVendorUrl || taskImage || item.productImageUrl || listing.thumbnailUrl;
     if (slot === 'front_url') result.print_size_front = metadata.printSize;
     if (slot === 'back_url') result.print_size_back = metadata.printSize;
   }
   return result;
 }
 
-function buildPayload(submission, { metadata = {} } = {}) {
+function buildPayload(submission, { metadata = {}, taskImages } = {}) {
   const snapshot = submission.payloadSnapshot;
   const order = snapshot.orderSnapshot || snapshot.order || {};
   const address = order.shippingAddress || {};
   const [FirstName, ...rest] = String(address.name || address.fullName || address.recipientName || '').trim().split(/\s+/);
+  const phone = String(address.phone || address.phoneNumber || address.phoneMasked || '').trim();
+  const extension = phone.match(/\s*(?:ext(?:ension)?\.?|x)\s*(\d+)$/i);
   const items = snapshot.bundledItems?.length ? snapshot.bundledItems : [snapshot];
   return {
     OrderId: snapshot.vendorClientOrderId || snapshot.orderItem?.externalOrderId || snapshot.orderItemSnapshot?.externalOrderId
       || snapshot.externalOrderId || String(submission.orderId || ''),
     shipping_method: metadata.shippingMethod,
-    FirstName, LastName: rest.join(' '), Phone: address.phone || address.phoneNumber || address.phoneMasked,
+    FirstName, LastName: rest.join(' '), Phone: extension ? phone.slice(0, extension.index).trim() : phone,
     AddressLine1: address.addressLine1 || address.address1, AddressLine2: address.addressLine2 || address.address2 || '',
     City: address.city, StateOrRegion: address.stateOrProvinceCode || address.stateOrProvince || address.state,
     Zip: address.postalCode || address.zip, CountryCode: address.countryCode?.toUpperCase(),
-    items: items.map(item => buildItem(item, metadata)),
+    items: items.map(item => {
+      const taskId = item.production?.taskId || (item === snapshot && submission.productionTaskId);
+      const line = buildItem(item, metadata, taskImages?.get(String(taskId)));
+      if (extension) line.note = 'Phone extension: ' + extension[1];
+      return line;
+    }),
   };
 }
 
@@ -96,7 +107,13 @@ async function submitPayload(payload, { credential }) {
       const order = await vendor.getTwinklprintOrder(externalId, { credential });
       response.status = order.Status;
       if (order.Status === 'New') {
-        const receipt = await vendor.placeTwinklprintOrder(credential, externalId);
+        const receipt = await vendor.placeTwinklprintOrder(credential, externalId).catch(error => {
+          const amount = Math.round(Number(order.total) * 100);
+          if (!error.insufficientBalance || !Number.isSafeInteger(amount) || amount <= 0) throw error;
+          response.awaitingPaymentAmount = amount;
+          return null;
+        });
+        if (response.awaitingPaymentAmount) return { provider, externalId, response };
         if (receipt?.order_id !== externalId || receipt.status !== 'Confirmed') throw new Error();
         response.status = receipt.status;
         response.placed = true;

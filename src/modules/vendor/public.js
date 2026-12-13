@@ -17,6 +17,7 @@ const publicPort = {
   getVendorProductOptions: service.getVendorProductOptions,
   isBurgerprintsVendor: service.isBurgerprintsVendor,
   filterAvailableVendorCostCenters: service.filterAvailableVendorCostCenters,
+  assertTwinklprintStock: service.assertTwinklprintStock,
   resolveBurgerprintsCatalogSkus: service.resolveBurgerprintsCatalogSkus,
   getBurgerprintsStandardShipping: service.getBurgerprintsStandardShipping,
   getBurgerprintsShipping: service.getBurgerprintsShipping,

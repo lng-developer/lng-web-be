@@ -73,6 +73,11 @@ const submitToVendorSchema = Joi.object({
   dryRun: Joi.boolean().default(true),
 });
 
+const placeTwinklprintOrderSchema = Joi.object({
+  vendorExternalOrderId: Joi.string().trim().max(64).required(),
+  expectedTotalAmount: Joi.number().integer().positive().required(),
+});
+
 const reconcileSchema = Joi.object({
   outcome: Joi.string().trim().uppercase().valid('REMOTE_FOUND', 'REMOTE_NOT_FOUND').required(),
   vendorExternalOrderId: Joi.when('outcome', {
@@ -98,5 +103,6 @@ module.exports = {
   retrySchema,
   summaryQuerySchema,
   submitToVendorSchema,
+  placeTwinklprintOrderSchema,
   validate,
 };

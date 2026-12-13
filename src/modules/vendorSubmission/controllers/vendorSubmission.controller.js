@@ -10,6 +10,7 @@ const {
   retrySchema,
   summaryQuerySchema,
   submitToVendorSchema,
+  placeTwinklprintOrderSchema,
 } = require('../validators/vendorSubmission.validator');
 const { assertValid } = require('./requestValidation');
 
@@ -126,6 +127,14 @@ async function submitToVendor(req, res) {
   });
 }
 
+async function placeTwinklprintOrder(req, res) {
+  const payload = assertValid(placeTwinklprintOrderSchema, req.body || {});
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.placeTwinklprintOrder(req.params.id, payload, auditAuth(req)),
+  });
+}
+
 async function reconcile(req, res) {
   const payload = assertValid(reconcileSchema, req.body || {});
   res.status(httpStatus.OK).json({
@@ -148,5 +157,6 @@ module.exports = {
   reconcile,
   retry,
   submitToVendor,
+  placeTwinklprintOrder,
   summarizeSubmissions,
 };

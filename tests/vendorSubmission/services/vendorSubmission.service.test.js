@@ -30,6 +30,10 @@ jest.mock('../../../src/modules/vendor/public', () => ({
   getVendorProductionLines: jest.fn(),
   getBurgerprintsShipping: jest.fn(),
   resolveBurgerprintsCatalogSkus: jest.fn(),
+  assertTwinklprintStock: jest.fn(),
+  createTwinklprintOrder: jest.fn(),
+  getTwinklprintOrder: jest.fn(),
+  placeTwinklprintOrder: jest.fn(),
   getVendorIntegrationAssignment: jest.fn(),
   getVendorIntegrationCredential: jest.fn(),
 }));
@@ -55,6 +59,8 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 
 jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository', () => ({
   listCostBundle: jest.fn(),
+  claimTwinklprintPlace: jest.fn(),
+  finishTwinklprintPlace: jest.fn(),
   findClaimedBundleOwner: jest.fn(),
   findQcDispatchState: jest.fn(),
   quarantineStaleClaim: jest.fn(),
@@ -168,6 +174,7 @@ describe('vendorSubmission.service', () => {
     mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(false);
     vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER');
     productionPublic.getTaskById.mockResolvedValue(readyTask);
+    productionPublic.getTasksByOrderId.mockResolvedValue([]);
     productionPublic.listTasks.mockResolvedValue({
       items: [{ id: productionTaskId }],
       total: 1,
@@ -805,6 +812,149 @@ describe('vendorSubmission.service', () => {
     expect(repository.updateById).not.toHaveBeenCalled();
   });
 
+
+  test('insufficient balance completes the handoff and preserves the remote ID for payment', async () => {
+    const provider = 'TWINKLPRINT';
+    const metadata = { autoPlace: true, printSize: '14x16', shippingMethod: 'Standard' };
+    const payloadSnapshot = { ...submission.payloadSnapshot, fulfillQty: 1,
+      orderSnapshot: { shippingAddress: { name: 'Test Buyer', addressLine1: '1 Main St', city: 'Austin',
+        stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US', phoneMasked: '1234567890' } },
+      vendorCostCenter: { sku: 'BLUE', metadata: { twinklprint: { printTech: 'DTF Print' } } },
+      listing: { previewVendorUrl: 'https://example.com/mock.png' },
+      fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://example.com/front.png' }],
+    };
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot });
+    repository.claimReadyForSubmit.mockResolvedValue({ ...submission, payloadSnapshot, provider, status: 'SUBMITTING' });
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...submission, provider, payloadSnapshot, ...patch }));
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED', metadata });
+    vendorPublic.getVendorIntegrationCredential.mockResolvedValue({ vendorId, metadata });
+    submitRegistry.getAdapter.mockReturnValue(require('../../../src/modules/vendorSubmission/services/submitAdapters/twinklprint.adapter'));
+    vendorPublic.createTwinklprintOrder.mockResolvedValue({ success_orders: [{ order_id: '113-TEST-ORDER', cost: 11 }] });
+    vendorPublic.getTwinklprintOrder.mockResolvedValue({ Status: 'New', total: 11 });
+    vendorPublic.placeTwinklprintOrder.mockRejectedValue(Object.assign(new Error(), { insufficientBalance: true }));
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).resolves.toMatchObject({
+      status: 'SUBMITTED', vendorExternalOrderId: '113-TEST-ORDER', awaitingPaymentAmount: 1100,
+      submittedResponse: { placed: false, status: 'New' },
+    });
+    expect(vendorPublic.createTwinklprintOrder).toHaveBeenCalledTimes(1);
+    expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledTimes(1);
+    expect(productionPublic.markSentToVendor).toHaveBeenCalled();
+  });
+
+  describe('TwinklPrint Place', () => {
+    const request = { vendorExternalOrderId: 'TEST-1', expectedTotalAmount: 1100 };
+    const waiting = { ...submission, status: 'SUBMITTED', provider: 'TWINKLPRINT', vendorExternalOrderId: 'TEST-1',
+      submittedResponse: { order_id: 'TEST-1', placed: false, status: 'New', awaitingPaymentAmount: 1100 },
+      payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: 'TEST-1', fulfillQty: 1,
+        vendorCostCenter: { sku: 'BLUE', metadata: { twinklprint: { printTech: 'DTF Print' } } } } };
+    const order = { OrderId: 'TEST-1', Status: 'New', total: 11, items: [{ sku: 'BLUE', quantity: 1 }] };
+    const run = () => service.placeTwinklprintOrder(submissionId, request, { system: true });
+    beforeEach(() => {
+      repository.findById.mockResolvedValue(waiting);
+      repository.listCostBundle.mockResolvedValue([waiting]);
+      vendorPublic.getTwinklprintOrder.mockResolvedValue(order);
+      repository.claimTwinklprintPlace.mockResolvedValue(true);
+      repository.finishTwinklprintPlace.mockResolvedValue(1);
+      vendorPublic.placeTwinklprintOrder.mockResolvedValue({ order_id: 'TEST-1', status: 'Confirmed' });
+      submitRegistry.getAdapter.mockReturnValue({ provider: 'TWINKLPRINT', submitPayload: jest.fn() });
+    });
+
+    test('pays the existing order once and starts actual cost sync', async () => {
+      const result = await run();
+      expect(result.status).toBe('SUBMITTED');
+      expect(result.awaitingPaymentAmount).toBeUndefined();
+      expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledWith(expect.any(Object), 'TEST-1');
+      expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledTimes(1);
+      expect(repository.recordVendorCostCheck).toHaveBeenCalled();
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+    test('checks the full bundle when payment starts from a sibling submission', async () => {
+      const other = '660000000000000000120055';
+      const ids = [other, submissionId];
+      const blue = { ...waiting.payloadSnapshot, bundledSubmissionIds: ids };
+      const red = { ...blue, vendorCostCenter: { ...blue.vendorCostCenter, sku: 'RED' } };
+      const sibling = { ...waiting, _id: other, payloadSnapshot: red };
+      const owner = { ...waiting, payloadSnapshot: { ...blue, bundledItems: [blue, red] } };
+      repository.findById.mockResolvedValue(sibling);
+      repository.listCostBundle.mockResolvedValue([sibling, owner]);
+      repository.finishTwinklprintPlace.mockResolvedValue(2);
+      vendorPublic.getTwinklprintOrder.mockResolvedValue({ ...order, items: [...order.items, { sku: 'RED', quantity: 1 }] });
+      await service.placeTwinklprintOrder(other, request, { system: true });
+      expect(vendorPublic.assertTwinklprintStock.mock.calls[0][1].map(line => line.sku)).toEqual(['BLUE', 'RED']);
+      expect(repository.claimTwinklprintPlace).toHaveBeenCalledWith(owner, expect.any(Date));
+      expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledTimes(1);
+    });
+    test('keeps the order payable on another insufficient balance response', async () => {
+      vendorPublic.placeTwinklprintOrder.mockRejectedValueOnce(Object.assign(new Error(), { insufficientBalance: true }));
+      await expect(run()).resolves.toMatchObject({ status: 'SUBMITTED', awaitingPaymentAmount: 1100 });
+      expect(repository.recordVendorCostCheck).not.toHaveBeenCalled();
+    });
+    test('reconciles a payment already made outside the portal without charging again', async () => {
+      vendorPublic.getTwinklprintOrder.mockResolvedValue({ ...order, Status: 'Confirmed' });
+      expect((await run()).awaitingPaymentAmount).toBeUndefined();
+      expect(vendorPublic.placeTwinklprintOrder).not.toHaveBeenCalled();
+    });
+    test.each([{ total: 15 }, { Status: 'Test' }, { Status: 'Cancelled' }, { items: [] }, { payment_id: 'pending' }])(
+      'rejects changed or unverified order %j', async change => {
+        vendorPublic.getTwinklprintOrder.mockResolvedValue({ ...order, ...change });
+        await expect(run()).rejects.toMatchObject({ statusCode: 409 });
+        expect(vendorPublic.placeTwinklprintOrder).not.toHaveBeenCalled();
+      });
+    test('blocks concurrent claims and ambiguous payment retries', async () => {
+      repository.claimTwinklprintPlace.mockResolvedValueOnce(false);
+      await expect(run()).rejects.toMatchObject({ statusCode: 409 });
+      expect(vendorPublic.placeTwinklprintOrder).not.toHaveBeenCalled();
+      vendorPublic.placeTwinklprintOrder.mockRejectedValueOnce(new Error('timeout'));
+      await expect(run()).rejects.toMatchObject({ statusCode: 409 });
+      expect(repository.finishTwinklprintPlace).not.toHaveBeenCalled();
+    });
+  });
+
+  test('refreshes a stale TwinklPrint technology and blocks unavailable items', async () => {
+    const stale = { id: vendorCostCenterId, sku: 'CC1717DTF', printMethod: 'DTG' };
+    const snapshot = { ...submission.payloadSnapshot, vendorProduct: { ...submission.payloadSnapshot.vendorProduct, code: 'TEE' },
+      vendorCostCenter: stale, production: { taskId: productionTaskId } };
+    productionPublic.getTasksByOrderId.mockResolvedValue([{
+      _id: productionTaskId, listingSnapshot: { productImageUrl: 'https://example.com/task.jpg' },
+    }]);
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot: snapshot });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'TWINKLPRINT', status: 'CONNECTED' });
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValueOnce([{
+      ...stale, printMethod: 'DTF', metadata: { twinklprint: { printTech: 'DTF Print' } },
+    }]).mockResolvedValueOnce([]);
+    const adapter = { provider: 'TWINKLPRINT', buildPayload: jest.fn(() => ({})), validatePayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+    expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledWith(expect.any(Object), [
+      { productCode: 'TEE', sku: 'CC1717DTF', printTech: 'DTF Print' },
+    ]);
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    expect(adapter.buildPayload.mock.calls[0][1].taskImages.get(productionTaskId)).toBe('https://example.com/task.jpg');
+    expect(adapter.buildPayload.mock.calls[0][0].payloadSnapshot.vendorCostCenter).toMatchObject({
+      printMethod: 'DTF', metadata: { twinklprint: { printTech: 'DTF Print' } },
+    });
+    await expect(service.submitToVendor(submissionId, { dryRun: true }, { system: true })).rejects.toThrow(/availability/);
+  });
+
+  test.each([true, false])('blocks a TwinklPrint bundle when one SKU sells out (dryRun %s)', async dryRun => {
+    const member = (code, sku) => ({ vendorProduct: { code }, vendorCostCenter: { sku, metadata: { twinklprint: { printTech: 'DTF Print' } } } });
+    const bundledItems = [member('TEE', 'BLUE'), member('HOODIE', 'RED')];
+    const payloadSnapshot = { ...submission.payloadSnapshot, bundledItems };
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot });
+    repository.claimReadyForSubmit.mockResolvedValue({ ...submission, payloadSnapshot, status: 'SUBMITTING' });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'TWINKLPRINT', status: 'CONNECTED' });
+    const adapter = { provider: 'TWINKLPRINT', buildPayload: jest.fn(() => ({})), validatePayload: jest.fn(), submitPayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    vendorPublic.assertTwinklprintStock.mockRejectedValueOnce(Object.assign(new Error('RED out of stock'), { statusCode: 409 }));
+    await expect(service.submitToVendor(submissionId, { dryRun }, { system: true })).rejects.toThrow('RED out of stock');
+    expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledWith(expect.any(Object), [
+      { productCode: 'TEE', sku: 'BLUE', printTech: 'DTF Print' },
+      { productCode: 'HOODIE', sku: 'RED', printTech: 'DTF Print' },
+    ]);
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
+    if (dryRun) expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    else expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'FAILED' }));
+  });
 
   test('refreshes missing SKUs inside an existing bundle even when the primary has a SKU', async () => {
     const snapshot = {
