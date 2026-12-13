@@ -11,6 +11,9 @@ const mockStopScheduler = jest.fn();
 const mockListen = jest.fn();
 const mockStartWorker = jest.fn();
 const mockStartManualVendorSelectionWorker = jest.fn();
+const mockStartManualSelectionSyncWorker = jest.fn();
+const mockStartManualSelectionSyncRecovery = jest.fn();
+const mockStopManualSelectionSyncRecovery = jest.fn();
 const mockReadyWorker = jest.fn();
 const mockOnWorker = jest.fn();
 let mockConfig;
@@ -54,6 +57,12 @@ jest.mock('../../src/runtime/schedulers', () => ({
 jest.mock('../../src/modules/order/workers/orderRecheckJob.worker', () => ({
   startManualVendorSelectionWorker: mockStartManualVendorSelectionWorker,
 }));
+jest.mock('../../src/modules/mapping/workers/fulfillmentSideEffect.worker', () => ({
+  startManualSelectionSyncWorker: mockStartManualSelectionSyncWorker,
+}));
+jest.mock('../../src/modules/mapping/services/fulfillmentSideEffectRequest.service', () => ({
+  startManualSelectionSyncRecovery: mockStartManualSelectionSyncRecovery,
+}));
 jest.mock('../../src/modules/integration/public', () => ({
   teamsChat: {
     attachTeamsOutboundListener: mockAttachListener,
@@ -79,6 +88,8 @@ beforeEach(() => {
   jest.resetAllMocks();
   mockStartWorker.mockReturnValue(mockWorker);
   mockStartManualVendorSelectionWorker.mockReturnValue(mockWorker);
+  mockStartManualSelectionSyncWorker.mockReturnValue(mockWorker);
+  mockStartManualSelectionSyncRecovery.mockReturnValue(mockStopManualSelectionSyncRecovery);
   mockListen.mockImplementation(() => ({
     once(event, handler) {
       if (event === 'listening') queueMicrotask(handler);
@@ -116,18 +127,21 @@ test('combined mode retains Mongo-only startup', async () => {
   expect(mockDisconnectRedis).not.toHaveBeenCalled();
 });
 
-test('dev can run only the manual selection worker with outbound and background jobs blocked', async () => {
+test('dev starts only manual selection and sync workers with outbound and general jobs blocked', async () => {
   const { shutdown } = await boot('combined', {
     backgroundJobsEnabled: false, outboundEnabled: false,
     mapping: { manualApplyJobsEnabled: true },
   });
   expect(mockStartManualVendorSelectionWorker).toHaveBeenCalledTimes(1);
-  expect(mockReadyWorker).toHaveBeenCalledTimes(1);
+  expect(mockStartManualSelectionSyncWorker).toHaveBeenCalledTimes(1);
+  expect(mockStartManualSelectionSyncRecovery).toHaveBeenCalledTimes(1);
+  expect(mockReadyWorker).toHaveBeenCalledTimes(2);
   expect(mockStartWorker).not.toHaveBeenCalled();
   expect(mockStartScheduler).not.toHaveBeenCalled();
   expect(mockAttachListener).not.toHaveBeenCalled();
   await shutdown();
-  expect(mockCloseWorker).toHaveBeenCalledTimes(1);
+  expect(mockCloseWorker).toHaveBeenCalledTimes(2);
+  expect(mockStopManualSelectionSyncRecovery).toHaveBeenCalledTimes(1);
 });
 
 test('combined rejects durable queues when Redis is disabled', async () => {

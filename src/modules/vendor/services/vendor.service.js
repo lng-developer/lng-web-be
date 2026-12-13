@@ -2230,17 +2230,18 @@ async function getVendorProductOptions(productId, {
   }
 
   const scopedSelection = scope === 'selection';
-  const [product, costCenters] = await Promise.all([
-    assertActiveVendorProduct(productId),
-    costCenterRepository.listOptionsByProduct(productId, {
-      quoteOnly: true,
-      withHistory: Boolean(orderedAt),
-      ...(scopedSelection ? { size, color } : {}),
-    }),
-  ]);
+  const product = await assertActiveVendorProduct(productId);
+  const burgerprints = isBurgerprintsVendor(product.vendorId);
+  const stockVendorId = burgerprints ? String(product.vendorId._id || product.vendorId.id || '') : '';
+  // Full options still wait for stock, so start that lookup alongside the quote read.
+  if (!scopedSelection && stockVendorId) void getBurgerprintsOutOfStockSkus(stockVendorId);
+  const costCenters = await costCenterRepository.listOptionsByProduct(productId, {
+    quoteOnly: true,
+    withHistory: burgerprints && Boolean(orderedAt),
+    ...(scopedSelection ? { size, color } : {}),
+  });
   const availableRows = filterAvailableVendorCostCenters(product.vendorId, costCenters, { waitForStock: !scopedSelection });
-  const stockRefreshing = scopedSelection && isBurgerprintsVendor(product.vendorId)
-    && Boolean(burgerprintsStock.get(String(product.vendorId._id || product.vendorId.id))?.refresh);
+  const stockRefreshing = scopedSelection && Boolean(burgerprintsStock.get(stockVendorId)?.refresh);
   const availableCostCenters = await availableRows;
   const rows = availableCostCenters.map((row) => ({
     ...row,
@@ -2253,7 +2254,6 @@ async function getVendorProductOptions(productId, {
   const matchingRows = rows.filter((row) => (
     (!size || row.standardSize === size) && (!color || row.standardColor === color)
   ));
-  const burgerprints = isBurgerprintsVendor(product?.vendorId);
   const mangotee = isMangoteeVendor(product.vendorId);
   const mangoLines = localProductionLinesOnly ? new Map() : await lookupMangoteeSkuLines(product, rows);
   const toCandidate = (row) => {

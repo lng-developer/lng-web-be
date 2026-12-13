@@ -1,5 +1,6 @@
 const MongoIndexUsageSnapshot = require('../models/mongoIndexUsageSnapshot.model');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
+const { hydrateVersionedPage, versionedPageKeyFields } = require('../../../shared/utils/readLargePage');
 const { BSON } = require('mongoose').mongo;
 
 function storageUpdate(snapshot, pack) {
@@ -22,11 +23,17 @@ async function upsertDaily(snapshot) {
 }
 
 async function listRecent({ limit }) {
-  const snapshots = await MongoIndexUsageSnapshot.find({})
-    .sort({ capturedAt: -1, _id: -1 })
-    .limit(limit)
-    .lean();
-  return snapshots.map(unpackBsonFields);
+  const sort = { capturedAt: -1, _id: -1 };
+  const readPage = () => MongoIndexUsageSnapshot.find({}).sort(sort).limit(limit).lean();
+  if (!Number.isInteger(limit) || limit < 10 || limit > 30 || process.env.MONGO_PAGE_READ_STRATEGY === 'direct') {
+    return (await readPage()).map(unpackBsonFields);
+  }
+  const keys = await MongoIndexUsageSnapshot.aggregate([
+    { $sort: sort }, { $limit: limit }, { $project: versionedPageKeyFields },
+  ]);
+  const snapshots = await hydrateVersionedPage(keys, match => MongoIndexUsageSnapshot.find(match).lean(),
+    { largeBatchCount: 10 });
+  return (snapshots || await readPage()).map(unpackBsonFields);
 }
 
 async function rewriteHistory({ mode, dryRun = true, limit = 0 }) {

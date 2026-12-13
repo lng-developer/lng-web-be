@@ -69,10 +69,10 @@ test('GET /mongo-index-usage-snapshots exposes bounded history only to global au
 
 test('Monitoring reads all 30 days after daily writes, mixed backfill and rollback', async () => {
   const mongo = await MongoMemoryServer.create();
-  const env = { ...process.env, MONGO_INDEX_USAGE_PACKED_WRITE: 'false' };
+  const env = { ...process.env, MONGO_INDEX_USAGE_PACKED_WRITE: 'false', MONGO_PAGE_READ_STRATEGY: '' };
   jest.replaceProperty(process, 'env', env);
   try {
-    await mongoose.connect(mongo.getUri('lng_web_be_develop'));
+    await mongoose.connect(mongo.getUri('lng_web_be_develop'), { monitorCommands: true });
     await Snapshot.init();
     const snapshots = Array.from({ length: 30 }, (_, day) => {
       const capturedAt = new Date(Date.UTC(2026, 10, day + 1));
@@ -89,7 +89,16 @@ test('Monitoring reads all 30 days after daily writes, mixed backfill and rollba
     });
     await Snapshot.insertMany(snapshots);
     const read = () => request(createServer(), '/mongo-index-usage-snapshots?limit=30', { permissions: ['AUDIT:READ'] });
-    const before = await read();
+    const batches = [];
+    const client = mongoose.connection.getClient();
+    const monitor = ({ commandName, command }) => {
+      if (commandName === 'find' && command.find === Snapshot.collection.name) batches.push(command.filter._id?.$in);
+    };
+    client.on('commandStarted', monitor);
+    const before = await read().finally(() => client.off('commandStarted', monitor));
+    expect(batches).toHaveLength(10);
+    expect(batches.flat()).toHaveLength(30);
+    expect(batches.every(ids => Array.isArray(ids))).toBe(true);
     expect(before.statusCode).toBe(200);
     expect(before.body.data).toHaveLength(30);
     const stats = () => mongoose.connection.db.command({ collStats: Snapshot.collection.name });
@@ -133,4 +142,4 @@ test('Monitoring reads all 30 days after daily writes, mixed backfill and rollba
     await mongoose.disconnect();
     await mongo.stop();
   }
-});
+}, 30000);

@@ -160,13 +160,21 @@ function amazonPreviewScope(shopId, orderItemCollection) {
       from: orderItemCollection,
       localField: 'previewItemId',
       foreignField: '_id',
-      pipeline: [
-        { $match: { replacementOfOrderItemId: { $exists: true, $nin: [null, ''] } } },
-        { $project: { _id: 0, replacementOfOrderItemId: 1 } },
-      ],
       as: 'previewItem',
     } },
-    { $set: { previewParentId: { $ifNull: [{ $arrayElemAt: ['$previewItem.replacementOfOrderItemId', 0] }, null] } } },
+    { $set: { previewParentId: { $ifNull: [
+      { $arrayElemAt: [{ $filter: {
+        input: '$previewItem.replacementOfOrderItemId',
+        as: 'parent',
+        // Preserve the original match for both scalar and legacy array values.
+        cond: { $eq: [{ $size: { $setIntersection: [
+          { $cond: [{ $isArray: '$$parent' }, '$$parent', ['$$parent']] },
+          [null, ''],
+        ] } }, 0] },
+      } }, 0] },
+      null,
+    ] } } },
+    { $unset: 'previewItem' },
   ];
 }
 

@@ -1418,9 +1418,15 @@ async function prepareForMappingOverride(orderItemId, authContext = {}) {
   }
 
   const vendorSubmissionPublic = getVendorSubmissionPublic();
-  const submission = typeof vendorSubmissionPublic.getByProductionTaskId === 'function'
-    ? await vendorSubmissionPublic.getByProductionTaskId(taskId)
-    : null;
+  const [bundleOwner, submission] = await Promise.all([
+    config.mapping?.manualApplyJobsEnabled
+      ? vendorSubmissionPublic.findClaimedBundleOwnerForProductionTask(task.orderId, taskId) : null,
+    typeof vendorSubmissionPublic.getByProductionTaskId === 'function'
+      ? vendorSubmissionPublic.getByProductionTaskId(taskId) : null,
+  ]);
+  if (bundleOwner) {
+    throw conflict('A vendor submission already owns this Production task', { productionTaskId: taskId });
+  }
   if (submission?.status === 'SUBMITTED') {
     throw conflict('Submitted vendor submission cannot be remapped', {
       productionTaskId: taskId,
@@ -1454,15 +1460,24 @@ async function prepareForMappingOverride(orderItemId, authContext = {}) {
   };
 }
 
-async function restartForVendorChange(orderItemId, authContext = {}) {
+async function restartForVendorChange(orderItemId, authContext = {},
+  { includeDisplayDetails = true, deferVendorSubmission = false } = {}) {
   const result = await createOrRecheckTaskForOrderItem(orderItemId, {
     ...(authContext || {}),
     restartForVendorChange: true,
-  });
-  if (result?.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
+  }, { includeDisplayDetails });
+  if (!deferVendorSubmission && result?.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
     await triggerVendorSubmissionForReadyTask(toId(result), authContext);
   }
   return result;
+}
+
+async function dispatchReadyTaskAfterVendorChange(orderItemId, authContext) {
+  if (!config.outboundEnabled) return;
+  const task = await repository.findByOrderItem(orderItemId);
+  if (task?.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
+    await triggerVendorSubmissionForReadyTask(toId(task), authContext);
+  }
 }
 
 async function cancelTaskByOrderItem(orderItemId, { reason } = {}, authContext = {}) {
@@ -1587,20 +1602,25 @@ async function cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, 
   return toProductionTaskDto(cancelled);
 }
 
-async function createOrRecheckTaskForOrderItem(orderItemId, authContext) {
+async function createOrRecheckTaskForOrderItem(orderItemId, authContext, { includeDisplayDetails = true } = {}) {
   assertValidObjectId(orderItemId, 'orderItemId');
   const item = await orderPublic.findItemById(orderItemId);
   if (!item) throw notFound('Order item not found');
   assertCanAccessShop(item.shopId, productionPermissions.WRITE, authContext);
-  await orderPublic.assertMarketplaceAllowsFulfillment(item.orderId, orderItemId);
-  const order = item.orderId ? await orderPublic.findById(item.orderId) : null;
-
-  const plan = await loadReadyPlan(orderItemId, authContext);
+  const order = await orderPublic.assertMarketplaceAllowsFulfillment(item.orderId, orderItemId);
+  const [plan, customization] = await Promise.all([
+    loadReadyPlan(orderItemId, authContext),
+    item.customizationRawSummary?.hasCustomization === false
+      ? null
+      : customizationPublic.getOrderItemCustomizationView(orderItemId, authContext),
+  ]);
   const listingId = plan.listing?.id || plan.listingId || item.listingId || null;
-  const baseListing = listingId ? await catalogPublic.getListingById(listingId) : null;
-  const variant = plan.listingVariantId && typeof catalogPublic.getListingVariantById === 'function'
-    ? await catalogPublic.getListingVariantById(plan.listingVariantId)
-    : null;
+  const [baseListing, variant] = await Promise.all([
+    listingId ? catalogPublic.getListingById(listingId) : null,
+    plan.listingVariantId && typeof catalogPublic.getListingVariantById === 'function'
+      ? catalogPublic.getListingVariantById(plan.listingVariantId)
+      : null,
+  ]);
   if (plan.listingVariantId && (
     !variant
     || String(variant.listingId) !== String(listingId || '')
@@ -1625,9 +1645,6 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext) {
     || plan.internalTemplate?.id;
   const template = templateId ? await catalogPublic.getInternalTemplateById(templateId) : null;
   const psdReadiness = variant?.psdReadiness || null;
-  const customization = item.customizationRawSummary?.hasCustomization === false
-    ? null
-    : await customizationPublic.getOrderItemCustomizationView(orderItemId, authContext);
   const operation = await withProductionOperation(async (session) => {
     const current = await repository.findByOrderItem(orderItemId, { session });
     const listingDesignType = current ? null : listing?.designType;
@@ -1795,6 +1812,7 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext) {
       version: task.updatedAt,
     });
   }
+  if (!includeDisplayDetails) return toProductionTaskDto(task);
   const [enrichedTask] = await attachVendorSubmissions(await attachProductionUsers(await attachShops([task])));
   return toProductionTaskDto(enrichedTask);
 }
@@ -3504,6 +3522,7 @@ const productionTaskService = {
   markSentToVendor,
   prepareForMappingOverride,
   restartForVendorChange,
+  dispatchReadyTaskAfterVendorChange,
   recheckPsdBlockedTasks,
   recheckPsdBlockedTasksByListing,
   summarizeTasks,

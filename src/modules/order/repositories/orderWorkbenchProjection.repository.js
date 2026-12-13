@@ -1,4 +1,4 @@
-const { hydratePage } = require('../../../shared/utils/readLargePage');
+const { hydrateVersionedPage, versionedPageKeyFields } = require('../../../shared/utils/readLargePage');
 const mongoose = require('mongoose');
 const OrderWorkbenchProjection = require('../models/orderWorkbenchProjection.model');
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
@@ -550,25 +550,39 @@ const tableFields = Object.fromEntries([
   'items.tracking.status', 'items.tracking._packedBson', 'updatedAt',
 ].map(path => [path, 1]));
 
+async function readTrackingSlaPage(filter, direction, offset, limit, projection) {
+  const pipeline = [
+    { $match: filter },
+    ...trackingSlaPageStages({ direction, itemStatusPath: '$items.item.status', offset, limit }),
+  ];
+  const page = () => OrderWorkbenchProjection.aggregate([
+    ...pipeline, ...(projection ? [{ $project: projection }] : []),
+  ]);
+  if (!projection || limit < 50 || limit > 100 || process.env.MONGO_PAGE_READ_STRATEGY === 'direct') return page();
+
+  const keys = await OrderWorkbenchProjection.aggregate([...pipeline, { $project: versionedPageKeyFields }]);
+  const items = await hydrateVersionedPage(keys, match => OrderWorkbenchProjection.find({
+    ...filter, ...match,
+  }, projection).lean(), { largeBatchCount: 10 });
+  return items || page();
+}
+
 async function readSortedPage(filter, sortFields, offset, limit, projection) {
   const find = (criteria, fields = projection) => fields
     ? OrderWorkbenchProjection.find(criteria, fields)
     : OrderWorkbenchProjection.find(criteria);
   const page = fields => find(filter, fields).sort(sortFields).skip(offset).limit(limit).lean();
-  if (process.env.MONGO_PAGE_READ_STRATEGY === 'direct' || limit < 10 || limit > 100) return page();
+  if (projection || process.env.MONGO_PAGE_READ_STRATEGY === 'direct' || limit < 10 || limit > 100) return page();
   const { BSON } = mongoose.mongo;
-  const signature = { $toString: { $toHashedIndexKey: '$$ROOT' } };
-  const keys = await page({ _id: 1, updatedAt: 1, bytes: { $bsonSize: '$$ROOT' }, signature });
+  const keys = await page(versionedPageKeyFields);
   if (!keys.length) return [];
   if (keys.some(key => !(key.updatedAt instanceof Date))) return page();
-  const version = JSON.stringify([Boolean(projection), ...keys.map(row => [String(row._id), row.updatedAt.getTime(), row.signature])]);
+  const version = JSON.stringify(keys.map(row => [String(row._id), row.updatedAt.getTime(), row.signature]));
   const previous = pageCache.get(version);
   if (previous) return BSON.deserialize(previous.data).items;
 
   // Match the versions actually selected, even if a write races the hydration query.
-  const items = await hydratePage(keys, ids => find({
-    ...filter, _id: { $in: ids }, $expr: { $in: [signature, keys.map(key => key.signature)] },
-  }).lean());
+  const items = await hydrateVersionedPage(keys, match => find({ ...filter, ...match }).lean());
   if (!items) return page();
   if (!pageCache.has(version) && BSON.calculateObjectSize({ items }) <= pageCacheBudget / 4) {
     const data = BSON.serialize({ items });
@@ -596,15 +610,10 @@ async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, s
   const sortFields = parseSort(sort);
   const offset = getPaginationOffset({ page, limit });
   const projection = view === 'table' ? tableFields : undefined;
-  const [items, total, itemsCountAgg] = await Promise.all([
+  const [items, [counts]] = await Promise.all([
     sortFields.shipByDate
-      ? OrderWorkbenchProjection.aggregate([
-        { $match: filter },
-        ...trackingSlaPageStages({ direction: sortFields.shipByDate, itemStatusPath: '$items.item.status', offset, limit }),
-        ...(projection ? [{ $project: projection }] : []),
-      ])
+      ? readTrackingSlaPage(filter, sortFields.shipByDate, offset, limit, projection)
       : readSortedPage(filter, sortFields, offset, limit, projection),
-    OrderWorkbenchProjection.countDocuments(filter),
     OrderWorkbenchProjection.aggregate([
       { $match: filter },
       {
@@ -623,15 +632,15 @@ async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, s
       {
         $group: {
           _id: null,
+          total: { $sum: 1 },
           totalItems: { $sum: '$count' },
         },
       },
     ]),
   ]);
-  const totalItems = itemsCountAgg?.[0]?.totalItems ?? total;
   return {
-    ...toPaginatedResult({ items, total, page, limit }),
-    totalItems,
+    ...toPaginatedResult({ items, total: counts?.total ?? 0, page, limit }),
+    totalItems: counts?.totalItems ?? 0,
   };
 }
 

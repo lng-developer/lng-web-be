@@ -28,6 +28,41 @@ function listResult(value) {
   return { limit: jest.fn().mockReturnValue({ lean }) };
 }
 
+test('uses a direct indexed snapshot join to find uncovered Finance items', async () => {
+  OrderItem.aggregate.mockResolvedValueOnce([]);
+
+  await repository.pageFinanceItems({ shopId: identity.shopId }, undefined, 500, {
+    snapshotCollection: 'financesnapshots',
+  });
+
+  const [stages] = OrderItem.aggregate.mock.calls.at(-1);
+  expect(stages.slice(1, 3)).toEqual([
+    { $lookup: { from: 'financesnapshots', localField: '_id', foreignField: 'orderItemId', as: 'financeSnapshot' } },
+    { $match: { 'financeSnapshot.0': { $exists: false } } },
+  ]);
+});
+
+test('shares only overlapping Finance coverage reads with the same scope and page', async () => {
+  OrderItem.aggregate.mockClear();
+  let finish;
+  const firstResult = [{ _id: 'first' }];
+  OrderItem.aggregate.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce([]);
+
+  const query = { shopId: identity.shopId, dateFrom: '2026-10-01', dateTo: '2026-12-12' };
+  const options = { snapshotCollection: 'financesnapshots' };
+  const first = repository.pageFinanceItems(query, undefined, 500, options);
+  const second = repository.pageFinanceItems({ ...query, adsAccessOr: [] }, undefined, 500, options);
+  const separate = repository.pageFinanceItems({ ...query, shopId: '660000000000000000000202' }, undefined, 500, options);
+  finish(firstResult);
+
+  await expect(Promise.all([first, second, separate])).resolves.toEqual([firstResult, firstResult, []]);
+  expect(OrderItem.aggregate).toHaveBeenCalledTimes(2);
+  OrderItem.aggregate.mockResolvedValueOnce([]);
+  await expect(repository.pageFinanceItems(query, undefined, 500, options)).resolves.toEqual([]);
+  expect(OrderItem.aggregate).toHaveBeenCalledTimes(3);
+});
+
 test('bulk listing references fetch only item and listing ids as lean objects', async () => {
   OrderItem.find.mockClear();
   const id = '660000000000000000000501';

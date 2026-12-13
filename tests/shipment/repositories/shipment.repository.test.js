@@ -67,6 +67,18 @@ describe('shipment.repository', () => {
     );
   });
 
+  test('uses a direct item ID join in both Mongo pending preview reads', async () => {
+    const aggregate = jest.spyOn(Shipment, 'aggregate').mockResolvedValue([{ size: [], rows: [], totals: [] }]);
+    await repository.findAmazonPendingPreviewCandidates('shop', 'orderitems');
+    await repository.summarizeAmazonPendingPreview('shop', { orderItemCollection: 'orderitems', replacements: [], pendingOrderIds: [] });
+    expect(aggregate).toHaveBeenCalledTimes(2);
+    for (const [pipeline] of aggregate.mock.calls) {
+      expect(pipeline.find(stage => stage.$lookup).$lookup).toEqual({
+        from: 'orderitems', localField: 'previewItemId', foreignField: '_id', as: 'previewItem',
+      });
+    }
+  });
+
   test('personal SKU scope intersects a forged item ID and denies an empty owner set', () => {
     const filter = repository.buildFilter({ orderItemId: 'other', sellerOrderItemIds: ['own'] });
     expect(filter).toMatchObject({ orderItemId: 'other', $and: [{ orderItemId: { $in: ['own'] } }] });

@@ -80,6 +80,11 @@ jest.mock('../../../src/modules/mapping/repositories/fulfillmentPlan.repository'
   upsertByOrderItem: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/mapping/repositories/fulfillmentSideEffectRequest.repository', () => ({
+  request: jest.fn(),
+  hasManualRequest: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/mapping/services/mappingRule.service', () => ({
   buildNormalizedInputs: jest.fn(),
   listNormalizationRules: jest.fn(),
@@ -1384,13 +1389,55 @@ describe('fulfillmentPlan.service', () => {
   });
 
   test('select rejects selected cost center that does not belong to selected product', async () => {
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([
+      { ...costCenter, vendorProductId: '660000000000000000004999' },
+    ]);
     await expect(service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
-      vendorCostCenterId: '660000000000000000005999',
+      vendorCostCenterId: costCenterId,
     }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({
       statusCode: 409,
       code: 'CONFLICT_ERROR',
+      details: { blockingReasons: ['SELECTED_VENDOR_COST_CENTER_INVALID'] },
     });
+    expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])('manual select checks stock for the populated BurgerPrints vendor (worker: %s)', async (waitForSideEffects) => {
+    vendorPublic.getVendorProductById.mockResolvedValueOnce({
+      ...vendorProduct,
+      vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
+    });
+    vendorPublic.filterAvailableVendorCostCenters.mockResolvedValueOnce([]);
+
+    await expect(service.selectFulfillmentPlan(orderItemId, {
+      vendorProductId,
+      vendorCostCenterId: costCenterId,
+    }, { permissions: ['MAPPING:WRITE'] }, { waitForSideEffects })).rejects.toMatchObject({
+      statusCode: 409,
+      message: 'BurgerPrints SKU is out of stock',
+    });
+    expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(
+      expect.objectContaining({ _id: vendorId }), [costCenter],
+    );
+    expect(vendorPublic.getVendorById).not.toHaveBeenCalled();
+    expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
+  });
+
+  test('manual select saves the choice without releasing fulfillment when customization is pending', async () => {
+    customizationPublic.assertCustomizationReady.mockRejectedValueOnce(new Error('missing photo asset'));
+
+    const result = await service.selectFulfillmentPlan(orderItemId, {
+      vendorProductId,
+      vendorCostCenterId: costCenterId,
+    }, { permissions: ['MAPPING:WRITE'] });
+
+    expect(result).toMatchObject({
+      status: 'READY',
+      blockingReasons: ['CUSTOMIZATION_NOT_READY'],
+      checks: expect.objectContaining({ customization: { ok: false, status: 'NOT_READY' } }),
+    });
+    expect(orderPublic.markFulfillmentReady).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -1444,7 +1491,36 @@ describe('fulfillmentPlan.service', () => {
     expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true }));
   });
 
-  test('manual select upserts READY plan and appends manual vendor timeline through public port', async () => {
+  test('manual Apply commits the selected plan, Orders projection and durable sync work without waiting for Finance or Production', async () => {
+    const mongoose = require('mongoose');
+    const requests = require('../../../src/modules/mapping/repositories/fulfillmentSideEffectRequest.repository');
+    const session = { withTransaction: async (work) => work(), endSession: jest.fn() };
+    const startSession = jest.spyOn(mongoose, 'startSession').mockResolvedValue(session);
+    const signal = jest.spyOn(require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service'), 'signalOrder')
+      .mockResolvedValue({ queued: false });
+    requests.hasManualRequest.mockResolvedValue(false);
+    requests.request.mockResolvedValue({ orderId, manualApply: true, requestedVersion: 5 });
+    try {
+      const result = await service.selectFulfillmentPlan(orderItemId, {
+        vendorProductId, vendorCostCenterId: costCenterId,
+      }, { system: true }, { waitForSideEffects: true, backgroundSync: true });
+      expect(result.backgroundSyncPending).toBe(true);
+      expect(catalogPublic.getListingById).not.toHaveBeenCalled();
+      expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.any(Object), { session });
+      expect(orderPublic.updateOrderWorkbenchItem).toHaveBeenCalledWith(orderId, orderItemId,
+        expect.objectContaining({ fulfillmentPlan: expect.any(Object) }), expect.objectContaining({ session }));
+      expect(requests.request).toHaveBeenCalledWith(expect.objectContaining({
+        orderId, orderItemId, manualApply: true, financeItemIds: [orderItemId],
+      }), { session });
+      expect(financePublic.recalculateOrderItem).not.toHaveBeenCalled();
+      expect(productionPublic.createOrRecheckTaskForOrderItem).not.toHaveBeenCalled();
+    } finally {
+      startSession.mockRestore();
+      signal.mockRestore();
+    }
+  });
+
+  test.each([false, true])('manual select reads only the selected cost center and saves the plan (worker: %s)', async (waitForSideEffects) => {
     catalogPublic.resolveListingVariant.mockResolvedValueOnce({
       source: 'VARIANT',
       listing,
@@ -1458,11 +1534,14 @@ describe('fulfillmentPlan.service', () => {
     const result = await service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
       vendorCostCenterId: costCenterId,
-    }, { permissions: ['MAPPING:WRITE'], accountId: '660000000000000000009001' });
+    }, { permissions: ['MAPPING:WRITE'], accountId: '660000000000000000009001' }, { waitForSideEffects });
 
-    expect(vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds).toHaveBeenCalledWith([vendorProductId]);
+    expect(mappingRuleService.listActiveVendorRoutingRulesForContext).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorProductsByProductTypeGroup).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds).not.toHaveBeenCalled();
     expect(vendorPublic.listActiveVendorCostCentersByProductIds).not.toHaveBeenCalled();
     expect(vendorPublic.listActiveVendorCostCenters).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledTimes(1);
     expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith([costCenterId]);
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       status: 'READY',
@@ -1473,6 +1552,10 @@ describe('fulfillmentPlan.service', () => {
       productTypeGroupId: groupId,
       vendorProductId,
       vendorCostCenterId: costCenterId,
+      checks: expect.objectContaining({
+        vendorProducts: { ok: true, count: 1 },
+        costCenters: { ok: true, count: 1 },
+      }),
       resolvedBy: '660000000000000000009001',
       snapshot: expect.objectContaining({
         vendorProduct: expect.objectContaining({
@@ -1947,7 +2030,7 @@ describe('fulfillmentPlan.service', () => {
     expect(productionPublic.restartForVendorChange).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
       source: 'MAPPING_OVERRIDE',
-    }));
+    }), { includeDisplayDetails: false });
     expect(result.status).toBe('READY');
   });
 
@@ -1971,7 +2054,7 @@ describe('fulfillmentPlan.service', () => {
     expect(productionPublic.restartForVendorChange).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
       source: 'MAPPING_OVERRIDE',
-    }));
+    }), { includeDisplayDetails: false });
     expect(result.status).toBe('READY');
   });
 
@@ -2076,11 +2159,21 @@ describe('fulfillmentPlan.service', () => {
     await expect(service.selectFulfillmentPlan(orderItemId, {
       vendorProductId,
       vendorCostCenterId: costCenterId,
-    }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({ statusCode: 409 });
+    }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({
+      statusCode: 409,
+      details: {
+        blockingReasons: expect.arrayContaining(['SELECTED_OPTION_OUT_OF_STOCK']),
+        checks: expect.objectContaining({
+          vendorProducts: { ok: true, count: 1 },
+          costCenters: { ok: true, count: 1 },
+        }),
+      },
+    });
+    expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
-  test('resolve auto-saves READY plan when preview has one high-confidence autoMatch', async () => {
-    const result = await service.resolveFulfillmentPlan(orderItemId, {}, {
+  test.each([{}, { manualApply: true }])('resolve still auto-matches with options %j', async (options) => {
+    const result = await service.resolveFulfillmentPlan(orderItemId, options, {
       permissions: ['MAPPING:WRITE'],
       accountId: '660000000000000000009001',
     });
@@ -2096,6 +2189,7 @@ describe('fulfillmentPlan.service', () => {
     }));
     expect(result.status).toBe('READY');
     expect(result.selectionMode).toBe('AUTO');
+    expect(mappingRuleService.listActiveVendorRoutingRulesForContext).toHaveBeenCalled();
   });
 
   test('resolve auto keeps same READY plan but retries production handoff', async () => {

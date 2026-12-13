@@ -271,8 +271,10 @@ async function updateListingVariant(listingId, variantId, payload, authContext) 
   }
 }
 
-async function resolveListingVariant(listingId, productTypeGroupId) {
-  const listing = await listingRepository.findById(listingId);
+async function resolveListingVariant(listingId, productTypeGroupId, { listing: preloadedListing } = {}) {
+  const listing = preloadedListing && toPlainId(preloadedListing) === toPlainId(listingId)
+    ? preloadedListing
+    : await listingRepository.findById(listingId);
   if (!listing) return null;
   const count = await repository.countByListing(listingId);
   if (!count) return { source: 'LEGACY', listing };

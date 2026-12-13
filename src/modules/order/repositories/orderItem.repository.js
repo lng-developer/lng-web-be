@@ -92,6 +92,8 @@ async function pageIds(after, limit) {
   return rows.map((row) => row._id);
 }
 
+const pendingFinanceItemPages = new Map();
+
 async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollection } = {}) {
   const { dateFrom, dateTo, ...scope } = query;
   const filter = buildFilter(scope);
@@ -104,14 +106,13 @@ async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollec
   const dates = {};
   if (dateFrom) dates.$gte = new Date(dateFrom);
   if (dateTo) dates.$lte = new Date(dateTo);
-  return OrderItem.aggregate([
+  const pipeline = [
     { $match: filter },
     ...(snapshotCollection ? [
       { $lookup: {
         from: snapshotCollection,
         localField: '_id',
         foreignField: 'orderItemId',
-        pipeline: [{ $project: { _id: 0, orderItemId: 1 } }],
         as: 'financeSnapshot',
       } },
       { $match: { 'financeSnapshot.0': { $exists: false } } },
@@ -122,7 +123,16 @@ async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollec
     { $sort: { _id: 1 } }, { $limit: limit },
     { $project: { _id: 1, orderId: 1, shopId: 1, salesChannelCode: 1, marketplaceCode: 1,
       sku: 1, price: 1, orderedAt: 1, currency: '$price.currency' } },
-  ]);
+  ];
+  if (!snapshotCollection) return OrderItem.aggregate(pipeline);
+
+  // The dashboard can request the same missing-snapshot page for several reports at once.
+  const key = mongoose.mongo.BSON.EJSON.stringify(pipeline);
+  const pending = pendingFinanceItemPages.get(key);
+  if (pending) return pending;
+  const rows = Promise.resolve(OrderItem.aggregate(pipeline)).finally(() => pendingFinanceItemPages.delete(key));
+  pendingFinanceItemPages.set(key, rows);
+  return rows;
 }
 
 async function findIds(query = {}) {

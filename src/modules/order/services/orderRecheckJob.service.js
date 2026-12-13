@@ -119,7 +119,7 @@ async function processRecheckJob(jobId) {
     if (manual) {
       result = await require('../../mapping/public').selectFulfillmentPlan(toId(job.orderItemId), {
         vendorProductId: toId(job.input.vendorProductId), vendorCostCenterId: toId(job.input.vendorCostCenterId),
-      }, authContext, { waitForSideEffects: true });
+      }, authContext, { waitForSideEffects: true, backgroundSync: true });
     } else if (job.type === 'MAPPING') {
       result = await require('../../mapping/public').recheckFulfillmentPlan(toId(job.orderItemId), { deferSideEffects: true, refreshOrderStatus: true }, authContext);
     } else {

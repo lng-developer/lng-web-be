@@ -46,6 +46,20 @@ test('a newer Apply retains older pending Finance items for the same selection',
   expect(next.items[itemA].financeItemIds.sort()).toEqual([itemA, itemB].sort());
 });
 
+test('manual synchronization gates dispatch until the current durable version is synchronized', async () => {
+  await repository.request({ orderId, orderItemId: itemA, manualApply: true, restartProduction: true, financeItemIds: [itemA] });
+  expect(await repository.listDue()).toHaveLength(0);
+  expect(await repository.listDue(100, { manualOnly: true })).toHaveLength(1);
+  expect(await repository.isVendorSelectionSyncPending(orderId)).toBeTruthy();
+  const run = await repository.claim(orderId, 'owner', 60000);
+  expect(await repository.markSynchronized(orderId, 'owner', run.requestedVersion - 1)).toBe(false);
+  expect(await repository.markSynchronized(orderId, 'owner', run.requestedVersion)).toBe(true);
+  expect(await repository.isVendorSelectionSyncPending(orderId)).toBeNull();
+  expect(await repository.hasManualRequest(orderId)).toBeTruthy();
+  await repository.complete(orderId, 'owner', run.requestedVersion);
+  expect(await repository.hasManualRequest(orderId)).toBeNull();
+});
+
 test('one owner per order and expired owner cannot acknowledge newer work', async () => {
   await repository.request({ orderId, orderItemId: itemA });
   const run = await repository.claim(orderId, 'old', 60000);

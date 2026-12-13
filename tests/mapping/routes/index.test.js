@@ -412,6 +412,27 @@ describe('mapping routes', () => {
     }
   });
 
+  test('POST select can wait for the saved plan and defer Finance and Production', async () => {
+    const previous = [config.mapping.manualApplyJobsEnabled, config.redis.enabled];
+    [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = [true, true];
+    const auth = { permissions: ['MAPPING:WRITE'] };
+    const body = { vendorProductId: '660000000000000000004001', vendorCostCenterId: '660000000000000000005001' };
+    const plan = { orderItemId, status: 'READY', backgroundSyncPending: true };
+    try {
+      service.selectFulfillmentPlan.mockResolvedValue(plan);
+      const response = await request(createServer(), {
+        method: 'POST', path: `/order-items/${orderItemId}/select?waitForSave=true`,
+        headers: { 'X-Auth-Context': JSON.stringify(auth), Prefer: 'respond-async' }, body,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(service.selectFulfillmentPlan).toHaveBeenCalledWith(orderItemId, body, auth,
+        { waitForSideEffects: true, backgroundSync: true });
+      expect(orderPublic.requestRecheckJob).not.toHaveBeenCalled();
+    } finally {
+      [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
+    }
+  });
+
   test('deprecated confirm alias is unavailable', async () => {
     const response = await request(createServer(), {
       method: 'POST',

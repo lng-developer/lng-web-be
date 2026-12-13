@@ -108,6 +108,16 @@ describe('listingVariant.service resolveListingVariant', () => {
     await expect(service.resolveListingVariant(listingId, null)).resolves.toBeNull();
   });
 
+  test('reuses the listing already loaded for an order item', async () => {
+    variantRepository.countByListing.mockResolvedValue(0);
+
+    await expect(service.resolveListingVariant(listingId, groupId, { listing })).resolves.toEqual({
+      source: 'LEGACY',
+      listing,
+    });
+    expect(listingRepository.findById).not.toHaveBeenCalled();
+  });
+
   test('falls back to legacy listing fields until variants are migrated', async () => {
     variantRepository.countByListing.mockResolvedValue(0);
 

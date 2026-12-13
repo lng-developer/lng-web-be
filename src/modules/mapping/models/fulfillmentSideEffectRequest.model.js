@@ -5,6 +5,8 @@ const schema = new mongoose.Schema({
   items: { type: mongoose.Schema.Types.Mixed, default: {} },
   requestedVersion: { type: Number, default: 0 },
   completedVersion: { type: Number, default: 0 },
+  manualApply: { type: Boolean },
+  synchronizedVersion: { type: Number },
   leaseToken: { type: String, default: null },
   leaseExpiresAt: { type: Date, default: null },
   nextAttemptAt: { type: Date, default: Date.now },
