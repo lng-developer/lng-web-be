@@ -35,9 +35,15 @@ Development requires `OUTBOUND_MODE=blocked` (also the default). Production and
 tests default to `live`; production behavior is unchanged. Setting development to
 `live` fails startup. The loader installs the guard before application clients.
 
-- HTTP/HTTPS/fetch and external TCP (including SMTP/SQL) are blocked. Only the
-  configured MongoDB hosts (Atlas SRV domain on port 27017) and Redis host/port
-  may connect. There is no general localhost, proxy or vendor allowlist.
+- HTTP/HTTPS/fetch and external TCP (including SMTP/SQL) are blocked by default.
+  The configured MongoDB hosts (Atlas SRV domain on port 27017) and Redis host/port
+  may connect.
+- On an isolated development instance, set `BURGERPRINTS_LOCAL_CATALOG_ENABLED=true`
+  and supply a dedicated development API key as `BURGERPRINTS_LOCAL_CATALOG_API_KEY`
+  in the ignored environment file. A connected BurgerPrints integration identifies
+  the vendor. The opt-in permits HTTPS GET with pagination to
+  `https://api.burgerprints.com/v2/product`. Redirects and other vendor operations
+  stay blocked.
 - Vendor tracking/recovery, extension dispatch, Teams, ads email and SQL attendance
   schedulers remain off even when `BACKGROUND_JOBS_ENABLED=true`. Internal workers
   can still process the isolated database; transport protection applies to them too.
@@ -51,16 +57,3 @@ them. This is a Node application guard, not an OS firewall: shell programs, othe
 PM2 applications and previously issued browser commands/signed URLs are outside its
 scope. Do not point production-connected browser extensions at develop. New sandbox
 integrations require separate credentials/endpoints and a reviewed policy change.
-
-### Development BurgerPrints catalog
-
-With `OUTBOUND_MODE=blocked`, the BurgerPrints catalog remains disabled by default.
-To enable the read on an isolated development instance, set
-`BURGERPRINTS_LOCAL_CATALOG_ENABLED=true` and supply a separate catalog API key in
-`BURGERPRINTS_LOCAL_CATALOG_API_KEY`. Store the key in the ignored development
-environment file. A connected BurgerPrints integration identifies the vendor, and
-the backend reads the catalog using the dedicated development key.
-
-The opt-in permits only HTTPS GET requests to
-`https://api.burgerprints.com/v2/product` with pagination. Redirects and all
-other vendor operations stay blocked.
