@@ -830,9 +830,19 @@ async function getMangoteeReadCredential(vendorId) {
 
 async function getBurgerprintsCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
+  const adapter = integrationAdapterRegistry.getAdapter('BURGERPRINTS');
+  if (process.env.APP_ENV === 'development') {
+    const config = await integrationRepository.findByVendorId(vendorId);
+    if (config?.status !== vendorIntegrationStatuses.CONNECTED
+      || normalizeCode(config.adapterKey || config.providerKey) !== 'BURGERPRINTS') {
+      throw validationError('Connected BurgerPrints integration is required');
+    }
+    return adapter.fetchCatalog({ query });
+  }
+
   const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
   if (!credential) throw validationError('Connected BurgerPrints credentials are required');
-  return integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchCatalog({ credential, query });
+  return adapter.fetchCatalog({ credential, query });
 }
 
 async function resolveBurgerprintsCatalogSkus(credential, items) {

@@ -33,6 +33,10 @@ const financeReportQuerySchema = baseReportQuerySchema.keys({
   financialStatus: Joi.string().trim().uppercase().valid('ACTIVE', 'CANCELLED', 'PARTIALLY_REFUNDED', 'REFUNDED'),
 });
 
+const financeBySellerQuerySchema = financeReportQuerySchema.keys({
+  includeSellerAvatars: Joi.boolean(),
+});
+
 const financeOrderProfitabilityQuerySchema = financeReportQuerySchema.keys({
   costCoverage: Joi.string().trim().uppercase().valid('MISSING', 'COMPLETE'),
   page: Joi.number().integer().min(1),
@@ -51,6 +55,7 @@ module.exports = {
   }),
   baseReportQuerySchema,
   financeReportQuerySchema,
+  financeBySellerQuerySchema,
   financeOrderProfitabilityQuerySchema,
   validate,
   vendorPerformanceQuerySchema,

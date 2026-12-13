@@ -32,6 +32,12 @@ router.get(
   requireOrderRead,
   asyncHandler(orderController.listOrderWorkbench),
 );
+router.get(
+  '/workbench/details',
+  authPublic.authenticate,
+  requireOrderRead,
+  asyncHandler(orderController.listOrderWorkbenchDetails),
+);
 router.post(
   '/:orderId/workbench-projection/rebuild',
   authPublic.authenticate,
