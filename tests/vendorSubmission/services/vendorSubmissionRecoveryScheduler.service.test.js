@@ -2,6 +2,7 @@ jest.mock('../../../src/modules/vendorSubmission/services/vendorOrderCost.servic
 
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   recheckReadyProductionTasks: jest.fn(),
+  reconcileMerchizeImports: jest.fn().mockResolvedValue({ checked: 0 }),
 }));
 
 jest.mock('../../../src/shared/utils/logger', () => ({ debug: jest.fn(), info: jest.fn(), warn: jest.fn() }));
@@ -36,5 +37,6 @@ describe('vendorSubmissionRecoveryScheduler', () => {
     await first;
 
     expect(vendorSubmissionPublic.recheckReadyProductionTasks).toHaveBeenCalledTimes(1);
+    expect(vendorSubmissionPublic.reconcileMerchizeImports).toHaveBeenCalledWith(5);
   });
 });
