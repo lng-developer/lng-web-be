@@ -108,6 +108,13 @@ router.post(
 );
 
 router.get(
+  '/settlements/:settlementId/order-reconciliation',
+  authPublic.authenticate,
+  requireRead,
+  asyncHandler(importController.getSettlementOrderReconciliation),
+);
+
+router.get(
   '/ads-shop-mappings',
   authPublic.authenticate,
   requireRead,

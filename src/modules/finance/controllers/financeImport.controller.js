@@ -12,6 +12,7 @@ const {
   listImportedDataQuerySchema,
   listSettlementsQuerySchema,
   settlementParamsSchema,
+  settlementOrderReconciliationQuerySchema,
   reconcileSettlementSchema,
   refundParamsSchema,
   refundOrderItemParamsSchema,
@@ -162,6 +163,15 @@ async function reconcileSettlement(req, res) {
     data: await settlementService.reconcileSettlement(params.settlementId, input, req.auth, getHttpContext(req)),
   });
 }
+
+async function getSettlementOrderReconciliation(req, res) {
+  const { settlementId } = assertValid(settlementParamsSchema, req.params);
+  const query = assertValid(settlementOrderReconciliationQuerySchema, req.query);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await settlementService.getSettlementOrderReconciliation(settlementId, query, req.auth),
+  });
+}
 async function allocateRefund(req, res) {
   const { refundId } = assertValid(refundParamsSchema, req.params);
   const { allocations } = assertValid(allocateRefundSchema, req.body);
@@ -190,6 +200,7 @@ module.exports = {
   listImportedData,
   listSettlements,
   getSettlement,
+  getSettlementOrderReconciliation,
   reconcileSettlement,
   allocateRefund,
   listUnallocatedRefunds,

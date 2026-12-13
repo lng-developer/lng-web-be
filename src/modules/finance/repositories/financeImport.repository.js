@@ -404,7 +404,7 @@ async function listSettlements(query = {}) {
     const settlementIds = candidates.map((item) => item.settlementId).filter(Boolean);
     const ledgerGroups = settlementIds.length
       ? await MarketplaceSettlementLedgerLine.aggregate([
-        { $match: { ...buildScopeFilter(query), settlementId: { $in: settlementIds } } },
+        { $match: { ...buildScopeFilter(query), settlementId: { $in: settlementIds }, ledgerCategory: 'SETTLEMENT_ACTIVITY' } },
         {
           $group: {
             _id: '$settlementId',
@@ -458,6 +458,7 @@ async function listSettlements(query = {}) {
         $match: {
           ...buildScopeFilter(query),
           settlementId: { $in: settlementIds },
+          ledgerCategory: 'SETTLEMENT_ACTIVITY',
         },
       },
       {
@@ -517,6 +518,7 @@ async function listSettlementLedgerLines(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const filter = withDateRange(buildScopeFilter(query), 'postedAt', query);
   filter.settlementId = String(query.settlementId);
+  filter.ledgerCategory = 'SETTLEMENT_ACTIVITY';
   if (query.linkState === 'UNLINKED') filter.orderItemId = null;
   const [items, total, summary] = await Promise.all([
     MarketplaceSettlementLedgerLine.find(filter)
@@ -528,6 +530,44 @@ async function listSettlementLedgerLines(query = {}) {
     settlementLedgerSummary(filter),
   ]);
   return { ...toPaginatedResult({ items, total, page, limit }), summary };
+}
+
+async function loadSettlementOrderEvidence(settlement) {
+  const { shopId, salesChannelCode, marketplaceCode } = settlement;
+  const scope = buildScopeFilter({ shopId, salesChannelCode, marketplaceCode });
+  const settlementId = String(settlement.settlementId);
+  const externalOrderId = { $type: 'string', $nin: ['', '---'] };
+  const activities = await MarketplaceSettlementLedgerLine.find({
+    ...scope, settlementId, externalOrderId, ledgerCategory: 'SETTLEMENT_ACTIVITY',
+  }).select('externalOrderId currency transactionType amountType amountDescription amount').lean();
+  if (!activities.length) return { activities, memberships: [], transactions: [], fees: [], refunds: [] };
+
+  const orderScope = { ...scope, externalOrderId: { $in: [...new Set(activities.map(row => row.externalOrderId))] } };
+  const [memberships, transactions] = await Promise.all([
+    MarketplaceSettlementLedgerLine.aggregate([
+      { $match: { ...orderScope, ledgerCategory: 'SETTLEMENT_ACTIVITY', settlementId: { $type: 'string', $ne: '' } } },
+      { $group: { _id: { externalOrderId: '$externalOrderId', currency: '$currency' }, settlementIds: { $addToSet: '$settlementId' } } },
+    ]),
+    MarketplaceSettlementLedgerLine.find({ ...orderScope, ledgerCategory: 'TRANSACTION' })
+      .select('externalOrderId settlementId currency transactionType transactionStatus postedAt rawReference.dedupKey').lean(),
+  ]);
+  const releasedKeys = [...new Set(transactions
+    .filter(row => String(row.transactionStatus || '').trim().toUpperCase() === 'RELEASED')
+    .map(row => row.rawReference?.dedupKey).filter(Boolean))];
+  if (!releasedKeys.length) return { activities, memberships, transactions, fees: [], refunds: [] };
+
+  const [fees, refunds] = await Promise.all([
+    MarketplaceFeeLine.find({
+      ...orderScope, 'rawReference.dedupKey': {
+        $in: releasedKeys.flatMap(key => transactionFeeTypes.map(type => `${key}:${type}`)),
+      },
+    }).select('externalOrderId currency feeType totalFeeAmount rawReference.dedupKey').lean(),
+    RefundRecord.find({
+      ...orderScope, refundType: { $ne: 'SUPERSEDED' },
+      externalRefundId: { $in: releasedKeys.map(key => `${key}:REFUND`) },
+    }).select('externalOrderId currency externalRefundId totalRefundAmount').lean(),
+  ]);
+  return { activities, memberships, transactions, fees, refunds };
 }
 
 async function completeImportBatch(batchId, summary) {
@@ -867,6 +907,7 @@ module.exports = {
   getSettlement,
   updateSettlementReconciliation,
   listSettlementLedgerLines,
+  loadSettlementOrderEvidence,
   listImportedData,
   listUnassignedSellerAdsRows,
   markImportBatchRecalculationCompleted,

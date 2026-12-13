@@ -133,6 +133,7 @@ async function settlementSummary(query = {}) {
         pipeline: [
           {
             $match: {
+              ledgerCategory: 'SETTLEMENT_ACTIVITY',
               $expr: {
                 $and: [
                   { $eq: ['$settlementId', '$$settlementId'] },
