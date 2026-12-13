@@ -1505,6 +1505,7 @@ describe('fulfillmentPlan.service', () => {
         vendorProductId, vendorCostCenterId: costCenterId,
       }, { system: true }, { waitForSideEffects: true, backgroundSync: true });
       expect(result.backgroundSyncPending).toBe(true);
+      expect(catalogPublic.getListingById).not.toHaveBeenCalled();
       expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.any(Object), { session });
       expect(orderPublic.updateOrderWorkbenchItem).toHaveBeenCalledWith(orderId, orderItemId,
         expect.objectContaining({ fulfillmentPlan: expect.any(Object) }), expect.objectContaining({ session }));

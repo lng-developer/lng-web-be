@@ -1418,13 +1418,15 @@ async function prepareForMappingOverride(orderItemId, authContext = {}) {
   }
 
   const vendorSubmissionPublic = getVendorSubmissionPublic();
-  if (config.mapping?.manualApplyJobsEnabled
-    && await vendorSubmissionPublic.findClaimedBundleOwnerForProductionTask(task.orderId, taskId)) {
+  const [bundleOwner, submission] = await Promise.all([
+    config.mapping?.manualApplyJobsEnabled
+      ? vendorSubmissionPublic.findClaimedBundleOwnerForProductionTask(task.orderId, taskId) : null,
+    typeof vendorSubmissionPublic.getByProductionTaskId === 'function'
+      ? vendorSubmissionPublic.getByProductionTaskId(taskId) : null,
+  ]);
+  if (bundleOwner) {
     throw conflict('A vendor submission already owns this Production task', { productionTaskId: taskId });
   }
-  const submission = typeof vendorSubmissionPublic.getByProductionTaskId === 'function'
-    ? await vendorSubmissionPublic.getByProductionTaskId(taskId)
-    : null;
   if (submission?.status === 'SUBMITTED') {
     throw conflict('Submitted vendor submission cannot be remapped', {
       productionTaskId: taskId,
