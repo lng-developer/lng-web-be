@@ -97,6 +97,8 @@ const skuNormalizeRuleBody = {
   salesChannelCode: Joi.string().trim().max(40).allow(null, ''),
   marketplaceCode: Joi.string().trim().max(40).allow(null, ''),
   configCode: Joi.string().trim().uppercase().max(40).allow(null, ''),
+  asin: Joi.string().trim().uppercase().pattern(/^[A-Z0-9]{10}$/).allow(null, ''),
+  amazonAdsCampaignId: Joi.string().trim().alphanum().max(40).allow(null, ''),
   patternType: Joi.string().valid(...Object.values(skuNormalizePatternTypes)).required(),
   segmentIndex: Joi.number().integer().min(0).required(),
   segmentRole: Joi.string().valid(...Object.values(skuNormalizeSegmentRoles)).required(),
