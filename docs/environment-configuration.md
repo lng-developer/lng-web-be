@@ -51,3 +51,16 @@ them. This is a Node application guard, not an OS firewall: shell programs, othe
 PM2 applications and previously issued browser commands/signed URLs are outside its
 scope. Do not point production-connected browser extensions at develop. New sandbox
 integrations require separate credentials/endpoints and a reviewed policy change.
+
+### Development BurgerPrints catalog
+
+With `OUTBOUND_MODE=blocked`, the BurgerPrints catalog remains disabled by default.
+To enable the read on an isolated development instance, set
+`BURGERPRINTS_LOCAL_CATALOG_ENABLED=true` and supply a separate catalog API key in
+`BURGERPRINTS_LOCAL_CATALOG_API_KEY`. Store the key in the ignored development
+environment file. A connected BurgerPrints integration identifies the vendor, and
+the backend reads the catalog using the dedicated development key.
+
+The opt-in permits only HTTPS GET requests to
+`https://api.burgerprints.com/v2/product` with pagination. Redirects and all
+other vendor operations stay blocked.
