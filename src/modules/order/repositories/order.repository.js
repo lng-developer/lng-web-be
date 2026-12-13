@@ -71,6 +71,7 @@ function toObjectId(value) {
 
 function buildFilter({
   recordId,
+  recordIds,
   shopId,
   status,
   salesChannelCode,
@@ -92,6 +93,7 @@ function buildFilter({
 } = {}) {
   const filter = {};
   if (recordId) filter._id = toObjectId(recordId);
+  else if (recordIds?.length) filter._id = { $in: recordIds.map(toObjectId) };
 
   if (shopId) filter.shopId = toObjectId(shopId);
   if (shopIds && shopIds.length > 0) filter.shopId = { $in: shopIds.map(toObjectId) };

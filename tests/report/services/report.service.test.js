@@ -498,6 +498,25 @@ describe('report.service', () => {
     expect(result.shops).toEqual([{ id: shopId, name: 'Amazon US', code: 'AMZ_US' }]);
   });
 
+  test('bounded daily profit and by-seller reports preserve global and shop-scoped Finance queries', async () => {
+    const query = {
+      dateBasis: 'ORDERED_AT',
+      dateFrom: new Date('2026-12-06T17:00:00Z'),
+      dateTo: new Date('2026-12-13T16:59:59Z'),
+    };
+    const globalAuth = { ...scopedAuth, permissions: ['ORDERS:READ', 'REPORTS:READ'] };
+    const shopAuth = { ...scopedAuth, permissions: ['ORDERS:READ'] };
+
+    await Promise.all([service.getFinanceDailyProfit(query, globalAuth), service.getFinanceBySeller(query, globalAuth)]);
+    expect(financePublic.summarizeDailyProfit).toHaveBeenLastCalledWith(query, expect.any(Object));
+    expect(financePublic.summarizeBySeller).toHaveBeenLastCalledWith(query, expect.any(Object));
+
+    const shopQuery = { ...query, shopIds: [shopId] };
+    await Promise.all([service.getFinanceDailyProfit(query, shopAuth), service.getFinanceBySeller(query, shopAuth)]);
+    expect(financePublic.summarizeDailyProfit).toHaveBeenLastCalledWith(shopQuery, expect.any(Object));
+    expect(financePublic.summarizeBySeller).toHaveBeenLastCalledWith(shopQuery, expect.any(Object));
+  });
+
   test('daily profit keeps currencies separate and includes ad spend in net profit', async () => {
     financePublic.summarizeDailyProfit.mockResolvedValueOnce([
       {

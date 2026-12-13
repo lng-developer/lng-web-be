@@ -255,6 +255,18 @@ describe('order.repository list', () => {
     }
   });
 
+  test('limits workbench detail batches to exact IDs and the authorized shops', async () => {
+    const recordIds = ['660000000000000000000301', '660000000000000000000302'];
+    const shopIds = ['660000000000000000000201'];
+    Order.aggregate.mockResolvedValueOnce([{ items: [], total: [] }]);
+
+    await repository.listWorkbench({ recordIds, shopIds, limit: recordIds.length });
+
+    const match = Order.aggregate.mock.calls[0][0][0].$match;
+    expect(match._id.$in.map(String)).toEqual(recordIds);
+    expect(match.shopId.$in.map(String)).toEqual(shopIds);
+  });
+
   test('lists workbench page and exact total with one root facet', async () => {
     Order.aggregate.mockResolvedValueOnce([{
       items: [{ _id: 'order-1', items: [] }],
