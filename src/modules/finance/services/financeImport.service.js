@@ -294,6 +294,7 @@ async function processTransactionRow(row, context, summary, authContext, verifie
     const amount = isRefundRow(row)
       ? grossRefundAmount || (hasNonRefundComponents ? 0 : Math.abs(row.totalAmount || 0)) : 0;
     const externalRefundId = `${row.dedupKey || `${context.sourceRef}:${row.importKey}`}:REFUND`;
+    let preserveReconciledRefund = false;
     if (amount > 0) {
       const existing = await repository.findRefundByExternalId({ ...context, externalRefundId });
       if (existing) {
@@ -301,9 +302,16 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         const newStatus = String(row.transactionStatus || '').trim().toUpperCase();
         const oldDate = existing.refundedAt ? new Date(existing.refundedAt).getTime() : null;
         const newDate = row.postedAt ? new Date(row.postedAt).getTime() : null;
+        const reconciliation = existing.rawReference?.reconciliation;
+        const settlementReconciled = reconciliation?.reason === 'SETTLEMENT_PROMOTION_REFUND';
+        preserveReconciledRefund = settlementReconciled && oldStatus === 'RELEASED' && newStatus === oldStatus
+          && oldDate !== null && oldDate === newDate && reconciliation.originalTotalRefundAmount === amount
+          && Number.isInteger(reconciliation.adjustmentAmount) && reconciliation.adjustmentAmount > 0
+          && amount - reconciliation.adjustmentAmount === existing.totalRefundAmount;
         // Without a provider event ID, conflicting rows cannot be safely distinguished from corrections.
         const lifecycleUpdate = oldStatus === 'DEFERRED' && newStatus === 'RELEASED';
-        if (existing.totalRefundAmount !== amount || (oldDate !== newDate && !lifecycleUpdate)) {
+        if (!preserveReconciledRefund
+          && (settlementReconciled || existing.totalRefundAmount !== amount || (oldDate !== newDate && !lifecycleUpdate))) {
           throw new Error('Ambiguous refund identity: review the source transactions before importing');
         }
       }
@@ -363,7 +371,7 @@ async function processTransactionRow(row, context, summary, authContext, verifie
     }
 
     if (isRefundRow(row)) {
-      if (!context.dryRun && amount > 0) {
+      if (!context.dryRun && amount > 0 && !preserveReconciledRefund) {
         const refund = await repository.upsertRefundRecord({
           ...payload,
           externalRefundId,

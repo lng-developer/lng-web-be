@@ -398,6 +398,35 @@ describe('financeImport.service', () => {
     expect(repository.upsertFeeLine).toHaveBeenCalledWith(expect.objectContaining({ orderId: null, allocations: [] }));
   });
 
+  test.each([
+    ['-26.98', true],
+    ['-25.98', false],
+    ['-27.98', false],
+  ])('keeps the settlement refund when replaying source amount %s', async (gross, acceptsReplay) => {
+    repository.findRefundByExternalId.mockResolvedValueOnce({
+      refundedAt: new Date('2026-11-21'),
+      totalRefundAmount: 2598,
+      allocations: [{ orderItemId, amount: 2598 }],
+      rawReference: {
+        raw: { 'transaction status': 'Released' },
+        reconciliation: {
+          reason: 'SETTLEMENT_PROMOTION_REFUND',
+          originalTotalRefundAmount: 2698,
+          adjustmentAmount: 100,
+        },
+      },
+    });
+    const result = await service.importTransactions([
+      'date/time,type,order id,transaction status,total',
+      `2026-11-21,Refund,114-1,Released,${gross}`,
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+
+    expect(result.skippedRows).toBe(acceptsReplay ? 0 : 1);
+    expect(repository.upsertLedgerLine).toHaveBeenCalledTimes(acceptsReplay ? 1 : 0);
+    expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
+    expect(repository.setRefundAllocationsIfUnallocated).not.toHaveBeenCalled();
+  });
+
   test('records a refund selling-fee reversal as a negative marketplace-fee adjustment', async () => {
     const result = await service.importTransactions([
       '"date/time","settlement id","type","order id","sku","product sales","selling fees","total"',

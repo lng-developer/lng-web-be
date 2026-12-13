@@ -37,7 +37,7 @@ async function rewriteLedgerEvidence({ restore = false, dryRun = true, batchIds 
     const rowsByKey = new Map(source.parse(report).rows.map((row) => [row.importKey, row]));
     for await (const line of repository.streamLedgerEvidence(batch._id, restore)) {
       result.rows += 1;
-      const row = rowsByKey.get(line.rawReference.importKey);
+      const row = rowsByKey.get(line.rawReference.sourceRowKey ?? line.rawReference.importKey);
       const rawReference = matchesSource(line, batch, source, row) ? rewriteReference(line, source, row, restore) : null;
       if (!rawReference) {
         result.mismatch += 1;
