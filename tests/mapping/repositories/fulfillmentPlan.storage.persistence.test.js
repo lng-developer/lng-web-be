@@ -109,3 +109,37 @@ test('packs only the frozen cost center and preserves Workbench reads, cost back
   expect(rematched.snapshot.vendorCostCenter).toBeNull();
   expect((await raw())._packedBson).toBeUndefined();
 });
+
+test('stage badges count blocked plans and match the workbench queue', async () => {
+  const shopId = id();
+  const plans = [
+    {
+      shopId,
+      orderItemId: id(),
+      status: 'BLOCKED',
+      blockingReasons: ['LISTING_NOT_FOUND', 'NO_VENDOR_PRODUCT_CANDIDATE'],
+    },
+    {
+      shopId,
+      orderItemId: id(),
+      status: 'READY',
+      blockingReasons: ['LISTING_NOT_FOUND', 'NO_VENDOR_COST_CENTER_CANDIDATE'],
+    },
+  ];
+  const orderId = id();
+  await mongoose.connection.db.collection('orderitems').insertMany(
+    plans.map(({ orderItemId }) => ({ _id: orderItemId, orderId, externalItemId: String(orderItemId) })),
+  );
+  await FulfillmentPlan.collection.insertMany(plans);
+
+  const [summary, productQueue, valueAliasesQueue] = await Promise.all([
+    repository.summarize({ shopId }),
+    repository.listUnmatched({ shopId, blockers: ['LISTING_NOT_FOUND'] }),
+    repository.listUnmatched({ shopId, blockers: ['NO_VENDOR_COST_CENTER_CANDIDATE'] }),
+  ]);
+
+  expect(summary.byStatus).toEqual({ BLOCKED: 1, READY: 1 });
+  expect(summary.byStage).toEqual({ PRODUCT_MAPPING: 1, VENDOR_ROUTING: 1 });
+  expect(summary.byStage.PRODUCT_MAPPING).toBe(productQueue.pagination.total);
+  expect(summary.byStage.VALUE_ALIASES || 0).toBe(valueAliasesQueue.pagination.total);
+});
