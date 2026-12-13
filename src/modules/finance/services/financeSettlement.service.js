@@ -5,6 +5,7 @@ const auditPublic = require('../../audit/public');
 const { financePermissions } = require('../constants/finance.constants');
 const financeAccess = require('./financeAccess.service');
 const repository = require('../repositories/financeImport.repository');
+const { summarizeSettlementOrders } = require('./settlementOrderReconciliation.service');
 const {
   toSettlementDetailDto,
   toSettlementListDto,
@@ -30,6 +31,15 @@ async function listSettlements(query = {}, authContext = {}) {
   return toSettlementListDto(await repository.listSettlements(scopedQuery));
 }
 
+async function getSettlementOrderReconciliation(settlementId, query = {}, authContext = {}) {
+  const scopedQuery = financeAccess.settlementScopedQuery({}, authContext, financePermissions.READ);
+  if (Array.isArray(scopedQuery.shopIds) && !scopedQuery.shopIds.length) throw forbidden();
+  const settlement = await repository.getSettlement(settlementId);
+  if (!settlement) throw notFound();
+  assertSettlementAccess(settlement, scopedQuery);
+  return summarizeSettlementOrders(await repository.loadSettlementOrderEvidence(settlement), settlement, query);
+}
+
 async function getSettlement(settlementId, query = {}, authContext = {}) {
   const scopedQuery = financeAccess.settlementScopedQuery(query, authContext, financePermissions.READ) || query;
   if (Array.isArray(scopedQuery.shopIds) && !scopedQuery.shopIds.length) throw forbidden();
@@ -52,7 +62,12 @@ async function reconcileSettlement(settlementId, input, authContext = {}, httpCo
   const settlement = await repository.getSettlement(settlementId);
   if (!settlement) throw notFound();
   assertSettlementAccess(settlement, scopedQuery);
-  const ledger = await repository.listSettlementLedgerLines({ ...scopedQuery, settlementId: settlement.settlementId });
+  const ledger = await repository.listSettlementLedgerLines({
+    settlementId: settlement.settlementId,
+    shopId: settlement.shopId,
+    salesChannelCode: settlement.salesChannelCode,
+    marketplaceCode: settlement.marketplaceCode,
+  });
   const summary = ledger.summary || {};
   const variance = (settlement.totalAmount ?? settlement.netSettlementAmount ?? 0) - (summary.netAmount || 0);
   const unlinkedCount = Math.max((summary.lineCount || 0) - (summary.linkedCount || 0), 0);
@@ -70,5 +85,5 @@ async function reconcileSettlement(settlementId, input, authContext = {}, httpCo
   return toSettlementDetailDto({ settlement: updated, ledger });
 }
 
-module.exports = { getSettlement, listSettlements, reconcileSettlement };
+module.exports = { getSettlement, getSettlementOrderReconciliation, listSettlements, reconcileSettlement };
 

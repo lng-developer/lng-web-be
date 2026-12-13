@@ -4,6 +4,38 @@ const VendorSubmission = require('../../../src/modules/vendorSubmission/models/v
 const repository = require('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository');
 
 describe('vendorSubmission.repository', () => {
+  test('allows only one Place claim and projects the unpaid amount until payment covers the full bundle', async () => {
+    const mongo = await MongoMemoryServer.create();
+    try {
+      await mongoose.connect(mongo.getUri());
+      const id = () => new mongoose.Types.ObjectId();
+      const orderId = id();
+      const shopId = id();
+      const members = await Promise.all([1, 2].map(() => repository.create({
+        orderId, shopId, orderItemId: id(), productionTaskId: id(), provider: 'TWINKLPRINT',
+        status: 'SUBMITTED', vendorExternalOrderId: 'TEST-1', payloadSnapshot: { vendorClientOrderId: 'TEST-1' },
+        submittedResponse: { order_id: 'TEST-1', placed: false, status: 'New', awaitingPaymentAmount: 1100 },
+      })));
+      const table = () => repository.findFulfillmentRecords(members.map(row => String(row._id)), { table: true });
+      expect((await table()).map(row => row.submittedResponse)).toEqual([
+        { awaitingPaymentAmount: 1100 }, { awaitingPaymentAmount: 1100 },
+      ]);
+      const claims = await Promise.all([1, 2].map(() => repository.claimTwinklprintPlace(members[0], new Date())));
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      expect(await repository.finishTwinklprintPlace(members, null)).toBe(2);
+      expect(await repository.claimTwinklprintPlace(members[0], new Date())).toBe(true);
+      expect(await repository.finishTwinklprintPlace(members, 'Confirmed')).toBe(2);
+      expect(await repository.claimTwinklprintPlace(members[0], new Date())).toBe(false);
+      expect((await table()).every(row => !row.submittedResponse)).toBe(true);
+      for (const row of await repository.listCostBundle(members[0])) {
+        expect(row.submittedResponse).toEqual({ order_id: 'TEST-1', placed: true, status: 'Confirmed' });
+      }
+    } finally {
+      await mongoose.disconnect();
+      await mongo.stop();
+    }
+  }, 30000);
+
   test('stores packed snapshots but restores artwork and historical rates for retries', async () => {
     const mongo = await MongoMemoryServer.create();
     jest.replaceProperty(process, 'env', { ...process.env, VENDOR_SUBMISSION_PACKED_WRITE: 'true' });

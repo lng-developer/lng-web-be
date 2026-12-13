@@ -155,6 +155,12 @@ const settlementParamsSchema = Joi.object({
   settlementId: objectId.required(),
 });
 
+const settlementOrderReconciliationQuerySchema = Joi.object({
+  page: Joi.number().integer().min(1),
+  limit: Joi.number().integer().min(1).max(100),
+  status: Joi.string().valid('MATCHED', 'NEEDS_REVIEW', 'WAITING_TRANSACTION'),
+});
+
 const reconcileSettlementSchema = Joi.object({
   status: Joi.string().valid('RECONCILED', 'NEEDS_REVIEW').required(),
   note: Joi.string().trim().min(3).max(1000).when('status', { is: 'NEEDS_REVIEW', then: Joi.required(), otherwise: Joi.optional() }),
@@ -176,6 +182,7 @@ module.exports = {
   listImportedDataQuerySchema,
   listSettlementsQuerySchema,
   settlementParamsSchema,
+  settlementOrderReconciliationQuerySchema,
   reconcileSettlementSchema,
   refundParamsSchema,
   refundOrderItemParamsSchema,

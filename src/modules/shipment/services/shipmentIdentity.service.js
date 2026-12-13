@@ -19,9 +19,9 @@ function deriveTrackingIdentity(submission = {}) {
       || submission.payloadSnapshot?.orderItemSnapshot?.externalOrderId
       || submission.payloadSnapshot?.externalOrderId
     : null;
-  const burgerprintsReference = provider === 'BURGERPRINTS' ? submission.payloadSnapshot?.vendorClientOrderId : null;
+  const vendorReference = ['BURGERPRINTS', 'BEEFUL'].includes(provider) ? submission.payloadSnapshot?.vendorClientOrderId : null;
   const orderExternalOrderId = String(
-    burgerprintsReference
+    vendorReference
     || submission.payloadSnapshot?.merchizeExternalOrderId
     || submission.payloadSnapshot?.orderSnapshot?.externalOrderId
     || submission.payloadSnapshot?.orderItemSnapshot?.externalOrderId
@@ -39,7 +39,7 @@ function deriveTrackingIdentity(submission = {}) {
     orderId: String(submission.orderId || ''),
     orderItemId: String(submission.orderItemId || ''),
   };
-  if (Object.values(requiredIdentity).some((value) => !value)) {
+  if (Object.values(requiredIdentity).some((value) => !value) || (provider === 'BEEFUL' && !vendorReference?.trim())) {
     throw validationError('Vendor tracking identity is incomplete');
   }
   const identity = {

@@ -1434,10 +1434,12 @@ describe('fulfillmentPlan.service', () => {
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
-  test.each([false, true])('manual select checks stock for the populated BurgerPrints vendor (worker: %s)', async (waitForSideEffects) => {
+  test.each([
+    ['BeeFul', false], ['BeeFul', true], ['BurgerPrints', false], ['BurgerPrints', true], ['TwinklPrint', false], ['TwinklPrint', true],
+  ])('manual select checks stock for %s (worker: %s)', async (name, waitForSideEffects) => {
     vendorPublic.getVendorProductById.mockResolvedValueOnce({
       ...vendorProduct,
-      vendorId: { _id: vendorId, code: 'BURGERPRINTS', status: 'ACTIVE' },
+      vendorId: { _id: vendorId, code: name.toUpperCase(), status: 'ACTIVE' },
     });
     vendorPublic.filterAvailableVendorCostCenters.mockResolvedValueOnce([]);
 
@@ -1446,10 +1448,10 @@ describe('fulfillmentPlan.service', () => {
       vendorCostCenterId: costCenterId,
     }, { permissions: ['MAPPING:WRITE'] }, { waitForSideEffects })).rejects.toMatchObject({
       statusCode: 409,
-      message: 'BurgerPrints SKU is out of stock',
+      message: name + ' SKU is out of stock',
     });
     expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(
-      expect.objectContaining({ _id: vendorId }), [costCenter],
+      expect.objectContaining({ _id: vendorId }), [costCenter], expect.objectContaining({ product: expect.any(Object), fresh: true }),
     );
     expect(vendorPublic.getVendorById).not.toHaveBeenCalled();
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
@@ -3357,9 +3359,9 @@ describe('fulfillmentPlan.service', () => {
     })]));
   });
 
-  test('skips the cheapest BurgerPrints SKU when the vendor reports it out of stock', async () => {
-    const burgerprints = { ...vendorProduct.vendorId, code: 'BURGERPRINTS' };
-    vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValueOnce([{ ...vendorProduct, vendorId: burgerprints }]);
+  test.each(['BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'])('skips the cheapest %s SKU when out of stock', async (code) => {
+    const vendor = { ...vendorProduct.vendorId, code };
+    vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValueOnce([{ ...vendorProduct, vendorId: vendor }]);
     orderPublic.findById.mockResolvedValueOnce({
       ...await orderPublic.findById(),
       shippingAddress: { countryCode: 'US' },
@@ -3372,7 +3374,7 @@ describe('fulfillmentPlan.service', () => {
 
     const result = await service.previewFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:READ'] });
 
-    expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(burgerprints, [soldOut, alternative]);
+    expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(vendor, [soldOut, alternative], expect.objectContaining({ product: expect.objectContaining({ vendorId: vendor }) }));
     expect(result.costCenterCandidates.map(({ id }) => id)).toEqual([alternative._id]);
     expect(result.autoMatch).toMatchObject({ vendorCostCenterId: alternative._id });
   });

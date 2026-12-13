@@ -7,7 +7,7 @@ const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.cons
 const adapter = require('./submitAdapters/registry');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 
-const detailProviders = new Set(['BURGERPRINTS', 'MANGOTEE', 'MERCHIZE']);
+const detailProviders = new Set(['BURGERPRINTS', 'MANGOTEE', 'MERCHIZE', 'TWINKLPRINT', 'BEEFUL']);
 const legacyRetryDelayMs = 5 * 60 * 1000;
 const retryDelaysMinutes = [15, 60, 360, 1440];
 
@@ -25,9 +25,44 @@ function money(value) {
 
 function lineKey(sku, quantity) {
   if (typeof sku !== 'string' || !sku.trim() || !Number.isSafeInteger(quantity) || quantity < 1) {
-    throw new Error('Incomplete BurgerPrints item identity');
+    throw new Error('Incomplete vendor item identity');
   }
   return JSON.stringify([sku.trim().toUpperCase(), quantity]);
+}
+
+function matchesVendorItems(members, items) {
+  if (!Array.isArray(items) || items.length !== members.length) return false;
+  const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku,
+    Number(snap.fulfillQty ?? snap.orderItemSnapshot?.quantity ?? snap.orderItem?.quantity))).sort();
+  const actual = items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
+  return isDeepStrictEqual(actual, expected);
+}
+
+function findBundle(members) {
+  const memberIds = new Set(members.map(submissionId));
+  return members.map((row) => row.payloadSnapshot).find((snapshot) => {
+    const ids = snapshot?.bundledSubmissionIds;
+    return Array.isArray(ids) && Array.isArray(snapshot.bundledItems)
+      && ids.length === members.length && snapshot.bundledItems.length === ids.length
+      && new Set(ids.map(String)).size === members.length && ids.every((id) => memberIds.has(String(id)));
+  });
+}
+
+function memberSku(row, bundle) {
+  const snapshot = row.payloadSnapshot;
+  const item = snapshot.orderItemSnapshot || snapshot.orderItem;
+  let sku = snapshot.vendorCostCenter?.sku;
+  if (!sku && bundle) {
+    const bundled = bundle.bundledItems[bundle.bundledSubmissionIds.map(String).indexOf(submissionId(row))];
+    const centerId = snapshot.vendorCostCenter?.id || snapshot.vendorCostCenter?._id;
+    const bundledCenterId = bundled?.vendorCostCenter?.id || bundled?.vendorCostCenter?._id;
+    const quantity = Number(snapshot.fulfillQty ?? item?.quantity);
+    const bundledQuantity = Number(bundled?.fulfillQty ?? bundled?.orderItemSnapshot?.quantity ?? bundled?.orderItem?.quantity);
+    if (centerId && bundledCenterId && String(centerId) === String(bundledCenterId) && quantity === bundledQuantity) {
+      sku = bundled.vendorCostCenter.sku;
+    }
+  }
+  return sku;
 }
 
 function buildBurgerprintsCosts(detail, members, externalId, reference, capturedAt, { lineIds, shareDuplicateShipping } = {}) {
@@ -78,29 +113,13 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
     }
     sharedShipping.set(key, group.reduce((sum, cost) => sum + cost.shippingAmount, 0));
   }
-  const memberIds = new Set(members.map(submissionId));
-  const bundle = members.map((row) => row.payloadSnapshot).find((snapshot) => {
-    const ids = snapshot?.bundledSubmissionIds;
-    return Array.isArray(ids) && Array.isArray(snapshot.bundledItems)
-      && ids.length === members.length && snapshot.bundledItems.length === ids.length
-      && new Set(ids.map(String)).size === members.length && ids.every((id) => memberIds.has(String(id)));
-  });
+  const bundle = findBundle(members);
   return [...members].sort((a, b) => submissionId(a).localeCompare(submissionId(b))).map((row) => {
     const snapshot = row.payloadSnapshot;
     const item = snapshot.orderItemSnapshot || snapshot.orderItem;
     const expectedCurrency = item?.price?.currency || item?.currency || snapshot.vendorCostCenter?.currency;
     if (expectedCurrency && expectedCurrency !== currency) throw new Error('BurgerPrints order currency mismatch');
-    let sku = snapshot.vendorCostCenter?.sku;
-    if (!sku && bundle) {
-      const bundled = bundle.bundledItems[bundle.bundledSubmissionIds.map(String).indexOf(submissionId(row))];
-      const centerId = snapshot.vendorCostCenter?.id || snapshot.vendorCostCenter?._id;
-      const bundledCenterId = bundled?.vendorCostCenter?.id || bundled?.vendorCostCenter?._id;
-      const quantity = Number(snapshot.fulfillQty ?? item?.quantity);
-      const bundledQuantity = Number(bundled?.fulfillQty ?? bundled?.orderItemSnapshot?.quantity ?? bundled?.orderItem?.quantity);
-      if (centerId && bundledCenterId && String(centerId) === String(bundledCenterId) && quantity === bundledQuantity) {
-        sku = bundled.vendorCostCenter.sku;
-      }
-    }
+    const sku = memberSku(row, bundle);
     const key = lineKey(sku, Number(snapshot.fulfillQty ?? item?.quantity));
     const vendorLineId = lineIds?.[submissionId(row)];
     const group = lines.get(lineIds ? JSON.stringify([key, vendorLineId]) : key);
@@ -114,6 +133,46 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
         allocation: { ...allocation, basis: 'EQUAL_SHIPPING_WITHIN_SKU_QUANTITY', sku, quantity: Number(snapshot.fulfillQty ?? item?.quantity) } } };
     }
     return { row, cost: { ...cost, allocation: vendorLineId ? { ...allocation, vendorLineId } : allocation } };
+  });
+}
+
+function buildBeefulCosts(detail, submission, members, capturedAt) {
+  const vendorBaseCostAmount = money(detail.cost);
+  const shippingAmount = money(detail.chargeShippingFee);
+  if (!vendorBaseCostAmount || detail.items.length !== members.length) throw new Error('Incomplete BeeFul order costs');
+  const lines = new Map();
+  for (const item of detail.items) {
+    const key = lineKey(item.sku, Number(item.quantity));
+    const amount = item.cost == null ? null : money(item.cost);
+    const group = lines.get(key) || [];
+    if (group.length && group[0] !== amount) throw new Error('Ambiguous BeeFul item costs');
+    group.push(amount);
+    lines.set(key, group);
+  }
+  const bundle = findBundle(members);
+  const baseCosts = members.map(row => {
+    const snapshot = row.payloadSnapshot;
+    const item = snapshot.orderItemSnapshot || snapshot.orderItem;
+    const key = lineKey(memberSku(row, bundle), Number(snapshot.fulfillQty ?? item?.quantity));
+    const amount = lines.get(key)?.pop();
+    if (amount === undefined) throw new Error('BeeFul item does not match submission');
+    return amount;
+  });
+  const hasLineCosts = baseCosts.some(amount => amount !== null);
+  if (hasLineCosts && (baseCosts.includes(null) || baseCosts.reduce((sum, value) => sum + value, 0) !== vendorBaseCostAmount)) {
+    throw new Error('BeeFul item costs do not match order cost');
+  }
+  // BeeFul reports production cost and shipping separately, both in USD.
+  const shares = allocateSubmittedOrderCost(submission, members, {
+    totalAmount: vendorBaseCostAmount + shippingAmount, vendorBaseCostAmount, shippingAmount, taxAmount: 0,
+    additionalFeesAmount: 0, currency: 'USD', capturedAt, source: 'BEEFUL_ORDER_DETAIL',
+  });
+  return shares.map(({ vendorCost }, index) => {
+    const base = baseCosts[index] ?? vendorCost.vendorBaseCostAmount;
+    return { row: members[index], cost: { ...vendorCost, vendorBaseCostAmount: base, baseCostAmount: base,
+      totalAmount: base + vendorCost.shippingAmount,
+      allocation: { ...vendorCost.allocation, ...(hasLineCosts && { baseCostBasis: 'VENDOR_ITEM_DETAIL' }) },
+    } };
   });
 }
 
@@ -177,13 +236,14 @@ async function syncSubmittedCosts(submission, members, options = {}) {
     credential, reference, vendorOrderCode: submission.vendorOrderCode || owner?.vendorOrderCode,
   });
   const now = new Date();
-  if (legacyMango) {
-    const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku, Number(snap.fulfillQty))).sort();
-    const actual = detail.items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
-    if (!isDeepStrictEqual(actual, expected) || detail.payment_status !== 'paid') throw new Error('Unverified MangoTee replacement membership');
+  if (legacyMango || provider === 'TWINKLPRINT') {
+    if (!matchesVendorItems(members, detail.items) || (legacyMango && detail.payment_status !== 'paid')) {
+      throw new Error('Unverified vendor order membership');
+    }
   }
   const costs = provider === 'BURGERPRINTS' ? buildBurgerprintsCosts(detail, members, externalId, reference, now, options)
-    : buildOrderTotalCost(detail, submission, members, now);
+    : provider === 'BEEFUL' ? buildBeefulCosts(detail, submission, members, now)
+      : buildOrderTotalCost(detail, submission, members, now);
   const fields = ['totalAmount', 'vendorBaseCostAmount', 'shippingAmount', 'taxAmount', 'currency'];
   for (const entry of costs) {
     const { row, cost } = entry;
@@ -272,4 +332,4 @@ async function retryPendingCosts() {
   for (const row of rows) await trySyncSubmittedCosts(row);
 }
 
-module.exports = { persistSubmittedVendorCost, reconcileSubmittedCosts, trySyncSubmittedCosts, retryPendingCosts };
+module.exports = { matchesVendorItems, persistSubmittedVendorCost, reconcileSubmittedCosts, trySyncSubmittedCosts, retryPendingCosts };

@@ -41,6 +41,23 @@ beforeEach(async () => {
   await mongoose.connection.db.collection('vendorshippingratetables').deleteMany({});
 });
 
+test('TwinklPrint refresh preserves manual mapping, shipping, and both service prices', async () => {
+  const row = { sku: 'SKU1', name: 'Tee', vendorSize: 'M', vendorColor: 'Bay', status: 'ACTIVE',
+    printMethod: 'DTF', baseCostAmount: 972, currency: 'USD',
+    twinklprint: { printTech: 'DTF Print', printServices: [{ name: 'Second Side', print_tech: 'DTF Print', service_price: 0 }, { name: 'Second Side', print_tech: 'DTF Print', service_price: 3.6 }] } };
+  await repository.bulkUpsertTwinklprint(vendor._id, product._id, [row]);
+  const first = await VendorCostCenter.findOne({ sku: row.sku }).lean();
+  expect(first.standardColor).toBe('Bay');
+  const { toVendorCostCenterDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
+  expect(toVendorCostCenterDto(first).printSurcharges).toEqual([{ name: 'Second Side', amounts: [0, 360] }]);
+  await VendorCostCenter.updateOne({ _id: first._id }, { $set: { standardColor: 'Green', 'metadata.custom': 1, 'domesticShipping.economyAmount': 500 } });
+  await repository.bulkUpsertTwinklprint(vendor._id, product._id, [{ ...row, status: 'INACTIVE' }]);
+  const rows = await VendorCostCenter.find({ sku: row.sku }).lean();
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ standardColor: 'Green', status: 'INACTIVE', printMethod: 'DTF',
+    metadata: { custom: 1, twinklprint: row.twinklprint }, domesticShipping: { economyAmount: 500 } });
+});
+
 afterEach(() => {
   if (originalWrites === undefined) delete process.env.VENDOR_SHARED_SHIPPING_RATE_WRITES;
   else process.env.VENDOR_SHARED_SHIPPING_RATE_WRITES = originalWrites;
