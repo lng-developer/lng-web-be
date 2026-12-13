@@ -124,6 +124,16 @@ function toFulfillmentSubmissionDto(submission) {
   return failureDetails.length ? { ...dto, failureDetails } : dto;
 }
 
+function toFulfillmentSubmissionTableDto(submission) {
+  const {
+    id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason, failureDetails,
+  } = toFulfillmentSubmissionDto(submission);
+  return {
+    id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason,
+    ...(failureDetails && { failureDetails }),
+  };
+}
+
 function toPayloadPreviewDto(snapshot = {}) {
   return stripUnsafe(snapshot);
 }
@@ -142,6 +152,7 @@ function toPaginatedResponse(result) {
 module.exports = {
   stripUnsafe,
   toFulfillmentSubmissionDto,
+  toFulfillmentSubmissionTableDto,
   toId,
   toPaginatedResponse,
   toPayloadPreviewDto,

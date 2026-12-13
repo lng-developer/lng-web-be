@@ -2,6 +2,7 @@ const { getPaginationOffset, toPaginatedResult } = require('../../../shared/util
 const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 const Shop = require('../models/shop.model');
 const { shopStatuses } = require('../models/shop.model');
+const fulfillmentShopCollection = Shop.collection.name;
 
 function buildFilter({
   id, status, search, shopIds,
@@ -72,6 +73,7 @@ function listActiveForOptions({ shopIds } = {}) {
 }
 
 module.exports = {
+  fulfillmentShopCollection,
   create,
   findById,
   findByIds,

@@ -15,6 +15,10 @@ function startWorkers(registerWorker) {
     startFinanceImportWorker,
     startOrderRecheckJobWorker,
   ];
+  if (config.outboundEnabled) {
+    const { startTrackingRecheckWorker } = require('../modules/fulfillment/services/trackingRecheckJob.service');
+    startWorkers.push(startTrackingRecheckWorker);
+  }
   if (config.outboundEnabled && config.shipment.trackingQueueEnabled) {
     const { startVendorTrackingWorker } = require('../modules/shipment/workers/vendorTracking.worker');
     startWorkers.push(startVendorTrackingWorker);

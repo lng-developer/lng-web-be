@@ -77,9 +77,19 @@ async function bootstrap() {
       await Promise.all(workers.map((worker) => worker.waitUntilReady()));
     }
 
-    if (config.backgroundJobsEnabled && (role === 'combined' || role === 'scheduler')) {
-      const { startSchedulers } = require('./runtime/schedulers');
-      await startSchedulers((stop) => stopIntake.push(stop));
+    if (role === 'combined' || role === 'scheduler') {
+      if (config.backgroundJobsEnabled) {
+        const { startSchedulers } = require('./runtime/schedulers');
+        await startSchedulers((stop) => stopIntake.push(stop));
+      }
+      if (process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED === 'true') {
+        const {
+          startFulfillmentOrderSnapshotScheduler,
+          stopFulfillmentOrderSnapshotScheduler,
+        } = require('./modules/fulfillment/services/fulfillmentOrderSnapshotScheduler.service');
+        stopIntake.push(stopFulfillmentOrderSnapshotScheduler);
+        startFulfillmentOrderSnapshotScheduler();
+      }
     }
 
     if (role === 'combined' || role === 'api') {

@@ -24,7 +24,7 @@ function searchRegex(value) {
   return new RegExp(digits ? digits.join('[\\s-]*') : escapeRegex(value), 'i');
 }
 
-function sourceStages(source, identity, query) {
+function sourceStages(source, identity, query, { selection = false, prefilter, snapshot = false } = {}) {
   const { shopIds, sellerFilter } = source.scope;
   const validShopIds = shopIds?.filter((id) => mongoose.isObjectIdOrHexString(id)).map((id) => id.toLowerCase());
   const selectedShopIds = query.shopId
@@ -32,6 +32,7 @@ function sourceStages(source, identity, query) {
     : validShopIds;
   const linkedItem = { $arrayElemAt: ['$linkedItems', 0] };
   const scopedRecords = [
+    ...(prefilter ? [{ $match: prefilter }] : []),
     ...(selectedShopIds ? [{ $match: { shopId: { $in: selectedShopIds.flatMap((id) => [id, id.toUpperCase(), new mongoose.Types.ObjectId(id)]) } } }] : []),
     { $project: {
       kind: { $literal: source.kind },
@@ -47,8 +48,14 @@ function sourceStages(source, identity, query) {
       ...(source.kind === 'shipments' && {
         lastShippedAt: dateValue('$shippedAt'),
         ...(query.trackingNumber && { trackingNumber: nonemptyString('$trackingNumber') }),
+        ...(snapshot && { cancellationLookupId: objectId('$vendorSubmissionId') }),
+        ...(selection && {
+          submissionId: objectId('$vendorSubmissionId'),
+          rawProvider: { $ifNull: ['$provider', null] },
+        }),
       }),
       ...(query.provider && { provider: { $toUpper: nonemptyString('$provider') } }),
+      ...(snapshot && { child: source.tableSnapshotFields }),
     } },
     { $match: { shopId: { $ne: null } } },
   ];
@@ -81,8 +88,19 @@ function sourceStages(source, identity, query) {
     { $match: { orderId: { $ne: null } } },
     { $unionWith: {
       coll: source.collection,
-      pipeline: [...scopedRecords, { $match: { orderId: null } }, ...linkOrderItem],
+      pipeline: [{ $match: { $expr: { $eq: [objectId('$orderId'), null] } } }, ...scopedRecords, ...linkOrderItem],
     } },
+  ];
+}
+
+function snapshotSourceStages(sources, identity) {
+  const query = { trackingNumber: true, provider: true };
+  const [first, ...others] = sources;
+  return [
+    ...sourceStages(first, identity, query, { snapshot: true }),
+    ...others.map((source) => ({ $unionWith: {
+      coll: source.collection, pipeline: sourceStages(source, identity, query, { snapshot: true }),
+    } })),
   ];
 }
 
@@ -114,7 +132,7 @@ function progressMatch(progress) {
   }
 }
 
-function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider }) {
+function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection }) {
   const submission = { $eq: ['$kind', 'submissions'] };
   const shipment = { $eq: ['$kind', 'shipments'] };
   const activeShipment = { $and: [shipment, { $ne: ['$status', statuses.shipments.CANCELLED] }] };
@@ -124,8 +142,17 @@ function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provide
     updatedAt: { $max: '$updatedAt' },
     lastSubmittedAt: { $max: '$lastSubmittedAt' },
     lastShippedAt: { $max: '$lastShippedAt' },
-    itemIds: { $addToSet: '$orderItemId' },
-    refs: { $push: { id: '$_id', kind: '$kind', itemId: '$originalItemId', orderId: '$originalOrderId' } },
+    ...(selection
+      ? { candidates: { $push: { $cond: [
+        { $and: [shipment, { $eq: ['$rawProvider', { $literal: provider }] },
+          { $eq: ['$status', statuses.shipments.TRACKING_PENDING] }, { $ne: ['$submissionId', null] }] },
+        { shipmentId: '$_id', submissionId: '$submissionId', itemId: '$orderItemId' },
+        '$$REMOVE',
+      ] } } }
+      : {
+        itemIds: { $addToSet: '$orderItemId' },
+        refs: { $push: { id: '$_id', kind: '$kind', itemId: '$originalItemId', orderId: '$originalOrderId' } },
+      }),
     submissionFailed: { $max: { $cond: [{ $and: [submission, { $in: ['$status', [statuses.submissions.FAILED, statuses.submissions.NEEDS_REVIEW]] }] }, 1, 0] } },
     ready: { $max: { $cond: [{ $and: [submission, { $eq: ['$status', statuses.submissions.READY] }] }, 1, 0] } },
     trackingPending: { $max: { $cond: [{ $and: [shipment, { $eq: ['$status', statuses.shipments.TRACKING_PENDING] }] }, 1, 0] } },
@@ -142,10 +169,9 @@ function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provide
   } };
 }
 
-async function list(query, sources, identity, statuses) {
+function matchingOrders(query, sources, identity, statuses, selection = false) {
   const [first, ...others] = sources;
-  if (!first) return { rows: [], total: 0 };
-  const { provider, trackingNumber, dateFrom, dateTo, sort = '-updatedAt' } = query;
+  const { provider, trackingNumber, dateFrom, dateTo } = query;
   const externalOrderRegex = searchRegex(query.externalOrderId);
   const trackingNumberRegex = trackingNumber && new RegExp(escapeRegex(trackingNumber), 'i');
   const filter = {
@@ -157,24 +183,35 @@ async function list(query, sources, identity, statuses) {
       ...(dateTo && { $lte: new Date(`${dateTo}T23:59:59.999Z`) }),
     } }),
   };
-  const descending = sort.startsWith('-');
-  const sortField = descending ? sort.slice(1) : sort;
-  const pipeline = [
-    ...sourceStages(first, identity, query),
-    ...others.map((source) => ({ $unionWith: { coll: source.collection, pipeline: sourceStages(source, identity, query) } })),
-    groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider }),
-    ...(Object.keys(filter).length ? [{ $match: filter }] : []),
+  return [
+    ...sourceStages(first, identity, query, { selection }),
+    ...others.map((source) => ({ $unionWith: {
+      coll: source.collection, pipeline: sourceStages(source, identity, query, { selection }),
+    } })),
+    groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection }),
+    ...(selection ? [{ $match: { ...filter, 'candidates.0': { $exists: true } } }]
+      : Object.keys(filter).length ? [{ $match: filter }] : []),
     ...(externalOrderRegex ? [
       ...orderIdentityStages(identity),
       { $match: { $or: [{ externalOrderId: externalOrderRegex }, { sourceMatchesSearch: 1 }] } },
     ] : []),
+  ];
+}
+
+async function list(query, sources, identity, statuses) {
+  const [first] = sources;
+  if (!first) return { rows: [], total: 0 };
+  const sort = query.sort || '-updatedAt';
+  const descending = sort.startsWith('-');
+  const sortField = descending ? sort.slice(1) : sort;
+  const pipeline = [
+    ...matchingOrders(query, sources, identity, statuses),
     { $facet: {
       rows: [
         { $set: { missingSortDate: { $eq: [`$${sortField}`, null] } } },
         { $sort: { missingSortDate: 1, [sortField]: descending ? -1 : 1, '_id.orderId': -1, '_id.shopId': -1 } },
         { $skip: getPaginationOffset(query) },
         { $limit: query.limit },
-        ...(!externalOrderRegex ? orderIdentityStages(identity) : []),
         { $project: {
           externalOrderId: 1, refs: 1, updatedAt: 1, lastSubmittedAt: 1, lastShippedAt: 1,
           itemCount: { $size: { $setDifference: ['$itemIds', [null]] } },
@@ -187,4 +224,55 @@ async function list(query, sources, identity, statuses) {
   return { rows: result?.rows || [], total: result?.total[0]?.count || 0 };
 }
 
-module.exports = { list };
+async function listPendingShipmentIds(query, sources, identity, statuses, cancelledCollection, writeShops, paginated) {
+  const shipment = sources.find((source) => source.kind === 'shipments');
+  if (!shipment || writeShops?.length === 0) return { rows: [], total: 0 };
+  const { externalOrderId, dateFrom, dateTo, trackingNumber, provider } = query;
+  // Date, order and tracking searches can match a sibling record in the same fulfillment order.
+  const groupByOrder = Boolean(externalOrderId || dateFrom || dateTo || trackingNumber);
+  const pipeline = groupByOrder ? [
+    ...matchingOrders(query, sources, identity, statuses, true),
+    { $unwind: '$candidates' },
+    { $project: { _id: 0, shopId: '$_id.shopId', orderId: '$_id.orderId', shipmentId: '$candidates.shipmentId',
+      submissionId: '$candidates.submissionId', itemId: '$candidates.itemId' } },
+  ] : [
+    ...sourceStages(shipment, identity, query, {
+      selection: true, prefilter: { provider, status: statuses.shipments.TRACKING_PENDING },
+    }),
+    { $project: { _id: 0, shopId: 1, orderId: 1, shipmentId: '$_id', submissionId: 1, itemId: '$orderItemId' } },
+  ];
+  pipeline.push(
+    { $match: {
+      submissionId: { $ne: null },
+      ...(writeShops && { shopId: { $in: writeShops.map((id) => new mongoose.Types.ObjectId(id)) } }),
+    } },
+    { $lookup: {
+      from: cancelledCollection,
+      localField: 'submissionId',
+      foreignField: '_id',
+      let: { shop: '$shopId', item: '$itemId' },
+      pipeline: [
+        { $match: { status: statuses.submissions.CANCELLED, $expr: { $and: [
+          { $eq: [objectId('$shopId'), '$$shop'] }, { $eq: [objectId('$orderItemId'), '$$item'] },
+        ] } } },
+        { $project: { _id: 1 } },
+      ],
+      as: 'cancelled',
+    } },
+    { $match: { 'cancelled.0': { $exists: false } } },
+    { $project: { shipmentId: 1, submissionId: 1 } },
+  );
+  const sort = { $sort: { shipmentId: 1 } };
+  const collection = mongoose.connection.collection(groupByOrder ? sources[0].collection : shipment.collection);
+  if (!paginated) {
+    const rows = await collection.aggregate([...pipeline, sort], { allowDiskUse: true }).toArray();
+    return { rows, total: rows.length };
+  }
+  const [result] = await collection.aggregate([...pipeline, { $facet: {
+    rows: [sort, { $skip: getPaginationOffset(query) }, { $limit: query.limit }],
+    total: [{ $count: 'count' }],
+  } }], { allowDiskUse: true }).toArray();
+  return { rows: result?.rows || [], total: result?.total[0]?.count || 0 };
+}
+
+module.exports = { list, listPendingShipmentIds, snapshotSourceStages, searchRegex, objectId, nonemptyString };

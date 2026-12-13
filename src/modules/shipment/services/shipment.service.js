@@ -1091,38 +1091,43 @@ async function recheckShipment(shipmentId, authContext) {
   return recheckAuthorizedShipment(shipment, authContext);
 }
 
-async function recheckSelectedShipments(shipmentIds, authContext, pendingProvider) {
+async function recheckSelectedShipments(shipmentIds, authContext, pendingProvider, { onResult, selectedSubmissionIds } = {}) {
   const shipments = await repository.findByIds(shipmentIds);
   const shipmentsById = new Map(shipments.map(shipment => [String(shipment._id), shipment]));
-  for (const shipmentId of shipmentIds) {
-    const shipment = shipmentsById.get(shipmentId);
-    if (!shipment) throw notFound('Shipment not found');
-    assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  if (!onResult) {
+    for (const shipmentId of shipmentIds) {
+      const shipment = shipmentsById.get(shipmentId);
+      if (!shipment) throw notFound('Shipment not found');
+      assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+    }
   }
 
-  const batch = { lookups: new Map(), selected: new Set(shipments.map(row => String(row.vendorSubmissionId))) };
+  const batch = { lookups: new Map(), selected: selectedSubmissionIds || new Set(shipments.map(row => String(row.vendorSubmissionId))) };
   const items = [];
   for (const shipmentId of shipmentIds) {
     const shipment = shipmentsById.get(shipmentId);
-    if (pendingProvider && (shipment.provider !== pendingProvider || shipment.status !== shipmentStatuses.TRACKING_PENDING)) {
-      items.push({ shipmentId, status: 'SKIPPED', reason: 'NO_LONGER_PENDING_FOR_PROVIDER' });
-      continue;
-    }
-    if (terminalShipmentStatuses.has(shipment.status)) {
-      items.push({ shipmentId, status: 'SKIPPED', reason: `SHIPMENT_${shipment.status}` });
-      continue;
-    }
+    let item;
     try {
-      const { applied, reason } = await recheckAuthorizedShipment(shipment, authContext, batch);
-      items.push({ shipmentId, status: applied ? 'APPLIED' : 'SKIPPED', ...(reason && { reason }) });
+      if (!shipment) throw notFound('Shipment not found');
+      if (onResult) assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+      if (pendingProvider && (shipment.provider !== pendingProvider || shipment.status !== shipmentStatuses.TRACKING_PENDING)) {
+        item = { shipmentId, status: 'SKIPPED', reason: 'NO_LONGER_PENDING_FOR_PROVIDER' };
+      } else if (terminalShipmentStatuses.has(shipment.status)) {
+        item = { shipmentId, status: 'SKIPPED', reason: `SHIPMENT_${shipment.status}` };
+      } else {
+        const { applied, reason } = await recheckAuthorizedShipment(shipment, authContext, batch);
+        item = { shipmentId, status: applied ? 'APPLIED' : 'SKIPPED', ...(reason && { reason }) };
+      }
     } catch (error) {
       logger.warn('shipment_selected_recheck_failed', {
         shipmentId,
         requestId: authContext?.auditContext?.requestId,
         code: error?.code || errorCodes.INTERNAL_SERVER_ERROR,
       });
-      items.push({ shipmentId, status: 'FAILED', reason: 'TRACKING_RECHECK_FAILED' });
+      item = { shipmentId, status: 'FAILED', reason: 'TRACKING_RECHECK_FAILED' };
     }
+    items.push(item);
+    if (onResult) await onResult(item);
   }
   return { items };
 }
