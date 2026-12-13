@@ -53,6 +53,7 @@ const shipmentSchema = new Schema({
     trim: true,
     default: null,
   },
+  vendorShipMethod: { type: String, trim: true },
   trackingNumber: {
     type: String,
     trim: true,

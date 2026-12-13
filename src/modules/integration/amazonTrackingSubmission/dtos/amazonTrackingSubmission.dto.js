@@ -88,20 +88,33 @@ function toPreviewDto(data) {
   };
 }
 
-function toTrackingOrdersDto({ items, total, counts }) {
+function toTrackingOrdersDto({ items, total, counts }, previewById) {
   return {
     items: items.map(order => ({
       key: order._id.external ? `order:${order._id.external}` : `shipment:${toId(order._id.local)}`,
       externalOrderId: order.externalOrderId || '',
       shipByDate: order.shipByDate || null,
-      shipments: order.shipments.map(row => ({
-        id: toId(row._id),
-        trackingNumber: row.trackingNumber,
-        carrier: row.carrier || '',
-        shippedAt: row.reportedShippedAt || row.vendorShipDate || row.shippedAt || null,
-        status: ['CONFIRMED', 'SUBMITTED', 'FAILED'].includes(row.marketplaceConfirmationStatus)
-          ? row.marketplaceConfirmationStatus : 'PENDING',
-      })),
+      shipments: order.shipments.map(row => {
+        const id = toId(row._id);
+        const preview = previewById?.get(id);
+        return {
+          id,
+          trackingNumber: row.trackingNumber,
+          carrier: row.carrier || '',
+          shippedAt: row.reportedShippedAt || row.vendorShipDate || row.shippedAt || null,
+          status: ['CONFIRMED', 'SUBMITTED', 'FAILED'].includes(row.marketplaceConfirmationStatus)
+            ? row.marketplaceConfirmationStatus : 'PENDING',
+          ...(preview && { amazonPreview: {
+            externalOrderId: preview.externalOrderId,
+            trackingNumber: preview.trackingNumber,
+            carrierCode: preview.carrierCode,
+            shipDate: preview.shipDate,
+            shipMethod: preview.shipMethod,
+            isReady: preview.isReady,
+            issues: preview.issues,
+          } }),
+        };
+      }),
     })),
     total,
     counts: { all: counts.all, pending: counts.pending, confirmed: counts.confirmed },

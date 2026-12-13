@@ -1,5 +1,5 @@
 const {
-  selectTracking, cleanString, trackingDates,
+  selectTracking, cleanString, trackingDates, trackingMethod,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 const requestJson = require('./requestJson');
@@ -20,6 +20,7 @@ function normalizePrintwayTracking(externalOrderId, payload = {}) {
     ...trackingDates(tracking),
     provider: 'PRINTWAY',
     externalOrderId,
+    ...trackingMethod(tracking),
     carrier: cleanString(tracking.carrierName || tracking.carrierCode || tracking.carrier),
     trackingNumber: cleanString(tracking.trackingNumber || tracking.tracking_number),
     trackingUrl: cleanString(tracking.trackingUrl || tracking.tracking_url),

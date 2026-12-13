@@ -32,6 +32,7 @@ const listTrackingOrdersQuerySchema = paginationSchema.keys({
   filter: Joi.string().valid('PENDING', 'CONFIRMED', 'ALL').default('PENDING'),
   sort: Joi.string().valid('shipByDate', '-shipByDate'),
   status: Joi.string().valid('PENDING', 'SUBMITTED', 'CONFIRMED', 'FAILED'),
+  includeAmazonPreview: Joi.boolean().default(false),
 });
 
 const listSubmissionsQuerySchema = paginationSchema.keys({

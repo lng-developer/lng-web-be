@@ -113,17 +113,19 @@ function marketplaceOrderId(shipment, item) {
   return (item?.replacementOfOrderItemId ? item.marketplaceExternalOrderId : shipment.externalOrderId) || '';
 }
 
-async function prepareFeedRows(shipments, {
-  shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false, validateOnly = false,
+async function resolveShipmentRows(shipments, {
+  shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false,
   orderItemById = null, parallelPreview = false,
 } = {}) {
-  orderItemById ??= new Map((await findConfirmationItems(shipments, undefined, parallelPreview)).map(i => [String(i._id || i.id), i]));
-
   const missingDates = allowBacklogTrackingFallback ? shipments.filter(row =>
     row.provider && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
     && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
     && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
-  const estimates = missingDates.length ? await orderPublic.firstTrackingDates(missingDates) : new Map();
+  const [items, estimates] = await Promise.all([
+    orderItemById ? [] : findConfirmationItems(shipments, undefined, parallelPreview),
+    missingDates.length ? orderPublic.firstTrackingDates(missingDates) : new Map(),
+  ]);
+  orderItemById ??= new Map(items.map(item => [String(item._id || item.id), item]));
 
   const validRows = [];
   const validShipmentIds = [];
@@ -131,8 +133,10 @@ async function prepareFeedRows(shipments, {
 
   for (const shipment of shipments) {
     const firstSeen = estimates.get(String(shipment._id));
-    const { carrier, carrierCode, carrierName, shipDate, shipDateEstimated = false, shipMethod, trackingNumber, trackingFallbackApplied, trackingCarrierMismatch } =
-      await shipmentPublic.normalizeTrackingForAmazon(firstSeen ? { ...shipment, firstSeen } : shipment, { allowBacklogTrackingFallback });
+    const {
+      carrier, carrierCode, carrierName, shipDate, shipDateEstimated = false, shipMethod, trackingNumber,
+      trackingFallbackApplied, trackingCarrierMismatch, carrierMethodMismatch, trackingMethodMismatch,
+    } = await shipmentPublic.normalizeTrackingForAmazon(firstSeen ? { ...shipment, firstSeen } : shipment, { allowBacklogTrackingFallback });
     const isWrongShop = Boolean(shopId && String(shipment.shopId) !== String(shopId));
     const isNotShipped = shipment.status !== 'SHIPPED';
     const confirmationStatus = shipment.marketplaceConfirmationStatus || 'PENDING';
@@ -150,6 +154,8 @@ async function prepareFeedRows(shipments, {
     if (!shipMethod) issues.push('missing_ship_method');
     if (!trackingNumber) issues.push('missing_tracking_number');
     if (trackingCarrierMismatch) issues.push('tracking_carrier_mismatch');
+    if (carrierMethodMismatch) issues.push('carrier_method_mismatch');
+    if (trackingMethodMismatch) issues.push('tracking_method_mismatch');
     if (!shipDate) issues.push('missing_shipped_at');
     if (strict && allowBacklogTrackingFallback && !['PENDING', 'FAILED'].includes(confirmationStatus)) {
       issues.push('tracking_already_submitted');
@@ -202,6 +208,12 @@ async function prepareFeedRows(shipments, {
     }
   }
 
+  return { validRows, validShipmentIds, skippedRows };
+}
+
+async function prepareFeedRows(shipments, options = {}) {
+  const { keepSelectedItems = false, validateOnly = false } = options;
+  const { validRows, validShipmentIds, skippedRows } = await resolveShipmentRows(shipments, options);
   if (validateOnly) return { validShipmentIds, skippedRows };
 
   // Group validRows by externalOrderId
@@ -523,7 +535,17 @@ async function prepareMongoPendingPreview(options) {
 async function listTrackingOrders(query, authContext) {
   assertUserShopAccess(authContext, query.shopId, 'ORDERS:READ');
   const { orderCollection } = orderPublic.fulfillmentOrderIdentity;
-  return toTrackingOrdersDto(await shipmentPublic.listTrackingOrders(query, orderCollection));
+  const page = await shipmentPublic.listTrackingOrders(query, orderCollection);
+  if (!query.includeAmazonPreview) return toTrackingOrdersDto(page);
+
+  const shipments = page.items.flatMap(order => order.shipments);
+  const { validRows, skippedRows } = await resolveShipmentRows(shipments, {
+    shopId: query.shopId,
+    allowBacklogTrackingFallback: true,
+    keepSelectedItems: true,
+  });
+  const previewById = new Map([...validRows, ...skippedRows].map(row => [String(row.shipmentId), row]));
+  return toTrackingOrdersDto(page, previewById);
 }
 
 async function previewSubmission(payload, authContext) {
