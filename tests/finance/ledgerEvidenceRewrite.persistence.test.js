@@ -115,6 +115,32 @@ test('preserves money, settlement links and raw evidence through rewrite, reproc
     env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE = 'false';
     expect(await rewriteLedgerEvidence({ restore: true, dryRun: false })).toMatchObject({ written: 2, mismatch: 0 });
     expect((await ledger.findById(saved._id).lean()).rawReference).toHaveProperty('raw.total', '13.34');
+
+    const header = 'date/time,settlement id,type,order id,sku,description,total,selling fees';
+    const first = '2026-11-29,settlement-2,Order,114-3,TX-2,First item,12.34,-1.25';
+    const second = '2026-11-29,settlement-2,Order,114-4,TX-3,Second item,13.45,-1.50';
+    const reorderedContext = { ...scope, sourceRef: 'reordered.csv' };
+    await fs.writeFile(transactionPath, [header, first, second].join('\n'));
+    const original = await finance.importTransactionsFromFile(transactionPath, reorderedContext, auth);
+    expect(original.status).toBe('COMPLETED');
+    const reorderFilter = { sourceRef: reorderedContext.sourceRef };
+    // Seed the positional keys written by previous versions before swapping the CSV rows.
+    const legacyKey = { $rename: { 'rawReference.sourceRowKey': 'rawReference.importKey' } };
+    await ledger.updateMany(reorderFilter, legacyKey);
+    await fees.updateMany(reorderFilter, legacyKey);
+
+    env.FINANCE_LEDGER_SOURCE_REFERENCE_WRITE = 'true';
+    await fs.writeFile(transactionPath, [header, second, first].join('\n'));
+    const reordered = await finance.importTransactionsFromFile(transactionPath, reorderedContext, auth);
+    expect(reordered).toMatchObject({ status: 'COMPLETED', errors: [] });
+    const lines = await ledger.find(reorderFilter).sort({ sku: 1 }).lean();
+    expect(lines.map(line => line.rawReference.sourceRowKey)).toEqual(['transaction:3', 'transaction:2']);
+    expect(lines.map(line => line.amount)).toEqual([1234, 1345]);
+    const feeLines = await fees.find(reorderFilter).sort({ sku: 1 }).lean();
+    expect(feeLines.map(line => line.totalFeeAmount)).toEqual([125, 150]);
+    expect(feeLines.map(line => line.rawReference.sourceRowKey)).toEqual(['transaction:3:SELLING_FEES', 'transaction:2:SELLING_FEES']);
+    expect(await rewriteLedgerEvidence({ batchIds: [reordered.importBatchId], restore: true, dryRun: false }))
+      .toMatchObject({ written: 2, mismatch: 0 });
   } finally {
     await mongoose.disconnect();
     await mongo.stop();

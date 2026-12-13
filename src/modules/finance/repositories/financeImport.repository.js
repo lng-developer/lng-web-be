@@ -556,6 +556,12 @@ async function upsertSettlement(payload) {
   }, payload, true);
 }
 
+function useStableSourceIdentity(payload) {
+  const { importKey, ...rawReference } = payload.rawReference;
+  // Keep the CSV row for evidence without indexing it as the identity of a stable transaction.
+  return { ...payload, rawReference: { ...rawReference, ...(importKey ? { sourceRowKey: importKey } : {}) } };
+}
+
 async function upsertLedgerLine(payload) {
   const dedupKey = payload.rawReference?.dedupKey;
   const transaction = payload.ledgerCategory === 'TRANSACTION' && dedupKey;
@@ -567,7 +573,7 @@ async function upsertLedgerLine(payload) {
     ...(transaction || settlementActivity
       ? { ledgerCategory: payload.ledgerCategory, 'rawReference.dedupKey': dedupKey }
       : { sourceRef: payload.sourceRef, 'rawReference.importKey': payload.rawReference?.importKey }),
-  }, payload, Boolean(transaction || settlementActivity));
+  }, transaction ? useStableSourceIdentity(payload) : payload, Boolean(transaction || settlementActivity));
 }
 
 function ledgerEvidenceFilter(restore) {
@@ -604,7 +610,7 @@ async function upsertFeeLine(payload) {
     ...(dedupKey
       ? { feeType: payload.feeType, 'rawReference.dedupKey': dedupKey }
       : { sourceRef: payload.sourceRef, 'rawReference.importKey': payload.rawReference?.importKey }),
-  }, payload, Boolean(dedupKey));
+  }, dedupKey ? useStableSourceIdentity(payload) : payload, Boolean(dedupKey));
 }
 
 async function upsertRefundRecord(payload) {
