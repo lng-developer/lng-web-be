@@ -1141,6 +1141,23 @@ describe('fulfillmentPlan.service', () => {
   });
 
   test('compact preview returns counts and autoMatch without candidate lists', async () => {
+    const probe = {
+      _id: costCenterId,
+      vendorProductId,
+      vendorId,
+      code: costCenter.code,
+      sku: costCenter.sku,
+      standardSize: costCenter.standardSize,
+      standardColor: costCenter.standardColor,
+      baseCostAmount: costCenter.baseCostAmount,
+    };
+    const unmatched = { ...probe, _id: '660000000000000000005002', sku: 'UNMATCHED',
+      standardSize: 'S', standardColor: 'BLUE' };
+    const details = { ...costCenter, name: 'Shirt Large', attributes: { production_line: 'ALPHA' } };
+    vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds.mockResolvedValueOnce([probe, unmatched]);
+    vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValue([details, unmatched]);
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValueOnce([details]);
+
     const result = await service.previewFulfillmentPlan(orderItemId, { includeCandidates: false }, { permissions: ['MAPPING:READ'] });
 
     expect(result.ready).toBe(true);
@@ -1157,18 +1174,85 @@ describe('fulfillmentPlan.service', () => {
     });
     expect(result.checks).toMatchObject({
       vendorProducts: { count: 1 },
-      costCenters: { count: 1 },
+      costCenters: { count: 2 },
     });
     expect(result.candidateSummary).toMatchObject({
       vendorProductCount: 1,
-      costCenterCount: 1,
-      topCandidate: { id: costCenterId, confidence: 'HIGH' },
+      costCenterCount: 2,
+      topCandidate: { id: costCenterId, confidence: 'HIGH', name: 'Shirt Large', productionLine: 'ALPHA' },
     });
+    expect(vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds).toHaveBeenCalledWith([vendorProductId]);
+    expect(vendorPublic.listActiveVendorCostCentersByProductIds).not.toHaveBeenCalled();
+    expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith([costCenterId]);
     expect(result.vendorProductCandidates).toBeUndefined();
     expect(result.costCenterCandidates).toBeUndefined();
     expect(result.autoMatch.costEstimate.totalAmount).toBe(1328);
     expect(customizationPublic.getOrderItemCustomizationView.mock.calls[0]).toEqual([orderItemId]);
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
+  });
+
+  test('compact preview refreshes candidates if a matched cost center is no longer active', async () => {
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValueOnce([]);
+    vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValueOnce([]);
+
+    const result = await service.previewFulfillmentPlan(orderItemId, { includeCandidates: false }, { permissions: ['MAPPING:READ'] });
+
+    expect(result).toMatchObject({
+      ready: false,
+      autoMatch: null,
+      blockingReasons: ['NO_VENDOR_COST_CENTER_CANDIDATE'],
+      candidateSummary: { costCenterCount: 0, topCandidate: null },
+    });
+    expect(vendorPublic.listActiveVendorCostCentersByProductIds).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(['PRINTWAY', 'BURGERPRINTS'])('compact preview preserves the top low-confidence candidate for %s', async (vendorCode) => {
+    vendorPublic.listActiveVendorProductsByProductTypeGroup.mockResolvedValue([{
+      ...vendorProduct,
+      vendorId: { ...vendorProduct.vendorId, code: vendorCode },
+    }]);
+    const order = { ...await orderPublic.findById(), shippingAddress: { countryCode: 'US' } };
+    orderPublic.findById.mockResolvedValueOnce(order).mockResolvedValueOnce(order);
+    const first = {
+      _id: '660000000000000000005402',
+      vendorProductId,
+      vendorId,
+      code: 'VARIANT_1',
+      sku: 'UNMATCHED-1',
+      standardSize: 'S',
+      standardColor: 'BLUE',
+      baseCostAmount: 300,
+    };
+    const second = { ...first, _id: '660000000000000000005401', code: 'VARIANT_2', sku: 'UNMATCHED-2', baseCostAmount: 500 };
+    const detailed = [
+      { ...first, domesticShipping: { economyAmount: 1000, additionalAmount: 600 } },
+      { ...second, domesticShipping: { economyAmount: 450, additionalAmount: 100 } },
+    ];
+    vendorPublic.listActiveVendorCostCentersByProductIds.mockResolvedValue(detailed);
+    vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds.mockResolvedValueOnce([first, second]);
+    vendorPublic.listActiveVendorCostCentersByIds.mockImplementationOnce(async (ids) => (
+      detailed.filter((candidate) => ids.includes(candidate._id))
+    ));
+    const authContext = { permissions: ['MAPPING:READ'] };
+    const full = await service.previewFulfillmentPlan(orderItemId, {}, authContext);
+    const compact = await service.previewFulfillmentPlan(orderItemId, { includeCandidates: false }, authContext);
+
+    expect(compact).toMatchObject({
+      ready: false,
+      autoMatch: null,
+      blockingReasons: ['NO_HIGH_CONFIDENCE_VENDOR_CANDIDATE'],
+      checks: full.checks,
+      candidateSummary: full.candidateSummary,
+    });
+    expect(compact.candidateSummary.topCandidate).toMatchObject({
+      id: vendorCode === 'BURGERPRINTS' ? second._id : first._id,
+      confidence: 'LOW',
+      costEstimate: expect.objectContaining({ totalAmount: expect.any(Number) }),
+    });
+    expect(vendorPublic.listActiveVendorCostCentersByProductIds).toHaveBeenCalledTimes(1);
+    expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith(
+      vendorCode === 'BURGERPRINTS' ? [first._id, second._id] : [first._id],
+    );
   });
 
   test('search vendor candidates uses partial filters and does not persist fulfillment plan', async () => {

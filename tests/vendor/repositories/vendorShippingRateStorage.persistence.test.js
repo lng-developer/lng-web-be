@@ -265,6 +265,16 @@ test('reads a shared packed quote history once and preserves inline and legacy r
   }
 });
 
+test('match probes include base cost for ranking and skip shipping and rate history', async () => {
+  const row = await createLegacy('TEE-RED', { baseCostAmount: 600, shippingRates: newRates, costRateHistory: history });
+
+  const [probe] = await repository.listActiveMatchProbesByProducts([product._id]);
+
+  expect(probe).toMatchObject({ _id: row._id, code: 'TEE-RED', baseCostAmount: 600 });
+  expect(probe).not.toHaveProperty('shippingRates');
+  expect(probe).not.toHaveProperty('costRateHistory');
+});
+
 test('production-line backfill preserves attributes and skips rows edited after the read', async () => {
   const [eligible, changed] = await Promise.all([
     createLegacy('LINE-A', { attributes: { material: 'wood' } }),

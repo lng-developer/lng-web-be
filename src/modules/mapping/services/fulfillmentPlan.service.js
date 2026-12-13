@@ -72,6 +72,7 @@ const PRIORITY_NEGATIVE_VALUE_PATTERNS = Object.freeze([
 ]);
 const RECHECK_BATCH_DEFAULT_LIMIT = 10;
 const RECHECK_BATCH_MAX_LIMIT = 100;
+const compactCandidateSummary = Symbol('compactCandidateSummary');
 
 function appError(message, statusCode, code, details) {
   return new AppError(message, statusCode, true, code, details);
@@ -761,14 +762,17 @@ function costEstimateAmount(candidate) {
   return candidate?.costEstimate?.totalAmount ?? Number.MAX_SAFE_INTEGER;
 }
 
-function burgerprintsFacilityGroup(candidate) {
-  if (candidate.costEstimate?.signals?.shippingRateKnown === undefined) return null;
+function facilityRankingKey(candidate) {
   return [
     toId(candidate.vendorId),
     candidate.matchTier || 0,
     candidate.routingSpecificity || 0,
     candidate.routingPriority || 999999,
   ].join(':');
+}
+
+function burgerprintsFacilityGroup(candidate) {
+  return candidate.costEstimate?.signals?.shippingRateKnown === undefined ? null : facilityRankingKey(candidate);
 }
 
 function rankBurgerprintsFacilities(ranked) {
@@ -1443,20 +1447,33 @@ async function buildPreview(orderItemId, authContext, options = {}, preloadedIte
   const scoredCandidates = costCentersByProduct.flat();
   preview.checks.costCenters = { ok: scoredCandidates.length > 0, count: scoredCandidates.length };
   if (loadLightweightCandidates) {
-    const highConfidenceIds = scoredCandidates
-      .filter((candidate) => candidate.confidence === confidenceLevels.HIGH)
+    const compactSummary = options[compactCandidateSummary];
+    const productsById = new Map(preview.vendorProductCandidates.map((product) => [toId(product), product]));
+    const topCandidate = compactSummary ? scoredCandidates.reduce((best, candidate) => (
+      !best || sortCostCenters(candidate, best) < 0 ? candidate : best
+    ), null) : null;
+    const topProduct = productsById.get(toId(topCandidate?.vendorProductId));
+    // A facility in the same ranking group can move ahead of the first candidate after pricing.
+    const topFacilityGroup = topCandidate && vendorPublic.isBurgerprintsVendor(topProduct?.vendorId || topProduct?.vendor)
+      ? facilityRankingKey(topCandidate) : null;
+    const detailedIds = scoredCandidates
+      .filter((candidate) => candidate.confidence === confidenceLevels.HIGH
+        || candidate === topCandidate
+        || (topFacilityGroup && facilityRankingKey(candidate) === topFacilityGroup))
       .map((candidate) => candidate._id || candidate.id)
       .filter(Boolean);
-    const detailedRows = highConfidenceIds.length && typeof vendorPublic.listActiveVendorCostCentersByIds === 'function'
-      ? await vendorPublic.listActiveVendorCostCentersByIds(highConfidenceIds)
+    const detailedRows = detailedIds.length && typeof vendorPublic.listActiveVendorCostCentersByIds === 'function'
+      ? await vendorPublic.listActiveVendorCostCentersByIds(detailedIds)
       : [];
     const detailedById = new Map(detailedRows.map((row) => [toId(row), row]));
+    if (compactSummary && detailedIds.some((id) => !detailedById.has(toId(id)))) {
+      return buildPreview(orderItemId, authContext, { ...options, lightweightCandidates: false }, item);
+    }
     preview.costCenterCandidates = scoredCandidates
-      .filter((candidate) => candidate.confidence === confidenceLevels.HIGH)
       .flatMap((candidate) => {
         const costCenter = detailedById.get(toId(candidate));
-        if (!costCenter) return [];
-        const vendorProduct = preview.vendorProductCandidates.find((product) => toId(product) === toId(candidate.vendorProductId)) || {};
+        if (!costCenter) return compactSummary ? [candidate] : [];
+        const vendorProduct = productsById.get(toId(candidate.vendorProductId)) || {};
         return [{
           ...candidate,
           ...costCenter,
@@ -1490,7 +1507,12 @@ async function buildPreview(orderItemId, authContext, options = {}, preloadedIte
 }
 
 async function previewFulfillmentPlan(orderItemId, options = {}, authContext) {
-  return toPreviewDto(await buildPreview(orderItemId, authContext), options);
+  const compact = options.includeCandidates === false;
+  const preview = await buildPreview(orderItemId, authContext, {
+    lightweightCandidates: compact,
+    [compactCandidateSummary]: compact,
+  });
+  return toPreviewDto(preview, options);
 }
 
 function emptyOrderItemPage(page = 1, limit = 20) {
