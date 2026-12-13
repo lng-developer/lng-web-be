@@ -436,7 +436,9 @@ async function buildDtoOptions(tasks = [], { includeScores = false, batchOrderCo
 
   const [profiles, shops, assets, orderContexts, scores, listings] = await Promise.all([
     accountIdsToFetch.length ? hrPublic.listEmployeeProfilesByAccountIds(accountIdsToFetch) : [],
-    workbench ? shopPublic.findByIds(shopIds) : Promise.all(shopIds.map((shopId) => shopPublic.findById(shopId))),
+    shopIds.length && (batchOrderContext || workbench)
+      ? shopPublic.findByIds(shopIds)
+      : Promise.all(shopIds.map((shopId) => shopPublic.findById(shopId))),
     assetIds.length && typeof mediaPublic.getAssetsByIds === 'function'
       ? mediaPublic.getAssetsByIds(assetIds, { summary: table })
       : [],

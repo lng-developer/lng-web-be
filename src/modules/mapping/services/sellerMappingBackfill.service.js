@@ -20,10 +20,12 @@ function seller(sku) {
   return String(sku || '').trim().split('-').find(Boolean)?.toUpperCase() || '';
 }
 
-function resolveSeller(sources, applicable, rule) {
+function resolveSeller(sources, applicable, rule, selectors) {
   for (const source of new Set(sources)) {
-    const normalized = applySkuNormalizeRules(source, applicable);
+    const normalized = applySkuNormalizeRules(source, applicable, selectors);
     if (normalized.appliedRuleIds.includes(id(rule))) return seller(normalized.canonicalSku);
+    if (applicable.some((candidate) => (candidate.asin || (selectors.amazonAds && candidate.amazonAdsCampaignId))
+      && normalized.appliedRuleIds.includes(id(candidate)))) return null;
   }
   return null;
 }
@@ -36,6 +38,8 @@ function candidateQuery(rule, phase, job) {
       marketplaceCode: rule.marketplaceCode,
     },
     sourceCodes: rule.appliesWhenValues,
+    asin: rule.asin,
+    ...(phase === 'ADS' ? { campaignId: rule.amazonAdsCampaignId } : {}),
     from: phase === 'ORDERS'
       ? ordersEffectiveInstant(rule.ordersEffectiveFrom)
       : new Date(rule.amazonAdsEffectiveFrom),
@@ -73,7 +77,8 @@ async function planOrders(rows, rule, getRules, job) {
       isSellerRule(candidate) && isOrderRuleEffective(candidate, row.orderedAt)
     ));
     const resumed = job && String(row.externalData?.sellerMapping?.jobId) === id(job);
-    const nextSeller = resumed ? seller(row.sku) : resolveSeller([originalSku, row.sku], applicable, rule);
+    const nextSeller = resumed ? seller(row.sku)
+      : resolveSeller([originalSku, row.sku], applicable, rule, { asin: row.asin });
     if (!nextSeller) continue;
     const nextSku = seller(row.sku) === nextSeller ? row.sku : row.sku.replace(/^(\s*-*)[^-]+/, `$1${nextSeller}`);
     const snapshot = snapshots.get(id(row));
@@ -96,7 +101,11 @@ async function planAds(rows, rule, getRules, job) {
     const applicable = (await getRules(row)).filter((candidate) => (
       candidate.amazonAdsEffectiveFrom && candidate.amazonAdsEffectiveFrom <= day && isAmazonAdsSellerRule(candidate)
     ));
-    const nextSeller = resolveSeller([row.originalSellerEmployeeCode, row.sellerEmployeeCode], applicable, rule);
+    const nextSeller = resolveSeller([row.originalSellerEmployeeCode, row.sellerEmployeeCode], applicable, rule, {
+      amazonAds: true,
+      campaignId: row.campaignId,
+      campaignName: row.campaignName,
+    });
     if (nextSeller && nextSeller !== row.sellerEmployeeCode) {
       changes.push({ row, nextSeller, resumed: false });
     }
@@ -158,6 +167,7 @@ async function processOrders(rows, rule, query, job, getRules, renew) {
         jobId: id(job),
         from: query.from,
         scope: query.scope,
+        asin: query.asin,
       });
       if (!applied) throw new Error('Order item changed during seller backfill');
       counts.ordersProcessed += 1;
@@ -181,6 +191,8 @@ async function processAds(rows, rule, query, job, getRules, renew) {
       nextSeller,
       from: query.from,
       scope: query.scope,
+      campaignId: query.campaignId,
+      campaignName: query.asin && !query.campaignId ? row.campaignName : undefined,
       ruleId: id(rule),
       jobId: id(job),
     })) {

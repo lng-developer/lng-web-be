@@ -539,6 +539,7 @@ describe('designTask.service', () => {
     productionPublic.createOrRecheckTaskForOrderItem.mockResolvedValue({ id: '660000000000000000510010' });
     mappingPublic.recheckBlockedFulfillmentPlansForListingVariant.mockResolvedValue({ checked: 0, resolved: 0, blocked: 0 });
     shopPublic.findById.mockResolvedValue({ _id: shopId, name: 'Amazon US' });
+    shopPublic.findByIds.mockResolvedValue([{ _id: shopId, name: 'Amazon US' }]);
     repository.findActiveByListingAndType.mockResolvedValue(null);
     repository.findActiveByListingVariantAndType.mockResolvedValue(null);
     repository.findActiveListingIdsByType.mockResolvedValue([]);
@@ -1764,7 +1765,8 @@ describe('designTask.service', () => {
       sortOrder: 'asc',
     }));
     expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([accountId]);
-    expect(shopPublic.findById).toHaveBeenCalledWith(shopId);
+    expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId]);
+    expect(shopPublic.findById).not.toHaveBeenCalled();
     expect(mediaPublic.getAssetsByIds).toHaveBeenCalledWith([thumbnailAssetId, assetId], { summary: false });
     expect(productionPublic.listPsdBlockedTasksByListings).toHaveBeenCalledWith([listingId]);
     expect(productionPublic.listPsdBlockedTasksByListing).not.toHaveBeenCalled();
@@ -1802,6 +1804,27 @@ describe('designTask.service', () => {
     expect(JSON.stringify(result)).not.toContain('localPath');
     expect(JSON.stringify(result)).not.toContain('relativeStoragePath');
     expect(JSON.stringify(result)).not.toContain('providerAssetId');
+  });
+
+  test('listTasks batches distinct shops without changing row order', async () => {
+    const otherShopId = '660000000000000000510019';
+    repository.list.mockResolvedValueOnce({
+      items: [openTask, { ...openTask, _id: '660000000000000000510020', shopId: otherShopId }],
+      total: 2,
+      page: 1,
+      limit: 10,
+    });
+    shopPublic.findByIds.mockResolvedValueOnce([
+      { _id: otherShopId, name: 'Etsy US' },
+      { _id: shopId, name: 'Amazon US' },
+    ]);
+
+    const result = await service.listTasks({}, { permissions: ['DESIGN:READ'], accountId });
+
+    expect(shopPublic.findByIds).toHaveBeenCalledTimes(1);
+    expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId, otherShopId]);
+    expect(shopPublic.findById).not.toHaveBeenCalled();
+    expect(result.items.map(({ shop }) => shop.name)).toEqual(['Amazon US', 'Etsy US']);
   });
 
   test('table mode enriches only the visible submission and leaves full history on detail', async () => {

@@ -1,8 +1,12 @@
 const mockAggregate = jest.fn();
+const mockFind = jest.fn();
+const mockCountDocuments = jest.fn();
 const mockFindOneAndUpdate = jest.fn();
 
 jest.mock('../../../src/modules/design/models/designTask.model', () => ({
   aggregate: mockAggregate,
+  find: mockFind,
+  countDocuments: mockCountDocuments,
   findOneAndUpdate: mockFindOneAndUpdate,
 }));
 
@@ -71,6 +75,32 @@ describe('designTask.repository', () => {
   test('buildSort only allows known fields and defaults to updatedAt desc', () => {
     expect(repository.buildSort({ sortBy: 'createdAt', sortOrder: 'asc' })).toEqual({ createdAt: 1, _id: 1 });
     expect(repository.buildSort({ sortBy: 'bad', sortOrder: 'asc' })).toEqual({ updatedAt: -1, _id: -1 });
+  });
+
+  test('overlapping IDEA pages reuse reads only within the same filter and scope', async () => {
+    const cursor = {
+      sort: () => cursor,
+      skip: () => cursor,
+      limit: () => cursor,
+      lean: async () => [{ _id: 'idea' }],
+    };
+    mockFind.mockReturnValue(cursor);
+    mockCountDocuments.mockResolvedValue(1);
+    const scoped = { taskType: 'IDEA', shopIds: ['660000000000000000510001'], search: 'shirt', page: 1, limit: 10 };
+
+    const [first, same] = await Promise.all([
+      repository.list(scoped),
+      repository.list({ ...scoped, search: ' shirt ' }),
+      repository.list({ ...scoped, search: 'hoodie' }),
+      repository.list({ ...scoped, shopIds: ['660000000000000000510002'] }),
+    ]);
+
+    expect(first).toEqual(same);
+    expect(mockFind).toHaveBeenCalledTimes(3);
+    expect(mockCountDocuments).toHaveBeenCalledTimes(3);
+    await repository.list(scoped);
+    expect(mockFind).toHaveBeenCalledTimes(4);
+    expect(mockCountDocuments).toHaveBeenCalledTimes(4);
   });
 
   test('listTaskFileLinks filters by task type and paginates flattened file roles in the database', async () => {
@@ -166,8 +196,7 @@ describe('designTask.repository', () => {
 
 test('urgent design queue uses explicit priority rank then age before pagination', async () => {
   mockAggregate.mockResolvedValue([]);
-  const model = require('../../../src/modules/design/models/designTask.model');
-  model.countDocuments = jest.fn().mockResolvedValue(0);
+  mockCountDocuments.mockResolvedValue(0);
   await repository.list({ sortBy: 'urgency', page: 2, limit: 10 });
   const pipeline = mockAggregate.mock.calls.at(-1)[0];
   expect(pipeline.find(s => s.$set).$set.queuePriority.$indexOfArray[0]).toEqual(['URGENT', 'HIGH', 'NORMAL', 'LOW']);

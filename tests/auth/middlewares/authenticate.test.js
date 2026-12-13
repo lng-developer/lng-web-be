@@ -129,6 +129,40 @@ describe('authenticate middleware', () => {
     expect(authManager.getCurrentAccount).toHaveBeenCalledWith('account-id', 3);
   });
 
+  test('shares only concurrent GET account reads with matching identity and token version', async () => {
+    hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ isProfileUpdated: true });
+    authManager.verifyAccessToken.mockImplementation((token) => ({
+      sub: token === 'other-account' ? 'other-id' : 'account-id',
+      tokenVersion: token === 'previous-version' ? 3 : 4,
+    }));
+    authManager.getCurrentAccount.mockImplementation(async (id, version) => {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (version === 3) throw new Error('Old token rejected');
+      return { account: { _id: id }, roles: ['OPERATOR'], permissions: ['ORDERS:READ'] };
+    });
+    authManager.buildAuthContext.mockImplementation(({ account, roles, permissions }) => ({
+      accountId: account._id, roles, permissions,
+    }));
+    const request = (token, method = 'GET') => ({ method, get: () => 'Bearer ' + token });
+    const requests = [request('current'), request('current'), request('previous-version'),
+      request('other-account'), request('current', 'POST')];
+
+    const errors = await Promise.all(requests.map(runAuthenticate));
+
+    expect(authManager.verifyAccessToken).toHaveBeenCalledTimes(5);
+    expect(authManager.getCurrentAccount.mock.calls).toEqual(expect.arrayContaining([
+      ['account-id', 4], ['account-id', 3], ['other-id', 4],
+    ]));
+    expect(authManager.getCurrentAccount).toHaveBeenCalledTimes(4);
+    expect(hrPublic.getEmployeeProfileByAccountId).toHaveBeenCalledTimes(3);
+    expect(errors[2]?.message).toBe('Old token rejected');
+    expect(errors.filter(Boolean)).toHaveLength(1);
+    expect(requests[0].auth.roles).not.toBe(requests[1].auth.roles);
+    await expect(runAuthenticate(request('current'))).resolves.toBeUndefined();
+    expect(authManager.getCurrentAccount).toHaveBeenCalledTimes(5);
+    expect(hrPublic.getEmployeeProfileByAccountId).toHaveBeenCalledTimes(4);
+  });
+
   test('attaches shop-scoped auth for a valid extension token without JWT lookup', async () => {
     const extensionAuth = {
       accountId: null,
