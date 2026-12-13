@@ -572,7 +572,8 @@ describe('fulfillmentPlan.service', () => {
   });
 
   test('recheck returns READY plan when auto match exists', async () => {
-    const result = await service.recheckFulfillmentPlan(orderItemId, {}, { permissions: ['MAPPING:WRITE'] });
+    const accountId = '660000000000000000000001';
+    const result = await service.recheckFulfillmentPlan(orderItemId, {}, { accountId, permissions: ['MAPPING:WRITE'] });
 
     expect(result).toMatchObject({
       status: 'READY',
@@ -584,6 +585,36 @@ describe('fulfillmentPlan.service', () => {
       eventType: 'FULFILLMENT_PLAN_RECHECKED',
       orderId,
       orderItemId,
+      actorId: accountId,
+    }));
+  });
+
+  test('automatic rechecks keep the blocked outcome without repeating timeline entries', async () => {
+    vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds.mockResolvedValue([]);
+    const authContext = { system: true, source: 'EXTERNAL_ORDER_IMPORT' };
+
+    const first = await service.recheckFulfillmentPlan(orderItemId, {}, authContext);
+    repository.findByOrderItem.mockResolvedValueOnce(first);
+    const second = await service.recheckFulfillmentPlan(orderItemId, {}, {
+      system: true, source: 'CATALOG_VARIANT', accountId: '660000000000000000000001',
+    });
+
+    expect(second.status).toBe('BLOCKED');
+    expect(repository.upsertByOrderItem).toHaveBeenCalledTimes(2);
+    expect(orderPublic.appendTimeline).toHaveBeenCalledTimes(1);
+    expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'FULFILLMENT_PLAN_BLOCKED',
+      metadata: { blockers: ['NO_VENDOR_COST_CENTER_CANDIDATE'] },
+    }));
+  });
+
+  test('a queued operator recheck records the requesting account', async () => {
+    const accountId = '660000000000000000000001';
+    await service.recheckFulfillmentPlan(orderItemId, { recordRecheck: true }, { system: true, accountId });
+
+    expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'FULFILLMENT_PLAN_RECHECKED',
+      actorId: accountId,
     }));
   });
 

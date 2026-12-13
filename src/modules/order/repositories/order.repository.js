@@ -219,6 +219,8 @@ function itemProjection() {
     'externalData.etsy.listingImageUrl': 1,
     'externalData.etsy.listingImageThumbnailUrl': 1,
     'externalData.etsy.listingId': 1,
+    'externalData.originalSku': 1,
+    'externalData.skuNormalization.originalSku': 1,
     _id: 1,
     orderId: 1,
     externalItemId: 1,

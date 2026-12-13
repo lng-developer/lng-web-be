@@ -14,7 +14,8 @@ const orderItemRepository = require('../repositories/orderItem.repository');
 const orderCaseRepository = require('../repositories/orderCase.repository');
 const orderTimelineService = require('./orderTimeline.service');
 const orderWorkbenchProjectionRepository = require('../repositories/orderWorkbenchProjection.repository');
-const { toOrderWorkbenchRow } = require('../dtos/orderWorkbenchProjection.dto');
+const { toOrderWorkbenchRow, unpackWorkbenchItem } = require('../dtos/orderWorkbenchProjection.dto');
+const { toOriginalSku } = require('../dtos/orderItem.dto');
 const { parseEmployeeCodeFromSku } = require('./orderImport.helpers');
 
 function emptyPaginatedResult(query = {}) {
@@ -241,32 +242,71 @@ function getProjectionScaleByAccountId(production = null) {
   return null;
 }
 
-async function enrichProjectionScaleAssignees(rows = []) {
-  const accountIds = [...new Set(rows.flatMap((row) => (row.items || [])
-    .map((item) => getProjectionScaleByAccountId(item.production))
-    .filter(Boolean)))];
-  if (accountIds.length === 0) return rows;
+function scaleWorkerAccountIds(production) {
+  const checks = [
+    ...(production?.scaledOutputs || []),
+    ...(production?.qcPreviewFileChecks || []),
+    ...(production?.fileChecks || []),
+  ];
+  return [...new Set(checks
+    .filter((check) => check?.outputWorkerId && check.sourceType !== 'PSD_TEMPLATE'
+      && (check.outputAssetId || check.outputAssetDownloadUrl))
+    .map((check) => String(check.outputWorkerId)))];
+}
 
-  const profiles = await hrPublic.listEmployeeProfilesByAccountIds(accountIds);
-  const profileByAccountId = new Map((profiles || [])
-    .filter((profile) => profile?.accountId)
-    .map((profile) => [String(profile.accountId), profile]));
+async function loadScaleProfiles(accountIds) {
+  const ids = [...new Set(accountIds.filter(Boolean))];
+  const profiles = ids.length ? await hrPublic.listEmployeeProfilesByAccountIds(ids) : [];
+  return new Map((profiles || [])
+    .filter((profile) => profile?.accountId && (profile.employeeCode || profile.fullName))
+    .map((profile) => [String(profile.accountId), {
+      employeeCode: profile.employeeCode || null,
+      name: profile.fullName || null,
+    }]));
+}
 
-  return rows.map((row) => ({
+function withScaleWorkers(production, profileByAccountId) {
+  const scaleWorkers = scaleWorkerAccountIds(production)
+    .map((id) => profileByAccountId.get(id))
+    .filter(Boolean);
+  return scaleWorkers.length ? { ...production, scaleWorkers } : production;
+}
+
+async function enrichProjectionDetails(rows, stageDurations) {
+  // Scale uploaders can be stored in packed file checks on older projections.
+  const decodedRows = rows.map((row) => ({
     ...row,
-    items: (row.items || []).map((item) => {
-      const accountId = getProjectionScaleByAccountId(item.production);
-      const profile = accountId ? profileByAccountId.get(accountId) : null;
-      if (!profile) return item;
+    items: (row.items || []).map(unpackWorkbenchItem),
+  }));
+  const entries = decodedRows.flatMap((row) => row.items);
+  const accountIds = entries.flatMap(({ production }) => [
+    getProjectionScaleByAccountId(production),
+    ...scaleWorkerAccountIds(production),
+  ]);
+  const legacyItemIds = [...new Set(entries
+    .filter((entry) => entry.orderItemId && !Object.hasOwn(entry.item || {}, 'originalSku'))
+    .map((entry) => String(entry.orderItemId)))];
+  const [profileByAccountId, sourceItems] = await Promise.all([
+    measureWorkbenchStage(stageDurations, 'scaleAssignees', () => loadScaleProfiles(accountIds)),
+    legacyItemIds.length ? measureWorkbenchStage(stageDurations, 'originalSkus', () => (
+      orderItemRepository.findByIds(legacyItemIds, {
+        select: '_id externalData.originalSku externalData.skuNormalization.originalSku',
+      })
+    )) : [],
+  ]);
+  const originalSkuByItemId = new Map(sourceItems.map((item) => [String(item._id), toOriginalSku(item)]));
+  if (!profileByAccountId.size && !originalSkuByItemId.size) return decodedRows;
+
+  return decodedRows.map((row) => ({
+    ...row,
+    items: row.items.map((entry) => {
+      const profile = profileByAccountId.get(getProjectionScaleByAccountId(entry.production));
+      const originalSku = originalSkuByItemId.get(String(entry.orderItemId));
+      const production = withScaleWorkers(entry.production, profileByAccountId);
       return {
-        ...item,
-        production: {
-          ...item.production,
-          scaleBy: {
-            employeeCode: profile.employeeCode || null,
-            name: profile.fullName || null,
-          },
-        },
+        ...entry,
+        production: profile ? { ...production, scaleBy: profile } : production,
+        ...(originalSku ? { item: { ...entry.item, originalSku } } : {}),
       };
     }),
   }));
@@ -560,9 +600,9 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
     const projectionPage = await measureWorkbenchStage(stageDurations, 'projection', () => (
       listWorkbenchProjections(query, authContext)
     ));
-    const projectionRows = query.view === 'table' ? projectionPage.items : await measureWorkbenchStage(stageDurations, 'scaleAssignees', () => (
-      enrichProjectionScaleAssignees(projectionPage.items || [])
-    ));
+    const projectionRows = query.view === 'table'
+      ? projectionPage.items
+      : await enrichProjectionDetails(projectionPage.items || [], stageDurations);
     const items = projectionRows.map(toOrderWorkbenchRow);
     warnIfWorkbenchSlow(startedAt, {
       orderCount: items.length,
@@ -607,9 +647,14 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
     () => measureWorkbenchStage(stageDurations.enrichments, 'openCases', () => listLatestOpenCases(orderIds)),
     () => measureWorkbenchStage(stageDurations.enrichments, 'shops', () => listOrderShops(orders)),
   ], 3);
-  const [listingById, listingVariantById] = await Promise.all([
+  const [listingById, listingVariantById, scaleProfiles] = await Promise.all([
     measureWorkbenchStage(stageDurations.enrichments, 'listings', () => listItemListings(allItems, [...fulfillmentPlanByItemId.values()])),
     measureWorkbenchStage(stageDurations.postEnrichments, 'listingVariants', () => listItemListingVariants([...fulfillmentPlanByItemId.values()])),
+    query.view === 'table' || telemetry.forceSourceRead ? new Map() : measureWorkbenchStage(
+      stageDurations.postEnrichments,
+      'scaleWorkers',
+      () => loadScaleProfiles([...productionByItemId.values()].flatMap(scaleWorkerAccountIds)),
+    ),
   ]);
   const items = orders.map((order) => ({
     order,
@@ -628,7 +673,7 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
         listingVariant: fulfillmentPlan?.listingVariantId
           ? listingVariantById.get(String(fulfillmentPlan.listingVariantId)) || null
           : null,
-        production: productionByItemId.get(String(orderItemId)) || null,
+        production: withScaleWorkers(productionByItemId.get(String(orderItemId)) || null, scaleProfiles),
         tracking: shipmentByItemId.get(String(orderItemId)) || null,
       };
     }),
