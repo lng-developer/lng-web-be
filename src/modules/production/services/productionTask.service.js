@@ -1602,7 +1602,9 @@ async function cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, 
   return toProductionTaskDto(cancelled);
 }
 
-async function createOrRecheckTaskForOrderItem(orderItemId, authContext, { includeDisplayDetails = true } = {}) {
+async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
+  includeDisplayDetails = true, existingOnly = false,
+} = {}) {
   assertValidObjectId(orderItemId, 'orderItemId');
   const item = await orderPublic.findItemById(orderItemId);
   if (!item) throw notFound('Order item not found');
@@ -1647,6 +1649,7 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, { inclu
   const psdReadiness = variant?.psdReadiness || null;
   const operation = await withProductionOperation(async (session) => {
     const current = await repository.findByOrderItem(orderItemId, { session });
+    if (existingOnly && (!current || current.status === productionTaskStatuses.CANCELLED)) return null;
     const listingDesignType = current ? null : listing?.designType;
     const requireCustomerImage = (['LISTING', 'MANUAL'].includes(current?.designTypeSource)
       ? current.designType : listingDesignType) === 'CUSTOM_IMAGE';
@@ -1799,6 +1802,7 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, { inclu
     });
     return { ...result, previousStatus: current?.status || null };
   });
+  if (!operation) return null;
   const task = operation.task;
   if (
     !operation.created

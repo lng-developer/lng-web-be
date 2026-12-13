@@ -79,6 +79,18 @@ describe('productionTask.repository', () => {
     expect(ProductionTask.find).toHaveBeenLastCalledWith(filter);
   });
 
+  test('shares identical in-flight urgency table reads within the scoped filter only', async () => {
+    ProductionTask.aggregate.mockResolvedValue([]);
+    ProductionTask.countDocuments.mockResolvedValue(0);
+    const query = { projection: 'table', sort: 'urgency', limit: 10, shopId: 'shop-a' };
+    await Promise.all([repository.list(query), repository.list({ ...query }), repository.list({ ...query, shopId: 'shop-b' })]);
+    expect(ProductionTask.aggregate).toHaveBeenCalledTimes(2);
+    expect(ProductionTask.countDocuments).toHaveBeenCalledTimes(2);
+
+    await repository.list(query);
+    expect(ProductionTask.aggregate).toHaveBeenCalledTimes(3);
+  });
+
   test('QC team restriction intersects search and is reused for totals and export', async () => {
     mockFind();
     const member = '660000000000000000000201';

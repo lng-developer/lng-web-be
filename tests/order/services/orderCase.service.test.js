@@ -105,7 +105,7 @@ describe('orderCase.service', () => {
     repository.listLatestOpenByOrderIds.mockResolvedValue([]);
   });
 
-  test('creates case and marks order open', async () => {
+  test('creates a case and rechecks existing production tasks after marking the order open', async () => {
     const result = await service.createOrderCase({
       orderId,
       orderItemId,
@@ -123,6 +123,12 @@ describe('orderCase.service', () => {
       createdBy: '660000000000000000009001',
     }), { session: mockSession });
     expect(orderRepository.updateCaseStatus).toHaveBeenCalledWith(orderId, 'OPEN', { session: mockSession });
+    const recheck = orderProductionRecheckService.recheckProductionForOrder;
+    expect(recheck).toHaveBeenCalledWith(
+      orderId, expect.objectContaining({ accountId: '660000000000000000009001' }),
+      'ORDER_CASE_OPENED', { existingOnly: true },
+    );
+    expect(recheck.mock.invocationCallOrder[0]).toBeGreaterThan(mockSession.endSession.mock.invocationCallOrder[0]);
     expect(projectionService.updateOrderWorkbenchOrder).toHaveBeenCalledWith(
       orderId,
       expect.objectContaining({

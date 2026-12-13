@@ -1,4 +1,5 @@
 const readLargePage = require('../../../shared/utils/readLargePage');
+const shareInFlight = require('../../../shared/utils/shareInFlight');
 const DesignTask = require('../models/designTask.model');
 const mongoose = require('mongoose');
 const {
@@ -10,6 +11,7 @@ const { getPaginationOffset, normalizePagination, toPaginatedResult } = require(
 const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 
 const SORT_FIELDS = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status']);
+const pendingIdeaPages = new Map();
 
 function emptyFilter() {
   return { _id: null };
@@ -203,17 +205,21 @@ async function list(query = {}, { paginate = true } = {}) {
       .skip(paginate ? getPaginationOffset({ page, limit }) : 0)
       .limit(paginate ? limit : 0)
       .lean();
-  const [items, total] = await Promise.all([
-    readLargePage(paginate ? limit : 0, readPage, ids => {
-      const scoped = { $and: [filter, { _id: { $in: ids } }] };
-      if (workbench) return DesignTask.aggregate([{ $match: scoped }, { $project: workbenchProjection }]);
-      return urgency ? DesignTask.aggregate([{ $match: scoped }]) : DesignTask.find(scoped).lean();
-    }),
-    DesignTask.countDocuments(filter),
-  ]);
-  return toPaginatedResult({
-    items, total, page, limit,
-  });
+  async function read() {
+    const [items, total] = await Promise.all([
+      readLargePage(paginate ? limit : 0, readPage, ids => {
+        const scoped = { $and: [filter, { _id: { $in: ids } }] };
+        if (workbench) return DesignTask.aggregate([{ $match: scoped }, { $project: workbenchProjection }]);
+        return urgency ? DesignTask.aggregate([{ $match: scoped }]) : DesignTask.find(scoped).lean();
+      }),
+      DesignTask.countDocuments(filter),
+    ]);
+    return toPaginatedResult({ items, total, page, limit });
+  }
+
+  if (!paginate || query.taskType !== designTaskTypes.IDEA) return read();
+  const key = mongoose.mongo.BSON.EJSON.stringify({ filter, sort: buildSort(query), urgency, workbench, page, limit });
+  return shareInFlight(pendingIdeaPages, key, read);
 }
 
 function listAsinGroups(query = {}, options = {}) {

@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const shareInFlight = require('../../../shared/utils/shareInFlight');
 const authPublic = require('../../auth/public');
 const catalogPublic = require('../../catalog/public');
 const hrPublic = require('../../hr/public');
@@ -30,6 +31,7 @@ const { toFinanceSnapshotDto, toOrderFinanceSummaryDto, toPaginatedResponse, toO
 
 const { isDeepStrictEqual } = require('node:util');
 const requests = require('../repositories/financeRecalculationRequest.repository');
+const pendingSnapshotPages = new Map();
 
 async function withOrderGuard(orderId, work) {
   await requests.prepareGuard(orderId);
@@ -375,46 +377,59 @@ async function listSnapshots(query = {}, authContext) {
     orderItemIds === null ? snapshotQuery : { ...snapshotQuery, orderItemIds },
     authContext,
   );
-  const [result, summaryByCurrency, missing] = await Promise.all([
-    repository.list(resolvedSnapshotQuery),
-    repository.summarizeOrderPnl(resolvedSnapshotQuery),
-    missingSnapshotItems(resolvedSnapshotQuery),
-  ]);
+  const key = mongoose.mongo.BSON.EJSON.stringify([resolvedSnapshotQuery, Boolean(authContext)]);
+  const { result, response } = await shareInFlight(pendingSnapshotPages, key, () =>
+    readSnapshotPage(resolvedSnapshotQuery, authContext),
+  );
+  assertSnapshotReadAccess(result.items, authContext);
+  return response;
+}
+
+function assertSnapshotReadAccess(snapshots, authContext) {
   if (authContext) {
-    result.items.forEach((snapshot) =>
+    snapshots.forEach((snapshot) =>
       financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.READ),
     );
   }
-  const orderItems = await orderPublic.findItemsByIds(result.items.map((snapshot) => String(snapshot.orderItemId)));
-  const externalOrderIds = new Map(
-    orderItems.map((item) => [String(item._id || item.id), item.externalOrderId || null]),
-  );
+}
+
+async function hydrateSnapshotPage(result, authContext) {
+  assertSnapshotReadAccess(result.items, authContext);
+  const orderItems = await orderPublic.findItemsByIds(result.items.map((snapshot) => String(snapshot.orderItemId)), {
+    select: 'externalOrderId listingId title sku listingImage.sourceUrl externalData.etsy.listingImageUrl externalData.etsy.listingImageThumbnailUrl externalData.productImageUrl externalData.imageUrl',
+  });
   const listingIds = [...new Set(orderItems.map((i) => i.listingId).filter(Boolean).map(String))];
   const listings = listingIds.length ? await catalogPublic.getListingSummariesByIds(listingIds) : [];
   const listingById = new Map(listings.map((l) => [String(l._id || l.id), l]));
   const itemById = new Map(orderItems.map((item) => [String(item._id || item.id), item]));
-  const response = {
-    ...toPaginatedResponse({
-      ...result,
-      items: result.items.map((snapshot) => {
-        const item = itemById.get(String(snapshot.orderItemId));
-        const listing = item?.listingId ? listingById.get(String(item.listingId)) : null;
-        return {
-          ...snapshot,
-          externalOrderId: externalOrderIds.get(String(snapshot.orderItemId)) || null,
-          productImageUrl: resolveOrderItemImageUrl(item, listing),
-          productTitle: item?.title || listing?.title || null,
-          productSku: item?.sku || listing?.sku || null,
-          orderPnl: calculateOrderPnl(snapshot),
-        };
-      }),
+  return { result, response: toPaginatedResponse({
+    ...result,
+    items: result.items.map((snapshot) => {
+      const item = itemById.get(String(snapshot.orderItemId));
+      const listing = item?.listingId ? listingById.get(String(item.listingId)) : null;
+      return {
+        ...snapshot,
+        externalOrderId: item?.externalOrderId || null,
+        productImageUrl: resolveOrderItemImageUrl(item, listing),
+        productTitle: item?.title || listing?.title || null,
+        productSku: item?.sku || listing?.sku || null,
+        orderPnl: calculateOrderPnl(snapshot),
+      };
     }),
-    summaryByCurrency: applyMissingCoverage(summaryByCurrency || [], missing),
-    missingSnapshotCount: missing.length,
-  };
+  }) };
+}
+
+async function readSnapshotPage(query, authContext) {
+  const [{ result, response }, summaryByCurrency, missing] = await Promise.all([
+    repository.list(query).then((result) => hydrateSnapshotPage(result, authContext)),
+    repository.summarizeOrderPnl(query),
+    missingSnapshotItems(query),
+  ]);
+  response.summaryByCurrency = applyMissingCoverage(summaryByCurrency || [], missing);
+  response.missingSnapshotCount = missing.length;
   if (result.groupedRows) response.items = applyMissingCoverage(result.groupedRows, missing, ['orderId', 'currency'], false).map(row => toOrderFinanceRowDto(row,
     response.items.filter(item => item.orderId === String(row.orderId) && item.revenue.currency === row.currency))).filter(Boolean);
-  return response;
+  return { result, response };
 }
 
 function csvCell(value) {

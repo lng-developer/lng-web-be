@@ -168,6 +168,76 @@ describe('financeSnapshot.service', () => {
     expect(auditPublic.record).not.toHaveBeenCalled();
   });
 
+  test('hydrates the current page while its P&L summary is still loading', async () => {
+    let finishSummary;
+    repository.summarizeOrderPnl.mockReturnValueOnce(new Promise(resolve => { finishSummary = resolve; }));
+    repository.list.mockResolvedValueOnce({ items: [{ orderId, orderItemId, shopId }], total: 1, page: 1, limit: 10 });
+    orderPublic.findItemsByIds.mockResolvedValueOnce([{
+      _id: orderItemId,
+      externalOrderId: 'external-order',
+      title: 'Saved title',
+      externalData: { etsy: { listingImageThumbnailUrl: 'https://example.test/thumbnail.png' } },
+    }]);
+
+    const page = service.listSnapshots({ page: 1, limit: 10 }, { system: true });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(orderPublic.findItemsByIds).toHaveBeenLastCalledWith([orderItemId], {
+        select: expect.stringContaining('externalData.etsy.listingImageThumbnailUrl'),
+      });
+    } finally {
+      finishSummary([]);
+      await page;
+    }
+    expect((await page).items[0]).toMatchObject({
+      externalOrderId: 'external-order',
+      productTitle: 'Saved title',
+      productImageUrl: 'https://example.test/thumbnail.png',
+    });
+  });
+
+  test('shares overlapping page reads only within the same effective Finance scope', async () => {
+    const otherShopId = '660000000000000000140009';
+    const shopAuth = (scopeId) => ({ scopes: [{ scopeType: 'shop', scopeId, permissions: ['FINANCE:READ'] }] });
+    const query = { groupBy: 'ORDER', page: 1, limit: 10 };
+    const snapshot = { orderId, orderItemId, shopId, currency: 'USD' };
+    let finish;
+    repository.list.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 10 })
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 10 });
+    repository.summarizeOrderPnl.mockResolvedValue([]);
+    orderPublic.findItemsByIds.mockResolvedValue([]);
+
+    const first = service.listSnapshots(query, shopAuth(shopId));
+    const second = service.listSnapshots({ ...query }, shopAuth(shopId));
+    const otherShop = service.listSnapshots(query, shopAuth(otherShopId));
+    finish({
+      items: [snapshot],
+      groupedRows: [{ orderId, currency: 'USD', revenueAmount: 1500, profitAmount: 500 }],
+      total: 1,
+      page: 1,
+      limit: 10,
+    });
+
+    const [firstPage, secondPage, otherShopPage] = await Promise.all([first, second, otherShop]);
+    expect(secondPage).toEqual(firstPage);
+    expect(firstPage.items[0]).toMatchObject({
+      rowType: 'ORDER',
+      orderId,
+      children: [expect.objectContaining({ orderItemId })],
+      margin: { grossProfitAmount: 500 },
+    });
+    expect(otherShopPage.items).toEqual([]);
+    expect(repository.list.mock.calls.map(([filter]) => filter.accessOr)).toEqual([
+      [{ shopId }],
+      [{ shopId: otherShopId }],
+    ]);
+    expect(repository.summarizeOrderPnl).toHaveBeenCalledTimes(2);
+
+    await expect(service.listSnapshots(query, shopAuth(shopId))).resolves.toMatchObject({ items: [] });
+    expect(repository.list).toHaveBeenCalledTimes(3);
+  });
+
   test('returns readable filter options limited by finance scope', async () => {
     const auth = {
       permissions: [],

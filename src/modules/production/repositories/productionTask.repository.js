@@ -1,5 +1,6 @@
 const ProductionTask = require('../models/productionTask.model');
 const readLargePage = require('../../../shared/utils/readLargePage');
+const shareInFlight = require('../../../shared/utils/shareInFlight');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
@@ -7,6 +8,7 @@ const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/pack
 const { productionQcStatuses, productionTaskStatuses } = require('../constants/production.constants');
 
 const { BSON } = mongoose.mongo;
+const pendingUrgencyTablePages = new Map();
 const inputPath = 'customizationSnapshot.customerInputs';
 
 function packCustomizationInputs(inputs) {
@@ -509,6 +511,16 @@ async function list(query = {}, { maxLimit = 100 } = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit });
   const table = query.projection === 'table';
   const skip = getPaginationOffset({ page, limit });
+  if (table && query.sort === 'urgency') {
+    const key = BSON.EJSON.stringify({ filter, page, limit });
+    return shareInFlight(pendingUrgencyTablePages, key, async () => {
+      const [items, total] = await Promise.all([
+        ProductionTask.aggregate(urgencyPipeline(filter, skip, limit, tableProjection)),
+        ProductionTask.countDocuments(filter),
+      ]);
+      return toPaginatedResult({ items, total, page, limit });
+    });
+  }
   function readPage() {
     if (query.sort !== 'urgency') {
       const sorted = (fields = table ? tableProjection : LIST_SELECT) => ProductionTask.find(filter)
@@ -517,7 +529,6 @@ async function list(query = {}, { maxLimit = 100 } = {}) {
       return readLargePage(limit, sorted, ids => ProductionTask.find({ $and: [filter, { _id: { $in: ids } }] })
         .select(LIST_SELECT).lean());
     }
-    if (table) return ProductionTask.aggregate(urgencyPipeline(filter, skip, limit, tableProjection));
     return readLargePage(limit,
       (fields = listProjection) => ProductionTask.aggregate([
         ...urgencyPipeline(filter, skip, limit), { $project: fields },
