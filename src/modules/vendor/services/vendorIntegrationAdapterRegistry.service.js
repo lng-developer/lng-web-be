@@ -244,6 +244,7 @@ async function fetchLenfulOrder({ credential, orderNumber } = {}) {
 function getAdapter(adapterKey) {
   const provider = String(adapterKey || '').trim().toUpperCase();
   if (!provider) return null;
+  if (provider === 'TWINKLPRINT') return require('./twinklprint.adapter');
   if (provider === 'BURGERPRINTS') return Object.freeze({
     provider,
     async fetchCatalog({ credential, query = {} } = {}) {

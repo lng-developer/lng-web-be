@@ -6,7 +6,7 @@ const { getPaginationOffset, normalizePagination, toPaginatedResult } = require(
 const { escapeRegex } = require('../../../shared/utils/search');
 const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.constants');
 
-const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP', 'BURGERPRINTS'];
+const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP', 'BURGERPRINTS', 'TWINKLPRINT'];
 const packedSnapshotFields = ['fulfillmentOrder', 'fileChecks', 'vendorCostCenter'];
 
 function packSnapshot(record) {
@@ -140,7 +140,7 @@ async function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId
 function listPendingVendorCosts(limit, now, legacyCheckedBefore) {
   const eligibleProviders = [
     { provider: 'MANGOTEE' },
-    { provider: { $in: ['BURGERPRINTS', 'MERCHIZE'] }, 'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' } },
+    { provider: { $in: ['BURGERPRINTS', 'MERCHIZE', 'TWINKLPRINT'] }, 'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' } },
   ];
   return VendorSubmission.aggregate([
     { $match: {

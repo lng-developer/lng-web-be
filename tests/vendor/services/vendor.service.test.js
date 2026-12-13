@@ -106,6 +106,41 @@ describe('vendor.service', () => {
   const costCenterId = '660000000000000000000701';
   const groupId = '660000000000000000000301';
 
+  test('connects TwinklPrint with an encrypted token and imports authoritative SKU prices', async () => {
+    const adapter = require('../../../src/modules/vendor/services/twinklprint.adapter');
+    integrationAdapterRegistry.getAdapter.mockReturnValue(adapter);
+    const metadata = { printTech: 'DTG Print', printSize: '14x16', shippingMethod: 'Standard' };
+    const settings = { mode: 'NATIVE', adapterKey: 'TWINKLPRINT', baseUrl: adapter.baseUrl,
+      authType: 'API_KEY', accessToken: 'only-for-test', metadata };
+    await expect(service.updateVendorIntegrationConfig(vendorId, { ...settings, baseUrl: 'http://example.com' })).rejects.toThrow('API_KEY');
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async patch => patch);
+    const dto = await service.updateVendorIntegrationConfig(vendorId, settings);
+    expect(JSON.stringify(dto)).not.toContain(settings.accessToken);
+    const stored = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValue({ ...stored, _id: vendorId, status: 'CONNECTED' });
+    integrationRepository.update.mockImplementationOnce(async (_, patch) => ({ ...stored, ...patch }));
+    const originalFetch = global.fetch;
+    const ok = data => ({ ok: true, json: async () => ({ data, pagination: { total: 1 } }) });
+    global.fetch = jest.fn().mockResolvedValueOnce(ok(['DTG Print'])).mockResolvedValueOnce(ok(['14x16']))
+      .mockResolvedValueOnce(ok(['Standard'])).mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee' }]))
+      .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 12, size: 'L', color: 'Red', stock: false }]));
+    try {
+      await expect(service.testVendorIntegrationConnection(vendorId)).resolves.toMatchObject({ status: 'CONNECTED' });
+      await expect(service.getVendorIntegrationAssignment(vendorId)).resolves.toMatchObject({ metadata });
+      const catalog = await service.getTwinklprintCatalog(vendorId, { q: 'Tee' });
+      expect(catalog.items).toMatchObject([{ id: 'T1', name: 'Tee' }]);
+      productRepository.create.mockResolvedValueOnce({ _id: productId, vendorId, name: 'Tee' });
+      await expect(service.importTwinklprintCatalogProducts({ vendorId, products: catalog.items }))
+        .resolves.toMatchObject({ createdCostCenters: 1, failed: [] });
+      expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+        sku: 'TEE-L', baseCostAmount: 1200, printMethod: 'DTG', status: 'INACTIVE',
+      }));
+    } finally {
+      global.fetch = originalFetch;
+      integrationRepository.findByVendorId.mockReset();
+    }
+  });
+
   test('shares BurgerPrints stock checks across concurrent requests and leaves other vendors alone', async () => {
     const burgerprintsId = '660000000000000000000599';
     const burgerprints = { _id: burgerprintsId, code: 'BURGERPRINTS' };

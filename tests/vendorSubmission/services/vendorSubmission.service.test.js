@@ -1235,6 +1235,25 @@ describe('vendorSubmission.service', () => {
     }), { persistSource: expect.any(Function) });
   });
 
+  test('syncs TwinklPrint charges only for matching SKU and quantity', async () => {
+    const row = { ...submission, provider: 'TWINKLPRINT', status: 'SUBMITTED', vendorExternalOrderId: 'TW-1',
+      payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: 'TW-1', fulfillQty: 1,
+        vendorCostCenter: { sku: 'TEE', currency: 'USD' } } };
+    repository.recordVendorCostCheck.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row]);
+    const detail = { order_id: 'TW-1', subtotal: 18.15, shipping_fee: 9, total: 28.15 };
+    const fetchOrderDetail = jest.fn()
+      .mockResolvedValueOnce({ ...detail, items: [{ sku: 'WRONG', quantity: 1 }] })
+      .mockResolvedValueOnce({ ...detail, items: [{ sku: 'TEE', quantity: 1 }] });
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
+    await service.syncVendorCosts(row);
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+    await service.syncVendorCosts(row);
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'TWINKLPRINT_ORDER_DETAIL', vendorBaseCostAmount: 1815, shippingAmount: 900, additionalFeesAmount: 100, totalAmount: 2815,
+    }), { persistSource: expect.any(Function) });
+  });
+
   test('reads MangoTee order detail when create response has no cost', async () => {
     const row = { ...submission, provider: 'MANGOTEE', status: 'SUBMITTED', vendorExternalOrderId: 'MT-1',
       payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1, vendorCostCenter: { currency: 'USD' } },
@@ -1273,7 +1292,7 @@ describe('vendorSubmission.service', () => {
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'])('%s persists its client ID before dispatch and retains it on timeout', async (provider) => {
+  test.each(['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS', 'TWINKLPRINT'])('%s persists its client ID before dispatch and retains it on timeout', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     vendorOrderId.allocate.mockResolvedValue('113-ORDER-R3');
     const adapter = {
@@ -1413,7 +1432,7 @@ describe('vendorSubmission.service', () => {
     });
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY'])('%s dry run does not reserve an ID', async (provider) => {
+  test.each(['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT'])('%s dry run does not reserve an ID', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     submitRegistry.getAdapter.mockReturnValue({ provider, buildPayload: jest.fn(() => ({ order_id: '113-ORDER' })), validatePayload: jest.fn() });
     await service.submitToVendor(submissionId, {}, { system: true });
@@ -1533,7 +1552,7 @@ describe('vendorSubmission.service', () => {
     }));
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'MERCHIZE', 'LNG_GROUP', 'MERCHFOX', 'LENFUL'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
+  test.each(['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'MERCHIZE', 'LNG_GROUP', 'MERCHFOX', 'LENFUL', 'TWINKLPRINT'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     vendorOrderId.allocate.mockResolvedValue('113-ORDER-R2');
     const error = Object.assign(new Error('gateway timeout'), { details: { statusCode: 504, response: { message: 'timeout' } } });

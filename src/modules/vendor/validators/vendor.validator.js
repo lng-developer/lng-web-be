@@ -135,6 +135,13 @@ const mangoteeCatalogQuerySchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100),
 });
 
+const importTwinklprintCatalogProductsSchema = Joi.object({
+  products: Joi.array().items(Joi.object({
+    id: Joi.string().trim().max(100).invalid('.', '..').required(),
+    name: Joi.string().trim().max(255).required(),
+  })).unique('id').min(1).max(100).required(),
+});
+
 const importMangoteeCatalogProductsSchema = Joi.object({
   products: Joi.array().items(Joi.object({
     id: Joi.string().trim().required(),
@@ -371,6 +378,7 @@ module.exports = {
   merchizeCatalogQuerySchema,
   importMerchizeCatalogProductsSchema,
   mangoteeCatalogQuerySchema,
+  importTwinklprintCatalogProductsSchema,
   importMangoteeCatalogProductsSchema,
   printwayCatalogQuerySchema,
   importPrintwayCatalogProductsSchema,

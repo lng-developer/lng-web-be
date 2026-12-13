@@ -413,6 +413,9 @@ async function getVendorIntegrationAssignment(vendorId) {
     adapterKey: config.adapterKey || (mode === vendorIntegrationModes.NATIVE ? config.providerKey || null : null),
     providerKey: config.providerKey || null,
     status: config.status || vendorIntegrationStatuses.DISCONNECTED,
+    ...((config.adapterKey || config.providerKey) === 'TWINKLPRINT'
+      ? { metadata: { printTech: config.metadata?.printTech, printSize: config.metadata?.printSize,
+        shippingMethod: config.metadata?.shippingMethod } } : {}),
     ...((config.adapterKey || config.providerKey) === 'BURGERPRINTS'
       ? { metadata: { sandbox: config.metadata?.sandbox === true } } : {}),
   };
@@ -524,6 +527,18 @@ async function updateVendorIntegrationConfig(vendorId, payload, authContext) {
   if (mode !== vendorIntegrationModes.MANUAL) {
     if (!String(payload.baseUrl || '').trim()) throw validationError('baseUrl is required');
     if (!authType) throw validationError('authType is required');
+  }
+  if (adapterKey === 'TWINKLPRINT') {
+    const adapter = integrationAdapterRegistry.getAdapter(adapterKey);
+    if (authType !== 'API_KEY' || payload.baseUrl.replace(/\/+$/, '') !== adapter.baseUrl) {
+      throw validationError('TwinklPrint requires API_KEY and ' + adapter.baseUrl);
+    }
+    const settings = payload.metadata;
+    if (['printTech', 'printSize', 'shippingMethod'].some(key =>
+      typeof settings?.[key] !== 'string' || !settings[key].trim() || settings[key].length > 100)
+      || (settings.autoPlace !== undefined && typeof settings.autoPlace !== 'boolean')) {
+      throw validationError('Invalid TwinklPrint print, shipping or auto-place settings');
+    }
   }
   const existingMode = existing?.mode
     || (existing?.providerKey === 'CUSTOM' ? vendorIntegrationModes.GENERIC_API
@@ -826,6 +841,36 @@ async function getMangoteeReadCredential(vendorId) {
   const credential = await getVendorIntegrationCredential(vendorId, 'MANGOTEE', { refreshIfExpiring: false });
   if (!credential) throw validationError('Connected MangoTee credentials are required');
   return credential;
+}
+
+async function twinklprintCredential(vendorId) {
+  await assertVendorActive(vendorId);
+  const credential = await getVendorIntegrationCredential(vendorId, 'TWINKLPRINT', { refreshIfExpiring: false });
+  if (!credential) throw validationError('Connected TwinklPrint credentials are required');
+  return credential;
+}
+
+async function getTwinklprintCatalog(vendorId, query) {
+  const adapter = integrationAdapterRegistry.getAdapter('TWINKLPRINT');
+  return adapter.fetchCatalog({ credential: await twinklprintCredential(vendorId), query });
+}
+
+async function importTwinklprintCatalogProducts({ vendorId, products }, authContext) {
+  const credential = await twinklprintCredential(vendorId);
+  const adapter = integrationAdapterRegistry.getAdapter('TWINKLPRINT');
+  const result = { total: 0, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
+  for (const product of products) {
+    const rows = await adapter.fetchVariants(credential, product);
+    // The unified importer processes at most 1000 rows per call.
+    for (let i = 0; i < rows.length; i += 1000) {
+      const batch = await importVendorProductsUnified({ vendorId, rows: rows.slice(i, i + 1000) }, authContext);
+      for (const key of ['total', 'created', 'createdProducts', 'updatedProducts', 'createdCostCenters', 'updatedCostCenters']) {
+        result[key] += batch[key];
+      }
+      result.failed.push(...batch.failed);
+    }
+  }
+  return result;
 }
 
 async function getBurgerprintsCatalog(vendorId, query = {}) {
@@ -2847,6 +2892,8 @@ module.exports = {
   getMangoteeCatalog,
   importMangoteeCatalogProducts,
   backfillMangoteeProductionLines,
+  getTwinklprintCatalog,
+  importTwinklprintCatalogProducts,
   getBurgerprintsCatalog,
   resolveBurgerprintsCatalogSkus,
   importBurgerprintsCatalogProducts,

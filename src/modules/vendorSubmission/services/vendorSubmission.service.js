@@ -779,13 +779,13 @@ async function bundleReadySiblingSubmissions(submission, authContext, provider) 
   );
 
   const validSubmissions = submissions.filter((entry) => entry
-    && (provider !== 'BURGERPRINTS' || entry.status === vendorSubmissionStatuses.READY));
+    && (!['BURGERPRINTS', 'TWINKLPRINT'].includes(provider) || entry.status === vendorSubmissionStatuses.READY));
   if (validSubmissions.length <= 1) return submission;
 
   const readySubmissions = await Promise.all(validSubmissions.map(refreshSubmissionVendorUrls));
   const bundledItems = readySubmissions.map((s) => s.payloadSnapshot);
   const bundledSubmissionIds = validSubmissions.map((s) => String(s.id || s._id));
-  const bundledTaskIds = provider === 'BURGERPRINTS'
+  const bundledTaskIds = ['BURGERPRINTS', 'TWINKLPRINT'].includes(provider)
     ? validSubmissions.map((entry) => String(entry.productionTaskId))
     : vendorTasks.map((t) => String(t.id || t._id));
 
@@ -1166,7 +1166,7 @@ async function retry(submissionId, payload = {}, authContext) {
     throw conflict('Only failed vendor submissions can be retried', { status: submission.status });
   }
   if (payload.resend === true) {
-    if (!['MANGOTEE', 'PRINTWAY'].includes(submission.provider)
+    if (!['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT'].includes(submission.provider)
       || submission.vendorExternalOrderId || submission.vendorOrderCode || submission.submittedAt) {
       throw conflict('This vendor submission must be reviewed before it can be resent');
     }
@@ -1297,7 +1297,7 @@ async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitR
             vendorExternalOrderId: submitResult.externalId || null,
             ...(primarySubmission.payloadSnapshot?.vendorClientOrderId ? {
               payloadSnapshot: { ...sibling.payloadSnapshot, vendorClientOrderId: primarySubmission.payloadSnapshot.vendorClientOrderId,
-                ...(['BURGERPRINTS', 'MERCHIZE'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
+                ...(['BURGERPRINTS', 'MERCHIZE', 'TWINKLPRINT'].includes(adapter.provider) ? { bundledSubmissionIds: primarySubmission.payloadSnapshot.bundledSubmissionIds } : {}) },
             } : {}),
             submittedResponse: stripUnsafe(submitResult.response || null),
             submittedBy: authContext?.accountId || null,
@@ -1379,7 +1379,7 @@ async function syncBundledSiblingSubmissionsOnFailure(primarySubmission, error, 
   }
 }
 
-async function assertBurgerprintsBundleReady(submission, vendorId) {
+async function assertBundleReady(submission, vendorId) {
   const submissionId = String(submission._id || submission.id);
   for (const id of submission.payloadSnapshot?.bundledSubmissionIds || []) {
     if (String(id) === submissionId) continue;
@@ -1388,7 +1388,7 @@ async function assertBurgerprintsBundleReady(submission, vendorId) {
     if (sibling?.status !== vendorSubmissionStatuses.READY
       || String(sibling.orderId) !== String(submission.orderId)
       || String(vendor?.id || vendor?._id || '') !== vendorId) {
-      throw conflict('BurgerPrints bundle contains a submission that is no longer ready');
+      throw conflict('Vendor bundle contains a submission that is no longer ready');
     }
     await orderPublic.assertMarketplaceAllowsFulfillment(sibling.orderId, sibling.orderItemId);
   }
@@ -1428,7 +1428,7 @@ async function mangoteePreferredCarrier(payload, snapshot = {}) {
   return supportsCarrier ? String(snapshot.preferredCarrier || '').trim() || 'auto' : null;
 }
 
-async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order }) {
+async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, burgerprintsCredential, order, metadata }) {
   const readySubmission = await refreshSubmissionVendorUrls(submission);
   let catalogSkus;
   if (burgerprintsCredential) {
@@ -1448,7 +1448,7 @@ async function buildSubmitPayload(submission, { adapter, operationKey, sandbox, 
       sku: item.vendorCostCenter?.sku,
     })));
   }
-  const payload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order });
+  const payload = adapter.buildPayload(readySubmission, { idempotencyKey: operationKey, sandbox, catalogSkus, order, metadata });
   if (adapter.validateImageSizes) {
     adapter.validatePayload(payload);
     await adapter.validateImageSizes(payload, readySubmission.payloadSnapshot, mediaPublic.getAsset);
@@ -1523,7 +1523,8 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     throw validationError('Vendor credentials are not configured');
   }
   const order = provider === 'BURGERPRINTS' ? await orderPublic.findById(submission.orderId) : undefined;
-  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order };
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order, metadata: integration.metadata };
+  const reserveClientId = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS', 'TWINKLPRINT'].includes(provider);
 
   if (dryRun) {
     const submitPayload = await buildSubmitPayload(submission, payloadOptions);
@@ -1550,7 +1551,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   let submitResult;
   let dispatchStarted = false;
   try {
-    if (['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider)) {
+    if (reserveClientId) {
       const vendorClientOrderId = await vendorOrderId.allocate(claimed, provider, vendorId);
       const reserved = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         payloadSnapshot: {
@@ -1566,7 +1567,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     adapter.validatePayload(submitPayload);
     const credential = burgerprintsCredential || await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
     if (!credential) throw validationError('Vendor credentials are not configured');
-    if (provider === 'BURGERPRINTS') await assertBurgerprintsBundleReady(claimed, vendorId);
+    if (['BURGERPRINTS', 'TWINKLPRINT'].includes(provider)) await assertBundleReady(claimed, vendorId);
     await orderPublic.assertMarketplaceAllowsFulfillment(claimed.orderId, claimed.orderItemId);
     dispatchStarted = true;
     submitResult = await adapter.submitPayload(submitPayload, { credential, idempotencyKey: operationKey });
@@ -1581,7 +1582,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
       });
       throw error;
     }
-    const knownUnsent = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'].includes(provider) && !dispatchStarted;
+    const knownUnsent = reserveClientId && !dispatchStarted;
     if (knownUnsent || (!ambiguousResponse && (error?.details?.response || error?.statusCode === 400))) {
       const failed = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
         status: vendorSubmissionStatuses.FAILED,
@@ -1754,7 +1755,7 @@ async function reconcile(submissionId, payload = {}, authContext) {
   });
   if (remoteFound) {
     await repairProductionHandoff(updated, authContext);
-    if (['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS'].includes(updated.provider)) {
+    if (['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'TWINKLPRINT'].includes(updated.provider)) {
       await syncBundledSiblingSubmissionsOnSuccess(updated, {
         externalId: updated.vendorExternalOrderId,
       }, { provider: updated.provider }, authContext);

@@ -21,6 +21,7 @@ const {
   merchizeCatalogQuerySchema,
   importMerchizeCatalogProductsSchema,
   mangoteeCatalogQuerySchema,
+  importTwinklprintCatalogProductsSchema,
   importMangoteeCatalogProductsSchema,
   printwayCatalogQuerySchema,
   importPrintwayCatalogProductsSchema,
@@ -173,6 +174,16 @@ async function getMangoteeCatalog(req, res) {
     success: true,
     data: await service.getMangoteeCatalog(req.params.vendorId, query),
   });
+}
+
+async function getTwinklprintCatalog(req, res) {
+  const query = assertValid(mangoteeCatalogQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ data: await service.getTwinklprintCatalog(req.params.vendorId, query) });
+}
+
+async function importTwinklprintCatalogProducts(req, res) {
+  const { products } = assertValid(importTwinklprintCatalogProductsSchema, req.body);
+  res.status(httpStatus.OK).json({ data: await service.importTwinklprintCatalogProducts({ vendorId: req.params.vendorId, products }, auditAuth(req)) });
 }
 
 async function getBurgerprintsCatalog(req, res) {
@@ -358,6 +369,8 @@ module.exports = {
   getMerchizeCatalog,
   importMerchizeCatalogProducts,
   getMangoteeCatalog,
+  getTwinklprintCatalog,
+  importTwinklprintCatalogProducts,
   getBurgerprintsCatalog,
   importBurgerprintsCatalogProducts,
   importMangoteeCatalogProducts,
