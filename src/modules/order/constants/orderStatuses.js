@@ -91,6 +91,7 @@ const orderCaseSeverities = Object.freeze({
 });
 
 const orderCaseTypes = Object.freeze({
+  VENDOR_SUBMISSION: 'VENDOR_SUBMISSION',
   REFUND: 'REFUND',
   RETURN: 'RETURN',
   REPLACEMENT: 'REPLACEMENT',

@@ -13,6 +13,7 @@ jest.mock('../../../src/modules/auth/public', () => ({
 }));
 
 jest.mock('../../../src/modules/order/public', () => ({
+  ensureOpenOrderCase: jest.fn(),
   personalSellerItemIds: jest.fn(),
   assertMarketplaceAllowsFulfillment: jest.fn(),
   findById: jest.fn(),
@@ -1567,6 +1568,27 @@ describe('vendorSubmission.service', () => {
       await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
         .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
       expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+    });
+
+    test('parks a stale selection after QC without retrying a stale submission or posting', async () => {
+      productionPublic.getTasksByOrderId.mockResolvedValue([{ ...readyTask, vendorCostCenter: { id: 'new-center' } }]);
+      repository.findActiveByProductionTask.mockResolvedValue(submission);
+      await expect(service.dispatchAfterQc(productionTaskId, { system: true, source: 'PRODUCTION_QC_DISPATCH' }))
+        .resolves.toMatchObject({ deferred: true, reason: 'VENDOR_SELECTION_CHANGED' });
+      expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith(expect.objectContaining({
+        orderId, orderItemId, caseType: 'VENDOR_SUBMISSION', title: expect.stringMatching(/selection/i),
+      }), expect.objectContaining({ system: true }));
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('keeps a pending mapping retryable without opening a case', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      repository.findActiveByProductionTask.mockResolvedValue(submission);
+      await expect(service.dispatchAfterQc(productionTaskId, { system: true, source: 'PRODUCTION_QC_DISPATCH' }))
+        .rejects.toThrow(/synchronized/);
+      expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
     });
 
     test('rejects a bundle whose sibling snapshot predates the completed rematch', async () => {
@@ -2095,6 +2117,18 @@ describe('vendorSubmission.service', () => {
       changes: expect.objectContaining({ reasonCode: 'VENDOR_SUBMIT_REJECTED' }),
     }), {});
     expect(JSON.stringify(auditPublic.record.mock.calls[0][0])).not.toContain('Invalid Merchize SKU');
+    expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith(expect.objectContaining({
+      orderId, orderItemId, caseType: 'VENDOR_SUBMISSION', severity: 'HIGH',
+      title: expect.stringContaining('MERCHIZE'),
+    }), expect.objectContaining({ system: true }));
+    expect(JSON.stringify(orderPublic.ensureOpenOrderCase.mock.calls)).not.toContain('Invalid Merchize SKU');
+  });
+
+  test('keeps the failed submission intact until CS resolves the case', async () => {
+    repository.findById.mockResolvedValue({ ...submission, status: 'FAILED' });
+    orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ caseStatus: 'OPEN' });
+    await expect(service.retry(submissionId, {}, { system: true })).rejects.toThrow(/case/i);
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
   });
 
   test('quarantines an ambiguous provider transport failure for review', async () => {
@@ -2119,6 +2153,7 @@ describe('vendorSubmission.service', () => {
       status: 'NEEDS_REVIEW',
     }));
     expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
   });
 
   test('does not repost a submission that is already submitted', async () => {
