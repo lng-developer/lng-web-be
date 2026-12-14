@@ -2451,7 +2451,14 @@ async function removeFileCheck(taskId, fileCheckId, authContext) {
   const updated = await withProductionOperation(async (session) => {
     const pulled = await repository.removeFileCheckIfMutable(taskId, fileCheckId, { session });
     if (!pulled) throw conflict('Production file check changed concurrently or task is locked');
-    const aggregate = aggregateStatus(pulled.fileChecks || []);
+    let aggregate = aggregateStatus(pulled.fileChecks || []);
+    if (aggregate.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
+      // Removing a slot changes the print set. Keep the files but require a fresh QC submission.
+      const fileChecks = pulled.fileChecks.map((file) => isScoredScaleOutput(file)
+        ? { ...file, qcStatus: productionQcStatuses.NOT_READY }
+        : file);
+      aggregate = { ...aggregateStatus(fileChecks), fileChecks, qcBy: null, qcAt: null, readyAt: null };
+    }
     await repository.updateById(taskId, aggregate, { session });
     const result = { ...pulled, ...aggregate };
     await transitionOrderItemStatus(task.orderItemId, orderItemStatusForProductionAggregate(aggregate, 'manual'), session);
