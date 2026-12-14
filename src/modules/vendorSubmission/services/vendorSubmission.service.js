@@ -43,10 +43,12 @@ async function assertCurrentVendorSelection(submission) {
   const snapshot = submission.payloadSnapshot || {};
   const matches = (taskId, productId, centerId, sku) => {
     const task = byTask.get(String(taskId || ''));
+    if (!task || task.status !== 'READY_TO_SEND_VENDOR') {
+      throw conflict('Production task is no longer ready for dispatch');
+    }
     const product = task?.vendorProductSnapshot || task?.vendorProduct;
     const center = task?.vendorCostCenterSnapshot || task?.vendorCostCenter;
-    return task?.status === 'READY_TO_SEND_VENDOR'
-      && productId && snapshotId(product) === productId
+    return productId && snapshotId(product) === productId
       && (centerId ? snapshotId(center) === centerId : sku && center?.sku === sku);
   };
   const primaryMatches = matches(
@@ -62,7 +64,9 @@ async function assertCurrentVendorSelection(submission) {
     null, item.costCenterSnapshot?.vendorProductSKU,
   ));
   if (!primaryMatches || !bundleMatches || !fulfillmentGroupMatches) {
-    throw conflict('Vendor selection changed before dispatch. Refresh the production task and rebuild the submission.');
+    throw conflict('Vendor selection changed before dispatch. Refresh the production task and rebuild the submission.', {
+      reason: 'VENDOR_SELECTION_CHANGED', submissionId: String(submission._id || submission.id),
+    });
   }
 }
 
@@ -384,6 +388,21 @@ async function recordSubmissionOperation({ action, submission, authContext = {},
     if (session) throw error;
     logger.warn('vendor_submission_audit_write_failed', { action, entityId, error });
   }
+}
+
+async function openVendorFailureCase(submission, selectionChanged = false) {
+  const provider = submission.provider || 'Vendor';
+  const outOfStock = Array.isArray(submission.submittedResponse?.errors)
+    && submission.submittedResponse.errors.some((item) => item?.error === 'Out of stock');
+  const reason = outOfStock ? 'Out of stock. Check availability or remap the item.' : 'Review the vendor response and item mapping before retrying.';
+  await orderPublic.ensureOpenOrderCase({
+    orderId: String(submission.orderId),
+    orderItemId: String(submission.orderItemId),
+    caseType: 'VENDOR_SUBMISSION',
+    severity: 'HIGH',
+    title: selectionChanged ? 'Vendor selection changed before dispatch' : `Vendor submission failed - ${provider}`,
+    description: `${selectionChanged ? 'Check the current mapping and rebuild the submission.' : reason} Submission ${submission._id || submission.id}.`,
+  }, { system: true, source: 'VENDOR_SUBMISSION' });
 }
 
 async function notifyOrderOwnerOfFailure(submission) {
@@ -830,10 +849,21 @@ async function dispatchAfterQc(productionTaskId, authContext) {
     return submitToVendor(String(existing._id), { dryRun: false }, authContext);
   }
   if (existing && existing.status !== vendorSubmissionStatuses.READY) {
+    if (existing.status === vendorSubmissionStatuses.FAILED) {
+      const failed = await repository.findById(existing._id);
+      if (failed?.status === vendorSubmissionStatuses.FAILED) await openVendorFailureCase(failed);
+    }
     logger.warn('qc_vendor_dispatch_requires_review', { productionTaskId, submissionId: existing._id, status: existing.status });
     return;
   }
-  return createAndSubmitFromProductionTask(productionTaskId, authContext);
+  try {
+    return await createAndSubmitFromProductionTask(productionTaskId, authContext);
+  } catch (error) {
+    if (error.details?.reason !== 'VENDOR_SELECTION_CHANGED') throw error;
+    const stale = await repository.findById(error.details.submissionId);
+    if (stale?.status === vendorSubmissionStatuses.READY) await openVendorFailureCase(stale, true);
+    return { deferred: true, reason: error.details.reason };
+  }
 }
 
 async function createAndSubmitFromProductionTask(productionTaskId, authContext) {
@@ -1172,7 +1202,8 @@ async function cancelAfterExternalCancellation(submissionId, payload = {}, authC
 async function retry(submissionId, payload = {}, authContext) {
   const submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
-  await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  const order = await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  if (order?.caseStatus === 'OPEN') throw conflict('Resolve the open order case before retrying');
   if (submission.status !== vendorSubmissionStatuses.FAILED) {
     throw conflict('Only failed vendor submissions can be retried', { status: submission.status });
   }
@@ -1566,7 +1597,10 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   const dryRun = payload.dryRun !== false;
   let submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
-  await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  const currentOrder = await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  if (!dryRun && submission.status === vendorSubmissionStatuses.READY && currentOrder?.caseStatus === 'OPEN') {
+    throw conflict('Resolve the open order case before submitting');
+  }
 
   if (submission.status === vendorSubmissionStatuses.SUBMITTED) {
     if (dryRun) return toVendorSubmissionDto(submission, { detail: true });
@@ -1717,6 +1751,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
           metadata: { provider: adapter.provider },
         });
         if (!knownUnsent) await syncBundledSiblingSubmissionsOnFailure(claimed, error, adapter, authContext);
+        await openVendorFailureCase(failed);
       }
     } else {
       const needsReview = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
@@ -1828,8 +1863,10 @@ async function reconcileMerchizeImports(limit) {
         changes: { status: { from: row.status, to: status } },
         metadata: { provider: 'MERCHIZE' },
       });
-      if (failed) counts.failed += 1;
-      else {
+      if (failed) {
+        counts.failed += 1;
+        await openVendorFailureCase(active);
+      } else {
         await finalizeMerchizeHandoff(active, { ...authContext, accountId: active.submittedBy });
         counts.submitted += 1;
       }
