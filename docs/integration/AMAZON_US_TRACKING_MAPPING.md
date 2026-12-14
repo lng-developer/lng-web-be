@@ -63,4 +63,4 @@ Portal kiểm tra mã 22 số có đầu 92, 93 hoặc 94, ba số mã dịch v�
 
 Bảng nội bộ dùng 170 mã dịch vụ đã chọn từ [USPS Appendix I, 24/06/2026](https://postalpro.usps.com/mnt/glusterfs/2026-06/Service_Type_Codes_Appendix_I_06242026.xlsx) và [Global Direct Entry, bảng B](https://prc.arkcase.com/api/prc-dockets/filing/downloadFile?fileId=204670&inline=true#page=14). Mã hoàn hàng và mã chưa rõ không được dùng để tự suy dịch vụ.
 
-Riêng Mangotee với nhãn `FASTUS` hoặc `supplier` vẫn chỉ dùng tuyến `921449…` đã kiểm chứng. Khi có hãng USPS rõ ràng, áp dụng cùng bảng mã USPS cho 7 vendor. Với các tuyến chuyển tiếp LNG Group đã cấu hình, giữ quy tắc nhận diện theo tracking. Không sửa mã gốc trong cơ sở dữ liệu.
+Riêng Mangotee với nhãn `FASTUS` hoặc `supplier` vẫn chỉ dùng tuyến `921449…` đã kiểm chứng. Với nhãn `supplier`, Portal cũng nhận diện USPS Ground Advantage từ mã hợp lệ khi Mangotee trả về dịch vụ chung `standard`. Khi có hãng USPS rõ ràng, áp dụng cùng bảng mã USPS cho 7 vendor. Với các tuyến chuyển tiếp LNG Group đã cấu hình, giữ quy tắc nhận diện theo tracking. Không sửa mã gốc trong cơ sở dữ liệu.

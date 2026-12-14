@@ -81,7 +81,8 @@ function normalizeForAmazon(
   const validTracking = AMAZON_TRACKING_NUMBER_PATTERN.test(String(trackingNumber || '')) ? String(trackingNumber) : '';
   const usps = uspsBarcode(validTracking);
   const supported = SUPPORTED_TRACKING_PROVIDERS.includes(provider);
-  const fallback = !service && !explicitMethod && supported && allowBacklogTrackingFallback
+  const mangoteeStandard = provider === 'MANGOTEE' && reported === 'supplier' && service === 'standard';
+  const fallback = (!service || mangoteeStandard) && !explicitMethod && supported && allowBacklogTrackingFallback
     ? backlogShipMethod(provider, reported, validTracking, usps) : '';
   const shipMethod = explicitMethod || fallback;
   const methodCarrier = AMAZON_SHIPPING_SERVICES[shipMethod];

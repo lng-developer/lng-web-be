@@ -162,6 +162,21 @@ describe('Amazon tracking normalization', () => {
     })).toMatchObject({ carrierCode: '', shipMethod: '', trackingNumber, trackingFallbackApplied: false });
   });
 
+  it.each([
+    ['MANGOTEE', 'supplier', 'standard', '9214490123456700000018', false],
+    ['MANGOTEE', 'supplier', 'standard', '4201234567899214490123456700000019', true],
+    ['MANGOTEE', 'supplier', 'standard', '9212490123456700000010', true],
+    ['MANGOTEE', 'supplier', 'express', '9214490123456700000018', true],
+    ['MANGOTEE', 'FASTUS', 'standard', '9214490123456700000018', true],
+    ['LNG_GROUP', 'VIETTEL_POST', 'standard', '9214490123456700000018', true],
+  ])('leaves %s / %s / %s / %s unresolved outside the supplier exception',
+    (provider, carrier, vendorShipMethod, trackingNumber, allowBacklogTrackingFallback) => {
+      expect(normalizeForAmazon({ provider, carrier, vendorShipMethod, trackingNumber }, {
+        ...options, allowBacklogTrackingFallback,
+      })).toMatchObject({ carrierCode: '', shipMethod: '', trackingNumber, trackingFallbackApplied: false });
+    },
+  );
+
   it.each(['MERCHIZE', 'MANGOTEE', 'LENFUL', 'PRINTWAY', 'MERCHFOX'])('uses tracking evidence for %s', provider => {
     const row = { provider, firstSeen: '2026-11-17T01:00:00Z', vendorShipDate: '2026-11-17' };
     const backlog = { ...options, allowBacklogTrackingFallback: true };
