@@ -751,23 +751,27 @@ async function markTerminal(commandId, submissionId, body, authContext) {
 
   if (!terminalStatuses.includes(submission.status)) {
     const statuses = amazonTrackingSubmissionStatuses;
-    const diagnostics = body.result?.diagnostics || [];
+    const rawEvidence = !body.status;
+    if (rawEvidence && !submission.amazonBatchId) throw conflict('Record the Amazon batch ID before sending its report');
+    let diagnostics = body.result?.diagnostics || [];
     const processingReport = body.result?.processingReport
       || diagnostics.find(message => /Number of records (?:processed|successful)\t|original-record-number\t/i.test(message))
       || null;
-    const history = diagnostics.join('\n');
+    const history = body.result?.feedHistory || diagnostics.join('\n');
+    if (rawEvidence) diagnostics = processingReport ? [processingReport.slice(0, 2000)] : [history.slice(0, 500)];
     const activated = history.match(/records that were activated:\s*(\d+)/i)?.[1];
     const errors = history.match(/records with errors:\s*(\d+)/i)?.[1];
+    const historyDone = /\b(?:DONE|COMPLETE|COMPLETED|SUCCESS|SUCCEEDED)\b/i.test(history);
     const rejectedStatus = /\bstatus\s*:\s*(?:FAILED|CANCELLED|ERROR)\b/i.test(history)
       || history.split(/[\r\n\t]+/).some(field => /^(?:\d{6,} +)?(?:FAILED|CANCELLED|ERROR)$/i.test(field.trim()));
     const failedBeforeUpload = submission.status === statuses.PENDING && !submission.submittedAt && !submission.amazonBatchId
       && activated == null && errors == null;
-    const batchRejected = body.status === statuses.FAILED && !processingReport && (
-      failedBeforeUpload || (rejectedStatus && Number(activated ?? 0) === 0)
-    );
+    const batchRejected = !processingReport && ((body.status === statuses.FAILED && failedBeforeUpload)
+      || ((rawEvidence || body.status === statuses.FAILED) && rejectedStatus && Number(activated ?? 0) === 0));
     const { importedCount, failedCount, rows, outcomes, hasCompleteReportCounts } = getAmazonTrackingOutcomes({
       ...submission,
-      status: body.status,
+      // Evaluate reported rows as a terminal result candidate before persisting the outcome.
+      status: body.status || statuses.SUCCEEDED,
       result: {
         importedCount: batchRejected ? 0 : Number(activated ?? 0),
         failedCount: batchRejected ? submission.rowCount : Number(errors ?? 0),
@@ -777,11 +781,12 @@ async function markTerminal(commandId, submissionId, body, authContext) {
     });
     const allConfirmed = importedCount === submission.rowCount && failedCount === 0;
     const allFailed = importedCount === 0 && failedCount === submission.rowCount;
-    const completeReport = hasCompleteReportCounts && rows.length === submission.rowCount
+    const completeReport = hasCompleteReportCounts && !/^\s*</.test(processingReport || '') && rows.length === submission.rowCount
       && outcomes.filter(outcome => outcome.status === 'CONFIRMED').length === importedCount
       && outcomes.filter(outcome => outcome.status === 'FAILED').length === failedCount;
-    const completeHistory = batchRejected || (allConfirmed && body.status === statuses.SUCCEEDED)
-      || (allFailed && activated != null && errors != null);
+    const completeHistory = batchRejected || (rawEvidence
+      ? historyDone && !rejectedStatus && activated != null && errors != null && (allConfirmed || allFailed)
+      : (allConfirmed && body.status === statuses.SUCCEEDED) || (allFailed && activated != null && errors != null));
     if (!(processingReport ? completeReport : completeHistory)) {
       if (command.status !== extensionCommandStatuses.WAITING_AMAZON) {
         const parked = await extensionCommandRepository.updateClaimed({
@@ -793,6 +798,7 @@ async function markTerminal(commandId, submissionId, body, authContext) {
         });
         if (!parked) throw conflict('Tracking command changed; retry the result callback');
       }
+      if (rawEvidence) return toSubmissionDto(submission);
       throw conflict('Amazon tracking results are incomplete; retry the result callback');
     }
     const status = allConfirmed ? statuses.SUCCEEDED : allFailed ? statuses.FAILED : statuses.PARTIAL_FAILED;
