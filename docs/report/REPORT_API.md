@@ -6,13 +6,15 @@ All routes require `REPORTS:READ`.
 
 Common query filters are `dateFrom`, `dateTo`, `shopId`, `salesChannelCode`, `marketplaceCode`, `sellerEmployeeCode`, and `teamId`. Unsupported filters are stripped by validation.
 
-Finance snapshot dates are filtered and grouped in `Asia/Ho_Chi_Minh`; the date range is inclusive.
+Send `timeZone=Asia/Ho_Chi_Minh` or `timeZone=America/Los_Angeles` to set the reporting calendar. Finance uses inclusive ISO timestamp bounds and groups by the selected local day, with `Asia/Ho_Chi_Minh` as the default. When a time zone is supplied, Ads uses the local calendar dates of those bounds to select whole marketplace reporting days. Ads values retain their source day.
 
 ## GET /api/reports/product-sales
 
-Pass a calendar month such as `?month=2026-12`. The report uses the order date in Asia/Ho_Chi_Minh and the caller's global or shop report access. Cancelled, refunded and replacement orders and lines are excluded.
+Pass both `dateFrom` and `dateTo` as inclusive ISO timestamps, or pass a calendar month such as `?month=2026-12`. For a calendar month, the report derives the order date bounds from the selected time zone, defaulting to `Asia/Ho_Chi_Minh`. The caller's global or shop report access applies in both cases. Cancelled, refunded and replacement orders and lines are excluded.
 
 Each row contains `type`, `size`, `color`, `units` and `unknownQuantityLines`. Missing attributes are returned as null. Units reflect the original marketplace quantity. Lines with an unknown original quantity contribute to the warning count. Clients can combine attribute filters and sum the matching groups.
+
+Pass `includeVendorBreakdown=true` to include `vendorBreakdown` in each row. Each entry groups the original quantities for the vendor assigned to the line's fulfillment plan and includes `vendorId`, `vendorName`, `units` and `unknownQuantityLines`. Unassigned lines remain in the totals under a null vendor ID.
 
 ## GET /api/reports/finance/daily
 
@@ -106,6 +108,8 @@ Pass `includeSellerAvatars=true` to include `sellerAvatarUrl` from the seller's 
 ## GET /api/reports/finance/seller-daily
 
 Returns one P&L row per calculation date, seller, and currency. It includes revenue, base and additional fulfillment cost, marketplace fee, refund, discount, tax, operating cost, seller-attributed ad spend, and net profit. Rows with missing fulfillment cost keep `totalCostAmount` and `additionalFulfillmentCostAmount` as `null`, and retain `partialGrossProfitAmount` and `partialNetProfitAmount` for their costed items. These subtotals allocate the seller-day operating cost and ad spend by the costed items' share of seller-day revenue; `costedItemCount` declares that coverage.
+
+`salesProfit` supplies Sales Report values in minor currency units. Profit 1 deducts R&C (refund and cancellation adjustment), discount, marketplace fee, and fulfillment total cost (shown as Base Cost in Sales Report) from revenue. Profit 2 deducts Ads and operating cost from Profit 1. Missing inputs mark known subtotals as provisional. The first row per seller and currency can include `salesProfitOnEmptyDates` for days with recorded operating cost or confirmed zero Ads but no order row.
 
 ## GET /api/reports/finance/by-team
 

@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildOrderPostmanCollections');
 
-const expectedCounts = { order: 36, customization: 13, integration: 16 };
+const expectedCounts = { order: 37, customization: 13, integration: 24 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('order pipeline Postman collections', () => {

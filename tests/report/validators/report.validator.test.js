@@ -2,8 +2,20 @@ const {
   baseReportQuerySchema,
   financeOrderProfitabilityQuerySchema,
   financeReportQuerySchema,
+  productSalesQuerySchema,
   validate,
 } = require('../../../src/modules/report/validators/report.validator');
+
+test.each([
+  ['finance', financeReportQuerySchema, {}],
+  ['product sales', productSalesQuerySchema, { month: '2026-11' }],
+])('%s accepts supported report calendars and rejects an unknown time zone', (_name, schema, query) => {
+  expect(validate(schema, { ...query, timeZone: 'America/Los_Angeles' }).value.timeZone).toBe('America/Los_Angeles');
+  expect(validate(schema, { ...query, timeZone: 'Asia/Ho_Chi_Minh' }).value.timeZone).toBe('Asia/Ho_Chi_Minh');
+  expect(validate(schema, { ...query, timeZone: 'America/Unknown' }).details).toEqual([
+    expect.objectContaining({ path: ['timeZone'] }),
+  ]);
+});
 
 test('base report query preserves seller and team filters', () => {
   const result = validate(baseReportQuerySchema, {
