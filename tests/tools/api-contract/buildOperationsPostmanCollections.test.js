@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildOperationsPostmanCollections');
 
-const expectedCounts = { catalog: 24, mapping: 46, vendor: 39, media: 11 };
+const expectedCounts = { catalog: 24, mapping: 46, vendor: 45, media: 11 };
 
 function requests(collection) {
   return collection.item.flatMap((folder) => folder.item);

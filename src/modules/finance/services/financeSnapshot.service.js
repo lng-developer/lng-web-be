@@ -30,9 +30,9 @@ const financeAccess = require('./financeAccess.service');
 const { toFinanceSnapshotDto, toOrderFinanceSummaryDto, toPaginatedResponse, toOrderFinanceRowDto } = require('../dtos/financeSnapshot.dto');
 
 const { isDeepStrictEqual } = require('node:util');
+const { reportDateKey } = require('../../../shared/utils/reportTimeZone');
 const requests = require('../repositories/financeRecalculationRequest.repository');
 const pendingSnapshotPages = new Map();
-const reportDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
 
 async function withOrderGuard(orderId, work) {
   await requests.prepareGuard(orderId);
@@ -595,7 +595,7 @@ async function missingSnapshotItems(query = {}) {
     for (const item of items) {
       const code = parseSellerEmployeeCode(item.sku);
       if (!dimensions.has(code)) dimensions.set(code, await resolveSellerDimensions(item));
-      const row = { ...item, ...dimensions.get(code), date: item.orderedAt ? reportDateKey(item.orderedAt) : null };
+      const row = { ...item, ...dimensions.get(code), date: item.orderedAt ? reportDateKey(item.orderedAt, query.timeZone) : null };
       if (['sellerAccountId', 'teamId', 'departmentId'].some(key => query[key] && String(row[key]) !== String(query[key]))) continue;
       if (Array.isArray(query.accessOr) && !query.accessOr.some(condition => Object.entries(condition).every(([key, value]) => String(row[key]) === String(value)))) continue;
       missing.push(row);
@@ -709,16 +709,12 @@ function toDate(value) {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
-function reportDateKey(value) {
-  return reportDateFormatter.format(new Date(value));
-}
-
-function countDays(dateFrom, dateTo) {
+function countDays(dateFrom, dateTo, timeZone) {
   const start = toDate(dateFrom);
   const end = toDate(dateTo);
   if (!start || !end || end < start) return 0;
-  const startUtc = new Date(reportDateKey(start)).getTime();
-  const endUtc = new Date(reportDateKey(end)).getTime();
+  const startUtc = new Date(reportDateKey(start, timeZone)).getTime();
+  const endUtc = new Date(reportDateKey(end, timeZone)).getTime();
   return Math.floor((endUtc - startUtc) / 86400000) + 1;
 }
 
@@ -798,9 +794,9 @@ async function getReportDays(query = {}) {
 async function getReportDateKeys(query = {}) {
   const bounds = query.dateFrom && query.dateTo ? null : await repository.findDateBounds(query);
   const start = toDate(query.dateFrom || bounds?.dateFrom);
-  const days = countDays(start, query.dateTo || bounds?.dateTo);
+  const days = countDays(start, query.dateTo || bounds?.dateTo, query.timeZone);
   if (!start || !days) return [];
-  const firstDay = new Date(reportDateKey(start));
+  const firstDay = new Date(reportDateKey(start, query.timeZone));
   return Array.from({ length: days }, (_, index) => {
     const date = new Date(firstDay.getTime() + index * 86400000);
     return date.toISOString().slice(0, 10);

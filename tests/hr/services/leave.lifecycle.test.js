@@ -167,6 +167,13 @@ describe('leave persisted lifecycle', () => {
   });
 
   beforeEach(async () => {
+    jest.useFakeTimers({
+      now: new Date('2026-12-14T00:00:00.000Z'),
+      doNotFake: [
+        'hrtime', 'nextTick', 'performance', 'queueMicrotask',
+        'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout',
+      ],
+    });
     await Promise.all([
       AttendanceDaily.deleteMany({}),
       AuditEvent.deleteMany({}),
@@ -182,6 +189,8 @@ describe('leave persisted lifecycle', () => {
     resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => workContext(workDateKey));
     await seedProfile();
   });
+
+  afterEach(() => jest.useRealTimers());
 
   test('repeated approval persists one debit, attendance projection, audit event and inbox item', async () => {
     const request = await seedRequest();

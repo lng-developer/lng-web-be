@@ -1,4 +1,5 @@
-const { profitStages } = require('./reportProfitStages');
+const { profitStages, salesReportProfit } = require('./reportProfitStages');
+const { reportDateKey, reportDayStart } = require('../../../shared/utils/reportTimeZone');
 const authPublic = require('../../auth/public');
 const financePublic = require('../../finance/public');
 const hrPublic = require('../../hr/public');
@@ -139,7 +140,7 @@ function operatingScope(row, query) {
 
 function reportDayCount(query) {
   if (!query.dateFrom || !query.dateTo) return null;
-  const key = value => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value));
+  const key = value => reportDateKey(value, query.timeZone);
   return Math.round((new Date(key(query.dateTo)) - new Date(key(query.dateFrom))) / 86400000) + 1;
 }
 
@@ -336,11 +337,16 @@ async function getFinanceCoverage(query = {}, authContext) {
   return result.map(toFinanceCoverageDto);
 }
 
-async function getProductSales({ month }, authContext) {
-  const dateFrom = new Date(`${month}-01T00:00:00+07:00`);
-  const [year, monthNumber] = month.split('-').map(Number);
-  const endExclusive = Date.UTC(year, monthNumber, 1) - 7 * 60 * 60 * 1000;
-  const scoped = applyReportScope({ dateFrom, dateTo: new Date(endExclusive - 1) }, authContext);
+async function getProductSales({ month, timeZone, dateFrom, dateTo, includeVendorBreakdown }, authContext) {
+  if (month) {
+    const firstDay = `${month}-01`;
+    const nextMonth = new Date(firstDay);
+    nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+    dateFrom = reportDayStart(firstDay, timeZone);
+    const endExclusive = reportDayStart(nextMonth.toISOString().split('T')[0], timeZone).getTime();
+    dateTo = new Date(endExclusive - 1);
+  }
+  const scoped = applyReportScope({ dateFrom, dateTo, includeVendorBreakdown }, authContext);
   if (!scoped) return [];
   const rows = await orderPublic.summarizeProductSales(scoped);
   return rows.map(toProductSalesRowDto);
@@ -616,7 +622,7 @@ async function getFinanceSellerDaily(query = {}, authContext) {
   }
   const days = reportDayCount(query);
   if (days && query.dateFrom) {
-    const firstDay = new Date(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(query.dateFrom)));
+    const firstDay = new Date(reportDateKey(query.dateFrom, query.timeZone));
     const dates = Array.from({ length: days }, (_, index) => new Date(firstDay.getTime() + index * 86400000).toISOString().slice(0, 10));
     const accounts = [...new Set([...rows.values()].map(row => row.sellerAccountId).filter(Boolean).map(String))];
     const calendarCosts = await financePublic.resolveOperatingCosts(accounts.flatMap(sellerAccountId => dates.map(date => ({ sellerAccountId, date }))));
@@ -630,9 +636,37 @@ async function getFinanceSellerDaily(query = {}, authContext) {
       rows.set(key, { ...row, operatingCostByDate: costs });
     }
   }
+  const firstDate = query.dateFrom ? reportDateKey(query.dateFrom, query.timeZone) : null;
+  const lastDate = query.dateTo ? reportDateKey(query.dateTo, query.timeZone) : null;
+  const assumeZeroForNovember = firstDate?.startsWith('2026-11-') && lastDate?.startsWith('2026-11-');
+  const calendarsIncluded = new Set();
   return [...rows.values()]
     .sort((left, right) => sellerDailyKey(left).localeCompare(sellerDailyKey(right)))
-    .map(row => toFinanceSellerDailyDto(operatingScope(row, scopedQuery)));
+    .map(row => {
+      const scopedRow = operatingScope(row, scopedQuery);
+      const salesProfit = salesReportProfit(scopedRow, assumeZeroForNovember);
+      const sellerKey = sellerPerformanceKey(row);
+      if (!firstDate || !lastDate || calendarsIncluded.has(sellerKey)) {
+        return toFinanceSellerDailyDto({ ...scopedRow, salesProfit });
+      }
+      calendarsIncluded.add(sellerKey);
+      const zeroAdsDates = new Set(scopedRow.confirmedZeroAdsDates);
+      const calendarCosts = scopedRow.operatingCostByDate || {};
+      const emptyDates = [...new Set([...Object.keys(calendarCosts), ...zeroAdsDates])]
+        .filter(date => date >= firstDate && date <= lastDate && !rows.has(sellerDailyKey({ ...row, date })));
+      const salesProfitOnEmptyDates = Object.fromEntries(emptyDates.map(date => {
+        const { profit2Amount, profit2MissingInputs } = salesReportProfit({
+          date,
+          cancelledRevenueAdjustmentAmount: 0,
+          totalCostAmount: 0,
+          adsCoverage: zeroAdsDates.has(date) ? 'RECORDED' : 'MISSING',
+          adSpendAmount: 0,
+          operatingCostByDate: calendarCosts,
+        }, assumeZeroForNovember);
+        return [date, { profit2Amount, profit2MissingInputs }];
+      }));
+      return toFinanceSellerDailyDto({ ...scopedRow, salesProfit, salesProfitOnEmptyDates });
+    });
 }
 
 async function getFinanceByTeam(query = {}, authContext) {

@@ -983,7 +983,9 @@ function importedVariation(pattern) {
 }
 
 async function summarizeProductSales(query) {
-  const cost = '$mapped.fulfillmentPlan.vendorCostCenter';
+  const plan = '$mapped.fulfillmentPlan';
+  const cost = plan + '.vendorCostCenter';
+  const { includeVendorBreakdown } = query;
   const excluded = { $nin: [orderStatuses.CANCELLED, orderStatuses.REFUNDED] };
   return Order.aggregate([
     { $match: { ...buildFilter(query), status: excluded, replacementOfOrderId: null, replacementOfOrderItemId: null } },
@@ -992,6 +994,9 @@ async function summarizeProductSales(query) {
       pipeline: [{ $project: {
         'items.orderItemId': 1, 'items.listingVariant.productTypeGroup': 1,
         'items.fulfillmentPlan.vendorProduct.name': 1, 'items.fulfillmentPlan.vendorCostCenter': 1,
+        ...(includeVendorBreakdown && {
+          'items.fulfillmentPlan.vendor': 1, 'items.fulfillmentPlan.vendorProduct.vendor': 1,
+        }),
       } }], as: 'projection',
     } },
     itemsLookupStage(),
@@ -1026,10 +1031,26 @@ async function summarizeProductSales(query) {
           importedVariation('(?:^|[,;])\\s*(?:choose (?:your )?)?sizes?\\s*:\\s*([^,;]+)')),
         color: salesAttribute(cost + '.standardColor', cost + '.vendorColor', '$items.variantRaw.color', '$items.variantRaw.Color',
           importedVariation('(?:^|[,;])\\s*(?:choose (?:your )?)?colou?rs?\\s*:\\s*([^,;]+)')),
+        ...(includeVendorBreakdown && {
+          vendorId: salesAttribute(plan + '.vendor.id', plan + '.vendorProduct.vendor.id'),
+        }),
       },
       units: { $sum: '$soldQuantity' },
       unknownQuantityLines: { $sum: { $cond: [{ $gt: ['$soldQuantity', 0] }, 0, 1] } },
+      ...(includeVendorBreakdown && {
+        vendorName: { $max: salesAttribute(plan + '.vendor.name', plan + '.vendorProduct.vendor.name',
+          plan + '.vendor.code', plan + '.vendorProduct.vendor.code') },
+      }),
     } },
+    ...(includeVendorBreakdown ? [{ $group: {
+      _id: { type: '$_id.type', size: '$_id.size', color: '$_id.color' },
+      units: { $sum: '$units' },
+      unknownQuantityLines: { $sum: '$unknownQuantityLines' },
+      vendorBreakdown: { $push: {
+        vendorId: '$_id.vendorId', vendorName: '$vendorName', units: '$units',
+        unknownQuantityLines: '$unknownQuantityLines',
+      } },
+    } }] : []),
     { $sort: { units: -1, '_id.type': 1, '_id.size': 1, '_id.color': 1 } },
   ]).collation({ locale: 'en', strength: 2 }).allowDiskUse(true);
 }

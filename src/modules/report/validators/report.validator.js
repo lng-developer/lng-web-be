@@ -1,6 +1,8 @@
 const Joi = require('joi');
+const { ALLOWED_REPORT_TIMEZONES } = require('../../../shared/utils/reportTimeZone');
 
 const objectId = Joi.string().hex().length(24);
+const reportTimeZone = Joi.string().trim().valid(...ALLOWED_REPORT_TIMEZONES);
 
 function validate(schema, payload) {
   const result = schema.validate(payload, { abortEarly: false, stripUnknown: true, convert: true });
@@ -26,6 +28,7 @@ const baseReportQuerySchema = Joi.object({
   sellerAttributionSource: Joi.string().trim().uppercase().valid('CAMPAIGN_NAME', 'PORTFOLIO_NAME', 'UNASSIGNED'),
   teamId: objectId,
   departmentId: objectId,
+  timeZone: reportTimeZone,
 });
 
 const financeReportQuerySchema = baseReportQuerySchema.keys({
@@ -51,8 +54,12 @@ const vendorPerformanceQuerySchema = baseReportQuerySchema.keys({
 
 module.exports = {
   productSalesQuerySchema: Joi.object({
-    month: Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])$/).required(),
-  }),
+    month: Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])$/),
+    dateFrom: Joi.date().iso(),
+    dateTo: Joi.date().iso().min(Joi.ref('dateFrom')),
+    timeZone: reportTimeZone,
+    includeVendorBreakdown: Joi.boolean(),
+  }).xor('month', 'dateFrom').and('dateFrom', 'dateTo'),
   baseReportQuerySchema,
   financeReportQuerySchema,
   financeBySellerQuerySchema,
