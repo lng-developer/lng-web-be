@@ -593,7 +593,23 @@ async function getExpandedOrder(orderId, authContext = {}) {
   return { order, items };
 }
 
-async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) {
+async function withWorkbenchActualCosts(rows, authContext) {
+  const ids = rows.flatMap((row) => row.items.map(({ item }) => String(item._id || item.id)));
+  if (!ids.length) return rows;
+  const finance = require('../../finance/public');
+  const costs = await finance.listActualFulfillmentTotals(ids, authContext);
+  if (!costs.length) return rows;
+  const byItemId = new Map(costs.map((cost) => [cost.orderItemId, cost]));
+  return rows.map((row) => ({
+    ...row,
+    items: row.items.map((entry) => ({
+      ...entry,
+      actualFulfillmentCost: byItemId.get(String(entry.item._id || entry.item.id)),
+    })),
+  }));
+}
+
+async function listOrderWorkbench(query = {}, authContext = {}, { includeActualCosts = false, ...telemetry } = {}) {
   const startedAt = Date.now();
   if (process.env.ORDER_WORKBENCH_PROJECTION_READ === 'true' && !telemetry.forceSourceRead) {
     const stageDurations = {};
@@ -603,7 +619,10 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
     const projectionRows = query.view === 'table'
       ? projectionPage.items
       : await enrichProjectionDetails(projectionPage.items || [], stageDurations);
-    const items = projectionRows.map(toOrderWorkbenchRow);
+    const rows = projectionRows.map(toOrderWorkbenchRow);
+    const items = includeActualCosts ? await measureWorkbenchStage(stageDurations, 'actualCosts', () => (
+      withWorkbenchActualCosts(rows, authContext)
+    )) : rows;
     warnIfWorkbenchSlow(startedAt, {
       orderCount: items.length,
       itemCount: items.reduce((total, row) => total + (row.items || []).length, 0),
@@ -656,7 +675,7 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
       () => loadScaleProfiles([...productionByItemId.values()].flatMap(scaleWorkerAccountIds)),
     ),
   ]);
-  const items = orders.map((order) => ({
+  const rows = orders.map((order) => ({
     order,
     shop: shopById.get(String(order.shopId)) || null,
     case: caseByOrderId.get(String(order._id || order.id)) || null,
@@ -679,6 +698,9 @@ async function listOrderWorkbench(query = {}, authContext = {}, telemetry = {}) 
     }),
   }));
 
+  const items = includeActualCosts ? await measureWorkbenchStage(stageDurations, 'actualCosts', () => (
+    withWorkbenchActualCosts(rows, authContext)
+  )) : rows;
   warnIfWorkbenchSlow(startedAt, {
     orderCount: orders.length,
     itemCount: allItems.length,

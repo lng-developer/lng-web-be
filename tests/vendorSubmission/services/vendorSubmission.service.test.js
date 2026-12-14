@@ -65,6 +65,7 @@ jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.r
   listCostBundle: jest.fn(),
   claimTwinklprintPlace: jest.fn(),
   finishTwinklprintPlace: jest.fn(),
+  recordTwinklprintReadback: jest.fn(),
   findClaimedBundleOwner: jest.fn(),
   findQcDispatchState: jest.fn(),
   quarantineStaleClaim: jest.fn(),
@@ -863,13 +864,14 @@ describe('vendorSubmission.service', () => {
       submitRegistry.getAdapter.mockReturnValue({ provider: 'TWINKLPRINT', submitPayload: jest.fn() });
     });
 
-    test('pays the existing order once and starts actual cost sync', async () => {
+    test('pays the existing order once and makes it due for the cost job', async () => {
       const result = await run();
       expect(result.status).toBe('SUBMITTED');
       expect(result.awaitingPaymentAmount).toBeUndefined();
       expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledWith(expect.any(Object), 'TEST-1');
       expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledTimes(1);
-      expect(repository.recordVendorCostCheck).toHaveBeenCalled();
+      expect(repository.finishTwinklprintPlace).toHaveBeenCalledWith([waiting], 'Confirmed');
+      expect(repository.recordVendorCostCheck).not.toHaveBeenCalled();
       expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
     });
     test('checks the full bundle when payment starts from a sibling submission', async () => {
@@ -1222,11 +1224,13 @@ describe('vendorSubmission.service', () => {
 
     const result = await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
     expect(result.status).toBe('SUBMITTED');
+    expect(adapter.fetchOrderDetail).not.toHaveBeenCalled();
+    repository.listPendingVendorCosts.mockResolvedValue([current]);
+    const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await retryPendingCosts();
     expect(adapter.fetchOrderDetail).toHaveBeenCalledWith('BP-1', expect.any(Object));
     if (scenario !== 'available') {
       expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
-      repository.listPendingVendorCosts.mockResolvedValue([current]);
-      const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
       await retryPendingCosts();
     }
     expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
@@ -1382,14 +1386,15 @@ describe('vendorSubmission.service', () => {
         shipping_cost: 5.49, import_tax: 0.2, currency: 'USD' },
     }) });
 
-    await service.syncVendorCosts(row);
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await trySyncSubmittedCosts(row);
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'MERCHIZE_ORDER_DETAIL', vendorBaseCostAmount: 250, shippingAmount: 549, taxAmount: 20,
       additionalFeesAmount: 40, totalAmount: 859, currency: 'USD',
     }), { persistSource: expect.any(Function) });
   });
 
-  test('syncs TwinklPrint charges only for matching SKU and quantity', async () => {
+  test('stores TwinklPrint quotes separately and syncs charges only for matching SKU and quantity', async () => {
     const row = { ...submission, provider: 'TWINKLPRINT', status: 'SUBMITTED', vendorExternalOrderId: 'TW-1',
       payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: 'TW-1', fulfillQty: 1,
         vendorCostCenter: { sku: 'TEE', currency: 'USD' } } };
@@ -1397,12 +1402,18 @@ describe('vendorSubmission.service', () => {
     repository.listCostBundle.mockResolvedValue([row]);
     const detail = { order_id: 'TW-1', subtotal: 18.15, shipping_fee: 9, total: 28.15 };
     const fetchOrderDetail = jest.fn()
+      .mockResolvedValueOnce({ ...detail, status: 'New', pendingCost: true, awaitingPaymentAmount: 2815,
+        items: [{ sku: 'TEE', quantity: 1 }] })
       .mockResolvedValueOnce({ ...detail, items: [{ sku: 'WRONG', quantity: 1 }] })
       .mockResolvedValueOnce({ ...detail, items: [{ sku: 'TEE', quantity: 1 }] });
     submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
-    await service.syncVendorCosts(row);
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await trySyncSubmittedCosts(row);
+    expect(repository.recordTwinklprintReadback).toHaveBeenCalledWith([row], 'New', 2815);
     expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
-    await service.syncVendorCosts(row);
+    await trySyncSubmittedCosts(row);
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+    await trySyncSubmittedCosts(row);
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'TWINKLPRINT_ORDER_DETAIL', vendorBaseCostAmount: 1815, shippingAmount: 900, additionalFeesAmount: 100, totalAmount: 2815,
     }), { persistSource: expect.any(Function) });
@@ -1420,6 +1431,9 @@ describe('vendorSubmission.service', () => {
     submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
 
     await service.syncVendorCosts(row);
+    expect(fetchOrderDetail).not.toHaveBeenCalled();
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await trySyncSubmittedCosts(row);
     expect(fetchOrderDetail).toHaveBeenCalledWith('MT-1', expect.any(Object));
     const [checkedId, check] = repository.recordVendorCostCheck.mock.calls.at(-1);
     expect(checkedId).toBe(submissionId);

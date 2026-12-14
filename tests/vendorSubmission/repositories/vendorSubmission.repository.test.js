@@ -11,11 +11,16 @@ describe('vendorSubmission.repository', () => {
       const id = () => new mongoose.Types.ObjectId();
       const orderId = id();
       const shopId = id();
-      const members = await Promise.all([1, 2].map(() => repository.create({
+      const initial = await Promise.all([1, 2].map(() => repository.create({
         orderId, shopId, orderItemId: id(), productionTaskId: id(), provider: 'TWINKLPRINT',
         status: 'SUBMITTED', vendorExternalOrderId: 'TEST-1', payloadSnapshot: { vendorClientOrderId: 'TEST-1' },
-        submittedResponse: { order_id: 'TEST-1', placed: false, status: 'New', awaitingPaymentAmount: 1100 },
+        submittedResponse: null,
+        vendorCostCheckedAt: new Date(),
+        vendorCostNextCheckAt: new Date(Date.now() + 86400000),
+        vendorCostAttempts: 3,
       })));
+      expect((await repository.recordTwinklprintReadback(initial, 'New', 1100)).modifiedCount).toBe(2);
+      const members = await repository.listCostBundle(initial[0]);
       const table = () => repository.findFulfillmentRecords(members.map(row => String(row._id)), { table: true });
       expect((await table()).map(row => row.submittedResponse)).toEqual([
         { awaitingPaymentAmount: 1100 }, { awaitingPaymentAmount: 1100 },
@@ -29,7 +34,13 @@ describe('vendorSubmission.repository', () => {
       expect((await table()).every(row => !row.submittedResponse)).toBe(true);
       for (const row of await repository.listCostBundle(members[0])) {
         expect(row.submittedResponse).toEqual({ order_id: 'TEST-1', placed: true, status: 'Confirmed' });
+        expect(row.vendorCostCheckedAt).toBeNull();
+        expect(row.vendorCostAttempts).toBe(0);
       }
+      const now = new Date();
+      expect(await repository.listPendingVendorCosts(5, now, new Date(now.getTime() - 300000)))
+        .toEqual([expect.objectContaining({ vendorExternalOrderId: 'TEST-1' })]);
+      expect((await repository.recordTwinklprintReadback(members, 'New', 1100)).modifiedCount).toBe(0);
     } finally {
       await mongoose.disconnect();
       await mongo.stop();
@@ -335,6 +346,8 @@ test('limits due cost bundles and honors their anchor even after its own cost is
       row(2, 'partial'), row(3, 'partial'), row(4, 'other'),
       row(5, 'future', { vendorCostNextCheckAt: new Date('2026-12-07T09:00:00Z') }), row(6, 'future'),
       row(7, 'complete', { vendorCost: { totalAmount: 0 } }),
+      row(8, 'terminal', { provider: 'TWINKLPRINT', payloadSnapshot: { vendorClientOrderId: 'terminal' },
+        submittedResponse: { status: 'Test' } }),
     ]);
     const selected = async () => (await repository.listPendingVendorCosts(2, now, legacyBefore))
       .map(bundle => bundle.vendorExternalOrderId);

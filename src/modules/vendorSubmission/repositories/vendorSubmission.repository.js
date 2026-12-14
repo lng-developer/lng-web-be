@@ -4,7 +4,7 @@ const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFiel
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex } = require('../../../shared/utils/search');
-const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.constants');
+const { vendorSubmissionStatuses, twinklprintTerminalCostStatus } = require('../constants/vendorSubmission.constants');
 
 const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP', 'BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'];
 const packedSnapshotFields = ['fulfillmentOrder', 'fileChecks', 'vendorCostCenter'];
@@ -142,12 +142,14 @@ function listPendingVendorCosts(limit, now, legacyCheckedBefore) {
     { provider: 'MANGOTEE' },
     { provider: { $in: ['BURGERPRINTS', 'MERCHIZE', 'TWINKLPRINT', 'BEEFUL'] }, 'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' } },
   ];
+  const terminalCost = { provider: 'TWINKLPRINT', 'submittedResponse.status': twinklprintTerminalCostStatus };
   return VendorSubmission.aggregate([
     { $match: {
       status: vendorSubmissionStatuses.SUBMITTED,
       vendorExternalOrderId: { $type: 'string', $nin: ['', /^ASAMPLE/i] },
       'vendorCost.totalAmount': null,
       $or: eligibleProviders,
+      $nor: [terminalCost],
     } },
     { $group: {
       _id: { provider: '$provider', vendorExternalOrderId: '$vendorExternalOrderId', orderId: '$orderId', shopId: '$shopId' },
@@ -161,6 +163,7 @@ function listPendingVendorCosts(limit, now, legacyCheckedBefore) {
         { $match: {
           status: vendorSubmissionStatuses.SUBMITTED,
           $or: eligibleProviders,
+          $nor: [terminalCost],
           $expr: { $and: [
             { $eq: ['$provider', '$$bundle.provider'] },
             { $eq: ['$orderId', '$$bundle.orderId'] },
@@ -655,11 +658,37 @@ async function finishTwinklprintPlace(members, paidStatus) {
   }, {
     $unset: { 'submittedResponse.placeClaimedAt': 1, ...(paidStatus && { 'submittedResponse.awaitingPaymentAmount': 1 }) },
     ...(paidStatus && { $set: {
-      'submittedResponse.placed': true, 'submittedResponse.status': paidStatus, vendorCostNextCheckAt: null,
+      'submittedResponse.placed': true, 'submittedResponse.status': paidStatus,
+      vendorCostNextCheckAt: new Date(), vendorCostCheckedAt: null, vendorCostAttempts: 0,
     } }),
     $inc: { __v: 1 },
   });
   return result.matchedCount;
+}
+
+function recordTwinklprintReadback(members, status, amount) {
+  const { orderId, shopId, vendorExternalOrderId } = members[0];
+  const awaitingPaymentAmount = amount ?? null;
+  return VendorSubmission.updateMany({
+    _id: { $in: members.map(row => row._id) },
+    orderId, shopId, vendorExternalOrderId, provider: 'TWINKLPRINT', status: vendorSubmissionStatuses.SUBMITTED,
+    'payloadSnapshot.vendorClientOrderId': vendorExternalOrderId,
+    'vendorCost.totalAmount': null, 'submittedResponse.placed': { $ne: true },
+    'submittedResponse.placeClaimedAt': null,
+    $or: [
+      { 'submittedResponse.order_id': { $ne: vendorExternalOrderId } },
+      { 'submittedResponse.status': { $ne: status } },
+      { 'submittedResponse.placed': { $ne: false } },
+      { 'submittedResponse.awaitingPaymentAmount': { $ne: awaitingPaymentAmount } },
+    ],
+  }, [{
+    $set: {
+      submittedResponse: { $mergeObjects: ['$submittedResponse', { $literal: {
+        order_id: vendorExternalOrderId, status, placed: false, awaitingPaymentAmount,
+      } }] },
+      __v: { $add: [{ $ifNull: ['$__v', 0] }, 1] },
+    },
+  }], { updatePipeline: true });
 }
 
 async function recordVendorCostCheck(submissionId, { provider, vendorExternalOrderId, previousCheckedAt, checkedAt, nextCheckAt }) {
@@ -750,6 +779,7 @@ module.exports = {
   listPendingVendorCosts,
   claimTwinklprintPlace,
   finishTwinklprintPlace,
+  recordTwinklprintReadback,
   recordVendorCostCheck,
   saveSubmittedVendorCost,
   recordVendorOrderCode,

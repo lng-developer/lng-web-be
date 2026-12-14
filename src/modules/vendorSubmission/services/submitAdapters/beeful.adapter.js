@@ -93,7 +93,10 @@ async function submitPayload(payload, { credential }) {
 
 async function fetchOrderDetail(externalId, options) {
   const order = await require('../../../vendor/public').getBeefulSubmittedOrder(externalId, options);
-  if (!['in_production', 'shipped'].includes(order.status)) throw new Error('BeeFul production cost is not confirmed');
+  if (!['in_production', 'shipped'].includes(order.status)) {
+    if (options.allowPendingCost) return { pendingCost: true };
+    throw new Error('BeeFul production cost is not confirmed');
+  }
   return order;
 }
 

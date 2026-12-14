@@ -1,4 +1,4 @@
-const { matchesVendorItems, persistSubmittedVendorCost, trySyncSubmittedCosts } = require('./vendorOrderCost.service');
+const { matchesVendorItems, persistSubmittedVendorCost } = require('./vendorOrderCost.service');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
@@ -1253,10 +1253,7 @@ async function previewCostForOrderItem(orderItemId) {
 }
 
 async function syncVendorCosts(primary) {
-  if (primary.provider !== 'MANGOTEE') {
-    await trySyncSubmittedCosts(primary);
-    return;
-  }
+  if (primary.provider !== 'MANGOTEE') return;
 
   try {
     const rows = await previewVendorCosts(primary);
@@ -1274,8 +1271,6 @@ async function syncVendorCosts(primary) {
     logger.warn('vendor_order_response_cost_sync_failed', { provider: primary.provider, submissionId: primary._id || primary.id,
       error: error.message });
   }
-
-  await trySyncSubmittedCosts(primary);
 }
 
 async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitResult, adapter, authContext, retryHandoff = false) {
@@ -1562,7 +1557,6 @@ async function placeTwinklprintOrder(submissionId, { vendorExternalOrderId, expe
     submission, authContext, metadata: { provider: 'TWINKLPRINT', vendorExternalOrderId, expectedTotalAmount },
   });
   if (!paidStatus) return toVendorSubmissionDto(submission);
-  await syncVendorCosts(owner);
   const response = { ...submission.submittedResponse, placed: true, status: paidStatus };
   delete response.awaitingPaymentAmount;
   return toVendorSubmissionDto({ ...submission, submittedResponse: response });

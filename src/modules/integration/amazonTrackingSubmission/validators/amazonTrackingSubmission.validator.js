@@ -57,13 +57,16 @@ const recordBatchBodySchema = leasePayloadBodySchema.keys({
 });
 
 const terminalBodySchema = leasePayloadBodySchema.keys({
-  status: Joi.string().valid('SUCCEEDED', 'FAILED').required(),
+  status: Joi.string().valid('SUCCEEDED', 'FAILED'),
   result: Joi.object({
     importedCount: Joi.number().integer().min(0).default(0),
     failedCount: Joi.number().integer().min(0).default(0),
     diagnostics: Joi.array().items(Joi.string()).default([]),
     processingReport: Joi.string().allow('', null).optional(),
+    feedHistory: Joi.string().max(16 * 1024),
   }).unknown(true).default(),
+}).or('status', 'result.processingReport', 'result.feedHistory', {
+  isPresent: value => typeof value === 'string' && /\S/.test(value),
 });
 
 module.exports = {
