@@ -13,7 +13,7 @@ async function connectNotificationRelay({ role, redis, db }) {
       if (topic !== channel) return;
       try {
         const notification = JSON.parse(payload);
-        if (typeof notification?.recipientAccountId === 'string') events.emit(event, notification);
+        if (typeof notification?.recipientAccountId === 'string') events.emit(event, notification, { relayed: true });
       } catch (error) {
         logError(error);
       }
