@@ -887,9 +887,9 @@ async function createAndSubmitFromProductionTask(productionTaskId, authContext) 
   return submitToVendor(submission.id, { dryRun: false }, authContext);
 }
 
-function buildCostCenterSnapshot(snapshot) {
-  const vendorProduct = snapshot?.vendorProduct || null;
-  const costCenter = snapshot?.vendorCostCenter || null;
+function buildCostCenterSnapshot(task) {
+  const vendorProduct = task?.vendorProductSnapshot || task?.vendorProduct;
+  const costCenter = task?.vendorCostCenterSnapshot || task?.vendorCostCenter;
   if (!vendorProduct && !costCenter) return null;
 
   const result = {
@@ -956,7 +956,7 @@ async function buildFulfillmentOrder(order, items, tasks) {
               ? { customerInputs }
               : item.customization || null;
 
-    const costCenterSnapshot = buildCostCenterSnapshot(snapshot);
+    const costCenterSnapshot = buildCostCenterSnapshot(task);
 
     return {
       externalItemId: item.externalItemId,
