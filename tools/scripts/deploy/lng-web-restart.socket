@@ -1,0 +1,12 @@
+[Unit]
+Description=Queue LNG connections while the production backend restarts
+
+[Socket]
+ListenStream=/run/lng-web-restart.sock
+SocketGroup=www-data
+SocketMode=0660
+RemoveOnStop=yes
+Backlog=256
+
+[Install]
+WantedBy=sockets.target
