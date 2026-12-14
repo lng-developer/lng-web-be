@@ -892,7 +892,9 @@ async function syncTwinklprintShipping(productId, catalog, pricing, { apply = fa
   return { code: product.code, total: centers.length, changed: updates.length, ...rates };
 }
 
-async function saveTwinklprintRows(vendorId, productId, rows, { pricesOnly = false, usePaidSecondSide = false, shipping } = {}) {
+async function saveTwinklprintRows(vendorId, productId, rows, {
+  pricesOnly = false, usePaidSecondSide = false, usePaidSleeveArea = false, shipping,
+} = {}) {
   const centers = await costCenterRepository.listByProduct(productId);
   const byCode = new Map(centers.map(center => [center.code, center]));
   const now = new Date();
@@ -904,9 +906,12 @@ async function saveTwinklprintRows(vendorId, productId, rows, { pricesOnly = fal
       throw validationError('TwinklPrint print technology changed. Sync the product catalog before updating prices');
     }
     const update = pricesOnly ? { sku: row.sku, twinklprint: row.twinklprint } : { ...row };
-    const amounts = twinklprintFees(row.twinklprint).find(fee => fee.name === 'Second Side')?.amounts || [];
+    const fees = twinklprintFees(row.twinklprint);
+    const amounts = fees.find(fee => fee.name === 'Second Side')?.amounts || [];
     // Some price lists include both free and paid options with no eligibility rule.
     const choices = usePaidSecondSide && amounts.length > 1 ? amounts.filter(amount => amount > 0) : amounts;
+    const sleeveChoices = usePaidSleeveArea
+      ? fees.find(fee => fee.name === 'Sleeve Area')?.amounts.filter(amount => amount > 0) || [] : [];
     const rate = { baseCostAmount: row.baseCostAmount, currency: row.currency };
     if (!center && shipping?.rates) {
       for (const field of ['domesticShipping', 'priorityShipping']) {
@@ -917,9 +922,12 @@ async function saveTwinklprintRows(vendorId, productId, rows, { pricesOnly = fal
       }
     }
     const current = center && selectCostRate(center, now);
-    const previousFee = current?.additionalCosts?.twoSidedPrintAmount;
-    if (choices.length === 1 && choices[0] !== previousFee) {
-      rate.additionalCosts = { ...current?.additionalCosts, twoSidedPrintAmount: choices[0] };
+    const currentCosts = current?.additionalCosts;
+    if (choices.length === 1 && choices[0] !== currentCosts?.twoSidedPrintAmount) {
+      rate.additionalCosts = { ...currentCosts, twoSidedPrintAmount: choices[0] };
+    }
+    if (sleeveChoices.length === 1 && sleeveChoices[0] !== currentCosts?.twoPositionPrintAmount) {
+      rate.additionalCosts = { ...currentCosts, ...rate.additionalCosts, twoPositionPrintAmount: sleeveChoices[0] };
     }
     if (center) {
       update.id = center._id;
@@ -2920,7 +2928,7 @@ async function syncBurgerprintsShipping(product, adapter) {
   return result;
 }
 
-async function syncVendorProductFromIntegration(productId, authContext, { usePaidSecondSide = false } = {}) {
+async function syncVendorProductFromIntegration(productId, authContext, { usePaidSecondSide = false, usePaidSleeveArea = false } = {}) {
   const product = await assertActiveVendorProduct(productId);
   const provider = String(product.vendorId?.providerKey || product.vendorId?.code || '').toUpperCase();
   const adapter = integrationAdapterRegistry.getAdapter(provider);
@@ -2928,9 +2936,9 @@ async function syncVendorProductFromIntegration(productId, authContext, { usePai
     const vendorId = String(product.vendorId._id || product.vendorId);
     const credential = await twinklprintCredential(vendorId);
     const { rows } = await adapter.fetchProduct(credential, product.externalProductId);
-    const result = await saveTwinklprintRows(vendorId, productId, rows, { pricesOnly: true, usePaidSecondSide });
+    const result = await saveTwinklprintRows(vendorId, productId, rows, { pricesOnly: true, usePaidSecondSide, usePaidSleeveArea });
     await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT', entity: product, authContext,
-      metadata: { ...result, usePaidSecondSide, missing: result.missing.slice(0, 100) } });
+      metadata: { ...result, usePaidSecondSide, usePaidSleeveArea, missing: result.missing.slice(0, 100) } });
     return { ...result, items: [] };
   }
   if (provider === 'BEEFUL') {

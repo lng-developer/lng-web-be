@@ -25,15 +25,23 @@ beforeEach(() => {
 });
 afterEach(() => { global.fetch = originalFetch; });
 
-test('creates one v3 order with artwork pairs and does not charge by default', async () => {
-  fetch.mockResolvedValueOnce(created);
+test('creates one v3 order with artwork pairs and records the pending quote without charging', async () => {
+  fetch.mockResolvedValueOnce(created).mockResolvedValueOnce(ok({ OrderId: 'ABC#1', Status: 'New', total: 12.45 }));
   expect(payload).toMatchObject({ OrderId: 'ABC#1', FirstName: 'Test', LastName: 'Buyer', Phone: '1234567890',
     items: [{ sku: 'SKU1', quantity: 2, print_tech: 'DTF Print', print_size_front: '14x16',
       front_url: 'https://example.com/front.png', mockup_front_url: 'https://example.com/mock.png' }] });
-  await expect(adapter.submitPayload(payload, { credential })).resolves.toMatchObject({ externalId: 'ABC#1' });
-  expect(fetch).toHaveBeenCalledTimes(1);
+  await expect(adapter.submitPayload(payload, { credential })).resolves.toMatchObject({ externalId: 'ABC#1',
+    response: { status: 'New', placed: false, awaitingPaymentAmount: 1245 } });
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch).toHaveBeenCalledWith('https://pubapi.twinklprint.com/api/v3/orders/create',
     expect.objectContaining({ body: JSON.stringify([payload]), headers: expect.objectContaining({ Authorization: 'Bearer test-only' }) }));
+});
+
+test('retains a successful manual create if quote readback is temporarily unavailable', async () => {
+  fetch.mockResolvedValueOnce(created).mockRejectedValueOnce(new Error('timeout'));
+  await expect(adapter.submitPayload(payload, { credential })).resolves.toMatchObject({ externalId: 'ABC#1',
+    response: { placed: false } });
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 test('keeps the phone extension in the item note when TwinklPrint requires a numeric phone', () => {

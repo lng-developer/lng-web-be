@@ -527,6 +527,22 @@ async function listSnapshotsByOrderItemIds(orderItemIds = [], authContext) {
   return snapshots.map((snapshot) => toFinanceSnapshotDto({ ...snapshot, orderPnl: calculateOrderPnl(snapshot) }));
 }
 
+async function listActualFulfillmentTotals(orderItemIds, authContext = {}) {
+  const query = financeAccess.scopedQuery({ orderItemIds }, authContext);
+  if (!orderItemIds.length || query.accessOr?.length === 0) return [];
+  const snapshots = await repository.listFulfillmentCostFields(query);
+  return snapshots.flatMap((snapshot) => {
+    const { costSource, effectiveFulfillmentCostAmount } = readSnapshotFinancials(snapshot);
+    if (costSource !== 'ACTUAL' || effectiveFulfillmentCostAmount == null
+      || !snapshot.currency || (snapshot.actualVendorCurrency && snapshot.actualVendorCurrency !== snapshot.currency)) return [];
+    return [{
+      orderItemId: String(snapshot.orderItemId),
+      totalAmount: effectiveFulfillmentCostAmount,
+      currency: snapshot.currency,
+    }];
+  });
+}
+
 function parseSellerEmployeeCode(sku) {
   const [employeeCode] = String(sku || '')
     .trim()
@@ -1166,6 +1182,7 @@ module.exports = {
   listFilterOptions,
   listFilterOptionsByQuery,
   listSnapshotsByOrderItemIds,
+  listActualFulfillmentTotals,
   recalculateOrder,
   recalculateOrders,
   recalculateOrderItem,

@@ -83,6 +83,12 @@ async function listByOrderItemIds(orderItemIds = []) {
   return (await FinanceSnapshot.find({ orderItemId: { $in: orderItemIds } }).lean()).map(unpackBsonFields);
 }
 
+function listFulfillmentCostFields(query) {
+  return FinanceSnapshot.find(buildFilter(query))
+    .select('orderItemId currency actualVendorCurrency actualVendorTotalAmount calculationVersion costSource effectiveFulfillmentCostAmount')
+    .lean();
+}
+
 async function listByOrder(orderId, query = {}) {
   return (await FinanceSnapshot.find({ ...buildFilter(query), orderId }).sort({ calculatedAt: -1, _id: -1 }).lean()).map(unpackBsonFields);
 }
@@ -1162,6 +1168,7 @@ module.exports = {
   listFilterOptions,
   listByOrder,
   listByOrderItemIds,
+  listFulfillmentCostFields,
   listCalculationTimes,
   summarizeOrderPnl,
   summarizeQuality,

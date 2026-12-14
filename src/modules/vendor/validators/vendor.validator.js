@@ -141,6 +141,7 @@ const mangoteeCatalogQuerySchema = Joi.object({
 
 const syncVendorProductSchema = Joi.object({
   usePaidSecondSide: Joi.boolean().strict(),
+  usePaidSleeveArea: Joi.boolean().strict(),
 });
 
 const importTwinklprintCatalogProductsSchema = Joi.object({

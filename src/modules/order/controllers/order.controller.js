@@ -100,6 +100,7 @@ async function respondWithOrderWorkbench(req, res, query) {
   const result = await orderQueryService.listOrderWorkbench(query, req.auth, {
     rid: req.id || null,
     authTimings: req.authTimings || {},
+    includeActualCosts: true,
   });
 
   res.status(httpStatus.OK).json({ success: true, data: toOrderWorkbenchDto(result, query.view) });

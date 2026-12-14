@@ -14,6 +14,7 @@ const vendorSubmissionPermissions = Object.freeze({
 });
 
 module.exports = {
+  twinklprintTerminalCostStatus: /^(test|cancelled|canceled|refunded)$/i,
   vendorSubmissionPermissions,
   vendorSubmissionStatuses,
 };
