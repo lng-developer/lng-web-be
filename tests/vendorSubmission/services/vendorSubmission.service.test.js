@@ -890,6 +890,20 @@ describe('vendorSubmission.service', () => {
       expect(repository.claimTwinklprintPlace).toHaveBeenCalledWith(owner, expect.any(Date));
       expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledTimes(1);
     });
+    test('only recovers a missing sibling SKU from a matching bundle, center and quantity', () => {
+      const { matchesVendorItems } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+      const blue = waiting.payloadSnapshot;
+      const red = { fulfillQty: 2, vendorCostCenter: { id: 'red', sku: 'RED' } };
+      const sibling = { _id: 'other', payloadSnapshot: { fulfillQty: 2, vendorCostCenter: { id: 'red' } } };
+      const matches = (line, ids = [submissionId, 'other']) => matchesVendorItems([sibling, {
+        _id: submissionId, payloadSnapshot: { ...blue, bundledSubmissionIds: ids, bundledItems: [blue, line] },
+      }], [...order.items, { sku: 'RED', quantity: 2 }]);
+      expect(matches(red)).toBe(true);
+      expect(matches({ ...red, vendorCostCenter: { id: 'red', sku: 'BLUE' } })).toBe(false);
+      expect(() => matches(red, [submissionId, 'unrelated'])).toThrow('Incomplete vendor item identity');
+      expect(() => matches({ ...red, fulfillQty: 1 })).toThrow('Incomplete vendor item identity');
+      expect(() => matches({ ...red, vendorCostCenter: { id: 'wrong', sku: 'RED' } })).toThrow('Incomplete vendor item identity');
+    });
     test('keeps the order payable on another insufficient balance response', async () => {
       vendorPublic.placeTwinklprintOrder.mockRejectedValueOnce(Object.assign(new Error(), { insufficientBalance: true }));
       await expect(run()).resolves.toMatchObject({ status: 'SUBMITTED', awaitingPaymentAmount: 1100 });
