@@ -89,9 +89,11 @@ function attachChatSocket(server) {
     `account:${state.accountId}`, `conversation:${state.conversationId}`,
   ]).emit('message.read', state);
   chatEvents.on('message.read', broadcastRead);
-  const broadcastCreatedNotification = (notification) => {
+  const broadcastCreatedNotification = (notification, { relayed = false } = {}) => {
     if (!notification?.recipientAccountId) return;
-    io.to(`account:${notification.recipientAccountId}`).emit('notification.created', notification);
+    // Every API already received worker events over Redis during an overlapping deploy.
+    const target = relayed ? io.local : io;
+    target.to(`account:${notification.recipientAccountId}`).emit('notification.created', notification);
   };
   notificationPublic.events.on('notification.created', broadcastCreatedNotification);
   io.on('connection', (socket) => {
@@ -156,18 +158,16 @@ function attachChatSocket(server) {
   });
 
   const originalClose = io.close.bind(io);
-  io.close = (...args) => {
+  io.close = async (...args) => {
     chatEvents.off('message.created', broadcastCreatedMessage);
     chatEvents.off('message.read', broadcastRead);
-    if (pubClient) {
-      try { pubClient.quit(); } catch { /* ignore */ }
-      pubClient = undefined;
+    notificationPublic.events.off('notification.created', broadcastCreatedNotification);
+    try {
+      // The Socket.IO adapter unsubscribes during close and still needs both Redis clients.
+      return await originalClose(...args);
+    } finally {
+      await Promise.all([pubClient?.quit(), subClient?.quit()]);
     }
-    if (subClient) {
-      try { subClient.quit(); } catch { /* ignore */ }
-      subClient = undefined;
-    }
-    return originalClose(...args);
   };
 
   return io;

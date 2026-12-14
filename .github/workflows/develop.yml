@@ -106,6 +106,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node --test .github/scripts/verify-pr-ci.check.cjs .github/scripts/draft-test-scope.check.cjs
+      - run: for script in tools/scripts/deploy/*.sh; do bash -n "$script"; done
       - run: npm run smoke:startup
 
   package-pr:
@@ -206,71 +207,15 @@ jobs:
           printf '%s\n' "$ECOMATRIX_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/id_ed25519" "$HOME/.ssh/known_hosts"
 
-      - name: Deploy tested revision and restart service
+      - name: Activate tested revision with blue-green API and singleton background roles
         env:
           ECOMATRIX_HOST: ${{ secrets.ECOMATRIX_HOST }}
           ECOMATRIX_USER: ${{ secrets.ECOMATRIX_USER }}
           DEPLOY_SHA: ${{ github.sha }}
+          DEPLOY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
         run: |
           test -n "$ECOMATRIX_HOST"
           test -n "$ECOMATRIX_USER"
           test -n "$DEPLOY_SHA"
-          ssh "$ECOMATRIX_USER@$ECOMATRIX_HOST" "DEPLOY_SHA=$DEPLOY_SHA bash -s" <<'REMOTE'
-          set -euo pipefail
-          cd /srv/lng-web-be
-          export APP_ENV=production
-
-          sudo -n /usr/bin/pm2 jlist | node -e '
-            const { readFileSync } = require("node:fs");
-            const apps = JSON.parse(readFileSync(0, "utf8"));
-            const split = apps.some(({ name, pm2_env }) => {
-              const role = pm2_env.env?.RUNTIME_ROLE ?? pm2_env.RUNTIME_ROLE;
-              return name === "lng-web-be-worker"
-                || name === "lng-web-be-scheduler"
-                || (name === "lng-web-be" && role === "api");
-            });
-            if (split) {
-              console.error("Split backend requires the coordinated deployment procedure.");
-              process.exitCode = 1;
-            }
-          '
-
-          previous_sha=$(git rev-parse HEAD)
-          rollback() {
-            status=$?
-            if [ "$status" -ne 0 ]; then
-              git checkout --detach --force "$previous_sha"
-              npm ci --omit=dev
-              sudo -n /usr/bin/pm2 startOrReload ecosystem.config.js --only lng-web-be --update-env
-              sudo -n /usr/bin/pm2 save
-            fi
-            exit "$status"
-          }
-          trap rollback EXIT
-
-          git fetch --depth=1 origin main
-          git cat-file -e "$DEPLOY_SHA^{commit}"
-          git checkout --detach --force "$DEPLOY_SHA"
-          git clean -ffd -e .env -e .env.production
-          npm ci --omit=dev
-          npm run smoke:startup
-          npm run indexes:finance-import
-          npm run indexes:background-flow
-          node src/modules/integration/listingImageSync/scripts/ensureListingImageSyncIndexes.js
-          sudo -n /usr/bin/pm2 startOrReload ecosystem.config.js --only lng-web-be --update-env
-          sudo -n /usr/bin/pm2 save
-          restart_count=$(sudo -n /usr/bin/pm2 jlist | node -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const app = JSON.parse(data).find((item) => item.name === "lng-web-be"); if (!app) process.exit(1); process.stdout.write(String(app.pm2_env.restart_time)); });')
-          for i in {1..15}; do
-            curl -fsS http://127.0.0.1:3000/api/mapping/health >/dev/null && break
-            test "$i" -lt 15
-            sleep 2
-          done
-          for i in {1..15}; do
-            curl -fsS http://127.0.0.1:3000/api/mapping/health >/dev/null
-            sleep 2
-          done
-          stable_restart_count=$(sudo -n /usr/bin/pm2 jlist | node -e 'let data = ""; process.stdin.on("data", (chunk) => { data += chunk; }); process.stdin.on("end", () => { const app = JSON.parse(data).find((item) => item.name === "lng-web-be"); if (!app) process.exit(1); process.stdout.write(String(app.pm2_env.restart_time)); });')
-          test "$restart_count" = "$stable_restart_count"
-          trap - EXIT
-          REMOTE
+          ssh "$ECOMATRIX_USER@$ECOMATRIX_HOST" "sudo -n env DEPLOY_SHA=$DEPLOY_SHA DEPLOY_RUN_ID=$DEPLOY_RUN_ID bash -s" < tools/scripts/deploy/production.sh
 

@@ -32,6 +32,7 @@ function createApp() {
   app.use(express.urlencoded({ extended: true }));
 
   app.get('/health', (req, res) => {
+    if (process.env.LNG_RELEASE_SLOT) res.set('X-LNG-Slot', process.env.LNG_RELEASE_SLOT);
     res.status(200).json({ status: 'ok' });
   });
 
