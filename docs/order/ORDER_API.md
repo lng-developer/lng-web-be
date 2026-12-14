@@ -524,7 +524,9 @@ Use `null` to clear the assignment.
 
 ### POST `/api/orders/:orderId/validate-address`
 
-Re-runs Smarty validation for the current shipping address. Valid US addresses are normalized on `shippingAddress`, and provider evidence is stored in `externalData.addressValidation`.
+This operator action requests a fresh lookup from the configured provider (Smarty or USPS), even for a previously verified address. Valid US addresses are normalized on `shippingAddress`, and provider evidence is stored in `externalData.addressValidation`.
+
+Automatic imports keep an unchanged `VALID` or `OVERRIDDEN` address. A change to the delivery address resets verification. Other US addresses reuse results from the same provider for 180 days for `VALID` and 24 hours for `WARNING` or `INVALID`, measured from the provider check. Only a valid response can be reused by both its original and normalized address. Concurrent orders share the lookup and save their results separately. Provider failures are never cached.
 
 ### GET `/api/orders/items/:orderItemId/readiness`
 

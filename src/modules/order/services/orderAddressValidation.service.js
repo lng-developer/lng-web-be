@@ -1,6 +1,10 @@
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
+const { setTimeout: delay } = require('node:timers/promises');
+const config = require('../../../config');
+const { withDistributedLock } = require('../../../shared/utils/distributedLock');
+const logger = require('../../../shared/utils/logger');
 const smartyClient = require('../../../shared/clients/smartyClient');
 const uspsAddressClient = require('../../../shared/clients/uspsAddressClient');
 const orderRepository = require('../repositories/order.repository');
@@ -158,43 +162,38 @@ function normalizedAddressFromCandidate(candidate) {
   };
 }
 
-function buildPatch(order, candidates) {
-  const candidate = Array.isArray(candidates) ? candidates[0] : null;
-  const interpretation = interpretCandidate(candidate);
-  const normalizedAddress = normalizedAddressFromCandidate(candidate);
+function validationPatch(order, validation) {
   const patch = {
-    addressValidationStatus: interpretation.status,
-    'externalData.addressValidation': {
-      provider: 'smarty',
-      checkedAt: new Date(),
-      status: interpretation.status,
-      reason: interpretation.reason,
-      candidateCount: Array.isArray(candidates) ? candidates.length : 0,
-      normalizedAddress,
-      analysis: candidate?.analysis || null,
-    },
+    addressValidationStatus: validation.status,
+    'externalData.addressValidation': { ...validation },
   };
-
-  if (interpretation.status === addressValidationStatuses.VALID && normalizedAddress) {
-    patch.shippingAddress = {
-      ...(order.shippingAddress || {}),
-      ...normalizedAddress,
-    };
+  if (validation.status === addressValidationStatuses.VALID && validation.normalizedAddress) {
+    patch.shippingAddress = { ...order.shippingAddress, ...validation.normalizedAddress };
   }
-
   return patch;
+}
+
+function smartyValidation(candidates) {
+  const candidate = Array.isArray(candidates) ? candidates[0] : null;
+  return {
+    provider: 'smarty',
+    checkedAt: new Date(),
+    ...interpretCandidate(candidate),
+    candidateCount: Array.isArray(candidates) ? candidates.length : 0,
+    normalizedAddress: normalizedAddressFromCandidate(candidate),
+    analysis: candidate?.analysis || null,
+  };
+}
+
+function buildPatch(order, candidates) {
+  return validationPatch(order, smartyValidation(candidates));
 }
 
 function activeProvider() {
   return (process.env.ADDRESS_VALIDATION_PROVIDER || 'smarty').toLowerCase();
 }
 
-async function validateUsAddress(address) {
-  if (activeProvider() === 'usps') return uspsAddressClient.validateUsAddress(address);
-  return smartyClient.validateUsStreetAddress(address);
-}
-
-function buildUspsPatch(order, result) {
+function uspsValidation(result) {
   const normalized = result?.address ? {
     addressLine1: result.address.streetAddress || null,
     addressLine2: result.address.secondaryAddress || null,
@@ -205,16 +204,12 @@ function buildUspsPatch(order, result) {
     countryCode: 'US',
   } : null;
   const confirmed = result?.address?.DPVConfirmationIndicator === 'Y';
-  const status = confirmed ? addressValidationStatuses.VALID : addressValidationStatuses.WARNING;
   return {
-    addressValidationStatus: status,
-    'externalData.addressValidation': {
-      provider: 'usps', checkedAt: new Date(), status,
-      reason: confirmed ? 'USPS DPV confirmed' : 'USPS did not confirm delivery point',
-      normalizedAddress: normalized,
-      raw: result || null,
-    },
-    ...(confirmed && normalized ? { shippingAddress: { ...(order.shippingAddress || {}), ...normalized } } : {}),
+    provider: 'usps', checkedAt: new Date(),
+    status: confirmed ? addressValidationStatuses.VALID : addressValidationStatuses.WARNING,
+    reason: confirmed ? 'USPS DPV confirmed' : 'USPS did not confirm delivery point',
+    normalizedAddress: normalized,
+    raw: result || null,
   };
 }
 
@@ -231,35 +226,59 @@ function extractRawAddress(shippingAddress = {}) {
 }
 
 function buildCachedPatch(order, cached = {}) {
-  const patch = {
-    addressValidationStatus: cached.status,
-    'externalData.addressValidation': {
-      provider: cached.provider || 'smarty',
-      checkedAt: new Date(),
-      status: cached.status,
-      reason: cached.reason || (cached.status === addressValidationStatuses.VALID ? 'Cached postal match' : 'Cached validation result'),
-      candidateCount: Array.isArray(cached.candidates) ? cached.candidates.length : (cached.normalizedAddress ? 1 : 0),
-      normalizedAddress: cached.normalizedAddress || null,
-      analysis: cached.analysis || null,
-      cached: true,
-    },
-  };
-
-  if (cached.status === addressValidationStatuses.VALID && cached.normalizedAddress) {
-    patch.shippingAddress = {
-      ...(order.shippingAddress || {}),
-      ...cached.normalizedAddress,
-    };
-  }
-
-  return patch;
+  return validationPatch(order, {
+    provider: cached.provider || 'smarty',
+    checkedAt: new Date(),
+    status: cached.status,
+    reason: cached.reason || (cached.status === addressValidationStatuses.VALID ? 'Cached postal match' : 'Cached validation result'),
+    candidateCount: Array.isArray(cached.candidates) ? cached.candidates.length : (cached.normalizedAddress ? 1 : 0),
+    normalizedAddress: cached.normalizedAddress || null,
+    analysis: cached.analysis || null,
+    cached: true,
+    validatedAt: cached.validatedAt || cached.createdAt,
+  });
 }
 
 async function validateAddress(orderId) {
-  return validateAddressForOrder(orderId);
+  return validateAddressForOrder(orderId, null, { automatic: true });
 }
 
-async function validateAddressForOrder(orderId, authContext = null) {
+const inFlight = new Map();
+
+async function lookupAddress(address, addressKey, provider, startedAt) {
+  const lockKey = `address-validation:${provider}:${addressKey}`;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const lookup = await withDistributedLock(lockKey, async () => {
+      // Another worker may have completed the lookup while this request waited.
+      if (attempt > 0 || config.redis?.enabled) {
+        const cached = await addressValidationCacheRepository.findByKey(addressKey, provider);
+        if (cached?.validatedAt >= startedAt) return { cached };
+      }
+
+      const usps = provider === 'usps';
+      const result = usps
+        ? await uspsAddressClient.validateUsAddress(address)
+        : await smartyClient.validateUsStreetAddress(address);
+      const validation = usps ? uspsValidation(result) : smartyValidation(result);
+      await addressValidationCacheRepository.upsertCache(addressKey, {
+        rawAddress: extractRawAddress(address),
+        provider,
+        validatedAt: validation.checkedAt,
+        status: validation.status,
+        reason: validation.reason,
+        normalizedAddress: validation.normalizedAddress,
+        analysis: usps ? validation.raw : validation.analysis,
+        candidates: usps ? null : result,
+      }).catch((error) => logger.warn('address_cache_write_failed', { code: error.code }));
+      return { validation };
+    });
+    if (lookup) return lookup;
+    await delay(250);
+  }
+  throw new AppError('Address verification is in progress', httpStatus.SERVICE_UNAVAILABLE, true, errorCodes.CONFLICT_ERROR);
+}
+
+async function validateAddressForOrder(orderId, authContext = null, { automatic = false } = {}) {
   const order = await orderRepository.findById(orderId);
   if (!order) {
     throw notFound('Order not found');
@@ -267,6 +286,7 @@ async function validateAddressForOrder(orderId, authContext = null) {
 
   if (authContext) await orderAccess.assertCanWriteOrder(order, authContext);
 
+  if (automatic && ['VALID', 'OVERRIDDEN'].includes(order.addressValidationStatus)) return order;
   if (order.shippingAddress?.countryCode !== 'US') {
     return persistAddressValidation(order, {
       addressValidationStatus: addressValidationStatuses.NOT_CHECKED,
@@ -275,36 +295,22 @@ async function validateAddressForOrder(orderId, authContext = null) {
   }
 
   const addressKey = addressValidationCacheRepository.computeAddressKey(order.shippingAddress);
-  const cached = await addressValidationCacheRepository.findByKey(addressKey);
-  if (cached) {
-    addressValidationCacheRepository.recordHit(addressKey).catch(() => {});
-    return persistAddressValidation(order, buildCachedPatch(order, cached), authContext, false);
+  const provider = activeProvider() === 'usps' ? 'usps' : 'smarty';
+  const startedAt = Date.now();
+  let cached = automatic ? await addressValidationCacheRepository.findByKey(addressKey, provider) : null;
+  let validation;
+  if (!cached) {
+    // Share the provider response only. Each order keeps its recipient and optimistic write guard.
+    const key = `${provider}:${addressKey}`;
+    if (!inFlight.has(key)) {
+      inFlight.set(key, lookupAddress(order.shippingAddress, addressKey, provider, startedAt)
+        .finally(() => inFlight.delete(key)));
+    }
+    ({ cached, validation } = await inFlight.get(key));
   }
-
-  if (activeProvider() === 'usps') {
-    const result = await validateUsAddress(order.shippingAddress);
-    const patch = buildUspsPatch(order, result);
-    await addressValidationCacheRepository.upsertCache(addressKey, {
-      rawAddress: extractRawAddress(order.shippingAddress),
-      provider: 'usps',
-      status: patch.addressValidationStatus,
-      reason: patch['externalData.addressValidation']?.reason,
-      normalizedAddress: patch.shippingAddress || null,
-      analysis: patch['externalData.addressValidation']?.raw,
-    }).catch(() => {});
-    return persistAddressValidation(order, patch, authContext, false);
-  }
-  const candidates = await validateUsAddress(order.shippingAddress);
-  const patch = buildPatch(order, candidates);
-  await addressValidationCacheRepository.upsertCache(addressKey, {
-    rawAddress: extractRawAddress(order.shippingAddress),
-    provider: 'smarty',
-    status: patch.addressValidationStatus,
-    reason: patch['externalData.addressValidation']?.reason,
-    normalizedAddress: patch['externalData.addressValidation']?.normalizedAddress,
-    analysis: patch['externalData.addressValidation']?.analysis,
-    candidates,
-  }).catch(() => {});
+  if (cached) addressValidationCacheRepository.recordHit(cached.addressKey).catch(() => {});
+  const patch = cached ? buildCachedPatch(order, cached) : validationPatch(order, validation);
+  patch['externalData.addressValidation'].inputKey = order.externalData?.addressValidation?.inputKey || addressKey;
   return persistAddressValidation(order, patch, authContext, false);
 }
 
@@ -320,6 +326,7 @@ async function overrideAddressValidation(orderId, payload = {}, authContext = nu
     addressValidationStatus: addressValidationStatuses.OVERRIDDEN,
     'externalData.addressValidation': {
       provider: 'manual',
+      inputKey: order.externalData?.addressValidation?.inputKey,
       status: addressValidationStatuses.OVERRIDDEN,
       reason: payload.reason || 'Address manually overridden',
       checkedAt: new Date(),

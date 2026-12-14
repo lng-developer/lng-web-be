@@ -49,6 +49,7 @@ describe('backfillAddressValidationCache script', () => {
         externalData: {
           addressValidation: {
             provider: 'smarty',
+            checkedAt: new Date('2026-01-01T00:00:00Z'),
             status: 'VALID',
             normalizedAddress: { addressLine1: '100 Main St', city: 'Dallas' },
           },

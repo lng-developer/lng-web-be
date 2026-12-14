@@ -13,6 +13,9 @@ jest.mock('../../../src/shared/clients/smartyClient', () => ({
 jest.mock('../../../src/shared/clients/uspsAddressClient', () => ({
   validateUsAddress: jest.fn(),
 }));
+jest.mock('../../../src/shared/utils/distributedLock', () => ({
+  withDistributedLock: jest.fn(jest.requireActual('../../../src/shared/utils/distributedLock').withDistributedLock),
+}));
 
 jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
   findById: jest.fn(),
@@ -305,6 +308,7 @@ describe('orderAddressValidation.service', () => {
     smartyClient.validateUsStreetAddress.mockRejectedValueOnce(new Error('Smarty returned HTTP 402'));
 
     await expect(service.validateAddress(orderId)).rejects.toThrow('Smarty returned HTTP 402');
+    expect(addressValidationCacheRepository.upsertCache).not.toHaveBeenCalled();
 
     expect(orderRepository.updateAddressValidation).not.toHaveBeenCalled();
     expect(orderCaseService.resolveOpenOrderCaseByType).not.toHaveBeenCalled();
@@ -495,6 +499,52 @@ describe('orderAddressValidation.service', () => {
     expect(auditPublic.record).toHaveBeenCalledWith(expect.any(Object), { session: mockSession });
   });
 
+  test.each(['VALID', 'OVERRIDDEN'])('automatic validation leaves %s orders untouched', async (status) => {
+    const order = { ...await orderRepository.findById(orderId), addressValidationStatus: status };
+    orderRepository.findById.mockResolvedValueOnce(order);
+    await expect(service.validateAddress(orderId)).resolves.toBe(order);
+    expect(addressValidationCacheRepository.findByKey).not.toHaveBeenCalled();
+    expect(orderRepository.updateAddressValidation).not.toHaveBeenCalled();
+  });
+
+  test('manual validation bypasses cached results and refreshes the provider evidence', async () => {
+    addressValidationCacheRepository.findByKey.mockResolvedValue({ status: 'VALID' });
+    smartyClient.validateUsStreetAddress.mockResolvedValueOnce([]);
+    const result = await service.validateAddressForOrder(orderId, { permissions: ['ORDERS:WRITE'] });
+    expect(result.addressValidationStatus).toBe('INVALID');
+    expect(smartyClient.validateUsStreetAddress).toHaveBeenCalledTimes(1);
+    expect(addressValidationCacheRepository.recordHit).not.toHaveBeenCalled();
+  });
+
+  test('concurrent orders share a lookup but keep their own recipient and persistence', async () => {
+    const a = await orderRepository.findById(orderId);
+    const b = { ...a, _id: 'other-order', shippingAddress: { ...a.shippingAddress, name: 'Other buyer' } };
+    orderRepository.findById.mockResolvedValueOnce(a).mockResolvedValueOnce(b);
+    smartyClient.validateUsStreetAddress.mockResolvedValue([{
+      delivery_line_1: '102 Bluebonnet Cir', components: { city_name: 'Sunnyvale', state_abbreviation: 'TX', zipcode: '75182' },
+      analysis: { enhanced_match: 'postal-match' },
+    }]);
+
+    const results = await Promise.all([service.validateAddress(a._id), service.validateAddress(b._id)]);
+    expect(smartyClient.validateUsStreetAddress).toHaveBeenCalledTimes(1);
+    expect(results.map((o) => [o._id, o.shippingAddress.name])).toEqual([[a._id, 'Buyer'], [b._id, 'Other buyer']]);
+    expect(orderRepository.updateAddressValidation).toHaveBeenCalledTimes(2);
+  });
+
+  test('a competing worker can finish the same address before the lock becomes available', async () => {
+    const { withDistributedLock } = require('../../../src/shared/utils/distributedLock');
+    withDistributedLock.mockResolvedValueOnce(null);
+    addressValidationCacheRepository.findByKey.mockResolvedValueOnce(null).mockImplementationOnce(async () => ({
+      addressKey: 'original-key', status: 'VALID', provider: 'smarty', validatedAt: new Date(),
+    }));
+    const result = await service.validateAddress(orderId);
+    expect(result.addressValidationStatus).toBe('VALID');
+    expect(withDistributedLock).toHaveBeenCalledTimes(2);
+    expect(withDistributedLock.mock.calls[0][0]).toMatch(/^address-validation:smarty:[a-f0-9]{64}$/);
+    expect(smartyClient.validateUsStreetAddress).not.toHaveBeenCalled();
+    expect(addressValidationCacheRepository.recordHit).toHaveBeenCalledWith('original-key');
+  });
+
   test('cache hit skips Smarty API, uses cached validation, and records hit', async () => {
     const cachedAddress = {
       addressKey: 'test-key',
@@ -517,7 +567,7 @@ describe('orderAddressValidation.service', () => {
     const result = await service.validateAddress(orderId);
 
     expect(smartyClient.validateUsStreetAddress).not.toHaveBeenCalled();
-    expect(addressValidationCacheRepository.recordHit).toHaveBeenCalledWith(expect.any(String));
+    expect(addressValidationCacheRepository.recordHit).toHaveBeenCalledWith(cachedAddress.addressKey);
     expect(result.addressValidationStatus).toBe('VALID');
     expect(result.shippingAddress.addressLine1).toBe('102 Bluebonnet Cir');
     expect(result['externalData.addressValidation'].cached).toBe(true);
