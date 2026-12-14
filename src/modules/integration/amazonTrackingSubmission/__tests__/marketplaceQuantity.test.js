@@ -77,16 +77,24 @@ test('automatic submission persists original quantities in both rows and the upl
 });
 
 test.each([
-  ['FASTUS', '9214490123456700000018'],
-  ['USPS', '9214490123456700000018'],
-  ['supplier', '4201234567899214490123456700000018'],
-])('queues selected Mangotee %s tracking with the verified USPS service', async (carrier, trackingNumber) => {
-  Object.assign(shipments[0], { provider: 'MANGOTEE', carrier, trackingNumber });
+  ['FASTUS', '9214490123456700000018', undefined],
+  ['USPS', '9214490123456700000018', undefined],
+  ['supplier', '4201234567899214490123456700000018', undefined],
+  ['supplier', '9214490123456700000018', 'standard'],
+  ['supplier', '4201234567899214490123456700000018', 'Standard'],
+])('queues selected Mangotee %s tracking %s (%s) with the verified USPS service', async (carrier, trackingNumber, vendorShipMethod) => {
+  Object.assign(shipments[0], { provider: 'MANGOTEE', carrier, trackingNumber, vendorShipMethod });
   commands.findAgentById.mockResolvedValue({ _id: 'agent', shopId });
   commands.createCommand.mockResolvedValue({ _id: 'command' });
   repository.updateById.mockResolvedValue({ _id: 'draft' });
 
-  await service.createSubmission({ shopId, shipmentIds: [shipmentIds[0]], agentId: 'agent', allowBacklogTrackingFallback: true }, auth);
+  const payload = { shopId, shipmentIds: [shipmentIds[0]], agentId: 'agent', allowBacklogTrackingFallback: true };
+  const preview = await service.previewSubmission(payload, auth);
+  expect(preview.items[0]).toMatchObject({
+    isReady: true, issues: [], carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage',
+    trackingNumber: '9214490123456700000018',
+  });
+  await service.createSubmission(payload, auth);
 
   const saved = repository.create.mock.calls[0][0];
   expect(saved.rows).toMatchObject([{
