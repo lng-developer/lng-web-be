@@ -23,6 +23,10 @@ jest.mock('../../../src/modules/media/public', () => ({
   getPublicAssetUrl: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/customization/public', () => ({
+  getByOrderItem: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/vendor/public', () => ({
   listActiveVendorCostCentersByIds: jest.fn(),
   getVendorProductById: jest.fn(),
@@ -1476,6 +1480,40 @@ describe('vendorSubmission.service', () => {
     });
     afterEach(() => {
       [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
+    });
+
+    test.each([1, 2])('sends a ready LNG order with %i stored production tasks', async (itemCount) => {
+      const vendorProduct = { ...readyTask.vendorProduct, vendor: { id: vendorId, code: 'LNG_GROUP' } };
+      const tasks = Array.from({ length: itemCount }, (_, index) => ({
+        _id: index === 0 ? productionTaskId : '660000000000000000120020',
+        orderItemId: index === 0 ? orderItemId : '660000000000000000120021',
+        status: readyTask.status,
+        vendorProductSnapshot: vendorProduct,
+        vendorCostCenterSnapshot: { id: vendorCostCenterId, sku: `LNG-SKU-${index}` },
+      }));
+      productionPublic.getTasksByOrderId.mockResolvedValue(tasks);
+      orderPublic.listItemsByOrder.mockResolvedValue(tasks.map(task => ({ _id: task.orderItemId, quantity: 1 })));
+      vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'LNG_GROUP', status: 'CONNECTED' });
+      const ready = { ...submission, payloadSnapshot: { vendorProduct } };
+      repository.findById.mockResolvedValue(ready);
+      repository.transitionStatus.mockImplementation(async (_id, _statuses, patch) => Object.assign(ready, patch));
+      repository.claimReadyForSubmit.mockImplementation(async () => ({ ...ready, status: 'SUBMITTING' }));
+      const adapter = {
+        provider: 'LNG_GROUP',
+        buildPayload: jest.fn(row => row.payloadSnapshot.fulfillmentOrder),
+        validatePayload: jest.fn(),
+        submitPayload: jest.fn().mockResolvedValue({ externalId: 'LNG-ORDER-1', response: { success: true } }),
+      };
+      submitRegistry.getAdapter.mockReturnValue(adapter);
+
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .resolves.toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'LNG-ORDER-1' });
+      expect(repository.claimReadyForSubmit).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+        taskIds: tasks.map(task => task._id),
+      }));
+      expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
+      expect(adapter.submitPayload.mock.calls[0][0].items.map(item => item.costCenterSnapshot)).toEqual(tasks.map(task =>
+        expect.objectContaining({ vendorProductId, vendorProductSKU: task.vendorCostCenterSnapshot.sku })));
     });
 
     test('blocks actual dispatch for the order while a selection is pending', async () => {
