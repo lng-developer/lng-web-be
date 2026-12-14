@@ -1003,8 +1003,9 @@ async function filterDesignDepartmentProfiles(profiles = []) {
   return profiles.filter((profile) => designDepartmentAccountIds.has(toId(profile.accountId)));
 }
 
-async function transitionOrderItemStatus(orderItemId, targetStatus, session) {
+async function transitionOrderItemStatus(orderItemId, targetStatus, session, openCase = false) {
   const context = { source: 'PRODUCTION' };
+  if (openCase) context.openCase = true;
   if (session) context.session = session;
   const item = await orderPublic.findItemById(orderItemId, session ? { session } : undefined);
   if (item?.status === 'IN_PRODUCTION' && targetStatus === 'NEED_PRODUCTION') return item;
@@ -1768,7 +1769,8 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
       && item.status === 'IN_PRODUCTION'
       && nextOrderItemStatus === 'NEED_PRODUCTION';
     if ((result.created || !RECHECK_TERMINAL_STATUSES.has(task.status)) && !wouldRegressInProductionItem) {
-      await transitionOrderItemStatus(orderItemId, nextOrderItemStatus, session);
+      await transitionOrderItemStatus(orderItemId, nextOrderItemStatus, session,
+        task.blockers?.includes(productionBlockers.OPEN_CASE));
     }
     if (result.created) {
       await appendProductionTimeline({

@@ -105,6 +105,9 @@ function assertKnownStatus(status) {
 
 function canTransition(fromStatus, toStatus, context = {}) {
   if (fromStatus === toStatus) return true;
+  if (context.source === 'PRODUCTION' && context.openCase === true
+    && fromStatus === orderItemStatuses.READY_TO_SEND_VENDOR
+    && toStatus === orderItemStatuses.NEED_PRODUCTION) return true;
   if (toStatus === orderItemStatuses.CANCELLED && context.localOrderCancellation === true) return true;
   if (toStatus === orderItemStatuses.MAPPING_PENDING && context.allowVendorRematchRecovery === true) return true;
   if (toStatus === orderItemStatuses.REFUNDED && context.allowFinancialRefundConfirmation === true) return true;

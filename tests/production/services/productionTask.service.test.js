@@ -1215,7 +1215,7 @@ describe('productionTask.service', () => {
     expect(orderPublic.transitionItemStatus).toHaveBeenCalledWith(
       orderItemId,
       'NEED_PRODUCTION',
-      expect.objectContaining({ source: 'PRODUCTION' }),
+      expect.objectContaining({ source: 'PRODUCTION', openCase: true }),
     );
   });
 
