@@ -78,6 +78,7 @@ test('automatic submission persists original quantities in both rows and the upl
 
 test.each([
   ['FASTUS', '9214490123456700000018', undefined],
+  ['FASTUS', '9214490123456700000018', 'standard'],
   ['USPS', '9214490123456700000018', undefined],
   ['supplier', '4201234567899214490123456700000018', undefined],
   ['supplier', '9214490123456700000018', 'standard'],
