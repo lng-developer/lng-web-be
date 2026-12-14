@@ -167,9 +167,13 @@ describe('Amazon tracking normalization', () => {
     ['MANGOTEE', 'supplier', 'standard', '4201234567899214490123456700000019', true],
     ['MANGOTEE', 'supplier', 'standard', '9212490123456700000010', true],
     ['MANGOTEE', 'supplier', 'express', '9214490123456700000018', true],
-    ['MANGOTEE', 'FASTUS', 'standard', '9214490123456700000018', true],
+    ['MANGOTEE', 'FASTUS', 'standard', '9214490123456700000018', false],
+    ['MANGOTEE', 'FASTUS', 'standard', '9214490123456700000019', true],
+    ['MANGOTEE', 'FASTUS', 'standard', '9212490123456700000010', true],
+    ['MANGOTEE', 'FASTUS', 'express', '9214490123456700000018', true],
+    ['MERCHIZE', 'FASTUS', 'standard', '9214490123456700000018', true],
     ['LNG_GROUP', 'VIETTEL_POST', 'standard', '9214490123456700000018', true],
-  ])('leaves %s / %s / %s / %s unresolved outside the supplier exception',
+  ])('leaves %s / %s / %s / %s unresolved without verified standard service evidence',
     (provider, carrier, vendorShipMethod, trackingNumber, allowBacklogTrackingFallback) => {
       expect(normalizeForAmazon({ provider, carrier, vendorShipMethod, trackingNumber }, {
         ...options, allowBacklogTrackingFallback,
