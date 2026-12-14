@@ -1,6 +1,7 @@
 jest.mock('../../../src/modules/vendor/repositories/vendor.repository', () => ({
   create: jest.fn(),
   createMany: jest.fn(),
+  listActiveBeefulIds: jest.fn().mockResolvedValue([]),
   findByCode: jest.fn(),
   findById: jest.fn(),
   findByProductAndCode: jest.fn(),
@@ -19,6 +20,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
   cursorAllForExport: jest.fn(),
   listActiveByIds: jest.fn(),
   listActiveByProductTypeGroup: jest.fn(),
+  listTwinklprintStockProducts: jest.fn().mockResolvedValue([]),
   listActiveByVendor: jest.fn(),
   listUnassignedForMigration: jest.fn(),
   assignProductTypeGroupByLegacyIds: jest.fn(),
@@ -27,8 +29,10 @@ jest.mock('../../../src/modules/vendor/repositories/vendorProduct.repository', (
 }));
 
 jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository', () => ({
+  bulkUpsertTwinklprint: jest.fn(),
   bulkUpsertBurgerprints: jest.fn(),
   bulkAppendBurgerprintsShipping: jest.fn(),
+  bulkSetMangoteeProductionLines: jest.fn(),
   updateBurgerprintsFacilities: jest.fn(),
   countByProduct: jest.fn(),
   create: jest.fn(),
@@ -43,6 +47,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorCostCenter.repository'
   listActiveByIds: jest.fn(),
   listFacilitiesByIds: jest.fn(),
   listOptionsByProduct: jest.fn(),
+  listOptionDimensionsByProduct: jest.fn(),
   search: jest.fn(),
   update: jest.fn(),
   updateIfVersion: jest.fn(),
@@ -105,6 +110,166 @@ describe('vendor.service', () => {
   const costCenterId = '660000000000000000000701';
   const groupId = '660000000000000000000301';
 
+  test('connects TwinklPrint with an encrypted token and imports authoritative SKU prices', async () => {
+    const adapter = require('../../../src/modules/vendor/services/twinklprint.adapter');
+    integrationAdapterRegistry.getAdapter.mockReturnValue(adapter);
+    const metadata = { printTech: 'DTG Print', printSize: '14x16', shippingMethod: 'Standard' };
+    const settings = { mode: 'NATIVE', adapterKey: 'TWINKLPRINT', baseUrl: adapter.baseUrl,
+      authType: 'API_KEY', accessToken: 'only-for-test', metadata };
+    await expect(service.updateVendorIntegrationConfig(vendorId, { ...settings, baseUrl: 'http://example.com' })).rejects.toThrow('API_KEY');
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async patch => patch);
+    const dto = await service.updateVendorIntegrationConfig(vendorId, settings);
+    expect(JSON.stringify(dto)).not.toContain(settings.accessToken);
+    const stored = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValue({ ...stored, _id: vendorId, status: 'CONNECTED' });
+    integrationRepository.update.mockImplementationOnce(async (_, patch) => ({ ...stored, ...patch }));
+    const originalFetch = global.fetch;
+    const ok = data => ({ ok: true, json: async () => ({ data, pagination: { total: 1 } }) });
+    global.fetch = jest.fn().mockResolvedValueOnce(ok(['DTG Print'])).mockResolvedValueOnce(ok(['14x16']))
+      .mockResolvedValueOnce(ok(['Standard'])).mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee' }]))
+      .mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', category: 'Shirt', sub_category: 'Unisex',
+        url_images: 'https://example.com/t.jpg', print_services: [{ name: 'Second Side', print_tech: 'DTF Print' }] }]))
+      .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 12, size: 'L', color: 'Red', stock: false,
+        print_services: [{ name: 'Second Side', service_price: 3.6, price: 13.32, print_tech: 'DTF Print' }] }]));
+    try {
+      await expect(service.testVendorIntegrationConnection(vendorId)).resolves.toMatchObject({ status: 'CONNECTED' });
+      await expect(service.getVendorIntegrationAssignment(vendorId)).resolves.toMatchObject({ metadata });
+      const catalog = await service.getTwinklprintCatalog(vendorId, { q: 'Tee' });
+      expect(catalog.items).toMatchObject([{ id: 'T1', name: 'Tee' }]);
+      productRepository.findByCode.mockResolvedValueOnce({ _id: productId, vendorId, name: 'Tee', metadata: { keep: true } });
+      productRepository.update.mockImplementationOnce(async (_, patch) => ({ ...patch, _id: productId, vendorId }));
+      costCenterRepository.listByProduct.mockResolvedValueOnce([]);
+      costCenterRepository.bulkUpsertTwinklprint.mockResolvedValueOnce({ upsertedCount: 0, modifiedCount: 1, matchedCount: 1 });
+      await expect(service.importTwinklprintCatalogProducts({ vendorId, products: catalog.items }))
+        .resolves.toMatchObject({ updatedProducts: 1, updatedCostCenters: 1, failed: [] });
+      expect(productRepository.update).toHaveBeenCalledWith(productId, expect.objectContaining({
+        imageUrl: 'https://example.com/t.jpg', metadata: { keep: true, twinklprint: expect.objectContaining({
+          category: 'Shirt', subCategory: 'Unisex', printTech: 'DTF Print',
+        }) },
+      }));
+      expect(costCenterRepository.bulkUpsertTwinklprint).toHaveBeenCalledWith(vendorId, productId, [expect.objectContaining({
+        sku: 'TEE-L', baseCostAmount: 1200, printMethod: 'DTF', status: 'INACTIVE',
+        additionalCosts: { twoSidedPrintAmount: 360 },
+        twinklprint: expect.objectContaining({ stock: false, printTech: 'DTF Print',
+          printServices: [expect.objectContaining({ name: 'Second Side', service_price: 3.6 })] }),
+      })]);
+      const prior = { _id: costCenterId, __v: 2, code: 'TEE-L', sku: 'TEE-L', currency: 'USD', baseCostAmount: 1200,
+        metadata: { twinklprint: { printTech: 'DTF Print' } }, domesticShipping: { economyAmount: 500 },
+        additionalCosts: { twoPositionPrintAmount: 250, twoSidedPrintAmount: 0 } };
+      const services = [0, 3.6, 3.6].map(service_price => ({ name: 'Second Side', print_tech: 'DTF Print', service_price }));
+      services.push({ name: 'Second Side', print_tech: 'DTG Print', service_price: 7 });
+      const product = { _id: productId, externalProductId: 'T1', code: 'T1', status: 'ACTIVE',
+        vendorId: { _id: vendorId, status: 'ACTIVE', code: 'TWINKLPRINT' } };
+      for (const usePaidSecondSide of [false, true]) {
+        productRepository.findById.mockResolvedValueOnce(product);
+        costCenterRepository.listByProduct.mockResolvedValueOnce([prior, { sku: 'MISSING' }]);
+        costCenterRepository.bulkUpsertTwinklprint.mockResolvedValueOnce({ upsertedCount: 0, modifiedCount: 1, matchedCount: 1 });
+        global.fetch.mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', print_services: [{ print_tech: 'DTF Print' }] }]))
+          .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 12, print_services: services }]));
+        await expect(service.syncVendorProductFromIntegration(productId, {}, { usePaidSecondSide }))
+          .resolves.toMatchObject({ matched: 1, updated: 1, missing: ['MISSING'] });
+        const [saved] = costCenterRepository.bulkUpsertTwinklprint.mock.calls.at(-1)[2];
+        if (!usePaidSecondSide) {
+          expect(saved.additionalCosts).toBeUndefined();
+          expect(saved.costRateHistory).toBeUndefined();
+        } else {
+          expect(saved.additionalCosts).toEqual({ twoPositionPrintAmount: 250, twoSidedPrintAmount: 360 });
+          expect(saved.costRateHistory).toHaveLength(2);
+          expect(saved.costRateHistory[0].additionalCosts.twoSidedPrintAmount).toBe(0);
+          expect(saved.costRateHistory[1].domesticShipping.economyAmount).toBe(500);
+        }
+      }
+      productRepository.findById.mockResolvedValueOnce(product);
+      costCenterRepository.listByProduct.mockResolvedValueOnce([prior]);
+      global.fetch.mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', print_services: [{ print_tech: 'DTG Print' }] }]))
+        .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 15 }]));
+      await expect(service.syncVendorProductFromIntegration(productId, {})).rejects.toThrow('print technology changed');
+      expect(costCenterRepository.bulkUpsertTwinklprint).toHaveBeenCalledTimes(3);
+    } finally {
+      global.fetch = originalFetch;
+      integrationRepository.findByVendorId.mockReset();
+    }
+  });
+
+  test('checks TwinklPrint variants by product and technology, refreshes before dispatch and rejects unknown stock', async () => {
+    const adapter = require('../../../src/modules/vendor/services/twinklprint.adapter');
+    integrationAdapterRegistry.getAdapter.mockReturnValue(adapter);
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async patch => patch);
+    await service.updateVendorIntegrationConfig(vendorId, {
+      mode: 'NATIVE', adapterKey: 'TWINKLPRINT', baseUrl: adapter.baseUrl, authType: 'API_KEY',
+      accessToken: 'only-for-test', metadata: { printTech: 'DTG Print', printSize: '14x16', shippingMethod: 'Standard' },
+    });
+    const stored = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValue({ ...stored, status: 'CONNECTED' });
+    const vendor = { _id: vendorId, providerKey: 'TWINKLPRINT', status: 'ACTIVE' };
+    const product = { _id: productId, vendorId: vendor, status: 'ACTIVE', externalProductId: 'TEE',
+      metadata: { twinklprint: { printTech: 'DTF Print' } } };
+    const rows = ['BLUE', 'RED', 'GRAY', 'BLACK', 'MISSING'].map(sku => ({ sku, vendorSize: 'L', vendorColor: sku }));
+    productRepository.findById.mockResolvedValue(product);
+    costCenterRepository.listOptionsByProduct.mockResolvedValue(rows);
+    const original = global.fetch;
+    const page = (data, total = data.length) => ({ ok: true, json: async () => ({ data, pagination: { total } }) });
+    global.fetch = jest.fn()
+      .mockResolvedValueOnce(page([{ sku: 'blue', stock: true }, { sku: 'RED', stock: false, status: 'Active' }], 4))
+      .mockResolvedValueOnce(page([{ sku: 'GRAY', stock: null }, { sku: 'BLACK', stock: true, status: 'Disabled' }], 4));
+    try {
+      const [available, options] = await Promise.all([
+        service.filterAvailableVendorCostCenters(vendor, rows, { product }),
+        service.getVendorProductOptions(productId),
+      ]);
+      expect(available).toEqual([rows[0]]);
+      expect(options.options.colors).toEqual(['BLUE']);
+      costCenterRepository.listOptionDimensionsByProduct.mockResolvedValueOnce([{ size: 'L', color: 'BLUE' }]);
+      await service.getVendorProductOptions(productId, { scope: 'dimensions' });
+      expect(costCenterRepository.listOptionDimensionsByProduct).toHaveBeenCalledWith(productId, ['BLUE']);
+      productRepository.listTwinklprintStockProducts.mockResolvedValueOnce([product]);
+      costCenterRepository.search.mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 2 });
+      await service.searchVendorCostCenters({ vendorProductId: productId, limit: 2 });
+      expect(costCenterRepository.search).toHaveBeenCalledWith(expect.objectContaining({
+        stockFilters: [{ productId, skus: ['BLUE'] }],
+      }));
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch.mock.calls[1][0]).toContain('/skus/TEE?page=2&limit=1000&print_tech=DTF+Print');
+      const credential = { vendorId, accessToken: 'only-for-test' };
+      const blue = { productCode: 'TEE', sku: 'BLUE', printTech: 'DTF Print' };
+      const red = { ...blue, sku: 'RED' };
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: false }, { sku: 'RED', stock: true }]));
+      await expect(service.assertTwinklprintStock(credential, [red, blue])).rejects.toThrow(/BLUE.*out of stock/);
+      expect(fetch).toHaveBeenCalledTimes(3);
+      expect(await service.filterAvailableVendorCostCenters(vendor, rows, { product })).toEqual([rows[1]]);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: null }]));
+      await expect(service.assertTwinklprintStock(credential, [blue])).rejects.toThrow(/verify.*BLUE/);
+      fetch.mockResolvedValueOnce(page([{ sku: 'RED', stock: true }]));
+      await expect(service.assertTwinklprintStock(credential, [blue])).rejects.toThrow(/verify.*BLUE/);
+      fetch.mockRejectedValueOnce(new Error('offline'));
+      await expect(service.assertTwinklprintStock(credential, [blue])).rejects.toThrow();
+      expect(await service.filterAvailableVendorCostCenters(vendor, rows, { product })).toEqual([]);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: null }]));
+      await expect(service.filterAvailableVendorCostCenters(vendor, [rows[0]], { product, fresh: true }))
+        .rejects.toThrow(/verify.*BLUE/);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: true }]));
+      await expect(service.assertTwinklprintStock(credential, [blue])).resolves.toBeUndefined();
+    } finally {
+      global.fetch = original;
+      integrationRepository.findByVendorId.mockReset();
+    }
+  });
+
+  test('rejects an incomplete or repeated TwinklPrint stock page even after a matching SKU', async () => {
+    const adapter = require('../../../src/modules/vendor/services/twinklprint.adapter');
+    const original = global.fetch;
+    const page = data => ({ ok: true, json: async () => ({ data, pagination: { total: 2 } }) });
+    global.fetch = jest.fn().mockResolvedValue(page([{ sku: 'BLUE', stock: true }]));
+    try {
+      const check = () => adapter.fetchStock({ accessToken: 'test' }, 'TEE', 'DTF Print');
+      await expect(check()).rejects.toThrow(/Invalid TwinklPrint SKU/);
+      fetch.mockResolvedValueOnce(page([{ sku: 'BLUE', stock: true }])).mockResolvedValueOnce(page([]));
+      await expect(check()).rejects.toThrow(/Incomplete TwinklPrint SKU list/);
+    } finally {
+      global.fetch = original;
+    }
+  });
+
   test('shares BurgerPrints stock checks across concurrent requests and leaves other vendors alone', async () => {
     const burgerprintsId = '660000000000000000000599';
     const burgerprints = { _id: burgerprintsId, code: 'BURGERPRINTS' };
@@ -125,6 +290,84 @@ describe('vendor.service', () => {
     ]);
     expect(results).toEqual([[choices[1]], [choices[1]], choices]);
     expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+  });
+
+  test('returns scoped quotes while refreshing cold stock, then removes unavailable SKUs', async () => {
+    const burgerprintsId = '660000000000000000000598';
+    const vendor = { _id: burgerprintsId, code: 'BURGERPRINTS', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId: vendor, status: 'ACTIVE' });
+    costCenterRepository.listOptionsByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'FIRST', standardSize: 'L', standardColor: 'Blue' },
+      { _id: 'second', sku: 'SECOND', standardSize: 'L', standardColor: 'Blue' },
+    ]);
+    const settings = {
+      vendorId: burgerprintsId, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2',
+    };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (update) => update);
+    await service.updateVendorIntegrationConfig(burgerprintsId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const config = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...config, ...settings, status: 'CONNECTED' });
+    let completeStock;
+    const fetchOutOfStockSkus = jest.fn(() => new Promise(resolve => { completeStock = resolve; }));
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchOutOfStockSkus });
+
+    const query = { scope: 'selection', size: 'L', color: 'Blue' };
+    const first = await service.getVendorProductOptions(productId, query);
+    expect(first.stockRefreshing).toBe(true);
+    expect(first.candidates.map(row => row.sku)).toEqual(['FIRST', 'SECOND']);
+    await new Promise(resolve => setImmediate(resolve));
+    completeStock(new Set(['FIRST']));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const refreshed = await service.getVendorProductOptions(productId, query);
+    expect(refreshed.stockRefreshing).toBeUndefined();
+    expect(refreshed.candidates.map(row => row.sku)).toEqual(['SECOND']);
+    expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+  });
+
+  test('starts cold BurgerPrints stock lookup before the full quote rows arrive', async () => {
+    const burgerprintsId = '660000000000000000000595';
+    const vendor = { _id: burgerprintsId, code: 'BURGERPRINTS', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValueOnce({ _id: productId, vendorId: vendor, status: 'ACTIVE' });
+    const settings = {
+      vendorId: burgerprintsId, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2',
+    };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (update) => update);
+    await service.updateVendorIntegrationConfig(burgerprintsId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const config = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...config, ...settings, status: 'CONNECTED' });
+
+    let resolveRows;
+    costCenterRepository.listOptionsByProduct.mockReturnValueOnce(new Promise(resolve => { resolveRows = resolve; }));
+    let resolveStock;
+    const stock = new Promise(resolve => { resolveStock = resolve; });
+    const fetchOutOfStockSkus = jest.fn(() => stock);
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchOutOfStockSkus });
+
+    const reply = service.getVendorProductOptions(productId, {
+      orderedAt: '2026-01-01T00:00:00.000Z', size: 'L', color: 'Blue',
+    });
+    let completed = false;
+    void reply.then(() => { completed = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    const startedEarly = fetchOutOfStockSkus.mock.calls.length;
+    resolveRows([
+      { _id: costCenterId, sku: 'FIRST', standardSize: 'L', standardColor: 'Blue' },
+      { _id: 'second', sku: 'SECOND', standardSize: 'L', standardColor: 'Blue' },
+    ]);
+    await new Promise(resolve => setImmediate(resolve));
+    const completedBeforeStock = completed;
+    resolveStock(new Set(['FIRST']));
+    const options = await reply;
+
+    expect(startedEarly).toBe(1);
+    expect(completedBeforeStock).toBe(false);
+    expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+    expect(options.allCandidates.map(row => row.sku)).toEqual(['SECOND']);
+    expect(options.candidates).toEqual(options.allCandidates);
+    expect(costCenterRepository.listOptionsByProduct).toHaveBeenCalledWith(productId, {
+      quoteOnly: true, withHistory: true,
+    });
   });
 
   test('resolves legacy BurgerPrints SKUs by product and preserves catalog case', async () => {
@@ -614,6 +857,20 @@ describe('vendor.service', () => {
     });
   });
 
+  test('does not load historical rates for non-BurgerPrints options with an order date', async () => {
+    costCenterRepository.listOptionsByProduct.mockResolvedValueOnce([
+      { _id: costCenterId, sku: 'PRINTWAY-SKU', baseCostAmount: 1299, currency: 'USD' },
+    ]);
+    const result = await service.getVendorProductOptions(productId, { orderedAt: '2026-01-01T00:00:00.000Z' });
+
+    expect(costCenterRepository.listOptionsByProduct).toHaveBeenCalledWith(productId, {
+      quoteOnly: true, withHistory: false,
+    });
+    expect(result.candidates).toEqual([
+      expect.objectContaining({ sku: 'PRINTWAY-SKU', baseCostAmount: 1299, currency: 'USD' }),
+    ]);
+  });
+
   test('product options use vendor dimensions when standard dimensions are missing', async () => {
     costCenterRepository.listOptionsByProduct.mockResolvedValue([
       { _id: costCenterId, vendorSize: '3,5 in', standardSize: null, vendorColor: null, standardColor: null },
@@ -625,6 +882,159 @@ describe('vendor.service', () => {
     expect(result.candidates).toHaveLength(1);
     expect(result.candidates[0]).toMatchObject({ id: costCenterId, size: '3,5 in', color: null });
     expect(result.allCandidates).toHaveLength(2);
+  });
+
+  test('manual MangoTee options show the catalog line for each legacy SKU', async () => {
+    const externalProductId = 'eb526723-52d3-41b3-894e-986eb99e856c';
+    const vendor = { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId: vendor, externalProductId, status: 'ACTIVE' });
+    costCenterRepository.listOptionsByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'ACSO2MT4', standardSize: '5,0 INCH', attributes: { production_line: 'ORM1' } },
+      { _id: 'other', sku: 'CTS-AC-0008', standardSize: '5 INCHES' },
+    ]);
+    const settings = { vendorId, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(vendorId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...encrypted, ...settings, status: 'CONNECTED' });
+    const fetchVariations = jest.fn().mockResolvedValue({
+      items: [{ sku: 'cts-ac-0008', production_line: 'ALPHA' }],
+      pagination: { pages: 1 },
+    });
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchVariations });
+
+    const options = await service.getVendorProductOptions(productId, { size: '5 INCHES' });
+    expect(options.candidates).toEqual([expect.objectContaining({ sku: 'CTS-AC-0008', productionLine: 'ALPHA' })]);
+    expect(options.allCandidates[0]).toEqual(expect.objectContaining({ sku: 'ACSO2MT4', productionLine: 'ORM1' }));
+    expect(fetchVariations).toHaveBeenCalledWith(expect.objectContaining({ productId: externalProductId }));
+  });
+
+  test('manual candidate searches expose the stored MangoTee line without calling the catalog', async () => {
+    costCenterRepository.search.mockResolvedValue({
+      items: [{
+        vendor: { _id: vendorId, code: 'MANGOTEE' },
+        vendorProduct: { _id: productId, externalProductId: 'product-external-id' },
+        vendorCostCenter: { _id: costCenterId, sku: 'CTS-AC-0008', attributes: { production_line: 'ALPHA' } },
+      }],
+      total: 1,
+      page: 1,
+      limit: 20,
+    });
+
+    const result = await service.searchVendorCostCenters({ sku: 'CTS-AC-0008' });
+    expect(result.items[0].vendorCostCenter).toMatchObject({ sku: 'CTS-AC-0008', productionLine: 'ALPHA' });
+    expect(integrationRepository.findByVendorId).not.toHaveBeenCalled();
+  });
+
+  test('manual MangoTee options and candidate search read only stored SKU lines', async () => {
+    const vendor = { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' };
+    const product = { _id: productId, vendorId: vendor, externalProductId: 'mangotee-id', status: 'ACTIVE' };
+    const variants = [
+      { _id: costCenterId, sku: 'LOCAL', attributes: { production_line: ' US1 ' } },
+      { _id: 'missing', sku: 'MISSING', attributes: {} },
+    ];
+    productRepository.findById.mockResolvedValue(product);
+    costCenterRepository.listOptionsByProduct.mockResolvedValue(variants);
+    costCenterRepository.search.mockResolvedValue({
+      items: variants.map(vendorCostCenter => ({ vendor, vendorProduct: product, vendorCostCenter })),
+      total: variants.length,
+    });
+
+    const preview = await service.getVendorProductOptions(productId, { localProductionLinesOnly: true });
+    const search = await service.searchVendorCostCenters({ vendorProductId: productId, localProductionLinesOnly: true });
+    expect(preview.allCandidates.map(row => row.productionLine)).toEqual(['US1', undefined]);
+    expect(search.items.map(row => row.vendorCostCenter.productionLine)).toEqual(['US1', undefined]);
+    expect(integrationRepository.findByVendorId).not.toHaveBeenCalled();
+    expect(integrationAdapterRegistry.getAdapter).not.toHaveBeenCalled();
+  });
+
+  test('backfills missing MangoTee SKU lines from complete pages without persisting ambiguous matches', async () => {
+    const id = '660000000000000000000597';
+    const vendor = { _id: id, code: 'MANGOTEE', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({
+      _id: productId, vendorId: vendor, externalProductId: 'external-uuid', status: 'ACTIVE',
+    });
+    const variants = [
+      { _id: costCenterId, sku: ' sku-one ', attributes: { color: 'blue' } },
+      { _id: 'ambiguous', sku: 'DUPE' },
+      { _id: 'already', sku: 'EXISTING', attributes: { production_line: 'ORM1' } },
+    ];
+    costCenterRepository.listActiveMatchProbesByProducts.mockResolvedValue(variants);
+    costCenterRepository.bulkSetMangoteeProductionLines.mockResolvedValue(1);
+    const settings = { vendorId: id, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(id, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValue({ ...encrypted, ...settings, status: 'CONNECTED' });
+    const fetchVariations = jest.fn(async ({ page }) => ({
+      items: page === 1
+        ? [{ sku: 'SKU-ONE', production_line: ' US1 ' }, { sku: 'DUPE', production_line: 'ALPHA' }]
+        : [{ sku: 'DUPE', production_line: 'ORM1' }, { sku: 'EXISTING', production_line: 'TIKTOK' }],
+      pagination: { pages: 2 },
+    }));
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchVariations });
+    try {
+      const dryRun = await service.backfillMangoteeProductionLines(productId);
+      expect(dryRun).toMatchObject({ scanned: 3, eligible: 1, unresolved: 1, updated: 0 });
+      expect(costCenterRepository.bulkSetMangoteeProductionLines).not.toHaveBeenCalled();
+      const applied = await service.backfillMangoteeProductionLines(productId, { apply: true });
+      expect(applied).toMatchObject({ eligible: 1, unresolved: 1, updated: 1 });
+      expect(costCenterRepository.bulkSetMangoteeProductionLines).toHaveBeenCalledWith(productId, [
+        { ...variants[0], productionLine: 'US1' },
+      ]);
+    } finally {
+      integrationRepository.findByVendorId.mockReset();
+      integrationAdapterRegistry.getAdapter.mockReset();
+    }
+  });
+
+  test('legacy MangoTee models resolve exact SKUs across catalog products and variation pages', async () => {
+    const vendor = { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({
+      _id: productId, vendorId: vendor, code: 'PRODUCT_5000', externalProductId: '5000', status: 'ACTIVE',
+    });
+    costCenterRepository.listOptionsByProduct.mockResolvedValue([
+      { _id: costCenterId, sku: 'UNGT5N00L' },
+      { _id: 'tik', sku: 'TIK-SKU' },
+      { _id: 'ambiguous', sku: 'DUPLICATE' },
+    ]);
+    const config = { vendorId, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(vendorId, { ...config, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...encrypted, ...config, status: 'CONNECTED' });
+    const fetchCatalog = jest.fn().mockResolvedValue({ items: [
+      { id: 'canonical', name: 'Unisex T-shirt | Gildan 5000' },
+      { id: 'other-line', name: 'T-shirt Gildan 5000' },
+      { id: 'child-model', name: 'Youth T-shirt | Gildan 5000B' },
+    ] });
+    const variations = {
+      canonical: {
+        1: [{ sku: 'DUPLICATE', production_line: 'US1' }],
+        2: [{ sku: 'ungt5n00l', production_line: 'US1' }],
+      },
+      'other-line': { 1: [
+        { sku: 'TIK-SKU', production_line: 'TIKTOK' },
+        { sku: 'DUPLICATE', production_line: 'TIKTOK' },
+      ] },
+    };
+    const fetchVariations = jest.fn(async ({ productId: externalId, page }) => ({
+      items: variations[externalId]?.[page] || [],
+      pagination: { pages: externalId === 'canonical' ? 2 : 1 },
+    }));
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchCatalog, fetchVariations });
+
+    const results = await Promise.all([service.getVendorProductOptions(productId), service.getVendorProductOptions(productId)]);
+    for (const { allCandidates } of results) {
+      expect(allCandidates.map(({ sku, productionLine }) => [sku, productionLine])).toEqual([
+        ['UNGT5N00L', 'US1'], ['TIK-SKU', 'TIKTOK'], ['DUPLICATE', undefined],
+      ]);
+    }
+    expect(fetchCatalog).toHaveBeenCalledTimes(1);
+    expect(fetchCatalog).toHaveBeenCalledWith(expect.objectContaining({ query: expect.objectContaining({ name: '5000' }) }));
+    expect(fetchVariations.mock.calls.map(([r]) => [r.productId, r.page])).toEqual([
+      ['canonical', 1], ['other-line', 1], ['canonical', 2],
+    ]);
   });
 
   test('product options prefer standard dimensions and filter vendor color fallbacks consistently', async () => {
@@ -662,7 +1072,7 @@ describe('vendor.service', () => {
 
     const attributes = { print_areas: ['front'], print_tech: null };
     const fetchVariations = jest.fn().mockResolvedValue({
-      items: [{ sku: 'AK002', size: '2 INCHES', price: '2.20', attributes }],
+      items: [{ sku: 'AK002', size: '2 INCHES', price: '2.20', production_line: 'ORM1', attributes }],
     });
     integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchVariations });
     productRepository.findByCode.mockResolvedValue(product);
@@ -687,7 +1097,7 @@ describe('vendor.service', () => {
       sku: 'AK002',
       baseCostAmount: 220,
       printMethod,
-      attributes,
+      attributes: { ...attributes, production_line: 'ORM1' },
     }));
 
     productRepository.findByCode.mockResolvedValue(await productRepository.update.mock.results[0].value);
@@ -967,6 +1377,30 @@ describe('vendor.service', () => {
         })]),
       }),
     ]);
+  });
+
+  test('MangoTee product sync refreshes the SKU line without replacing other attributes', async () => {
+    const externalProductId = 'eb526723-52d3-41b3-894e-986eb99e856c';
+    productRepository.findById.mockResolvedValue({
+      _id: productId, externalProductId, status: 'ACTIVE',
+      vendorId: { _id: vendorId, code: 'MANGOTEE', status: 'ACTIVE' },
+    });
+    const settings = { vendorId, providerKey: 'MANGOTEE', baseUrl: 'https://v3.mangoteeprints.com/api/public/v1' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async (payload) => payload);
+    await service.updateVendorIntegrationConfig(vendorId, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const encrypted = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValueOnce({ ...encrypted, ...settings, status: 'CONNECTED' });
+    const fetchVariations = jest.fn().mockResolvedValue({
+      items: [{ sku: 'CTS-AC-0008', production_line: 'ALPHA', price: '2.20' }],
+    });
+    integrationAdapterRegistry.getAdapter.mockReturnValueOnce({ fetchVariations });
+    costCenterRepository.listByProduct.mockResolvedValueOnce([{ _id: costCenterId, sku: 'CTS-AC-0008' }]);
+    costCenterRepository.update.mockResolvedValueOnce({ _id: costCenterId });
+
+    await expect(service.syncVendorProductFromIntegration(productId, {})).resolves.toMatchObject({ updated: 1 });
+    const [, patch] = costCenterRepository.update.mock.calls[0];
+    expect(patch['attributes.production_line']).toBe('ALPHA');
+    expect(patch).not.toHaveProperty('attributes');
   });
 
   test('selects country and service rates without falling back to a different method', () => {

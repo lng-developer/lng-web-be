@@ -1,5 +1,5 @@
 const {
-  selectTracking, cleanString, trackingDates,
+  selectTracking, cleanString, trackingDates, trackingMethod,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 
@@ -26,6 +26,7 @@ function normalizeLngGroupTracking(externalOrderId, payload = {}) {
     provider: 'LNG_GROUP',
     externalOrderId: cleanString(order.externalOrderId || externalOrderId),
     vendorExternalOrderId: cleanString(order.fulfillmentOrderId || order.vendorExternalOrderId),
+    ...trackingMethod(dateSource, selected),
     carrier: cleanString(shipment.carrierCode || order.carrierCode || order.carrier || packageInfo.carrier),
     trackingNumber,
     trackingUrl: cleanString(shipment.labelUrl || packageInfo.trackingUrl || order.trackingUrl),

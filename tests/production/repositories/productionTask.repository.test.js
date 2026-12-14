@@ -49,6 +49,21 @@ describe('productionTask.repository', () => {
     return chain;
   }
 
+  test('reads the urgency table page once with a narrow projection and the scoped count', async () => {
+    ProductionTask.aggregate.mockResolvedValueOnce([]);
+    await repository.list({ projection: 'table', sort: 'urgency', limit: 100, shopId: 'shop-a' });
+    expect(ProductionTask.aggregate).toHaveBeenCalledTimes(1);
+    const pipeline = ProductionTask.aggregate.mock.calls[0][0];
+    expect(pipeline[0].$match).toEqual({ shopId: 'shop-a' });
+    expect(ProductionTask.countDocuments).toHaveBeenCalledWith(pipeline[0].$match);
+    const projection = pipeline[1].$project;
+    expect(projection).toMatchObject({ 'orderItemSnapshot.externalOrderId': 1, assignedDesignUserId: 1 });
+    expect(Object.keys(projection).join(' ')).not.toMatch(/customization|fileChecks|templateSnapshot|vendor/i);
+    const chain = mockFind();
+    await repository.list({ projection: 'table' });
+    expect(chain.select).toHaveBeenCalledWith(projection);
+  });
+
   test('type filter is shared by pagination, totals and export; PNG includes its full lifecycle', async () => {
     mockFind();
     ProductionTask.aggregate.mockResolvedValue([]);
@@ -62,6 +77,18 @@ describe('productionTask.repository', () => {
     expect(ProductionTask.aggregate.mock.calls[0][0][0].$match).toEqual(filter);
     await repository.listForExport(query);
     expect(ProductionTask.find).toHaveBeenLastCalledWith(filter);
+  });
+
+  test('shares identical in-flight urgency table reads within the scoped filter only', async () => {
+    ProductionTask.aggregate.mockResolvedValue([]);
+    ProductionTask.countDocuments.mockResolvedValue(0);
+    const query = { projection: 'table', sort: 'urgency', limit: 10, shopId: 'shop-a' };
+    await Promise.all([repository.list(query), repository.list({ ...query }), repository.list({ ...query, shopId: 'shop-b' })]);
+    expect(ProductionTask.aggregate).toHaveBeenCalledTimes(2);
+    expect(ProductionTask.countDocuments).toHaveBeenCalledTimes(2);
+
+    await repository.list(query);
+    expect(ProductionTask.aggregate).toHaveBeenCalledTimes(3);
   });
 
   test('QC team restriction intersects search and is reused for totals and export', async () => {

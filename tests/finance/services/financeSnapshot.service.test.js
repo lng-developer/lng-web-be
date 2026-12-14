@@ -30,7 +30,7 @@ jest.mock('../../../src/modules/organization/public', () => ({
 }));
 
 jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository', () => ({
-  listCalculationTimes: jest.fn().mockResolvedValue([]),
+  snapshotCollection: 'financesnapshots',
   findByOrderItem: jest.fn(),
   list: jest.fn(),
   listByOrder: jest.fn(),
@@ -46,6 +46,7 @@ jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository'
   listFilterOptions: jest.fn(),
   findDateBounds: jest.fn(),
   upsertByOrderItem: jest.fn(),
+  matchesCalculatedValues: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/finance/repositories/financeImport.repository', () => ({
@@ -112,6 +113,7 @@ describe('financeSnapshot.service', () => {
     const rows = await service.summarizeBySeller({ dateFrom: '2026-11-24', dateTo: '2026-11-25', accessOr: [{ sellerAccountId: '660000000000000000140008' }] });
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ missingSnapshotCount: 1, itemCount: 2, grossProfitAmount: null });
+    expect(orderPublic.pageFinanceItems).toHaveBeenCalledWith(expect.any(Object), undefined, 500, { snapshotCollection: 'financesnapshots' });
     expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
   });
 
@@ -164,6 +166,76 @@ describe('financeSnapshot.service', () => {
     await service.getOrderSummary(orderId, auth);
 
     expect(auditPublic.record).not.toHaveBeenCalled();
+  });
+
+  test('hydrates the current page while its P&L summary is still loading', async () => {
+    let finishSummary;
+    repository.summarizeOrderPnl.mockReturnValueOnce(new Promise(resolve => { finishSummary = resolve; }));
+    repository.list.mockResolvedValueOnce({ items: [{ orderId, orderItemId, shopId }], total: 1, page: 1, limit: 10 });
+    orderPublic.findItemsByIds.mockResolvedValueOnce([{
+      _id: orderItemId,
+      externalOrderId: 'external-order',
+      title: 'Saved title',
+      externalData: { etsy: { listingImageThumbnailUrl: 'https://example.test/thumbnail.png' } },
+    }]);
+
+    const page = service.listSnapshots({ page: 1, limit: 10 }, { system: true });
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      expect(orderPublic.findItemsByIds).toHaveBeenLastCalledWith([orderItemId], {
+        select: expect.stringContaining('externalData.etsy.listingImageThumbnailUrl'),
+      });
+    } finally {
+      finishSummary([]);
+      await page;
+    }
+    expect((await page).items[0]).toMatchObject({
+      externalOrderId: 'external-order',
+      productTitle: 'Saved title',
+      productImageUrl: 'https://example.test/thumbnail.png',
+    });
+  });
+
+  test('shares overlapping page reads only within the same effective Finance scope', async () => {
+    const otherShopId = '660000000000000000140009';
+    const shopAuth = (scopeId) => ({ scopes: [{ scopeType: 'shop', scopeId, permissions: ['FINANCE:READ'] }] });
+    const query = { groupBy: 'ORDER', page: 1, limit: 10 };
+    const snapshot = { orderId, orderItemId, shopId, currency: 'USD' };
+    let finish;
+    repository.list.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 10 })
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 10 });
+    repository.summarizeOrderPnl.mockResolvedValue([]);
+    orderPublic.findItemsByIds.mockResolvedValue([]);
+
+    const first = service.listSnapshots(query, shopAuth(shopId));
+    const second = service.listSnapshots({ ...query }, shopAuth(shopId));
+    const otherShop = service.listSnapshots(query, shopAuth(otherShopId));
+    finish({
+      items: [snapshot],
+      groupedRows: [{ orderId, currency: 'USD', revenueAmount: 1500, profitAmount: 500 }],
+      total: 1,
+      page: 1,
+      limit: 10,
+    });
+
+    const [firstPage, secondPage, otherShopPage] = await Promise.all([first, second, otherShop]);
+    expect(secondPage).toEqual(firstPage);
+    expect(firstPage.items[0]).toMatchObject({
+      rowType: 'ORDER',
+      orderId,
+      children: [expect.objectContaining({ orderItemId })],
+      margin: { grossProfitAmount: 500 },
+    });
+    expect(otherShopPage.items).toEqual([]);
+    expect(repository.list.mock.calls.map(([filter]) => filter.accessOr)).toEqual([
+      [{ shopId }],
+      [{ shopId: otherShopId }],
+    ]);
+    expect(repository.summarizeOrderPnl).toHaveBeenCalledTimes(2);
+
+    await expect(service.listSnapshots(query, shopAuth(shopId))).resolves.toMatchObject({ items: [] });
+    expect(repository.list).toHaveBeenCalledTimes(3);
   });
 
   test('returns readable filter options limited by finance scope', async () => {
@@ -221,7 +293,6 @@ describe('financeSnapshot.service', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     orderPublic.pageFinanceItems.mockResolvedValue([]);
-    repository.listCalculationTimes.mockResolvedValue([]);
     transactionSession = { withTransaction: jest.fn(async (callback) => callback()), endSession: jest.fn() };
     jest.spyOn(mongoose, 'startSession').mockResolvedValue(transactionSession);
     authPublic.canAccessScope.mockReturnValue(true);
@@ -269,6 +340,12 @@ describe('financeSnapshot.service', () => {
       { requestId: 'req-finance-1', ipAddress: '127.0.0.1', userAgent: 'jest' },
     );
 
+    expect(orderPublic.findItemById).toHaveBeenNthCalledWith(1, orderItemId, { select: 'orderId' });
+    expect(orderPublic.findItemById.mock.calls[1][1].select.split(' ')).toEqual(expect.arrayContaining([
+      'price', 'status', 'externalStatus', 'finance', 'externalData.finance',
+    ]));
+    expect(orderPublic.findById).toHaveBeenCalledTimes(1);
+    expect(orderPublic.findById).toHaveBeenCalledWith(orderId, { select: 'orderedAt' });
     expect(mappingPublic.getFulfillmentPlanForOrderItem).toHaveBeenCalledWith(orderItemId);
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(
       orderItemId,
@@ -809,6 +886,26 @@ describe('financeSnapshot.service', () => {
     repository.findByOrderItem.mockResolvedValue({ actualVendorTotalAmount: 500, actualVendorCurrency: 'USD' });
     await service.recalculateOrderItem(orderItemId, { permissions: ['FINANCE:WRITE'] });
     expect(repository.upsertByOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ effectiveFulfillmentCostAmount: 500 }), expect.anything());
+  });
+
+  test('a Mapping refresh records the new estimate while retaining actual vendor cost for profit', async () => {
+    repository.findByOrderItem.mockResolvedValue({
+      actualVendorTotalAmount: 1200,
+      actualVendorCurrency: 'USD',
+      estimatedFulfillmentCostAmount: 1600,
+    });
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValue({
+      ...fulfillmentPlan,
+      costEstimate: { totalAmount: 1500, currency: 'USD', lines: [{ code: 'BASE_COST', amount: 1500 }] },
+    });
+
+    await service.recalculateOrderItem(orderItemId, { system: true, source: 'MAPPING' });
+
+    const [, payload] = repository.upsertByOrderItem.mock.calls[0];
+    expect(payload).toMatchObject({
+      estimatedFulfillmentCostAmount: 1500, effectiveFulfillmentCostAmount: 1200, costSource: 'ACTUAL',
+    });
+    expect(payload).not.toHaveProperty('actualVendorTotalAmount');
   });
 
   test('recalculates unshipped refunded item without treating missing tracking as evidence of zero production cost', async () => {

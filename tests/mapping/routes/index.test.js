@@ -5,6 +5,7 @@ const errorHandler = require('../../../src/middlewares/errorHandler');
 const service = require('../../../src/modules/mapping/services/fulfillmentPlan.service');
 const ruleService = require('../../../src/modules/mapping/services/mappingRule.service');
 const orderPublic = require('../../../src/modules/order/public');
+const config = require('../../../src/config');
 
 jest.mock('../../../src/modules/mapping/services/fulfillmentPlan.service');
 jest.mock('../../../src/modules/mapping/services/mappingRule.service');
@@ -387,6 +388,51 @@ describe('mapping routes', () => {
     }, { permissions: ['MAPPING:WRITE'] });
   });
 
+  test.each([true, false])('POST select with Prefer uses the Apply worker only when enabled (%s)', async (enabled) => {
+    const previous = [config.mapping.manualApplyJobsEnabled, config.redis.enabled];
+    [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = [enabled, true];
+    const auth = { permissions: ['MAPPING:WRITE'] };
+    const body = { vendorProductId: '660000000000000000004001', vendorCostCenterId: '660000000000000000005001' };
+    try {
+      orderPublic.requestRecheckJob.mockResolvedValue({ id: 'job-1', type: 'MANUAL_VENDOR_SELECTION', status: 'QUEUED' });
+      service.selectFulfillmentPlan.mockResolvedValue({ orderItemId, status: 'READY' });
+      const response = await request(createServer(), {
+        method: 'POST', path: `/order-items/${orderItemId}/select`,
+        headers: { 'X-Auth-Context': JSON.stringify(auth), Prefer: 'respond-async' }, body,
+      });
+      expect(response.statusCode).toBe(enabled ? 202 : 200);
+      if (enabled) {
+        expect(orderPublic.requestRecheckJob).toHaveBeenCalledWith(orderItemId, 'MANUAL_VENDOR_SELECTION', auth, body);
+        expect(service.selectFulfillmentPlan).not.toHaveBeenCalled();
+      } else {
+        expect(service.selectFulfillmentPlan).toHaveBeenCalledWith(orderItemId, body, auth);
+      }
+    } finally {
+      [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
+    }
+  });
+
+  test('POST select can wait for the saved plan and defer Finance and Production', async () => {
+    const previous = [config.mapping.manualApplyJobsEnabled, config.redis.enabled];
+    [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = [true, true];
+    const auth = { permissions: ['MAPPING:WRITE'] };
+    const body = { vendorProductId: '660000000000000000004001', vendorCostCenterId: '660000000000000000005001' };
+    const plan = { orderItemId, status: 'READY', backgroundSyncPending: true };
+    try {
+      service.selectFulfillmentPlan.mockResolvedValue(plan);
+      const response = await request(createServer(), {
+        method: 'POST', path: `/order-items/${orderItemId}/select?waitForSave=true`,
+        headers: { 'X-Auth-Context': JSON.stringify(auth), Prefer: 'respond-async' }, body,
+      });
+      expect(response.statusCode).toBe(200);
+      expect(service.selectFulfillmentPlan).toHaveBeenCalledWith(orderItemId, body, auth,
+        { waitForSideEffects: true, backgroundSync: true });
+      expect(orderPublic.requestRecheckJob).not.toHaveBeenCalled();
+    } finally {
+      [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
+    }
+  });
+
   test('deprecated confirm alias is unavailable', async () => {
     const response = await request(createServer(), {
       method: 'POST',
@@ -462,6 +508,12 @@ describe('mapping routes', () => {
     })).statusCode).toBe(200);
     expect(service.getManualVendorProductOptions).toHaveBeenCalledWith(productId, {
       color: 'Black',
+    });
+    expect((await request(createServer(), {
+      method: 'GET', path: `/vendor-products/${productId}/options?scope=selection&size=M&color=Black`, headers,
+    })).statusCode).toBe(200);
+    expect(service.getManualVendorProductOptions).toHaveBeenCalledWith(productId, {
+      scope: 'selection', size: 'M', color: 'Black',
     });
   });
 

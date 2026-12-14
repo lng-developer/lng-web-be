@@ -53,7 +53,6 @@ function buildPayload(submission = {}, { idempotencyKey } = {}) {
 
   return {
     order_id: String(firstValue(snapshot.vendorClientOrderId, snapshot.mangoteeExternalOrderId, item.externalOrderId, snapshot.externalOrderId, submission.orderItemId, submission.id) || ''),
-    ...(snapshot.mangoteeProductionLineId ? { production_line_id: snapshot.mangoteeProductionLineId } : {}),
     facility: firstValue(snapshot.facility, snapshot.facilityCode, costCenter.facility) || null,
     items,
     first_name: name.first_name,
@@ -69,7 +68,6 @@ function buildPayload(submission = {}, { idempotencyKey } = {}) {
     shipping_method: firstValue(snapshot.shippingMethod, snapshot.shippingServiceCode, 'standard'),
     note: snapshot.note || null,
     seller: snapshot.storeCode || null,
-    preferred_carrier: firstValue(snapshot.preferredCarrier, 'auto'),
     tracking_number: null,
   };
 }

@@ -76,6 +76,11 @@ async function findByIds(assetIds = []) {
   return rows.map(restoreStoragePath);
 }
 
+async function findSummariesByIds(ids) {
+  return MediaAsset.find({ _id: { $in: ids }, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } })
+    .select('originalFilename mimeType size createdAt').lean();
+}
+
 async function findByProviderAssetIds(provider, providerAssetIds = []) {
   if (!providerAssetIds.length) return [];
   const rows = await MediaAsset.find({ provider, providerAssetId: { $in: providerAssetIds } }).lean();
@@ -168,6 +173,7 @@ module.exports = {
   attachToChat,
   transitionUploadStatus,
   findByIds,
+  findSummariesByIds,
   findByProviderAssetIds,
   findIdsByOriginalFilename,
   list,

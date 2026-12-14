@@ -14,6 +14,18 @@ describe('vendorCostCenter.repository', () => {
     expect(query.projection()).toMatchObject({ vendorSize: 1, vendorColor: 1, standardSize: 1, standardColor: 1 });
   });
 
+  test('filters dimensions and search by available SKUs before grouping and pagination', async () => {
+    const productId = '660000000000000000000601';
+    const aggregate = jest.spyOn(VendorCostCenter, 'aggregate').mockResolvedValue([]);
+    await repository.listOptionDimensionsByProduct(productId, ['BLUE']);
+    expect(aggregate.mock.calls[0][0][0].$match.sku).toEqual({ $in: ['BLUE'] });
+    await repository.search({ q: 'TEE', stockFilters: [{ productId, skus: ['BLUE'] }] });
+    const match = aggregate.mock.calls[1][0][0].$match;
+    expect(match.$or[0].vendorProductId.$nin.map(String)).toEqual([productId]);
+    expect(String(match.$or[1].vendorProductId)).toBe(productId);
+    expect(match.$or[1].sku).toEqual({ $in: ['BLUE'] });
+  });
+
   test('atomically increments the persisted mutation version on update', async () => {
     const costCenterId = '660000000000000000000701';
     const lean = jest.fn().mockResolvedValue({ _id: costCenterId, __v: 5 });

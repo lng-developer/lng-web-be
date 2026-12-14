@@ -113,6 +113,14 @@ Response data includes `items`, `total`, `page`, `limit`, and `summaryByCurrency
 
 Returns one settlement header and its paginated ledger lines. The path parameter is the settlement document id; ledger lines are matched by the Amazon settlement id stored on that document. Query filters support the same shop/channel/marketplace scope and `dateFrom`, `dateTo`, `page`, and `limit`.
 
+### GET `/api/finance/settlements/:settlementId/order-reconciliation`
+
+Compares released Amazon Transaction fees and refunds against Settlement activity by order and currency within the settlement's shop, sales channel, and marketplace. Fees are net seller fees, including reversals. Settlement refunds use principal, shipping and gift wrap plus their promotion adjustments. Tax amounts are excluded. Use `page`, `limit`, and optional `status` to filter the results.
+
+The response contains `items`, `pagination`, and unfiltered `counts` by status. Each item has `externalOrderId`, `currency`, `status`, `reasons`, `transactionFee`, `settlementFee`, `feeDelta`, `transactionRefund`, `settlementRefund`, and `refundDelta`. Monetary values are minor units. Deltas are Transaction minus Settlement. Transaction amounts and deltas are null when a safe comparison cannot be made.
+
+`MATCHED` means both amounts agree. `NEEDS_REVIEW` flags a difference or ambiguous evidence. `WAITING_TRANSACTION` means released Transaction data is unavailable. If a Transaction has no settlement ID, the comparison uses the order's sale or refund activity only when that activity is associated with a single settlement. A sale and a refund can belong to separate settlements. Results reflect the latest imported data. The comparison does not create fee or refund records or change payout receipt status.
+
 ### GET `/api/finance/snapshots`
 
 Query:

@@ -84,6 +84,20 @@ describe('orderWorkbenchProjection.service', () => {
     expect(item).not.toHaveProperty('externalData');
   });
 
+  test('stores only the display SKU provenance in new workbench projections', async () => {
+    await service.upsertOrderWorkbenchBase({ _id: 'o', shopId: 's' }, [
+      { _id: 'i', sku: 'J2608-ACO-C3', externalData: { originalSku: 'J2605-ACO-C3', payload: 'internal' } },
+      { _id: 'j', sku: 'J2605-ACO-C4' },
+    ]);
+
+    const items = repository.createBase.mock.calls[0][0].items.map(({ item }) => item);
+    expect(items).toMatchObject([
+      { sku: 'J2608-ACO-C3', originalSku: 'J2605-ACO-C3' },
+      { sku: 'J2605-ACO-C4', originalSku: null },
+    ]);
+    expect(items[0]).not.toHaveProperty('externalData');
+  });
+
   test('creates a compact base without order external data', async () => {
     await service.upsertOrderWorkbenchBase({
       _id: '660000000000000000000001', shopId: '660000000000000000000002', status: 'IMPORTED',
@@ -237,5 +251,26 @@ describe('orderWorkbenchProjection.service', () => {
         customization: expect.objectContaining({ status: 'PARSED' }),
       })],
     }), { source: 'ORDER_WORKBENCH_REBUILD' });
+  });
+
+  test('keeps source details in the rebuild response while writing a compact projection', async () => {
+    const order = { _id: 'order', externalOrderId: '114-1', shopId: 'shop' };
+    const item = { _id: 'item', price: { itemPriceAmount: 600, providerFields: { taxSource: 'report' } } };
+    const fulfillmentPlan = { listing: { title: 'A copied product' }, status: 'READY' };
+    orderQueryService.getOrder.mockResolvedValue(order);
+    orderQueryService.listOrderWorkbench.mockResolvedValue({ items: [{ order, items: [{ item, fulfillmentPlan }] }] });
+    repository.upsertBase.mockImplementationOnce(async (projection) => projection);
+    const previous = process.env.ORDER_WORKBENCH_COMPACT_WRITE;
+    process.env.ORDER_WORKBENCH_COMPACT_WRITE = 'true';
+    try {
+      const rebuilt = await service.rebuildOrderWorkbenchProjection(order._id);
+      const [stored] = repository.upsertBase.mock.calls[0][0].items;
+      expect(stored.fulfillmentPlan).toEqual({ status: 'READY' });
+      expect(stored.item.price).toEqual({ itemPriceAmount: 600 });
+      expect(rebuilt.items[0]).toMatchObject({ item: { price: item.price }, fulfillmentPlan });
+    } finally {
+      if (previous === undefined) delete process.env.ORDER_WORKBENCH_COMPACT_WRITE;
+      else process.env.ORDER_WORKBENCH_COMPACT_WRITE = previous;
+    }
   });
 });

@@ -113,3 +113,43 @@ test('order source population uses purchase date and the selected authorized sho
   expect(await orderItems.pageFinanceItems({ shopId, shopIds: [shopId], dateFrom: '2026-11-24', dateTo: '2026-11-25' })).toEqual([expect.objectContaining({ _id: itemId, currency: 'USD' })]);
   expect(await orderItems.pageFinanceItems({ shopId, shopIds: [] })).toEqual([]);
 });
+
+test('pages only items without finance snapshots inside the authorized shop and purchase dates', async () => {
+  const orderItems = require('../../src/modules/order/repositories/orderItem.repository');
+  const id = () => new mongoose.Types.ObjectId();
+  const shopId = id();
+  const orderId = id();
+  const outsideOrderId = id();
+  const [covered, firstMissing, secondMissing, otherShopItem] = [id(), id(), id(), id()];
+  const orderedAt = new Date('2026-12-01T12:00:00Z');
+  await mongoose.connection.collection('orders').insertMany([
+    { _id: orderId, orderedAt, shopId: id() },
+    { _id: outsideOrderId, orderedAt: new Date('2026-12-02T12:00:00Z') },
+  ]);
+  await mongoose.connection.collection('orderitems').insertMany([
+    ...[covered, firstMissing, secondMissing].map(_id => ({ _id, orderId, shopId, sku: 'j2503-A', price: { currency: 'USD' } })),
+    { _id: otherShopItem, orderId, shopId: id(), sku: 'J2503-A', price: { currency: 'USD' } },
+    { _id: id(), orderId: outsideOrderId, shopId, sku: 'J2503-A', price: { currency: 'USD' } },
+    { _id: id(), orderId: id(), shopId, sku: 'J2503-A', price: { currency: 'USD' } },
+    { _id: id(), orderId, shopId, sku: 'J2503-A', price: { currency: 'EUR' } },
+    { _id: id(), orderId, shopId, sku: 'J25030-A', price: { currency: 'USD' } },
+  ]);
+  await Snapshot.collection.insertOne({ orderItemId: covered, calculatedAt: null });
+
+  const dateQuery = { currency: 'USD', sellerEmployeeCode: 'J2503', dateFrom: orderedAt, dateTo: orderedAt };
+  const query = { ...dateQuery, shopIds: [shopId] };
+  const options = { snapshotCollection: Snapshot.collection.name };
+  const first = await orderItems.pageFinanceItems(query, undefined, 1, options);
+  expect(first).toEqual([expect.objectContaining({ _id: firstMissing, orderedAt, currency: 'USD' })]);
+  const second = await orderItems.pageFinanceItems(query, first[0]._id, 1, options);
+  expect(second).toEqual([expect.objectContaining({ _id: secondMissing })]);
+  expect(await orderItems.pageFinanceItems(query, second[0]._id, 1, options)).toEqual([]);
+  expect(await orderItems.pageFinanceItems({ ...query, orderId }, undefined, 500, options)).toEqual([...first, ...second]);
+  expect(await orderItems.pageFinanceItems({ ...query, shopIds: [] }, undefined, 500, options)).toEqual([]);
+
+  const firstByDate = await orderItems.pageFinanceItems(dateQuery, undefined, 1, options);
+  expect(firstByDate).toEqual(first);
+  const remainingByDate = await orderItems.pageFinanceItems(dateQuery, firstByDate[0]._id, 2, options);
+  expect(remainingByDate).toEqual([...second, expect.objectContaining({ _id: otherShopItem, orderedAt })]);
+  expect(await orderItems.pageFinanceItems(dateQuery, remainingByDate[1]._id, 2, options)).toEqual([]);
+});

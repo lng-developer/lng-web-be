@@ -124,6 +124,16 @@ describe('orderImportService', () => {
     expect(catalogPublic.getListingSummariesByIds).not.toHaveBeenCalled();
   });
 
+  test('an unchanged Amazon status cannot hide a changed apartment in a batch', async () => {
+    const shippingAddress = { addressLine1: '123 Main St', addressLine2: 'Apt 1', countryCode: 'US' };
+    orderRepository.listImportIdentities.mockResolvedValueOnce([{
+      _id: 'same', shopId: oneItemDto.shopId, externalOrderId: oneItemDto.externalOrderId, shippingAddress,
+    }]);
+    await expect(orderImportService.listUnchangedAmazonImportOrders([{
+      ...oneItemDto, shippingAddress: { ...shippingAddress, addressLine2: 'Apt 2' },
+    }])).resolves.toEqual([]);
+  });
+
   test('batch skip requires a matching saved and linked ASIN for each reported item with listing data', async () => {
     const dto = {
       ...oneItemDto,
@@ -504,6 +514,7 @@ describe('orderImportService', () => {
 
     await orderImportService.importExternalOrder(oneItemDto);
 
+    expect(orderItemRepository.listAllByOrder).toHaveBeenCalledWith('order-1', { select: 'externalItemId sku' });
     expect(financePublic.reconcileSkippedOrderItemFinance).toHaveBeenCalledWith(expect.objectContaining({
       orderId: 'order-1',
       orderItemId: 'item-1',

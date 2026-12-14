@@ -1,5 +1,6 @@
 jest.mock('../../../src/modules/production/public', () => ({
   createOrRecheckTaskForOrderItem: jest.fn(),
+  getTasksByOrderId: jest.fn(),
 }));
 jest.mock('../../../src/shared/utils/logger', () => ({
   warn: jest.fn(),
@@ -39,6 +40,21 @@ describe('orderProductionRecheck.service', () => {
     expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(secondItemId, expect.objectContaining({
       source: 'ORDER_CASE_RESOLVED',
     }));
+  });
+
+  test('only rechecks existing non-cancelled tasks when an order case opens', async () => {
+    productionPublic.getTasksByOrderId.mockResolvedValue([
+      { orderItemId: firstItemId, status: 'NEED_SCALE' },
+      { orderItemId: secondItemId, status: 'CANCELLED' },
+    ]);
+    const result = await service.recheckProductionForOrder(orderId, {}, 'ORDER_CASE_OPENED', { existingOnly: true });
+
+    expect(result).toEqual({ checked: 1, rechecked: 1, failed: 0, failures: [] });
+    expect(orderItemRepository.listAllByOrder).not.toHaveBeenCalled();
+    expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledTimes(1);
+    expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(firstItemId, {
+      system: true, source: 'ORDER_CASE_OPENED',
+    }, { existingOnly: true, includeDisplayDetails: false });
   });
 
   test('keeps unblock action successful when one production recheck fails', async () => {

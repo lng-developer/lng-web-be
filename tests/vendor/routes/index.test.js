@@ -417,6 +417,23 @@ describe('vendor routes', () => {
     );
   });
 
+  test('BeeFul reads require VENDORS:READ and validate queries', async () => {
+    const base = '/660000000000000000000501/integration/beeful/';
+    const get = (path, permissions = ['VENDORS:READ']) => request(createServer(), {
+      method: 'GET', path: base + path, headers: { 'X-Auth-Context': JSON.stringify({ permissions }) },
+    });
+    expect((await get('products', [])).statusCode).toBe(403);
+    expect((await get('products')).statusCode).toBe(200);
+    expect(vendorService.getBeefulProducts).toHaveBeenCalledWith('660000000000000000000501');
+    expect((await get('catalog', [])).statusCode).toBe(403);
+    expect((await get('catalog?limit=0')).statusCode).toBe(400);
+    expect((await get('catalog?page=1&q=shirt')).statusCode).toBe(200);
+    expect(vendorService.getBeefulCatalog).toHaveBeenCalledWith('660000000000000000000501', { page: 1, q: 'shirt' });
+    expect((await get('order')).statusCode).toBe(400);
+    expect((await get('order?orderNumber=ABC-1')).statusCode).toBe(200);
+    expect(vendorService.getBeefulOrder).toHaveBeenCalledWith('660000000000000000000501', 'ABC-1');
+  });
+
   test('Lenful read endpoints require VENDORS:READ and validate their query', async () => {
     vendorService.getLenfulCatalog = jest.fn().mockResolvedValue({ items: [], pagination: { page: 1, limit: 20 } });
     vendorService.getLenfulTracking = jest.fn().mockResolvedValue({ externalOrderId: 'AMZ-1', trackingNumber: '9400' });

@@ -124,6 +124,23 @@ test('paginates whole orders and preserves every visible vendor and package', as
   expect(emptyPage.body.data).toMatchObject({ items: [], pagination: { total: 3, page: 4, limit: 1 } });
 });
 
+test('only joins order items when an unrestricted source record needs its order ID resolved', async () => {
+  const collection = mongoose.connection.collection('vendorsubmissions');
+  const aggregate = jest.spyOn(collection, 'aggregate');
+  try {
+    await list({ page: 1, limit: 20 }).expect(200);
+    const [pipeline] = aggregate.mock.calls[0];
+    const explain = await collection.collection.aggregate(pipeline).explain('executionStats');
+    const joinedItemCounts = (stages) => stages.flatMap((stage) => {
+      if (stage.$unionWith?.pipeline) return joinedItemCounts(stage.$unionWith.pipeline);
+      return stage.$lookup?.from === 'orderitems' ? [Number(stage.nReturned)] : [];
+    });
+    expect(joinedItemCounts(explain.stages)).toEqual([0, 2]);
+  } finally {
+    aggregate.mockRestore();
+  }
+});
+
 test('returns actionable BurgerPrints errors without exposing the vendor response', async () => {
   const { body } = await list({ progress: 'SUBMISSION_FAILED' }).expect(200);
   const failed = body.data.items[0].submissions.find((row) => row.status === 'FAILED');
@@ -133,6 +150,26 @@ test('returns actionable BurgerPrints errors without exposing the vendor respons
     { sku: null, message: 'Could not download [URL]' },
   ]);
   expect(failed).not.toHaveProperty('submittedResponse');
+});
+
+test('the table view keeps the information required for tracking, handoff and row actions', async () => {
+  const query = { progress: 'TRACKING_PENDING' };
+  const detailed = (await list(query).expect(200)).body.data;
+  const table = (await list({ ...query, view: 'table' }).expect(200)).body.data;
+  expect(table.pagination).toEqual(detailed.pagination);
+  expect(table.items[0]).toMatchObject({
+    orderId: String(mixedOrder),
+    externalOrderId: detailed.items[0].externalOrderId,
+    lastShippedAt: detailed.items[0].lastShippedAt,
+    submissions: detailed.items[0].submissions.map(({ id, status, failureDetails }) => ({
+      id, status, ...(failureDetails && { failureDetails }),
+    })),
+    shipments: detailed.items[0].shipments.map(({ id, shopId, vendorSubmissionId, trackingNumber, isCurrent }) => ({
+      id, shopId, vendorSubmissionId, trackingNumber, isCurrent,
+    })),
+  });
+  expect(table.items[0].submissions[0]).not.toHaveProperty('vendorCost');
+  expect(table.items[0].shipments[0]).not.toHaveProperty('marketplaceConfirmationStatus');
 });
 
 test.each([
@@ -277,4 +314,140 @@ test('identifies a superseded shipment for a shipment-only operator without retu
   expect(row.lastTrackingCheckedAt).toBe('2025-05-02T10:00:00.000Z');
   expect(row.shipments.find((shipment) => shipment.id === String(stale._id))).toMatchObject({ isCurrent: false });
   expect(row.shipments.find((shipment) => shipment.status === 'DELIVERED')).toMatchObject({ isCurrent: true });
+});
+
+test('lists only writable current pending shipment IDs and applies order-level filters before pagination', async () => {
+  const active = submission({ status: 'SUBMITTED' });
+  const cancelled = submission({ status: 'CANCELLED' });
+  const eligible = shipment({ vendorSubmissionId: active._id });
+  const superseded = shipment({ vendorSubmissionId: cancelled._id });
+  const otherShop = shipment({ orderId: deliveredOrder, orderItemId: deliveredItem, shopId: shopB, vendorSubmissionId: deliveredSubmission });
+  const vendorCollection = mongoose.connection.collection('vendorsubmissions');
+  const shipmentCollection = mongoose.connection.collection('shipments');
+  await vendorCollection.insertMany([active, cancelled]);
+  await shipmentCollection.insertMany([eligible, superseded, otherShop]);
+  contexts.writable = { permissions: [SHIPMENTS, SUBMISSIONS], scopes: [
+    { scopeType: 'shop', scopeId: String(shopA), permissions: ['SHIPMENTS:WRITE'] },
+    { scopeType: 'shop', scopeId: String(shopB), permissions: ['SHIPMENTS:WRITE'], validUntil: '2020-01-01' },
+  ] };
+  const ids = (account = 'writable') => request(app).get('/api/fulfillment/pending-tracking/shipment-ids')
+    .set('x-test-account', account).query({ provider: 'lng_group' });
+  try {
+    const { body } = await ids().expect(200);
+    expect(body.data).toEqual({
+      shipmentIds: [String(eligible._id)],
+      pagination: { total: 1, page: 1, limit: 20 },
+    });
+    const scoped = await ids().query({ trackingNumber: '12.3', dateFrom: '2025-06-03', externalOrderId: '9012345',
+      page: 2, limit: 1 }).expect(200);
+    expect(scoped.body.data).toEqual({
+      shipmentIds: [],
+      pagination: { total: 1, page: 2, limit: 1 },
+    });
+    const byShop = await ids().query({ shopId: String(shopB) }).expect(200);
+    expect(byShop.body.data.shipmentIds).toEqual([]);
+    await ids('shipmentOnly').expect(403);
+    await request(app).get('/api/fulfillment/pending-tracking/shipment-ids')
+      .set('x-test-account', 'writable').query({ provider: 'UNSUPPORTED' }).expect(400);
+  } finally {
+    delete contexts.writable;
+    await vendorCollection.deleteMany({ _id: { $in: [active._id, cancelled._id] } });
+    await shipmentCollection.deleteMany({ _id: { $in: [eligible._id, superseded._id, otherShop._id] } });
+  }
+});
+
+test('queues a filtered background recheck and exposes progress only through the write-authorized route', async () => {
+  const jobs = require('../../src/modules/fulfillment/services/trackingRecheckJob.service');
+  const job = { id: '45ef87a2-b041-4e21-9d79-531d4e9034eb', provider: 'MANGOTEE', status: 'QUEUED' };
+  const enqueue = jest.spyOn(jobs, 'requestJob').mockResolvedValue(job);
+  const progress = jest.spyOn(jobs, 'getJob').mockResolvedValue({ ...job, status: 'RUNNING', processed: 3 });
+  const path = '/api/fulfillment/tracking-recheck-jobs';
+  try {
+    const { body } = await request(app).post(path).set('x-test-account', 'trackingSyncOnly')
+      .send({ provider: 'mangotee', shopId: String(shopA), page: 3, limit: 10 }).expect(202);
+    expect(body.data).toEqual(job);
+    expect(enqueue).toHaveBeenCalledWith({ provider: 'MANGOTEE', shopId: String(shopA) }, contexts.trackingSyncOnly);
+    const polled = await request(app).get(`${path}/${job.id}`).set('x-test-account', 'trackingSyncOnly').expect(200);
+    expect(polled.body.data).toMatchObject({ processed: 3 });
+    expect(progress).toHaveBeenCalledWith(job.id, contexts.trackingSyncOnly);
+    await request(app).get(`${path}/${job.id}`).set('x-test-account', 'shipmentOnly').expect(403);
+    await request(app).get(`${path}/bad-id`).set('x-test-account', 'trackingSyncOnly').expect(400);
+  } finally {
+    enqueue.mockRestore();
+    progress.mockRestore();
+  }
+});
+
+test('materialized table matches source counts, tracking, filters and source-specific shop permissions', async () => {
+  const service = require('../../src/modules/fulfillment/services/fulfillmentOrder.service');
+  const snapshot = require('../../src/modules/fulfillment/repositories/fulfillmentOrderSnapshot.repository');
+  const legacy = require('../../src/modules/fulfillment/repositories/fulfillmentOrder.repository');
+  const cases = [
+    [{ limit: 50 }, 'full'],
+    [{ limit: 100, page: 2 }, 'full'],
+    [{ externalOrderId: '234567890' }, 'full'],
+    [{ externalOrderId: "#'123" }, 'full'],
+    [{ provider: 'BURGERPRINTS', trackingNumber: '12.3', dateFrom: '2025-06-03', dateTo: '2025-06-03' }, 'full'],
+    [{ trackingNumber: 'VOID-REPLACED' }, 'full'],
+    ...['SUBMISSION_FAILED', 'TRACKING_PENDING', 'READY', 'DELIVERED'].map((progress) => [{ progress }, 'full']),
+    ...['updatedAt', '-lastSubmittedAt', 'lastShippedAt'].map((sort) => [{ sort, limit: 1 }, 'full']),
+    [{}, 'split'],
+    [{ shopId: String(shopB), progress: 'DELIVERED' }, 'shipmentOnly'],
+    [{ provider: 'PRINTWAY' }, 'split'],
+    [{ shopId: String(shopB) }, 'split'],
+    [{}, 'trackingSyncOnly'],
+    [{}, 'seller'],
+    [{}, 'scopedSeller'],
+  ];
+  const previous = process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+  const spy = jest.spyOn(legacy, 'list');
+  try {
+    delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+    const baseline = [];
+    for (const [query, account] of cases) {
+      const response = await list({ view: 'table', ...query }, account).expect(200);
+      baseline.push(response.body.data);
+    }
+    await snapshot.ensureIndexes();
+    await service.rebuildSnapshot();
+    process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = 'true';
+    for (const [index, [query, account]] of cases.entries()) {
+      spy.mockClear();
+      const response = await list({ view: 'table', ...query }, account).expect(200);
+      expect(response.body.data).toEqual(baseline[index]);
+      const readsSource = ['trackingSyncOnly', 'seller', 'scopedSeller'].includes(account);
+      expect(response.headers['server-timing']).toContain(readsSource ? 'fulfillment-source' : 'fulfillment-snapshot');
+      expect(spy).toHaveBeenCalledTimes(Number(readsSource));
+    }
+    await list({ view: 'table' }, 'forbidden').expect(403);
+  } finally {
+    spy.mockRestore();
+    if (previous === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+    else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
+  }
+});
+
+test('uses the source when the snapshot expires and replaces a deleted order on refresh', async () => {
+  const service = require('../../src/modules/fulfillment/services/fulfillmentOrder.service');
+  const state = mongoose.connection.collection('fulfillment_order_snapshots');
+  const records = mongoose.connection.collection('vendorsubmissions');
+  const removed = await records.findOne({ orderId: readyOrder });
+  const previous = process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+  try {
+    await service.rebuildSnapshot();
+    process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = 'true';
+    const query = { progress: 'READY', view: 'table' };
+    expect((await list(query).expect(200)).body.data.pagination.total).toBe(1);
+    await records.deleteOne({ _id: removed._id });
+    expect((await list({ ...query, fresh: true }).expect(200)).body.data.pagination.total).toBe(0);
+    await state.updateOne({ _id: 'state' }, { $set: { builtAt: new Date(0) } });
+    expect((await list(query).expect(200)).body.data.pagination.total).toBe(0);
+    await service.rebuildSnapshot();
+    expect((await list(query).expect(200)).body.data.pagination.total).toBe(0);
+    expect(await state.countDocuments({ '_id.orderId': readyOrder })).toBe(0);
+  } finally {
+    await records.replaceOne({ _id: removed._id }, removed, { upsert: true });
+    if (previous === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+    else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
+  }
 });

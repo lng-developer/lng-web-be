@@ -4,6 +4,7 @@ const PROVIDER_ALIASES = Object.freeze([
   ['MERCHFOX', ['merchfox', 'merch fox']],
   ['MERCHIZE', ['merchize']],
   ['PRINTWAY', ['printway', 'print way', 'pw']],
+  ['TWINKLPRINT', ['twinklprint', 'twinkl print']],
   ['MANGOTEE', ['mangotee', 'mango tee']],
   ['SS88', ['ss88', 'mmoseller']],
   ['LUXURY_PRO', ['luxurypro', 'luxury pro']],
@@ -89,6 +90,15 @@ function firstValue(...values) {
     if (cleaned) return cleaned;
   }
   return '';
+}
+
+function trackingMethod(...records) {
+  for (const row of records) {
+    if (!isPlainObject(row)) continue;
+    const method = firstValue(row.shipMethod, row.ship_method, row.shippingMethod, row.shipping_method);
+    if (method) return { vendorShipMethod: method };
+  }
+  return {};
 }
 
 function objectTrackingValue(value) {
@@ -190,6 +200,7 @@ function collectTrackingCandidates(root) {
     if (trackingNumber || carrier || status || trackingUrl) {
       candidates.push({
         dates: trackingNumber ? trackingDates(obj) : {},
+        ...trackingMethod(obj.tracking, obj),
         trackingNumber,
         carrier,
         status,
@@ -245,6 +256,7 @@ function pickBestTracking(payload) {
   return {
     trackingNumber: isValidTrackingNumber(picked.trackingNumber) ? picked.trackingNumber : '',
     carrier: picked.carrier || '',
+    vendorShipMethod: picked.vendorShipMethod,
     status: lower(picked.status),
     trackingUrl: picked.trackingUrl || '',
     dates: picked.dates || {},
@@ -292,6 +304,7 @@ function normalizeVendorTrackingPayload(provider, payload = {}) {
     ),
     trackingNumber: picked.trackingNumber,
     carrier: picked.carrier,
+    ...(picked.vendorShipMethod && { vendorShipMethod: picked.vendorShipMethod }),
     trackingUrl: picked.trackingUrl,
     ...picked.dates,
     shippedAt: picked.dates.reportedShippedAt || picked.updatedAt || null,
@@ -319,6 +332,7 @@ function selectTracking(rows, getNumber = row => row.trackingNumber || row.track
 }
 
 module.exports = {
+  trackingMethod,
   trackingDates,
   selectTracking,
   cleanString,

@@ -64,12 +64,18 @@ const cancelSchema = Joi.object({
 
 const retrySchema = Joi.object({
   reason: Joi.string().trim().max(1000).allow(null, ''),
+  resend: Joi.boolean(),
 });
 
 const submitToVendorSchema = Joi.object({
-  provider: Joi.string().trim().uppercase().valid('MERCHIZE', 'PRINTWAY', 'LENFUL', 'MANGOTEE', 'BURGERPRINTS'),
+  provider: Joi.string().trim().uppercase().valid('MERCHIZE', 'PRINTWAY', 'LENFUL', 'MANGOTEE', 'BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'),
   productionLineId: Joi.string().trim().max(120),
   dryRun: Joi.boolean().default(true),
+});
+
+const placeTwinklprintOrderSchema = Joi.object({
+  vendorExternalOrderId: Joi.string().trim().max(64).required(),
+  expectedTotalAmount: Joi.number().integer().positive().required(),
 });
 
 const reconcileSchema = Joi.object({
@@ -97,5 +103,6 @@ module.exports = {
   retrySchema,
   summaryQuerySchema,
   submitToVendorSchema,
+  placeTwinklprintOrderSchema,
   validate,
 };

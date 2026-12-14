@@ -43,7 +43,7 @@ async function bootstrap() {
       closeConnections.push(disconnectRedis);
       const redis = await connectRedis();
       redis?.on('error', (error) => logger.warn('runtime_redis_error', { role, errorCode: error.code }));
-      if (durableFeatures.some(Boolean)) {
+      if (durableFeatures.some(Boolean) || config.mapping.manualApplyJobsEnabled) {
         const { connectQueueProducers } = require('./config/queue');
         closeConnections.push(await connectQueueProducers(redis));
       }
@@ -55,20 +55,41 @@ async function bootstrap() {
       logger.warn('redis_connection_disabled');
     }
 
-    if (config.backgroundJobsEnabled && config.redis.enabled && (role === 'combined' || role === 'worker')) {
-      const { startWorkers } = require('./runtime/workers');
-      const workers = startWorkers((worker) => {
+    if (config.redis.enabled && (role === 'combined' || role === 'worker')) {
+      function registerWorker(worker) {
         stopIntake.push(() => worker.close());
         worker.on('error', (error) => {
           logger.warn('runtime_worker_error', { queue: worker.name, errorCode: error.code });
         });
-      });
+      }
+      const workers = config.backgroundJobsEnabled ? require('./runtime/workers').startWorkers(registerWorker) : [];
+      if (config.mapping.manualApplyJobsEnabled) {
+        const { startManualVendorSelectionWorker } = require('./modules/order/workers/orderRecheckJob.worker');
+        const { startManualSelectionSyncWorker } = require('./modules/mapping/workers/fulfillmentSideEffect.worker');
+        const { startManualSelectionSyncRecovery } = require('./modules/mapping/services/fulfillmentSideEffectRequest.service');
+        for (const startWorker of [startManualVendorSelectionWorker, startManualSelectionSyncWorker]) {
+          const worker = startWorker();
+          registerWorker(worker);
+          workers.push(worker);
+        }
+        stopIntake.push(startManualSelectionSyncRecovery());
+      }
       await Promise.all(workers.map((worker) => worker.waitUntilReady()));
     }
 
-    if (config.backgroundJobsEnabled && (role === 'combined' || role === 'scheduler')) {
-      const { startSchedulers } = require('./runtime/schedulers');
-      await startSchedulers((stop) => stopIntake.push(stop));
+    if (role === 'combined' || role === 'scheduler') {
+      if (config.backgroundJobsEnabled) {
+        const { startSchedulers } = require('./runtime/schedulers');
+        await startSchedulers((stop) => stopIntake.push(stop));
+      }
+      if (process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED === 'true') {
+        const {
+          startFulfillmentOrderSnapshotScheduler,
+          stopFulfillmentOrderSnapshotScheduler,
+        } = require('./modules/fulfillment/services/fulfillmentOrderSnapshotScheduler.service');
+        stopIntake.push(stopFulfillmentOrderSnapshotScheduler);
+        startFulfillmentOrderSnapshotScheduler();
+      }
     }
 
     if (role === 'combined' || role === 'api') {

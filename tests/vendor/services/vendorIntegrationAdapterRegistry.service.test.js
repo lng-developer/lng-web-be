@@ -10,6 +10,39 @@ const { fetchLenfulOrder, getAdapter } = require('../../../src/modules/vendor/se
 const { toLenfulOrderDto, toVendorCostCenterDto } = require('../../../src/modules/vendor/dtos/vendor.dto');
 
 describe('vendorIntegrationAdapterRegistry.service', () => {
+  test('requires and isolates the dedicated development catalog credential', async () => {
+    let read;
+    let adapter;
+    jest.isolateModules(() => {
+      const outboundPolicy = require('../../../src/shared/utils/outboundPolicy');
+      read = jest.spyOn(outboundPolicy, 'fetchReadOnly')
+        .mockResolvedValue({ ok: true, json: async () => ({ code: 200, data: { result: [], total: 0 } }) });
+      adapter = require('../../../src/modules/vendor/services/vendorIntegrationAdapterRegistry.service').getAdapter('BURGERPRINTS');
+    });
+    const environment = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      APP_ENV: 'development',
+      OUTBOUND_MODE: 'blocked',
+      BURGERPRINTS_LOCAL_CATALOG_ENABLED: 'true',
+      BURGERPRINTS_LOCAL_CATALOG_API_KEY: '',
+    });
+    const credential = { accessToken: 'stored-key', baseUrl: 'https://example.invalid' };
+    try {
+      await expect(adapter.fetchCatalog({ credential })).rejects.toMatchObject({ code: 'OUTBOUND_BLOCKED' });
+      expect(read).not.toHaveBeenCalled();
+      process.env.BURGERPRINTS_LOCAL_CATALOG_API_KEY = 'development-catalog-key';
+      await expect(adapter.fetchCatalog({ credential })).resolves.toMatchObject({ items: [] });
+      expect(read).toHaveBeenCalledTimes(1);
+      const [url, options, policy] = read.mock.calls[0];
+      expect(String(url)).toBe('https://api.burgerprints.com/v2/product?page=1&page_size=20');
+      expect(options.headers['api-key']).toBe('development-catalog-key');
+      expect(policy).toEqual({ enabled: true, endpoint: 'https://api.burgerprints.com/v2/product' });
+    } finally {
+      read.mockRestore();
+      environment.restore();
+    }
+  });
+
   test('loads all pages of the BurgerPrints out-of-stock list and normalizes SKUs', async () => {
     const response = (page, sku) => ({
       ok: true,

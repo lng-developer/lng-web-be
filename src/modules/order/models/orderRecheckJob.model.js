@@ -3,7 +3,11 @@ const mongoose = require('mongoose');
 const orderRecheckJobSchema = new mongoose.Schema({
   orderItemId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
   shopId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
-  type: { type: String, enum: ['MAPPING', 'PRODUCTION'], required: true },
+  type: { type: String, enum: ['MAPPING', 'PRODUCTION', 'MANUAL_VENDOR_SELECTION'], required: true },
+  input: {
+    vendorProductId: mongoose.Schema.Types.ObjectId,
+    vendorCostCenterId: mongoose.Schema.Types.ObjectId,
+  },
   status: { type: String, enum: ['QUEUED', 'PROCESSING', 'COMPLETED', 'FAILED'], default: 'QUEUED', index: true },
   activeKey: { type: String, required: true },
   requestedBy: { type: mongoose.Schema.Types.ObjectId, default: null },

@@ -54,6 +54,7 @@ function requestFor(route) {
   const params = [...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map((match) => match[1]);
   const rendered = route.path.replace(/:([A-Za-z0-9_]+)/g, '{{$1}}');
   const queryObject = queryByRoute[routeId(route)] || reportQuery(route.path);
+  if (routeId(route) === 'GET /api/reports/finance/by-seller') queryObject.includeSellerAvatars = 'true';
   const query = Object.entries(queryObject).map(([key, value]) => ({ key, value }));
   const request = {
     description: descriptionByRoute[routeId(route)] ?? (route.authenticated ? `Bearer token required.${route.permissions.length ? ` Permissions (${route.authorizationMode}): ${route.permissions.join(', ')}.` : ''}` : 'Public endpoint.'),

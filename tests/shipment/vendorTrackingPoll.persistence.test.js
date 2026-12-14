@@ -81,7 +81,7 @@ test.each(['tracking', 'cancellation'])('rematch and tracking serialize when %s 
   const shopId = new mongoose.Types.ObjectId();
   const auth = { system: true };
   const identity = { provider: 'MANGOTEE', vendorExternalOrderId: 'receipt' };
-  await VendorSubmission.collection.insertOne({ _id: id, orderId, orderItemId, shopId, status: 'SUBMITTED', ...identity });
+  await VendorSubmission.collection.insertOne({ _id: id, productionTaskId: new mongoose.Types.ObjectId(), orderId, orderItemId, shopId, status: 'SUBMITTED', ...identity });
   const document = { vendorSubmissionId: id, orderId, orderItemId, shopId };
   const guard = shipmentService.guardedVendorTrackingWrite({ id: String(id), ...identity });
   const writeTracking = () => guard.write(session => shipments.create({

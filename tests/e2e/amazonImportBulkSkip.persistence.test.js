@@ -7,7 +7,7 @@ jest.mock('../../src/config/queue', () => ({
     },
     addBulk: async (jobs) => { mockJobs.push(...jobs.map((job) => ({ ...job, queue: name }))); },
   }),
-  createWorker: (_name, processor) => processor,
+  createWorker: jest.fn((_name, processor) => processor),
 }));
 jest.mock('../../src/shared/utils/distributedLock', () => ({
   withDistributedLock: (_key, run) => run(),
@@ -68,6 +68,9 @@ test('imports Amazon report alongside unchanged orders and schedules finance', a
   )));
   const { startSkippedOrderFinanceWorker } = require('../../src/modules/integration/externalOrderImport/services/skippedOrderFinanceQueue.service');
   const processor = startSkippedOrderFinanceWorker();
+  expect(require('../../src/config/queue').createWorker).toHaveBeenCalledWith(
+    'external-order-skipped-finance', expect.any(Function), { limiter: { max: 1, duration: 1000 } },
+  );
   const { finance: financeConfig } = config;
   const originalMode = financeConfig.durableRecalculationEnabled;
   financeConfig.durableRecalculationEnabled = true;

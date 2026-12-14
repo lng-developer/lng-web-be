@@ -93,16 +93,27 @@ function computeAddressKey(address = {}) {
     .digest('hex');
 }
 
-async function findByKey(addressKey) {
+async function findByKey(addressKey, provider = 'smarty') {
   if (!addressKey) return null;
-  return AddressValidationCache.findOne({ addressKey }).lean();
+  const cached = await AddressValidationCache.findOne({
+    provider, $or: [{ addressKey }, { normalizedKey: addressKey }],
+  }).sort({ validatedAt: -1, createdAt: -1 }).lean();
+  if (!cached) return null;
+  // Hits update updatedAt. Only a provider response can renew the result.
+  const checkedAt = new Date(cached.validatedAt || cached.createdAt).getTime();
+  const days = { VALID: 180, WARNING: 1, INVALID: 1 }[cached.status];
+  return checkedAt + days * 86400000 > Date.now() ? cached : null;
 }
 
 async function upsertCache(addressKey, data = {}) {
   if (!addressKey) return null;
+  const normalizedKey = data.status === 'VALID' && data.normalizedAddress?.addressLine1
+    ? computeAddressKey(data.normalizedAddress) : null;
   const update = {
     $set: {
       addressKey,
+      normalizedKey: normalizedKey === addressKey ? null : normalizedKey,
+      validatedAt: data.validatedAt || new Date(),
       rawAddress: data.rawAddress || {},
       provider: data.provider || 'smarty',
       status: data.status,

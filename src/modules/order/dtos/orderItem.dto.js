@@ -2,6 +2,11 @@ function toId(value) {
   return value === undefined || value === null ? null : String(value);
 }
 
+function toOriginalSku(item = {}) {
+  const sku = item.originalSku || item.externalData?.originalSku || item.externalData?.skuNormalization?.originalSku;
+  return typeof sku === 'string' ? sku.trim() || null : null;
+}
+
 function toOrderItemDto(item) {
   if (!item) {
     return null;
@@ -75,6 +80,7 @@ function toMarketplaceItemFields(item = {}) {
 }
 
 module.exports = {
+  toOriginalSku,
   toMarketplaceItemFields,
   toOrderItemDto,
   toPaginatedOrderItemDto,

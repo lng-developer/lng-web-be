@@ -173,9 +173,11 @@ function auditReasonProvided(value) {
   return Boolean(String(value || '').trim());
 }
 
-function trackingFingerprint({ carrier, trackingNumber, trackingUrl, status }) {
+function trackingFingerprint({ carrier, trackingNumber, trackingUrl, status, vendorShipMethod }) {
+  const fields = [carrier || '', trackingNumber || '', trackingUrl || '', status || ''];
+  if (vendorShipMethod) fields.push(vendorShipMethod);
   return crypto.createHash('sha256')
-    .update([carrier || '', trackingNumber || '', trackingUrl || '', status || ''].join('|'))
+    .update(fields.join('|'))
     .digest('hex')
     .slice(0, 32);
 }
@@ -460,6 +462,10 @@ async function updateTracking(shipmentId, payload = {}, authContext, poll) {
 
   const shipment = await loadShipment(shipmentId);
   assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  const vendorShipMethod = payload.vendorShipMethod || (
+    shipment.trackingNumber === trackingNumber && shipment.carrier?.toLowerCase() === carrier.toLowerCase()
+      ? shipment.vendorShipMethod : null
+  );
   const suppliedShipDate = asDateOrNull(payload.reportedShippedAt);
   const reportedShippedAt = Number.isFinite(suppliedShipDate?.getTime())
     ? suppliedShipDate
@@ -489,6 +495,7 @@ async function updateTracking(shipmentId, payload = {}, authContext, poll) {
     && (shipment.trackingUrl || null) === trackingUrl
     && String(shipment.reportedShippedAt || '') === String(reportedShippedAt || '')
     && (shipment.vendorShipDate || null) === vendorShipDate
+    && (shipment.vendorShipMethod || null) === (vendorShipMethod || null)
   ) {
     await repairTrackingSideEffects(shipment, carrier, trackingNumber, authContext, poll);
     return toShipmentDto(shipment);
@@ -560,6 +567,7 @@ async function resolveSafeShipDate(shipment, vendorShippedAt) {
     shippedAt,
     reportedShippedAt: reportedShippedAt || null,
     vendorShipDate,
+    ...((vendorShipMethod || shipment.vendorShipMethod) && { vendorShipMethod }),
   });
   if (!updated) {
     const current = await repository.findById(shipmentId);
@@ -764,9 +772,9 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
   let existing = await repository.findActiveByVendorSubmission(vendorSubmissionId);
   const nextStatus = normalizeShipmentStatus(update.shipmentStatus);
   const trackingNumber = String(update.trackingNumber || '').trim();
-  let carrier = String(update.carrier || update.provider || '').trim();
-
-  const trackingUrl = update.trackingUrl ? String(update.trackingUrl).trim() : null;
+  const sameTracking = update.vendorShipMethod && trackingNumber && existing?.trackingNumber === trackingNumber;
+  const carrier = String(update.carrier || (sameTracking && existing.carrier) || update.provider || '').trim();
+  const trackingUrl = String(update.trackingUrl || (sameTracking && existing.trackingUrl) || '').trim() || null;
   if (update.provider === 'BURGERPRINTS' && existing?.trackingNumber && trackingNumber
     && existing.trackingNumber !== trackingNumber && existing.status === shipmentStatuses.SHIPPED) {
     return { applied: false, reason: MANUAL_TRACKING_ALLOCATION_REQUIRED, shipment: toShipmentDto(existing) };
@@ -777,6 +785,7 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
   const trackingUnchanged = Boolean(existing && trackingNumber
     && !(update.provider === 'BURGERPRINTS' && vendorShipDate && existing.vendorShipDate !== vendorShipDate)
     && existing.carrier === carrier
+    && (!update.vendorShipMethod || update.vendorShipMethod === existing.vendorShipMethod)
     && existing.trackingNumber === trackingNumber
     && (existing.trackingUrl || null) === trackingUrl
     && (!update.reportedShippedAt
@@ -784,7 +793,10 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
   const labelDate = vendorShipDate || (existing?.trackingNumber === trackingNumber ? existing.vendorShipDate : null);
   const normalized = normalizeForAmazon({ provider: update.provider, trackingNumber, vendorShipDate: labelDate });
   const lngReady = update.provider === 'LNG_GROUP' && Boolean(normalized.trackingNumber && normalized.shipDate);
-  const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus)
+  // An LNG label without a usable ship date is intentionally stored as pending, even if the vendor says shipped.
+  const waitingForLabelDate = update.provider === 'LNG_GROUP' && trackingUnchanged && !lngReady
+    && existing?.status === shipmentStatuses.TRACKING_PENDING && nextStatus === shipmentStatuses.SHIPPED;
+  const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus || waitingForLabelDate)
     && !(lngReady && existing.status === shipmentStatuses.TRACKING_PENDING));
 
   if (existing?.status === shipmentStatuses.CANCELLED) {
@@ -799,11 +811,13 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
       action: 'SHIPMENT_TRACKING_UPDATED', shipment: updated, authContext, poll,
       changes: { vendorShipDate: { from: existing.vendorShipDate || null, to: vendorShipDate } },
     });
+    if (statusUnchanged) return { applied: true, shipment: toShipmentDto(updated) };
     existing = updated;
   }
 
   if (existing && statusUnchanged && (!trackingNumber || trackingUnchanged)) {
-    return { applied: true, shipment: toShipmentDto(existing) };
+    const reason = trackingNumber || nextStatus ? 'TRACKING_UNCHANGED' : 'TRACKING_NOT_FOUND';
+    return { applied: false, reason, shipment: toShipmentDto(existing) };
   }
 
   if (!existing && nextStatus === shipmentStatuses.CANCELLED) {
@@ -812,7 +826,7 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
 
   if (nextStatus && existing) {
     if (terminalShipmentStatuses.has(existing.status)) {
-      return { applied: true, shipment: toShipmentDto(existing) };
+      return { applied: false, reason: `SHIPMENT_${existing.status}`, shipment: toShipmentDto(existing) };
     }
     if (
       nextStatus !== shipmentStatuses.SHIPPED
@@ -856,8 +870,10 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     trackingUrl,
     shippedAt: lngReady ? labelDate : update.shippedAt || null,
     reportedShippedAt: update.reportedShippedAt,
+    vendorShipMethod: update.vendorShipMethod,
     vendorShipDate,
-    keepTrackingPending: update.provider === 'LNG_GROUP' && !lngReady,
+    keepTrackingPending: (update.provider === 'LNG_GROUP' && !lngReady)
+      || (update.provider === 'BEEFUL' && !nextStatus),
     useVendorLabelDate: lngReady,
     note: update.note || null,
   }, authContext, poll);
@@ -895,14 +911,15 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
     throw validationError('vendorSubmissionId is required');
   }
   assertValidObjectId(payload.vendorSubmissionId, 'vendorSubmissionId');
-  const submission = await vendorSubmissionPublic.getById(payload.vendorSubmissionId);
+  const submission = await vendorSubmissionPublic.getById(payload.vendorSubmissionId, undefined, { forTracking: true });
   if (!submission) throw notFound('Vendor submission not found');
   assertCanAccessShop(submission.shopId, shipmentPermissions.WRITE, authContext);
   if (siblingOf) {
     if (submission.status !== 'SUBMITTED' || trackingOrderKey(deriveTrackingIdentity(submission), submission.vendorExternalOrderId) !== siblingOf.key) return;
     const current = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
     if (!current || shouldSkipShipment(current)) return;
-    if (current.trackingNumber && (current.provider !== 'BURGERPRINTS' || current.trackingNumber !== siblingOf.trackingNumber)) return;
+    if (current.trackingNumber && (!['BURGERPRINTS', 'BEEFUL'].includes(current.provider)
+      || current.trackingNumber !== siblingOf.trackingNumber)) return;
   }
   const pending = poll?.pending;
   if (!pending && (poll || submission.status !== 'SUBMITTED')) {
@@ -931,7 +948,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
   async function apply(tracking, guardKey) {
     let observed;
     if (poll) {
-      const fresh = await vendorSubmissionPublic.getById(payload.vendorSubmissionId);
+      const fresh = await vendorSubmissionPublic.getById(payload.vendorSubmissionId, undefined, { forTracking: true });
       if ((!pending || pending.shipmentStatus !== shipmentStatuses.CANCELLED) && fresh?.status !== 'SUBMITTED') {
         return { reason: 'NO_LONGER_ELIGIBLE' };
       }
@@ -952,7 +969,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
       const saved = await poll.remember({
         identity: identityKey, guardKey, observed: trackingFingerprint(observed || {}),
         provider, shipmentStatus, vendorOrderCode: tracking.vendorOrderCode, trackingNumber: tracking.trackingNumber,
-        carrier: tracking.carrier, trackingUrl: tracking.trackingUrl,
+        carrier: tracking.carrier, trackingUrl: tracking.trackingUrl, vendorShipMethod: tracking.vendorShipMethod,
         shippedAt: shippedAt && Number.isFinite(shippedAt.getTime()) ? shippedAt : null,
         reportedShippedAt: tracking.reportedShippedAt && Number.isFinite(Date.parse(tracking.reportedShippedAt))
           ? new Date(tracking.reportedShippedAt) : null,
@@ -975,6 +992,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
           await repairTrackingSideEffects(current, current.carrier, current.trackingNumber, authContext, guardedWrite);
           const matchesUpdate = pending.trackingNumber && current.trackingNumber === pending.trackingNumber
             && current.carrier === (pending.carrier || provider)
+            && (!pending.vendorShipMethod || current.vendorShipMethod === pending.vendorShipMethod)
             && (current.trackingUrl || null) === (pending.trackingUrl || null);
           if (!matchesUpdate && pending.observed !== trackingFingerprint(current)) {
             return { reason: 'NO_LONGER_ELIGIBLE' };
@@ -1037,7 +1055,9 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
       dateFrom: asDateOrNull(payload.dateFrom),
       dateTo: asDateOrNull(payload.dateTo),
     }, apply);
-    if (!poll && !siblingOf && result.applied && result.tracking?.trackingNumber && !batch.expanded?.has(key)) {
+    // An unchanged primary can still have bundle members waiting for their tracking.
+    const canApplyToSiblings = result.applied || result.reason === 'TRACKING_UNCHANGED';
+    if (!poll && !siblingOf && canApplyToSiblings && result.tracking?.trackingNumber && !batch.expanded?.has(key)) {
       batch.expanded ||= new Set();
       batch.expanded.add(key);
       const siblings = await vendorSubmissionPublic.listTrackingSiblingIds(submission);
@@ -1084,38 +1104,43 @@ async function recheckShipment(shipmentId, authContext) {
   return recheckAuthorizedShipment(shipment, authContext);
 }
 
-async function recheckSelectedShipments(shipmentIds, authContext, pendingProvider) {
+async function recheckSelectedShipments(shipmentIds, authContext, pendingProvider, { onResult, selectedSubmissionIds } = {}) {
   const shipments = await repository.findByIds(shipmentIds);
   const shipmentsById = new Map(shipments.map(shipment => [String(shipment._id), shipment]));
-  for (const shipmentId of shipmentIds) {
-    const shipment = shipmentsById.get(shipmentId);
-    if (!shipment) throw notFound('Shipment not found');
-    assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  if (!onResult) {
+    for (const shipmentId of shipmentIds) {
+      const shipment = shipmentsById.get(shipmentId);
+      if (!shipment) throw notFound('Shipment not found');
+      assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+    }
   }
 
-  const batch = { lookups: new Map(), selected: new Set(shipments.map(row => String(row.vendorSubmissionId))) };
+  const batch = { lookups: new Map(), selected: selectedSubmissionIds || new Set(shipments.map(row => String(row.vendorSubmissionId))) };
   const items = [];
   for (const shipmentId of shipmentIds) {
     const shipment = shipmentsById.get(shipmentId);
-    if (pendingProvider && (shipment.provider !== pendingProvider || shipment.status !== shipmentStatuses.TRACKING_PENDING)) {
-      items.push({ shipmentId, status: 'SKIPPED', reason: 'NO_LONGER_PENDING_FOR_PROVIDER' });
-      continue;
-    }
-    if (terminalShipmentStatuses.has(shipment.status)) {
-      items.push({ shipmentId, status: 'SKIPPED', reason: `SHIPMENT_${shipment.status}` });
-      continue;
-    }
+    let item;
     try {
-      const { applied, reason } = await recheckAuthorizedShipment(shipment, authContext, batch);
-      items.push({ shipmentId, status: applied ? 'APPLIED' : 'SKIPPED', ...(reason && { reason }) });
+      if (!shipment) throw notFound('Shipment not found');
+      if (onResult) assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+      if (pendingProvider && (shipment.provider !== pendingProvider || shipment.status !== shipmentStatuses.TRACKING_PENDING)) {
+        item = { shipmentId, status: 'SKIPPED', reason: 'NO_LONGER_PENDING_FOR_PROVIDER' };
+      } else if (terminalShipmentStatuses.has(shipment.status)) {
+        item = { shipmentId, status: 'SKIPPED', reason: `SHIPMENT_${shipment.status}` };
+      } else {
+        const { applied, reason } = await recheckAuthorizedShipment(shipment, authContext, batch);
+        item = { shipmentId, status: applied ? 'APPLIED' : 'SKIPPED', ...(reason && { reason }) };
+      }
     } catch (error) {
       logger.warn('shipment_selected_recheck_failed', {
         shipmentId,
         requestId: authContext?.auditContext?.requestId,
         code: error?.code || errorCodes.INTERNAL_SERVER_ERROR,
       });
-      items.push({ shipmentId, status: 'FAILED', reason: 'TRACKING_RECHECK_FAILED' });
+      item = { shipmentId, status: 'FAILED', reason: 'TRACKING_RECHECK_FAILED' };
     }
+    items.push(item);
+    if (onResult) await onResult(item);
   }
   return { items };
 }
@@ -1345,6 +1370,8 @@ module.exports = {
   findByIds,
   findReadyForMarketplaceUpload,
   findShippedByShop,
+  findAmazonPendingPreviewCandidates: repository.findAmazonPendingPreviewCandidates,
+  summarizeAmazonPendingPreview: repository.summarizeAmazonPendingPreview,
   updateMarketplaceConfirmation,
   updateMarketplaceConfirmationStatus,
   listShipments,

@@ -71,6 +71,7 @@ function toObjectId(value) {
 
 function buildFilter({
   recordId,
+  recordIds,
   shopId,
   status,
   salesChannelCode,
@@ -92,6 +93,7 @@ function buildFilter({
 } = {}) {
   const filter = {};
   if (recordId) filter._id = toObjectId(recordId);
+  else if (recordIds?.length) filter._id = { $in: recordIds.map(toObjectId) };
 
   if (shopId) filter.shopId = toObjectId(shopId);
   if (shopIds && shopIds.length > 0) filter.shopId = { $in: shopIds.map(toObjectId) };
@@ -217,6 +219,8 @@ function itemProjection() {
     'externalData.etsy.listingImageUrl': 1,
     'externalData.etsy.listingImageThumbnailUrl': 1,
     'externalData.etsy.listingId': 1,
+    'externalData.originalSku': 1,
+    'externalData.skuNormalization.originalSku': 1,
     _id: 1,
     orderId: 1,
     externalItemId: 1,
@@ -531,8 +535,9 @@ async function create(payload) {
   return order.toObject();
 }
 
-async function findById(orderId, { session } = {}) {
+async function findById(orderId, { session, select } = {}) {
   const query = Order.findById(orderId);
+  if (select) query.select(select);
   if (session) query.session(session);
   return query.lean();
 }
@@ -548,7 +553,7 @@ async function findByExternalIdentity({ shopId, salesChannelCode, marketplaceCod
 
 async function listImportIdentities({ salesChannelCode, marketplaceCode, externalOrderIds }) {
   return Order.find({ salesChannelCode, marketplaceCode, externalOrderId: { $in: externalOrderIds } })
-    .select('_id shopId externalOrderId externalStatus').lean();
+    .select('_id shopId externalOrderId externalStatus shippingAddress externalData.addressValidation.inputKey').lean();
 }
 
 async function findByFinanceIdentity({ shopId, salesChannelCode, marketplaceCode, externalOrderId } = {}) {
@@ -1179,9 +1184,9 @@ async function updateDeliveredAt(orderId, deliveredAt) {
   ).lean();
 }
 
-async function findByIds(orderIds = []) {
+async function findByIds(orderIds = [], { select } = {}) {
   if (!orderIds.length) return [];
-  return Order.find({ _id: { $in: orderIds } }).lean();
+  return Order.find({ _id: { $in: orderIds } }, select).lean();
 }
 
 async function findIdsByAssignedStaff(accountIds) {
@@ -1197,35 +1202,11 @@ async function findIdsByBuyerSearch(q) {
 }
 
 async function findTrackingDeadlineCandidates({ cutoffDate }) {
-  return Order.aggregate([
-    {
-      $match: {
-        status: { $nin: [orderStatuses.SHIPPED, orderStatuses.CANCELLED] },
-        shipByDate: { $lte: cutoffDate, $ne: null },
-      },
-    },
-    {
-      $lookup: {
-        from: 'orderitems',
-        localField: '_id',
-        foreignField: 'orderId',
-        as: 'orderItems',
-      },
-    },
-    {
-      $project: {
-        _id: 1,
-        shopId: 1,
-        externalOrderId: 1,
-        status: 1,
-        shipByDate: 1,
-        assignedStaffIds: 1,
-        'orderItems._id': 1,
-        'orderItems.status': 1,
-        'orderItems.fulfillmentStatus': 1,
-      },
-    },
-  ]);
+  return Order.find({
+    status: { $nin: [orderStatuses.SHIPPED, orderStatuses.CANCELLED] },
+    shipByDate: { $lte: cutoffDate, $ne: null },
+    'assignedStaffIds.0': { $exists: true },
+  }).select('_id externalOrderId shipByDate assignedStaffIds').lean();
 }
 
 module.exports = {

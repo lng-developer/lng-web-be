@@ -50,14 +50,30 @@ describe('addressValidationCache repository', () => {
       expect(AddressValidationCache.findOne).not.toHaveBeenCalled();
     });
 
-    test('calls findOne with lean', async () => {
-      const cached = { addressKey: 'k1', status: 'VALID' };
-      const lean = jest.fn().mockResolvedValue(cached);
-      AddressValidationCache.findOne.mockReturnValue({ lean });
+    test.each([['VALID', 180], ['INVALID', 1], ['WARNING', 1]])(
+      '%s expires after %i days even with recent cache hits', async (status, days) => {
+        const cutoff = Date.now() - days * 86400000;
+        const cached = { addressKey: 'original', status, createdAt: new Date(cutoff), updatedAt: new Date() };
+        const lean = jest.fn().mockResolvedValue(cached);
+        AddressValidationCache.findOne.mockReturnValue({ sort: () => ({ lean }) });
+        await expect(repository.findByKey('k1', 'smarty')).resolves.toBeNull();
+        cached.validatedAt = new Date();
+        await expect(repository.findByKey('k1', 'smarty')).resolves.toBe(cached);
+        expect(AddressValidationCache.findOne).toHaveBeenCalledWith({
+          provider: 'smarty', $or: [{ addressKey: 'k1' }, { normalizedKey: 'k1' }],
+        });
+      },
+    );
 
-      await expect(repository.findByKey('k1')).resolves.toEqual(cached);
-      expect(AddressValidationCache.findOne).toHaveBeenCalledWith({ addressKey: 'k1' });
-      expect(lean).toHaveBeenCalled();
+    test('only a valid match creates a normalized lookup key', async () => {
+      AddressValidationCache.findOneAndUpdate.mockReturnValue({ lean: async () => ({}) });
+      const normalizedAddress = { addressLine1: '12 Main St', city: 'Dallas', postalCode: '75001', countryCode: 'US' };
+      for (const status of ['VALID', 'WARNING', 'INVALID']) {
+        await repository.upsertCache('original', { normalizedAddress, status });
+        const { $set } = AddressValidationCache.findOneAndUpdate.mock.lastCall[1];
+        expect($set.normalizedKey).toBe(status === 'VALID' ? repository.computeAddressKey(normalizedAddress) : null);
+        expect($set.validatedAt).toBeInstanceOf(Date);
+      }
     });
   });
 

@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 const mapping = require('../../../src/modules/mapping/services/mappingRule.service');
+const { createSkuNormalizeRuleSchema } = require('../../../src/modules/mapping/validators/mappingRule.validator');
 const backfill = require('../../../src/modules/mapping/services/sellerMappingBackfill.service');
 const finance = require('../../../src/modules/finance/public');
 const report = require('../../../src/modules/report/services/report.service');
@@ -43,21 +44,22 @@ beforeEach(async () => {
   await Promise.all([Order, OrderItem, Ads, Snapshot, Job, Rule, Audit].map((model) => model.deleteMany()));
 });
 
-async function seedItem(orderedAt, marketplaceCode = identity.marketplaceCode) {
+async function seedItem(orderedAt, marketplaceCode = identity.marketplaceCode, itemFields = {}) {
   const orderId = new mongoose.Types.ObjectId();
   const scope = { ...identity, marketplaceCode, externalOrderId: String(orderId) };
   await Order.collection.insertOne({ _id: orderId, ...scope, orderedAt, createdAt: orderedAt, orderStatus: 'OPEN' });
   const { insertedId } = await OrderItem.collection.insertOne({
     orderId, ...scope, externalItemId: '1', sku: sourceSku, externalData: { payload: 'preserve' },
     price: { itemPriceAmount: 5800, shippingPriceAmount: 200, currency: 'USD' },
+    ...itemFields,
   });
   await finance.updateActualVendorCost(String(insertedId), { totalAmount: 1500, currency: 'USD' });
   return insertedId;
 }
 
-function seedAds(reportDate, campaignId, spendAmount) {
+function seedAds(reportDate, campaignId, spendAmount, campaignName = 'J2605 Test ' + campaignId) {
   return Ads.create({
-    ...identity, reportDate, campaignId, campaignName: 'J2605 Test', currency: 'USD',
+    ...identity, reportDate, campaignId, campaignName, currency: 'USD',
     spendAmount, sellerEmployeeCode: 'J2605',
   });
 }
@@ -133,6 +135,99 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
   expect(salesBySeller).toEqual([expect.objectContaining({
     sellerEmployeeCode: 'J2504', adSpendAmount: 22579, profitAfterAdsAmount: original.profitBeforeAdsAmount - 22579,
   })]);
+});
+
+
+test('maps three ASINs and their campaigns independently, before the default seller rule', async () => {
+  const effectiveDay = '2026-12-12';
+  const orderCutoff = new Date('2026-12-11T17:00:00Z');
+  const adsCutoff = new Date('2026-12-12T00:00:00Z');
+  const assignments = [
+    { asin: 'B0H8RRF89J', campaignId: 'A202600012AB34CD', seller: 'J2503', byCampaignId: true },
+    { asin: 'B0HBBN933R', campaignId: '100000002', seller: 'J2508' },
+    { asin: 'B0HB4SYS43', campaignId: '100000003', seller: 'J2608' },
+  ];
+  await Rule.create({ ...writeable, status: 'ACTIVE', priority: 1 });
+  const earlierItem = await seedItem(new Date(+orderCutoff - 1), undefined, { asin: assignments[0].asin });
+  const unrelatedItem = await seedItem(orderCutoff, undefined, {
+    asin: 'B012345678',
+    sku: nextSku,
+    externalData: { originalSku: sourceSku },
+  });
+  const unrelatedAds = await seedAds(adsCutoff, '100000004', 500, 'J2605-B0HB4SYS43X');
+  const ambiguousAds = await seedAds(adsCutoff, '100000005', 250, 'J2605-B0HBBN933R-B0HB4SYS43');
+  const secondCampaign = await seedAds(adsCutoff, '100000006', 300, 'J2605-BR-B0HBBN933R Copy 1');
+  const earlierAds = await seedAds(new Date(+adsCutoff - 86400000), assignments[0].campaignId, 240);
+
+  for (const { asin, campaignId, seller, byCampaignId } of assignments) {
+    const itemId = await seedItem(orderCutoff, undefined, {
+      asin,
+      sku: nextSku,
+      externalData: { originalSku: sourceSku },
+    });
+    const campaignName = byCampaignId ? 'J2605-Renamed' : 'J2605-ACO-' + asin;
+    const ads = await seedAds(adsCutoff, campaignId, 725, campaignName);
+    await Ads.updateOne({ _id: ads._id }, { $set: { sellerEmployeeCode: 'J2504' } });
+    const payload = {
+      ...writeable, asin: asin.toLowerCase(), replacementValue: seller,
+      amazonAdsCampaignId: byCampaignId ? campaignId : null,
+      ordersEffectiveFrom: effectiveDay, amazonAdsEffectiveFrom: effectiveDay,
+    };
+    expect(await mapping.findRuleConflicts({ ruleType: 'skuNormalize', rule: payload }, auth))
+      .toEqual({ conflicts: [] });
+    const rule = await mapping.createSkuNormalizeRule(payload, auth);
+    expect(rule).toMatchObject({ asin, amazonAdsCampaignId: payload.amazonAdsCampaignId, status: 'INACTIVE' });
+    const preview = await mapping.previewSellerMappingActivation(rule.id, auth);
+    expect(preview).toMatchObject({
+      orders: 1, finance: 1,
+      ...(asin === assignments[1].asin
+        ? { ads: 2, adsSpendByCurrency: [{ currency: 'USD', spend: 10.25 }] }
+        : { ads: 1, adsSpendByCurrency: [{ currency: 'USD', spend: 7.25 }] }),
+    });
+    await mapping.activateSellerMappingRule(rule.id, preview, auth);
+    await drain();
+
+    const expectedSku = sourceSku.replace('J2605', seller);
+    expect(await OrderItem.findById(itemId).lean()).toMatchObject({
+      sku: expectedSku, asin, externalData: { originalSku: sourceSku },
+    });
+    expect(await Snapshot.findOne({ orderItemId: itemId }).lean()).toMatchObject({ sellerEmployeeCode: seller });
+    expect(await Ads.findById(ads._id).lean()).toMatchObject({
+      campaignId, spendAmount: 725, sellerEmployeeCode: seller,
+    });
+    expect(await mapping.normalizeSkuForContext(sourceSku, {
+      ...identity, asin, orderedAt: orderCutoff,
+    })).toMatchObject({ canonicalSku: expectedSku });
+    expect(await mapping.normalizeAmazonAdsSellerRows([{
+      campaignId, campaignName, sellerEmployeeCode: 'J2605', reportDate: adsCutoff,
+    }], identity)).toEqual([expect.objectContaining({ sellerEmployeeCode: seller })]);
+  }
+
+  expect(await mapping.normalizeSkuForContext(sourceSku, {
+    ...identity, asin: 'B012345678', orderedAt: orderCutoff,
+  })).toMatchObject({ canonicalSku: nextSku });
+  expect(await mapping.normalizeAmazonAdsSellerRows([{
+    campaignId: '100000004', sellerEmployeeCode: 'J2605', reportDate: adsCutoff,
+  }], identity)).toEqual([expect.objectContaining({ sellerEmployeeCode: 'J2504' })]);
+  expect(await OrderItem.findById(earlierItem).lean()).toMatchObject({ sku: sourceSku });
+  const unmapped = await OrderItem.findById(unrelatedItem).lean();
+  expect(unmapped).toMatchObject({ sku: nextSku, externalData: { originalSku: sourceSku } });
+  expect(unmapped.externalData.sellerMapping).toBeUndefined();
+  expect(await Ads.findById(secondCampaign._id).lean()).toMatchObject({
+    sellerEmployeeCode: 'J2508', spendAmount: 300,
+  });
+  for (const row of [earlierAds, unrelatedAds, ambiguousAds]) {
+    expect(await Ads.findById(row._id).lean()).toMatchObject({ sellerEmployeeCode: 'J2605' });
+  }
+});
+
+test('accepts Amazon alphanumeric Campaign IDs as strings in the rule API', () => {
+  const campaignId = 'A202600012AB34CD';
+  const { error, value } = createSkuNormalizeRuleSchema.validate({
+    ...writeable, shopId: String(identity.shopId), asin: 'b0h8rrf89j', amazonAdsCampaignId: campaignId,
+  });
+  expect(error).toBeUndefined();
+  expect(value).toMatchObject({ asin: 'B0H8RRF89J', amazonAdsCampaignId: campaignId });
 });
 
 test('a draft edit invalidates the old preview and disabling cancels unprocessed work', async () => {

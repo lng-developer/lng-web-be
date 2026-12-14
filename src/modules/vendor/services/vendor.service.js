@@ -1,3 +1,4 @@
+const twinklprintFees = require('../utils/twinklprintFees');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const { isDeepStrictEqual } = require('util');
 const catalogPublic = require('../../catalog/public');
@@ -25,6 +26,7 @@ const {
   toVendorCostCenterDto,
   toCompactVendor,
   toVendorIntegrationConfigDto,
+  toBeefulOrderDto,
   toLenfulOrderDto,
 } = require('../dtos/vendor.dto');
 const {
@@ -36,6 +38,10 @@ const {
 
 function normalizeCode(value) {
   return value === undefined || value === null ? value : String(value).trim().toUpperCase();
+}
+
+function mangoteeLineName(value) {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function resolveIntegrationMode(payload = {}) {
@@ -409,6 +415,9 @@ async function getVendorIntegrationAssignment(vendorId) {
     adapterKey: config.adapterKey || (mode === vendorIntegrationModes.NATIVE ? config.providerKey || null : null),
     providerKey: config.providerKey || null,
     status: config.status || vendorIntegrationStatuses.DISCONNECTED,
+    ...((config.adapterKey || config.providerKey) === 'TWINKLPRINT'
+      ? { metadata: { printTech: config.metadata?.printTech, printSize: config.metadata?.printSize,
+        shippingMethod: config.metadata?.shippingMethod } } : {}),
     ...((config.adapterKey || config.providerKey) === 'BURGERPRINTS'
       ? { metadata: { sandbox: config.metadata?.sandbox === true } } : {}),
   };
@@ -520,6 +529,18 @@ async function updateVendorIntegrationConfig(vendorId, payload, authContext) {
   if (mode !== vendorIntegrationModes.MANUAL) {
     if (!String(payload.baseUrl || '').trim()) throw validationError('baseUrl is required');
     if (!authType) throw validationError('authType is required');
+  }
+  if (adapterKey === 'TWINKLPRINT') {
+    const adapter = integrationAdapterRegistry.getAdapter(adapterKey);
+    if (authType !== 'API_KEY' || payload.baseUrl.replace(/\/+$/, '') !== adapter.baseUrl) {
+      throw validationError('TwinklPrint requires API_KEY and ' + adapter.baseUrl);
+    }
+    const settings = payload.metadata;
+    if (['printTech', 'printSize', 'shippingMethod'].some(key =>
+      typeof settings?.[key] !== 'string' || !settings[key].trim() || settings[key].length > 100)
+      || (settings.autoPlace !== undefined && typeof settings.autoPlace !== 'boolean')) {
+      throw validationError('Invalid TwinklPrint print, shipping or auto-place settings');
+    }
   }
   const existingMode = existing?.mode
     || (existing?.providerKey === 'CUSTOM' ? vendorIntegrationModes.GENERIC_API
@@ -824,11 +845,149 @@ async function getMangoteeReadCredential(vendorId) {
   return credential;
 }
 
+async function twinklprintCredential(vendorId) {
+  await assertVendorActive(vendorId);
+  const credential = await getVendorIntegrationCredential(vendorId, 'TWINKLPRINT', { refreshIfExpiring: false });
+  if (!credential) throw validationError('Connected TwinklPrint credentials are required');
+  return credential;
+}
+
+async function getTwinklprintCatalog(vendorId, query) {
+  const adapter = integrationAdapterRegistry.getAdapter('TWINKLPRINT');
+  return adapter.fetchCatalog({ credential: await twinklprintCredential(vendorId), query });
+}
+
+async function syncTwinklprintShipping(productId, catalog, pricing, { apply = false, session } = {}) {
+  const product = await assertActiveVendorProduct(productId);
+  const vendor = product.vendorId;
+  if ((vendor.providerKey || vendor.code) !== 'TWINKLPRINT' || !product.externalProductId || product.name !== catalog?.name) {
+    throw validationError('TwinklPrint catalog product mismatch');
+  }
+  const rates = integrationAdapterRegistry.getAdapter('TWINKLPRINT').shippingRates(catalog, pricing);
+  const centers = await costCenterRepository.listByProduct(productId);
+  const skus = new Set(catalog.products.filter(row => row.productInfoId === catalog.numb_id).map(row => row.sku));
+  const now = new Date();
+  const updates = [];
+  if (!centers.length || skus.size !== catalog.products.length || skus.size !== centers.length) {
+    throw validationError('TwinklPrint SKU coverage mismatch');
+  }
+  for (const center of centers) {
+    if (String(center.vendorId) !== String(vendor._id) || center.sku !== center.code || !skus.delete(center.sku)
+      || center.currency !== 'USD' || !center.metadata?.twinklprint) throw validationError('TwinklPrint SKU mismatch');
+    const current = selectCostRate(center, now);
+    if (Object.entries(rates).every(([key, value]) => isDeepStrictEqual(current[key], value))) continue;
+    updates.push({ id: center._id, version: center.__v, sku: center.sku, twinklprint: center.metadata.twinklprint,
+      ...rates, costRateHistory: appendCostRate(center, { ...rates, effectiveFrom: now }) });
+  }
+  const previous = product.metadata?.twinklprint?.shipping;
+  if (apply && (updates.length || !isDeepStrictEqual(previous?.rates, rates))) {
+    const snapshot = { productInfoId: catalog.numb_id, rates, syncedAt: now };
+    const saved = await productRepository.saveTwinklprintShipping(product, snapshot, session);
+    if (!saved.matchedCount) throw conflict('TwinklPrint product changed during sync');
+    if (updates.length) {
+      const written = await costCenterRepository.bulkUpsertTwinklprint(vendor._id, productId, updates, session);
+      if (written.matchedCount !== updates.length) throw conflict('TwinklPrint SKU changed during sync');
+    }
+  }
+  return { code: product.code, total: centers.length, changed: updates.length, ...rates };
+}
+
+async function saveTwinklprintRows(vendorId, productId, rows, { pricesOnly = false, usePaidSecondSide = false, shipping } = {}) {
+  const centers = await costCenterRepository.listByProduct(productId);
+  const byCode = new Map(centers.map(center => [center.code, center]));
+  const now = new Date();
+  const updates = [];
+  for (const row of rows) {
+    const center = byCode.get(row.sku);
+    if (pricesOnly && center?.sku !== row.sku) continue;
+    if (pricesOnly && center.metadata?.twinklprint?.printTech !== row.twinklprint.printTech) {
+      throw validationError('TwinklPrint print technology changed. Sync the product catalog before updating prices');
+    }
+    const update = pricesOnly ? { sku: row.sku, twinklprint: row.twinklprint } : { ...row };
+    const amounts = twinklprintFees(row.twinklprint).find(fee => fee.name === 'Second Side')?.amounts || [];
+    // Some price lists include both free and paid options with no eligibility rule.
+    const choices = usePaidSecondSide && amounts.length > 1 ? amounts.filter(amount => amount > 0) : amounts;
+    const rate = { baseCostAmount: row.baseCostAmount, currency: row.currency };
+    if (!center && shipping?.rates) {
+      for (const field of ['domesticShipping', 'priorityShipping']) {
+        const saved = shipping.rates[field];
+        if (saved && [saved.economyAmount, saved.additionalAmount].every(n => Number.isSafeInteger(n) && n >= 0)) {
+          rate[field] = { economyAmount: saved.economyAmount, additionalAmount: saved.additionalAmount };
+        }
+      }
+    }
+    const current = center && selectCostRate(center, now);
+    const previousFee = current?.additionalCosts?.twoSidedPrintAmount;
+    if (choices.length === 1 && choices[0] !== previousFee) {
+      rate.additionalCosts = { ...current?.additionalCosts, twoSidedPrintAmount: choices[0] };
+    }
+    if (center) {
+      update.id = center._id;
+      update.version = center.__v;
+      if (rate.additionalCosts || current.baseCostAmount !== rate.baseCostAmount || current.currency !== rate.currency) {
+        update.costRateHistory = appendCostRate(center, { ...rate, effectiveFrom: now });
+      }
+    }
+    updates.push({ ...update, ...rate });
+  }
+  let created = 0;
+  let updated = 0;
+  for (let i = 0; i < updates.length; i += 500) {
+    const batch = updates.slice(i, i + 500);
+    const saved = await costCenterRepository.bulkUpsertTwinklprint(vendorId, productId, batch);
+    if (saved.matchedCount + saved.upsertedCount !== batch.length) throw conflict('TwinklPrint prices changed during sync. Reload and retry');
+    created += saved.upsertedCount;
+    updated += saved.modifiedCount;
+  }
+  const matched = new Set(updates.map(row => row.sku));
+  return { created, updated, total: centers.length, matched: matched.size,
+    missing: centers.filter(row => !matched.has(row.code)).map(row => row.sku || row.code) };
+}
+
+async function importTwinklprintCatalogProducts({ vendorId, products }, authContext) {
+  const credential = await twinklprintCredential(vendorId);
+  const adapter = integrationAdapterRegistry.getAdapter('TWINKLPRINT');
+  const result = { total: 0, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
+  for (const { id } of products) {
+    const { rows, twinklprint, ...fields } = await adapter.fetchProduct(credential, id);
+    const code = normalizeCode(id);
+    const previous = await productRepository.findByCode({ vendorId, code, includeInactive: true });
+    const shipping = previous?.metadata?.twinklprint?.shipping;
+    if (shipping) twinklprint.shipping = shipping;
+    const patch = { ...fields, metadata: { ...previous?.metadata, twinklprint } };
+    const product = previous
+      ? await updateVendorProduct(previous._id, patch, authContext)
+      : await createVendorProduct({ vendorId, code, ...patch }, authContext);
+    if (previous) result.updatedProducts++;
+    else result.createdProducts++;
+    const saved = await saveTwinklprintRows(vendorId, product.id, rows, { shipping });
+    result.createdCostCenters += saved.created;
+    result.updatedCostCenters += saved.updated;
+    result.total += rows.length;
+  }
+  result.created = result.createdProducts + result.createdCostCenters;
+  await recordVendorOperation({
+    action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT', entity: 'twinklprint-catalog-import:' + vendorId, authContext,
+    metadata: { vendorId: String(vendorId), providerKey: 'TWINKLPRINT', total: result.total, productCount: products.length },
+  });
+  return result;
+}
+
 async function getBurgerprintsCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
+  const adapter = integrationAdapterRegistry.getAdapter('BURGERPRINTS');
+  if (process.env.APP_ENV === 'development') {
+    const config = await integrationRepository.findByVendorId(vendorId);
+    if (config?.status !== vendorIntegrationStatuses.CONNECTED
+      || normalizeCode(config.adapterKey || config.providerKey) !== 'BURGERPRINTS') {
+      throw validationError('Connected BurgerPrints integration is required');
+    }
+    return adapter.fetchCatalog({ query });
+  }
+
   const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
   if (!credential) throw validationError('Connected BurgerPrints credentials are required');
-  return integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchCatalog({ credential, query });
+  return adapter.fetchCatalog({ credential, query });
 }
 
 async function resolveBurgerprintsCatalogSkus(credential, items) {
@@ -985,6 +1144,8 @@ async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, a
       if (variant.attributes && typeof variant.attributes === 'object' && !Array.isArray(variant.attributes)) {
         Object.assign(variantAttrs, variant.attributes);
       }
+      const line = mangoteeLineName(variant.production_line);
+      if (line) variantAttrs.production_line = line;
 
       if (!color) {
         const fallback = String(variant.type || variant.style || variant.label || variant.material || '').trim();
@@ -1281,6 +1442,125 @@ async function importPrintwayCatalogProducts({
   });
 
   return result;
+}
+
+function isBeefulVendor(vendor) {
+  return vendor?.providerKey === 'BEEFUL' || vendor?.code === 'BEEFUL';
+}
+
+const beefulInventory = new Map();
+
+function loadBeefulInventory(vendorId, fresh = false) {
+  const id = String(vendorId);
+  const cached = beefulInventory.get(id);
+  if (!fresh && cached?.expiresAt > Date.now()) return cached.promise;
+  const entry = { expiresAt: Date.now() + 5 * 60_000 };
+  entry.promise = getBeefulCredential(id)
+    .then(credential => integrationAdapterRegistry.getAdapter('BEEFUL').fetchInventory(credential))
+    .catch(error => {
+      entry.expiresAt = Date.now() + 30_000;
+      logger.warn('beeful_stock_unavailable', { vendorId: id, errorCode: error.code });
+      throw error;
+    });
+  beefulInventory.set(id, entry);
+  return entry.promise;
+}
+
+async function beefulStock(vendorId, fresh = false) {
+  try {
+    return (await loadBeefulInventory(vendorId, fresh)).stock;
+  } catch (error) {
+    if (fresh) throw error;
+    return new Map();
+  }
+}
+
+async function availableBeefulSkus(vendorId) {
+  const stock = await beefulStock(vendorId);
+  return [...stock.keys()].filter(sku => stock.get(sku) > 0);
+}
+
+async function getBeefulProducts(vendorId) {
+  const { styles } = await loadBeefulInventory(vendorId, true);
+  const items = [...styles].map(([id, rows]) => ({
+    id, name: rows[0].name, brand: rows.find(row => row.brand)?.brand || null,
+    total: rows.length, inStock: rows.filter(row => row.stock > 0).length,
+  }));
+  return { items: items.sort((a, b) => a.id.localeCompare(b.id)) };
+}
+
+async function importBeefulCatalogProducts({ vendorId, styles }, authContext) {
+  const inventory = await loadBeefulInventory(vendorId, true);
+  const existing = await productRepository.findBeefulProducts(vendorId, styles);
+  const selection = styles.map(style => {
+    const rows = inventory.styles.get(style);
+    if (!rows?.length) throw validationError('Unknown BeeFul style ' + style);
+    const code = 'PRODUCT_' + style;
+    const matches = existing.filter(product => product.externalProductId === style || product.code === code);
+    const product = matches[0];
+    if (matches.length > 1 || (product?.externalProductId && product.externalProductId !== style)) {
+      throw conflict('Conflicting BeeFul product for style ' + style);
+    }
+    return { style, code, product, rows };
+  });
+  const result = { total: 0, created: 0, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
+  for (const { style, code, product, rows } of selection) {
+    const productId = product?._id || (await createVendorProduct({
+      vendorId, code, name: rows[0].name, externalProductId: style, currency: 'USD',
+    }, authContext)).id;
+    if (product) {
+      if (!product.externalProductId) await updateVendorProduct(productId, { externalProductId: style }, authContext);
+      result.updatedProducts++;
+    } else result.createdProducts++;
+    const variants = rows.map(row => ({
+      sku: row.sku, size: row.size, color: row.color, name: row.name + ' - ' + row.size + ' / ' + row.color,
+      beeful: { variantId: row.variant_id, stock: row.stock, style, brand: row.brand, productCode: row.productCode,
+        colorCode: row.colorCode, hex: row.hex, weight: row.weight, weightUnit: row.weight_unit,
+        width: row.width, height: row.height, length: row.length, dimensionUnit: row.dimension_unit },
+    }));
+    const saved = await costCenterRepository.bulkUpsertBeeful(vendorId, productId, variants);
+    result.createdCostCenters += saved.upsertedCount;
+    result.updatedCostCenters += saved.matchedCount;
+    result.total += variants.length;
+  }
+  result.created = result.createdProducts + result.createdCostCenters;
+  await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT',
+    entity: 'beeful-catalog-import:' + vendorId, authContext,
+    metadata: { vendorId, providerKey: 'BEEFUL', styles, total: result.total } });
+  return result;
+}
+
+async function getBeefulCredential(vendorId) {
+  await assertVendorActive(vendorId);
+  const credential = await getVendorIntegrationCredential(vendorId, 'BEEFUL', { refreshIfExpiring: false });
+  if (!credential) throw validationError('Connected BeeFul credentials are required');
+  return credential;
+}
+
+async function assertBeefulStock(credential, lines) {
+  const adapter = integrationAdapterRegistry.getAdapter('BEEFUL');
+  const inventory = await adapter.fetchInventory(credential);
+  adapter.assertStock(inventory.stock, lines);
+}
+
+async function createBeefulOrder(credential, payload) {
+  return integrationAdapterRegistry.getAdapter('BEEFUL').createOrder(credential, payload);
+}
+
+function getBeefulSubmittedOrder(externalId, options) {
+  return integrationAdapterRegistry.getAdapter('BEEFUL').fetchSubmittedOrder(externalId, options);
+}
+
+async function getBeefulCatalog(vendorId, query = {}) {
+  const credential = await getBeefulCredential(vendorId);
+  return integrationAdapterRegistry.getAdapter('BEEFUL').fetchCatalog({ credential, query });
+}
+
+async function getBeefulOrder(vendorId, orderNumber) {
+  const credential = await getBeefulCredential(vendorId);
+  const order = await integrationAdapterRegistry.getAdapter('BEEFUL').fetchOrder({ credential, orderNumber });
+  if (!order) throw notFound('BeeFul order not found');
+  return toBeefulOrderDto(order);
 }
 
 async function getLenfulCatalog(vendorId, query = {}) {
@@ -2004,8 +2284,8 @@ function isBurgerprintsVendor(vendor = {}) {
 }
 
 const burgerprintsStock = new Map();
-const burgerprintsStockTtlMs = 5 * 60_000;
-const burgerprintsStockRetryMs = 30_000;
+const stockTtlMs = 5 * 60_000;
+const stockRetryMs = 30_000;
 
 function getBurgerprintsOutOfStockSkus(vendorId) {
   const cached = burgerprintsStock.get(vendorId);
@@ -2019,9 +2299,9 @@ function getBurgerprintsOutOfStockSkus(vendorId) {
       if (credential) {
         entry.skus = await integrationAdapterRegistry.getAdapter('BURGERPRINTS').fetchOutOfStockSkus({ credential });
       }
-      entry.expiresAt = Date.now() + (credential ? burgerprintsStockTtlMs : burgerprintsStockRetryMs);
+      entry.expiresAt = Date.now() + (credential ? stockTtlMs : stockRetryMs);
     } catch (error) {
-      entry.expiresAt = Date.now() + burgerprintsStockRetryMs;
+      entry.expiresAt = Date.now() + stockRetryMs;
       logger.warn('burgerprints_stock_unavailable', { vendorId, errorCode: error?.code, hasCachedStock: Boolean(entry.skus) });
     } finally {
       entry.refresh = null;
@@ -2032,11 +2312,82 @@ function getBurgerprintsOutOfStockSkus(vendorId) {
   return entry.refresh;
 }
 
-async function filterAvailableVendorCostCenters(vendor, rows) {
+const twinklprintStock = new Map();
+
+function isTwinklprintVendor(vendor) {
+  return vendor?.providerKey === 'TWINKLPRINT' || vendor?.code === 'TWINKLPRINT';
+}
+
+function getTwinklprintStock(vendorId, productCode, printTech, { fresh = false, credential } = {}) {
+  const key = JSON.stringify([vendorId, productCode, printTech]);
+  const cached = twinklprintStock.get(key);
+  if (!fresh && cached?.expiresAt > Date.now()) return cached.request;
+  if (!cached && twinklprintStock.size >= 128) twinklprintStock.delete(twinklprintStock.keys().next().value);
+
+  const entry = { expiresAt: Date.now() + stockTtlMs };
+  entry.request = (async () => {
+    const auth = credential || await getVendorIntegrationCredential(vendorId, 'TWINKLPRINT', { refreshIfExpiring: false });
+    if (!auth) throw validationError('Connected TwinklPrint credentials are required');
+    return integrationAdapterRegistry.getAdapter('TWINKLPRINT').fetchStock(auth, productCode, printTech);
+  })().catch(error => {
+    entry.expiresAt = Date.now() + stockRetryMs;
+    logger.warn('twinklprint_stock_unavailable', { vendorId, productCode, errorCode: error.code });
+    throw error;
+  });
+  twinklprintStock.set(key, entry);
+  return entry.request;
+}
+
+async function twinklprintAvailableSkus(product) {
+  const vendor = product.vendorId;
+  const stock = await getTwinklprintStock(String(vendor._id || vendor.id), product.externalProductId || product.code,
+    product.metadata?.twinklprint?.printTech).catch(() => new Map());
+  return [...stock.keys()].filter(sku => stock.get(sku) === true);
+}
+
+function twinklprintSkuAvailable(stock, sku, required) {
+  const available = stock.get(normalizeCode(sku));
+  if (required && available == null) throw conflict('Cannot verify TwinklPrint stock for SKU ' + sku);
+  return available === true;
+}
+
+async function assertTwinklprintStock(credential, items) {
+  const checks = new Map();
+  for (const { productCode, printTech, sku } of items) {
+    if (!productCode || !printTech || !sku) throw validationError('Missing TwinklPrint product, print technology or SKU');
+    const key = JSON.stringify([productCode, printTech]);
+    if (!checks.has(key)) {
+      checks.set(key, await getTwinklprintStock(credential.vendorId, productCode, printTech, { credential, fresh: true }));
+    }
+    if (!twinklprintSkuAvailable(checks.get(key), sku, true)) throw conflict('TwinklPrint SKU ' + sku + ' is out of stock');
+  }
+}
+
+async function filterAvailableVendorCostCenters(vendor, rows, { waitForStock = true, product, fresh = false, quantity = 1, orderedAt } = {}) {
+  if (isTwinklprintVendor(vendor) && rows.length) {
+    const productCode = product?.externalProductId || product?.code;
+    const printTech = product?.metadata?.twinklprint?.printTech || rows[0].metadata?.twinklprint?.printTech;
+    const stock = await getTwinklprintStock(String(vendor._id || vendor.id), productCode, printTech, { fresh })
+      .catch(error => {
+        if (fresh) throw error;
+        return new Map();
+      });
+    return rows.filter(row => twinklprintSkuAvailable(stock, row.sku, fresh));
+  }
+  if (isBeefulVendor(vendor) && rows.length) {
+    const priced = rows.filter(row => row.baseCostAmount > 0 && (!orderedAt || selectCostRate(row, orderedAt).baseCostAmount > 0));
+    if (!priced.length) {
+      if (fresh) throw conflict('Set the BeeFul SKU price effective on the order date before mapping', { sku: rows[0].sku });
+      return [];
+    }
+    const stock = await beefulStock(vendor._id || vendor.id, fresh);
+    return priced.filter(row => stock.get(normalizeCode(row.sku)) >= Math.max(1, quantity));
+  }
   if (!isBurgerprintsVendor(vendor) || !rows.length) return rows;
   const vendorId = String(vendor._id || vendor.id || '');
   if (!vendorId) return rows;
-  const unavailable = await getBurgerprintsOutOfStockSkus(vendorId);
+  const refresh = getBurgerprintsOutOfStockSkus(vendorId);
+  const unavailable = waitForStock ? await refresh : burgerprintsStock.get(vendorId)?.skus;
   return unavailable ? rows.filter((row) => !unavailable.has(normalizeCode(row.sku))) : rows;
 }
 
@@ -2067,12 +2418,177 @@ function getBurgerprintsShipping(order = {}, costCenter = {}) {
   return null;
 }
 
-async function getVendorProductOptions(productId, { size, color, countryCode, shippingService, orderedAt } = {}) {
-  const [product, costCenters] = await Promise.all([
-    assertActiveVendorProduct(productId),
-    costCenterRepository.listOptionsByProduct(productId),
-  ]);
-  const availableCostCenters = await filterAvailableVendorCostCenters(product.vendorId, costCenters);
+function isMangoteeVendor(vendor) {
+  return vendor?.providerKey === 'MANGOTEE' || vendor?.code === 'MANGOTEE';
+}
+
+const mangoteeLegacyLineCache = new Map();
+const mangoteeLegacyLineCacheTtlMs = 5 * 60_000;
+const mangoteeLegacyLineCacheMaxEntries = 64;
+
+async function fetchMangoteeLegacySkuLines(vendorId, model) {
+  const credential = await getVendorIntegrationCredential(vendorId, 'MANGOTEE', { refreshIfExpiring: false });
+  if (!credential) throw validationError('MangoTee catalog credentials are not configured');
+  const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
+  const signal = AbortSignal.timeout(8000);
+  const hasModel = new RegExp(`(?:^|[^A-Z0-9])${model}(?:$|[^A-Z0-9])`, 'i');
+  const productIds = new Set();
+  let catalogPage = 1;
+  let catalogPages;
+  do {
+    const catalog = await adapter.fetchCatalog({ credential, query: { name: model, page: catalogPage, limit: 100 }, signal });
+    for (const item of catalog.items) {
+      if (item.id && hasModel.test(item.name || '')) productIds.add(String(item.id));
+    }
+    catalogPages = Number(catalog.pagination?.pages) || catalogPage;
+    catalogPage += 1;
+  } while (catalogPage <= catalogPages);
+
+  const lines = new Map();
+  const recordPage = (result) => {
+    for (const variation of result.items) {
+      const sku = normalizeCode(variation.sku);
+      const line = normalizeCode(mangoteeLineName(variation.production_line));
+      if (!sku || !line) continue;
+      lines.set(sku, lines.has(sku) && lines.get(sku) !== line ? null : line);
+    }
+  };
+  await Promise.all([...productIds].map(async (productId) => {
+    const fetchPage = (page) => adapter.fetchVariations({ credential, productId, page, signal });
+    const first = await fetchPage(1);
+    recordPage(first);
+    const pages = Number(first.pagination?.pages) || 1;
+    for (let start = 2; start <= pages; start += 4) {
+      const pageNumbers = Array.from({ length: Math.min(4, pages - start + 1) }, (_, offset) => start + offset);
+      const results = await Promise.all(pageNumbers.map(fetchPage));
+      results.forEach(recordPage);
+    }
+  }));
+  return lines;
+}
+
+function getMangoteeLegacySkuLines(vendorId, model) {
+  const key = `${vendorId}:${model}`;
+  const cached = mangoteeLegacyLineCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.request;
+  if (!cached && mangoteeLegacyLineCache.size >= mangoteeLegacyLineCacheMaxEntries) {
+    mangoteeLegacyLineCache.delete(mangoteeLegacyLineCache.keys().next().value);
+  }
+  const entry = { expiresAt: Date.now() + mangoteeLegacyLineCacheTtlMs };
+  entry.request = fetchMangoteeLegacySkuLines(vendorId, model).catch((error) => {
+    if (mangoteeLegacyLineCache.get(key) === entry) mangoteeLegacyLineCache.delete(key);
+    throw error;
+  });
+  mangoteeLegacyLineCache.set(key, entry);
+  return entry.request;
+}
+
+async function lookupMangoteeSkuLines(product, rows, { requireComplete = false } = {}) {
+  const lines = new Map();
+  if (!isMangoteeVendor(product?.vendorId)) return lines;
+  const externalId = String(product.externalProductId || '').trim();
+  const legacyModel = /^(?:PRODUCT[-_])?(\d+[A-Z]?)$/i.exec(externalId || product.code || '')?.[1]?.toUpperCase();
+  if (!externalId && !legacyModel) return lines;
+  const missingSkus = new Set(rows
+    .filter((row) => row.sku && !mangoteeLineName(row.attributes?.production_line))
+    .map((row) => normalizeCode(row.sku)));
+  if (!missingSkus.size) return lines;
+
+  const vendorId = String(product.vendorId._id || product.vendorId.id);
+  try {
+    if (legacyModel) return await getMangoteeLegacySkuLines(vendorId, legacyModel);
+    const credential = await getVendorIntegrationCredential(vendorId, 'MANGOTEE', { refreshIfExpiring: false });
+    if (!credential) {
+      if (requireComplete) throw validationError('MangoTee catalog credentials are not configured');
+      return lines;
+    }
+    const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
+    const signal = AbortSignal.timeout(requireComplete ? 8000 : 2500);
+    let page = 1;
+    let pages;
+    do {
+      const result = await adapter.fetchVariations({ credential, productId: externalId, page, signal });
+      pages = Number(result.pagination?.pages) || page;
+      for (const variation of result.items) {
+        const sku = normalizeCode(variation.sku);
+        const line = mangoteeLineName(variation.production_line);
+        if (!missingSkus.has(sku) || !line) continue;
+        if (requireComplete) {
+          const normalized = normalizeCode(line);
+          lines.set(sku, lines.has(sku) && lines.get(sku) !== normalized ? null : normalized);
+        } else {
+          lines.set(sku, line);
+          missingSkus.delete(sku);
+        }
+      }
+      page += 1;
+    } while (missingSkus.size && page <= pages);
+  } catch (error) {
+    if (requireComplete) throw error;
+    logger.warn('mangotee_variant_lines_unavailable', { vendorId, productId: product.externalProductId, errorCode: error?.code });
+  }
+  return lines;
+}
+
+async function backfillMangoteeProductionLines(productId, { apply = false } = {}) {
+  const product = await assertActiveVendorProduct(productId);
+  if (!isMangoteeVendor(product.vendorId)) throw validationError('Vendor product must belong to MangoTee');
+
+  const rows = await costCenterRepository.listActiveMatchProbesByProducts([productId]);
+  const missing = rows.filter(row => !mangoteeLineName(row.attributes?.production_line));
+  const lines = await lookupMangoteeSkuLines(product, missing, { requireComplete: true });
+  const updates = missing.flatMap(row => {
+    const productionLine = lines.get(normalizeCode(row.sku));
+    return productionLine ? [{ ...row, productionLine }] : [];
+  });
+  const updated = apply && updates.length ? await costCenterRepository.bulkSetMangoteeProductionLines(productId, updates) : 0;
+  return {
+    scanned: rows.length,
+    eligible: updates.length,
+    unresolved: missing.length - updates.length,
+    updated,
+    conflicts: apply ? updates.length - updated : 0,
+  };
+}
+
+async function getVendorProductOptions(productId, {
+  size, color, countryCode, shippingService, orderedAt, scope, localProductionLinesOnly = false,
+} = {}) {
+  const unique = (values) => [...new Set(values.filter(Boolean))].sort();
+  const product = await assertActiveVendorProduct(productId);
+  if (scope === 'dimensions') {
+    const skus = isTwinklprintVendor(product.vendorId) ? await twinklprintAvailableSkus(product) : undefined;
+    const combinations = isBeefulVendor(product.vendorId)
+      ? await costCenterRepository.listOptionDimensionsByProduct(productId,
+        await availableBeefulSkus(product.vendorId._id || product.vendorId.id), true)
+      : await costCenterRepository.listOptionDimensionsByProduct(productId, skus);
+    if (isBurgerprintsVendor(product.vendorId) && combinations.length) {
+      void getBurgerprintsOutOfStockSkus(String(product.vendorId._id || product.vendorId.id));
+    }
+    const sizes = unique(combinations.map((row) => row.size));
+    const colors = unique(combinations.map((row) => row.color));
+    return {
+      dimensions: { hasSize: Boolean(sizes.length), hasColor: Boolean(colors.length) },
+      options: { sizes, colors },
+      combinations,
+      candidates: [],
+    };
+  }
+
+  const scopedSelection = scope === 'selection';
+  const burgerprints = isBurgerprintsVendor(product.vendorId);
+  const withHistory = (burgerprints || isBeefulVendor(product.vendorId)) && Boolean(orderedAt);
+  const stockVendorId = burgerprints ? String(product.vendorId._id || product.vendorId.id || '') : '';
+  // Full options still wait for stock, so start that lookup alongside the quote read.
+  if (!scopedSelection && stockVendorId) void getBurgerprintsOutOfStockSkus(stockVendorId);
+  const costCenters = await costCenterRepository.listOptionsByProduct(productId, {
+    quoteOnly: true,
+    withHistory,
+    ...(scopedSelection ? { size, color } : {}),
+  });
+  const availableRows = filterAvailableVendorCostCenters(product.vendorId, costCenters, { product, orderedAt, waitForStock: !scopedSelection });
+  const stockRefreshing = scopedSelection && Boolean(burgerprintsStock.get(stockVendorId)?.refresh);
+  const availableCostCenters = await availableRows;
   const rows = availableCostCenters.map((row) => ({
     ...row,
     standardSize: row.standardSize || row.vendorSize || null,
@@ -2084,11 +2600,11 @@ async function getVendorProductOptions(productId, { size, color, countryCode, sh
   const matchingRows = rows.filter((row) => (
     (!size || row.standardSize === size) && (!color || row.standardColor === color)
   ));
-  const unique = (values) => [...new Set(values.filter(Boolean))].sort();
-
-  const burgerprints = isBurgerprintsVendor(product?.vendorId);
+  const mangotee = isMangoteeVendor(product.vendorId);
+  const mangoLines = localProductionLinesOnly ? new Map() : await lookupMangoteeSkuLines(product, rows);
   const toCandidate = (row) => {
-    const rate = burgerprints && orderedAt ? selectCostRate(row, orderedAt) : row;
+    const rate = withHistory ? selectCostRate(row, orderedAt) : row;
+    const productionLine = mangotee && (mangoteeLineName(row.attributes?.production_line) || mangoLines.get(normalizeCode(row.sku)));
     return {
       id: String(row._id || row.id),
       code: row.code,
@@ -2097,6 +2613,7 @@ async function getVendorProductOptions(productId, { size, color, countryCode, sh
       color: row.standardColor || null,
       baseCostAmount: rate.baseCostAmount,
       currency: rate.currency,
+      ...(productionLine ? { productionLine } : {}),
       ...(burgerprints ? {
         facilityName: row.metadata?.burgerprints?.partnerName || null,
         printMethod: row.printMethod || row.metadata?.burgerprints?.printMethod || null,
@@ -2115,6 +2632,7 @@ async function getVendorProductOptions(productId, { size, color, countryCode, sh
     },
     candidates: (selectionComplete ? matchingRows : []).map(toCandidate),
     allCandidates: rows.map(toCandidate),
+    ...(stockRefreshing ? { stockRefreshing } : {}),
   };
 }
 
@@ -2339,12 +2857,18 @@ async function assertActiveVendorProduct(productId) {
   return product;
 }
 
-async function listVendorCostCenters(productId, query = {}) {
-  await assertActiveVendorProduct(productId);
+async function listVendorCostCenters(productId, { freshStock, ...query } = {}) {
+  const product = await assertActiveVendorProduct(productId);
   const result = await costCenterRepository.list({
     ...query,
     vendorProductId: productId,
   });
+  if (isBeefulVendor(product.vendorId)) {
+    const stock = await beefulStock(product.vendorId._id || product.vendorId.id, freshStock);
+    return toPaginatedResponse(result, row => ({
+      ...toVendorCostCenterDto(row), stock: stock.get(normalizeCode(row.sku)) ?? null, priceMissing: !(row.baseCostAmount > 0),
+    }));
+  }
   return toPaginatedResponse(result, toVendorCostCenterDto);
 }
 
@@ -2396,10 +2920,26 @@ async function syncBurgerprintsShipping(product, adapter) {
   return result;
 }
 
-async function syncVendorProductFromIntegration(productId, authContext) {
+async function syncVendorProductFromIntegration(productId, authContext, { usePaidSecondSide = false } = {}) {
   const product = await assertActiveVendorProduct(productId);
   const provider = String(product.vendorId?.providerKey || product.vendorId?.code || '').toUpperCase();
   const adapter = integrationAdapterRegistry.getAdapter(provider);
+  if (provider === 'TWINKLPRINT' && product.externalProductId) {
+    const vendorId = String(product.vendorId._id || product.vendorId);
+    const credential = await twinklprintCredential(vendorId);
+    const { rows } = await adapter.fetchProduct(credential, product.externalProductId);
+    const result = await saveTwinklprintRows(vendorId, productId, rows, { pricesOnly: true, usePaidSecondSide });
+    await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT', entity: product, authContext,
+      metadata: { ...result, usePaidSecondSide, missing: result.missing.slice(0, 100) } });
+    return { ...result, items: [] };
+  }
+  if (provider === 'BEEFUL') {
+    const style = product.externalProductId || /^PRODUCT_(.+)$/.exec(product.code)?.[1];
+    if (!style) throw validationError('Set the BeeFul style as the external product ID before syncing');
+    const result = await importBeefulCatalogProducts({ vendorId: String(product.vendorId._id || product.vendorId.id),
+      styles: [style] }, authContext);
+    return { total: result.total, matched: result.total, updated: result.total, missing: [], items: [] };
+  }
   if (provider === 'BURGERPRINTS') {
     const result = await syncBurgerprintsShipping(product, adapter);
     await recordVendorOperation({ action: 'VENDOR_CATALOG_SYNCED', entityType: 'VENDOR_PRODUCT', entity: product, authContext,
@@ -2430,6 +2970,9 @@ async function syncVendorProductFromIntegration(productId, authContext) {
       baseCostAmount: Number.isFinite(vendorPrice) ? Math.round(vendorPrice * 100) + 100 : center.baseCostAmount,
       currency: row.currency || center.currency || 'USD',
       status: row.is_available === false ? 'INACTIVE' : 'ACTIVE',
+      ...(provider === 'MANGOTEE' && typeof row.production_line === 'string'
+        ? { 'attributes.production_line': mangoteeLineName(row.production_line) || null }
+        : {}),
       metadata: {
         ...(center.metadata || {}),
         vendorSync: { source: provider, sourceSku: row.sku, vendorPrice, isAvailable: row.is_available !== false, syncedAt: new Date() },
@@ -2599,23 +3142,42 @@ async function listActiveVendorCostCentersByIds(costCenterIds = []) {
   return costCenterRepository.listActiveByIds(uniqueCostCenterIds);
 }
 
-function toVendorCostCenterCandidateDto(row = {}) {
+function toVendorCostCenterCandidateDto(row, mangoLines) {
+  const costCenter = toVendorCostCenterDto(row.vendorCostCenter);
+  const productionLine = isMangoteeVendor(row.vendor)
+    && (mangoteeLineName(costCenter?.attributes?.production_line) || mangoLines.get(normalizeCode(costCenter?.sku)));
   return {
     vendor: toCompactVendor(row.vendor),
     vendorProduct: toVendorProductDto(row.vendorProduct),
-    vendorCostCenter: toVendorCostCenterDto(row.vendorCostCenter),
+    vendorCostCenter: productionLine ? { ...costCenter, productionLine } : costCenter,
   };
 }
 
-async function searchVendorCostCenters(query = {}) {
+async function searchVendorCostCenters({ localProductionLinesOnly = false, ...query } = {}) {
   ['vendorId', 'vendorProductId', 'productTypeGroupId'].forEach((field) => {
     if (query[field]) assertValidObjectId(query[field], field);
   });
+  const products = await productRepository.listTwinklprintStockProducts(query);
+  const stockFilters = await Promise.all(products
+    .filter(product => isTwinklprintVendor(product.vendorId) && product.vendorId.status === recordStatuses.ACTIVE)
+    .map(async product => ({ productId: product._id, skus: await twinklprintAvailableSkus(product) })));
+  const beeIds = await vendorRepository.listActiveBeefulIds(query.vendorId);
+  stockFilters.push(...await Promise.all(beeIds.map(async vendorId => ({
+    vendorId, skus: await availableBeefulSkus(vendorId),
+  }))));
   const result = await costCenterRepository.search({
     ...query,
+    stockFilters,
     status: recordStatuses.ACTIVE,
   });
-  return toPaginatedResponse(result, toVendorCostCenterCandidateDto);
+  const mangoRows = result.items.filter((row) => isMangoteeVendor(row.vendor) && row.vendorProduct);
+  const first = mangoRows[0];
+  const productIds = new Set(mangoRows.map(({ vendorProduct }) => String(vendorProduct._id || vendorProduct.id)));
+  // Look up legacy SKU lines only when the result identifies a single MangoTee product.
+  const mangoLines = !localProductionLinesOnly && productIds.size === 1
+    ? await lookupMangoteeSkuLines({ ...first.vendorProduct, vendorId: first.vendor }, mangoRows.map((row) => row.vendorCostCenter))
+    : new Map();
+  return toPaginatedResponse(result, (row) => toVendorCostCenterCandidateDto(row, mangoLines));
 }
 
 async function findVendorCostCenterByCode({ vendorProductId, code } = {}, { includeInactive = false } = {}) {
@@ -2646,11 +3208,22 @@ module.exports = {
   updateVendorIntegrationConfig,
   deleteVendorIntegrationConfig,
   getVendorIntegrationCredential,
+  assertBeefulStock,
+  createBeefulOrder,
+  getBeefulSubmittedOrder,
+  getBeefulProducts,
+  importBeefulCatalogProducts,
+  getBeefulCatalog,
+  getBeefulOrder,
   getLenfulCatalog,
   getMerchizeCatalog,
   importMerchizeCatalogProducts,
   getMangoteeCatalog,
   importMangoteeCatalogProducts,
+  backfillMangoteeProductionLines,
+  getTwinklprintCatalog,
+  importTwinklprintCatalogProducts,
+  syncTwinklprintShipping,
   getBurgerprintsCatalog,
   resolveBurgerprintsCatalogSkus,
   importBurgerprintsCatalogProducts,
@@ -2678,6 +3251,7 @@ module.exports = {
   getVendorProductOptions,
   isBurgerprintsVendor,
   filterAvailableVendorCostCenters,
+  assertTwinklprintStock,
   getBurgerprintsStandardShipping,
   getBurgerprintsShipping,
   getVendorProduct,

@@ -1,5 +1,6 @@
 const { externalOrderSources } = require('../constants/externalOrderSources');
 const { orderStatuses } = require('../constants/orderStatuses');
+const { computeAddressKey } = require('../repositories/addressValidationCache.repository');
 const {
   compactObject,
   getImportSources,
@@ -34,7 +35,30 @@ function buildOrderCreatePayload(dto, identity, now) {
   });
 }
 
-function buildOrderUpdatePayload(dto, now) {
+function shippingAddressChanged(dto, order) {
+  if (!dto.shippingAddress?.addressLine1) return false;
+  const incoming = computeAddressKey(dto.shippingAddress);
+  return incoming !== order.externalData?.addressValidation?.inputKey
+    && (!order.shippingAddress || incoming !== computeAddressKey(order.shippingAddress));
+}
+
+function buildOrderUpdatePayload(dto, now, order = {}) {
+  const changed = shippingAddressChanged(dto, order);
+  const validation = order.externalData?.addressValidation;
+  const keepAddress = !changed && dto.shippingAddress && order.shippingAddress
+    && ['VALID', 'OVERRIDDEN'].includes(order.addressValidationStatus);
+  const shippingAddress = keepAddress ? {
+    ...order.shippingAddress,
+    ...compactObject({
+      name: dto.shippingAddress.name,
+      phoneMasked: dto.shippingAddress.phoneMasked,
+      company: dto.shippingAddress.company,
+      addressType: dto.shippingAddress.addressType,
+    }),
+  } : dto.shippingAddress;
+  let externalData = dto.externalData;
+  if (changed) externalData = { ...(dto.externalData ?? order.externalData), addressValidation: null };
+  else if (validation && dto.externalData) externalData = { ...dto.externalData, addressValidation: validation };
   return {
     set: compactObject({
       shopConnectionId: dto.shopConnectionId,
@@ -45,10 +69,10 @@ function buildOrderUpdatePayload(dto, now) {
       shipByDate: dto.shipByDate,
       deliveredByDate: dto.deliveredByDate,
       buyer: dto.buyer,
-      shippingAddress: dto.shippingAddress,
+      shippingAddress,
       shippingService: dto.shippingService,
-      addressValidationStatus: dto.addressValidationStatus,
-      externalData: dto.externalData,
+      addressValidationStatus: changed ? 'NOT_CHECKED' : undefined,
+      externalData,
       lastImportedAt: now,
     }),
     addToSet: {
@@ -134,4 +158,5 @@ module.exports = {
   buildItemUpdatePayload,
   buildOrderCreatePayload,
   buildOrderUpdatePayload,
+  shippingAddressChanged,
 };

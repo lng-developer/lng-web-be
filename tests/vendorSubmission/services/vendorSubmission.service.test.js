@@ -1,3 +1,6 @@
+jest.mock('../../../src/shared/utils/distributedLock', () => ({ withDistributedLock: jest.fn() }));
+jest.mock('../../../src/modules/mapping/public', () => ({ isVendorSelectionSyncPending: jest.fn() }));
+
 jest.mock('../../../src/modules/production/public', () => ({
   getTaskById: jest.fn(),
   getTasksByOrderId: jest.fn(),
@@ -20,18 +23,28 @@ jest.mock('../../../src/modules/media/public', () => ({
   getPublicAssetUrl: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/customization/public', () => ({
+  getByOrderItem: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/vendor/public', () => ({
   listActiveVendorCostCentersByIds: jest.fn(),
   getVendorProductById: jest.fn(),
+  getVendorProductOptions: jest.fn(),
   getVendorProductionLines: jest.fn(),
   getBurgerprintsShipping: jest.fn(),
   resolveBurgerprintsCatalogSkus: jest.fn(),
+  assertTwinklprintStock: jest.fn(),
+  createTwinklprintOrder: jest.fn(),
+  getTwinklprintOrder: jest.fn(),
+  placeTwinklprintOrder: jest.fn(),
   getVendorIntegrationAssignment: jest.fn(),
   getVendorIntegrationCredential: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/shipment/public', () => ({
   ensureFromVendorSubmission: jest.fn(),
+  getShipmentByOrderItem: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/finance/public', () => ({ updateActualVendorCost: jest.fn() }));
@@ -50,6 +63,13 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 
 jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.repository', () => ({
   listCostBundle: jest.fn(),
+  claimTwinklprintPlace: jest.fn(),
+  finishTwinklprintPlace: jest.fn(),
+  findClaimedBundleOwner: jest.fn(),
+  findQcDispatchState: jest.fn(),
+  quarantineStaleClaim: jest.fn(),
+  listMerchizeImports: jest.fn(),
+  updateMerchizeImport: jest.fn(),
   listPendingVendorCosts: jest.fn(),
   recordVendorCostCheck: jest.fn(),
   saveSubmittedVendorCost: jest.fn(),
@@ -73,6 +93,9 @@ jest.mock('../../../src/modules/vendorSubmission/services/submitAdapters/registr
 jest.mock('../../../src/modules/vendorSubmission/services/vendorOrderId.service', () => ({ allocate: jest.fn() }));
 const vendorOrderId = require('../../../src/modules/vendorSubmission/services/vendorOrderId.service');
 
+const config = require('../../../src/config');
+const mappingPublic = require('../../../src/modules/mapping/public');
+const { withDistributedLock } = require('../../../src/shared/utils/distributedLock');
 const productionPublic = require('../../../src/modules/production/public');
 const authPublic = require('../../../src/modules/auth/public');
 const orderPublic = require('../../../src/modules/order/public');
@@ -151,10 +174,11 @@ describe('vendorSubmission.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
-    vendorPublic.getVendorProductById.mockResolvedValue({});
-    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [] });
+    withDistributedLock.mockImplementation(async (_key, run) => run());
+    mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(false);
     vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER');
     productionPublic.getTaskById.mockResolvedValue(readyTask);
+    productionPublic.getTasksByOrderId.mockResolvedValue([]);
     productionPublic.listTasks.mockResolvedValue({
       items: [{ id: productionTaskId }],
       total: 1,
@@ -207,6 +231,58 @@ describe('vendorSubmission.service', () => {
     expect(repository.updateById).not.toHaveBeenCalled();
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
     expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
+  });
+
+  test.each(['MANGOTEE', 'PRINTWAY'])('directly resends a failed single-item %s handoff', async (provider) => {
+    const failed = { ...submission, status: 'FAILED', provider };
+    const ready = { ...failed, status: 'READY' };
+    repository.findById.mockResolvedValueOnce(failed).mockResolvedValue(ready);
+    orderPublic.listItemsByOrder.mockResolvedValue([{ id: orderItemId }]);
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
+    const dispatch = jest.fn().mockResolvedValue({ provider, externalId: 'NEW-VENDOR-ORDER' });
+    submitRegistry.getAdapter.mockReturnValue({
+      provider, buildPayload: jest.fn(() => ({})), validatePayload: jest.fn(), submitPayload: dispatch,
+    });
+
+    await expect(service.retry(submissionId, { resend: true, reason: 'Cause resolved' }, { system: true }))
+      .resolves.toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'NEW-VENDOR-ORDER' });
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['FAILED'], expect.objectContaining({ status: 'READY' }));
+    expect(repository.claimReadyForSubmit).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    [{ status: 'NEEDS_REVIEW' }, [{ id: orderItemId }]],
+    [{ vendorExternalOrderId: 'ALREADY-EXISTS' }, [{ id: orderItemId }]],
+    [{}, [{ id: orderItemId }, { id: 'another-item' }]],
+  ])('refuses direct resend when the vendor outcome or bundle is unsafe (%#)', async (overrides, items) => {
+    repository.findById.mockResolvedValue({ ...submission, status: 'FAILED', provider: 'MANGOTEE', ...overrides });
+    orderPublic.listItemsByOrder.mockResolvedValue(items);
+    await expect(service.retry(submissionId, { resend: true }, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+  });
+
+  test('QC routes an LNG task once and defers submission while a sibling is pending', async () => {
+    const task = { ...readyTask, qcStatus: 'PASSED', vendorProduct: { vendor: { code: 'LNG_GROUP' } } };
+    productionPublic.getTaskById.mockResolvedValue(task);
+    productionPublic.getTasksByOrderId.mockResolvedValue([task]);
+    orderPublic.listItemsByOrder.mockResolvedValue([{ id: orderItemId }, { id: 'pending-sibling' }]);
+
+    await expect(service.createAndSubmitFromProductionTask(productionTaskId, { system: true }))
+      .resolves.toEqual({ deferred: true });
+    expect(productionPublic.getTaskById).toHaveBeenCalledTimes(1);
+    expect(productionPublic.getTasksByOrderId).toHaveBeenCalledTimes(1);
+    expect(repository.create).not.toHaveBeenCalled();
+  });
+
+  test('does not directly resend a failed handoff with an active shipment', async () => {
+    repository.findById.mockResolvedValue({ ...submission, status: 'FAILED', provider: 'PRINTWAY' });
+    orderPublic.listItemsByOrder.mockResolvedValue([{ id: orderItemId }]);
+    shipmentPublic.getShipmentByOrderItem.mockResolvedValue({ status: 'TRACKING_PENDING' });
+    await expect(service.retry(submissionId, { resend: true }, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
   test('creates a ready submission from a ready production task and stores safe snapshot', async () => {
@@ -741,6 +817,149 @@ describe('vendorSubmission.service', () => {
   });
 
 
+  test('insufficient balance completes the handoff and preserves the remote ID for payment', async () => {
+    const provider = 'TWINKLPRINT';
+    const metadata = { autoPlace: true, printSize: '14x16', shippingMethod: 'Standard' };
+    const payloadSnapshot = { ...submission.payloadSnapshot, fulfillQty: 1,
+      orderSnapshot: { shippingAddress: { name: 'Test Buyer', addressLine1: '1 Main St', city: 'Austin',
+        stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US', phoneMasked: '1234567890' } },
+      vendorCostCenter: { sku: 'BLUE', metadata: { twinklprint: { printTech: 'DTF Print' } } },
+      listing: { previewVendorUrl: 'https://example.com/mock.png' },
+      fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://example.com/front.png' }],
+    };
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot });
+    repository.claimReadyForSubmit.mockResolvedValue({ ...submission, payloadSnapshot, provider, status: 'SUBMITTING' });
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...submission, provider, payloadSnapshot, ...patch }));
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED', metadata });
+    vendorPublic.getVendorIntegrationCredential.mockResolvedValue({ vendorId, metadata });
+    submitRegistry.getAdapter.mockReturnValue(require('../../../src/modules/vendorSubmission/services/submitAdapters/twinklprint.adapter'));
+    vendorPublic.createTwinklprintOrder.mockResolvedValue({ success_orders: [{ order_id: '113-TEST-ORDER', cost: 11 }] });
+    vendorPublic.getTwinklprintOrder.mockResolvedValue({ Status: 'New', total: 11 });
+    vendorPublic.placeTwinklprintOrder.mockRejectedValue(Object.assign(new Error(), { insufficientBalance: true }));
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).resolves.toMatchObject({
+      status: 'SUBMITTED', vendorExternalOrderId: '113-TEST-ORDER', awaitingPaymentAmount: 1100,
+      submittedResponse: { placed: false, status: 'New' },
+    });
+    expect(vendorPublic.createTwinklprintOrder).toHaveBeenCalledTimes(1);
+    expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledTimes(1);
+    expect(productionPublic.markSentToVendor).toHaveBeenCalled();
+  });
+
+  describe('TwinklPrint Place', () => {
+    const request = { vendorExternalOrderId: 'TEST-1', expectedTotalAmount: 1100 };
+    const waiting = { ...submission, status: 'SUBMITTED', provider: 'TWINKLPRINT', vendorExternalOrderId: 'TEST-1',
+      submittedResponse: { order_id: 'TEST-1', placed: false, status: 'New', awaitingPaymentAmount: 1100 },
+      payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: 'TEST-1', fulfillQty: 1,
+        vendorCostCenter: { sku: 'BLUE', metadata: { twinklprint: { printTech: 'DTF Print' } } } } };
+    const order = { OrderId: 'TEST-1', Status: 'New', total: 11, items: [{ sku: 'BLUE', quantity: 1 }] };
+    const run = () => service.placeTwinklprintOrder(submissionId, request, { system: true });
+    beforeEach(() => {
+      repository.findById.mockResolvedValue(waiting);
+      repository.listCostBundle.mockResolvedValue([waiting]);
+      vendorPublic.getTwinklprintOrder.mockResolvedValue(order);
+      repository.claimTwinklprintPlace.mockResolvedValue(true);
+      repository.finishTwinklprintPlace.mockResolvedValue(1);
+      vendorPublic.placeTwinklprintOrder.mockResolvedValue({ order_id: 'TEST-1', status: 'Confirmed' });
+      submitRegistry.getAdapter.mockReturnValue({ provider: 'TWINKLPRINT', submitPayload: jest.fn() });
+    });
+
+    test('pays the existing order once and starts actual cost sync', async () => {
+      const result = await run();
+      expect(result.status).toBe('SUBMITTED');
+      expect(result.awaitingPaymentAmount).toBeUndefined();
+      expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledWith(expect.any(Object), 'TEST-1');
+      expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledTimes(1);
+      expect(repository.recordVendorCostCheck).toHaveBeenCalled();
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+    test('checks the full bundle when payment starts from a sibling submission', async () => {
+      const other = '660000000000000000120055';
+      const ids = [other, submissionId];
+      const blue = { ...waiting.payloadSnapshot, bundledSubmissionIds: ids };
+      const red = { ...blue, vendorCostCenter: { ...blue.vendorCostCenter, sku: 'RED' } };
+      const sibling = { ...waiting, _id: other, payloadSnapshot: red };
+      const owner = { ...waiting, payloadSnapshot: { ...blue, bundledItems: [blue, red] } };
+      repository.findById.mockResolvedValue(sibling);
+      repository.listCostBundle.mockResolvedValue([sibling, owner]);
+      repository.finishTwinklprintPlace.mockResolvedValue(2);
+      vendorPublic.getTwinklprintOrder.mockResolvedValue({ ...order, items: [...order.items, { sku: 'RED', quantity: 1 }] });
+      await service.placeTwinklprintOrder(other, request, { system: true });
+      expect(vendorPublic.assertTwinklprintStock.mock.calls[0][1].map(line => line.sku)).toEqual(['BLUE', 'RED']);
+      expect(repository.claimTwinklprintPlace).toHaveBeenCalledWith(owner, expect.any(Date));
+      expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledTimes(1);
+    });
+    test('keeps the order payable on another insufficient balance response', async () => {
+      vendorPublic.placeTwinklprintOrder.mockRejectedValueOnce(Object.assign(new Error(), { insufficientBalance: true }));
+      await expect(run()).resolves.toMatchObject({ status: 'SUBMITTED', awaitingPaymentAmount: 1100 });
+      expect(repository.recordVendorCostCheck).not.toHaveBeenCalled();
+    });
+    test('reconciles a payment already made outside the portal without charging again', async () => {
+      vendorPublic.getTwinklprintOrder.mockResolvedValue({ ...order, Status: 'Confirmed' });
+      expect((await run()).awaitingPaymentAmount).toBeUndefined();
+      expect(vendorPublic.placeTwinklprintOrder).not.toHaveBeenCalled();
+    });
+    test.each([{ total: 15 }, { Status: 'Test' }, { Status: 'Cancelled' }, { items: [] }, { payment_id: 'pending' }])(
+      'rejects changed or unverified order %j', async change => {
+        vendorPublic.getTwinklprintOrder.mockResolvedValue({ ...order, ...change });
+        await expect(run()).rejects.toMatchObject({ statusCode: 409 });
+        expect(vendorPublic.placeTwinklprintOrder).not.toHaveBeenCalled();
+      });
+    test('blocks concurrent claims and ambiguous payment retries', async () => {
+      repository.claimTwinklprintPlace.mockResolvedValueOnce(false);
+      await expect(run()).rejects.toMatchObject({ statusCode: 409 });
+      expect(vendorPublic.placeTwinklprintOrder).not.toHaveBeenCalled();
+      vendorPublic.placeTwinklprintOrder.mockRejectedValueOnce(new Error('timeout'));
+      await expect(run()).rejects.toMatchObject({ statusCode: 409 });
+      expect(repository.finishTwinklprintPlace).not.toHaveBeenCalled();
+    });
+  });
+
+  test('refreshes a stale TwinklPrint technology and blocks unavailable items', async () => {
+    const stale = { id: vendorCostCenterId, sku: 'CC1717DTF', printMethod: 'DTG' };
+    const snapshot = { ...submission.payloadSnapshot, vendorProduct: { ...submission.payloadSnapshot.vendorProduct, code: 'TEE' },
+      vendorCostCenter: stale, production: { taskId: productionTaskId } };
+    productionPublic.getTasksByOrderId.mockResolvedValue([{
+      _id: productionTaskId, listingSnapshot: { productImageUrl: 'https://example.com/task.jpg' },
+    }]);
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot: snapshot });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'TWINKLPRINT', status: 'CONNECTED' });
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValueOnce([{
+      ...stale, printMethod: 'DTF', metadata: { twinklprint: { printTech: 'DTF Print' } },
+    }]).mockResolvedValueOnce([]);
+    const adapter = { provider: 'TWINKLPRINT', buildPayload: jest.fn(() => ({})), validatePayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+    expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledWith(expect.any(Object), [
+      { productCode: 'TEE', sku: 'CC1717DTF', printTech: 'DTF Print' },
+    ]);
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    expect(adapter.buildPayload.mock.calls[0][1].taskImages.get(productionTaskId)).toBe('https://example.com/task.jpg');
+    expect(adapter.buildPayload.mock.calls[0][0].payloadSnapshot.vendorCostCenter).toMatchObject({
+      printMethod: 'DTF', metadata: { twinklprint: { printTech: 'DTF Print' } },
+    });
+    await expect(service.submitToVendor(submissionId, { dryRun: true }, { system: true })).rejects.toThrow(/availability/);
+  });
+
+  test.each([true, false])('blocks a TwinklPrint bundle when one SKU sells out (dryRun %s)', async dryRun => {
+    const member = (code, sku) => ({ vendorProduct: { code }, vendorCostCenter: { sku, metadata: { twinklprint: { printTech: 'DTF Print' } } } });
+    const bundledItems = [member('TEE', 'BLUE'), member('HOODIE', 'RED')];
+    const payloadSnapshot = { ...submission.payloadSnapshot, bundledItems };
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot });
+    repository.claimReadyForSubmit.mockResolvedValue({ ...submission, payloadSnapshot, status: 'SUBMITTING' });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'TWINKLPRINT', status: 'CONNECTED' });
+    const adapter = { provider: 'TWINKLPRINT', buildPayload: jest.fn(() => ({})), validatePayload: jest.fn(), submitPayload: jest.fn() };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+    vendorPublic.assertTwinklprintStock.mockRejectedValueOnce(Object.assign(new Error('RED out of stock'), { statusCode: 409 }));
+    await expect(service.submitToVendor(submissionId, { dryRun }, { system: true })).rejects.toThrow('RED out of stock');
+    expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledWith(expect.any(Object), [
+      { productCode: 'TEE', sku: 'BLUE', printTech: 'DTF Print' },
+      { productCode: 'HOODIE', sku: 'RED', printTech: 'DTF Print' },
+    ]);
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
+    if (dryRun) expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    else expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'FAILED' }));
+  });
+
   test('refreshes missing SKUs inside an existing bundle even when the primary has a SKU', async () => {
     const snapshot = {
       ...submission.payloadSnapshot,
@@ -762,6 +981,80 @@ describe('vendorSubmission.service', () => {
     expect(sent.bundledItems.map(i => i.vendorCostCenter.sku)).toEqual(['CCBTH700M', 'CCBTH700S', 'CCBTH700M']);
     expect(sent.bundledItems.map(i => i.fulfillQty)).toEqual([1, 2, 1]);
     expect(adapter.submitPayload).not.toHaveBeenCalled();
+  });
+
+
+  test('guards a Merchize live submit with the final image validation before the vendor call', async () => {
+    const adapter = submitRegistry.getAdapter();
+    adapter.validateImageSizes = jest.fn().mockRejectedValue(Object.assign(new Error('Merchize image must not exceed 10 MB'), { statusCode: 400 }));
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('10 MB');
+    expect(adapter.submitPayload).not.toHaveBeenCalled();
+  });
+
+  test('keeps a pending Merchize receipt in SUBMITTING without handing off production', async () => {
+    const adapter = submitRegistry.getAdapter();
+    adapter.submitPayload.mockResolvedValue({ provider: 'MERCHIZE', externalId: 'receipt-a', response: { success: true, data: { _id: 'receipt-a', status: 'pending' } } });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).resolves.toMatchObject({
+      status: 'SUBMITTING', vendorExternalOrderId: 'receipt-a',
+    });
+    expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({
+      merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' },
+    }));
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])('handles a late import error without touching a changed manual link (changed=%s)', async (changed) => {
+    const row = { ...submission, status: 'SUBMITTING', provider: 'MERCHIZE', vendorExternalOrderId: 'receipt-a',
+      merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' } };
+    repository.listMerchizeImports.mockResolvedValue([row]);
+    const adapter = submitRegistry.getAdapter();
+    adapter.fetchImportResult = jest.fn().mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValue({ status: 'failed', failureReason: 'Merchize image must not exceed 10 MB' });
+    repository.updateMerchizeImport.mockImplementation(async (_row, patch) => changed ? null : { ...row, ...patch });
+
+    await expect(service.reconcileMerchizeImports(10)).resolves.toMatchObject({ failed: 0, submitted: 0 });
+    expect(repository.updateMerchizeImport).toHaveBeenLastCalledWith(row, {});
+    await expect(service.reconcileMerchizeImports(10)).resolves.toEqual(expect.objectContaining({ failed: changed ? 0 : 1 }));
+    expect(repository.updateMerchizeImport).toHaveBeenCalledWith(row, expect.objectContaining({
+      status: 'FAILED', failureReason: 'Merchize image must not exceed 10 MB',
+    }));
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    if (changed) expect(auditPublic.record).not.toHaveBeenCalled();
+  });
+
+  test('hands off to Production only after both the import and the matching vendor order are confirmed', async () => {
+    const row = { ...submission, status: 'SUBMITTING', provider: 'MERCHIZE', vendorExternalOrderId: 'receipt-a',
+      payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: '113-TEST-ORDER' },
+      merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' } };
+    repository.listMerchizeImports.mockResolvedValue([row]);
+    repository.updateMerchizeImport.mockImplementation(async (current, patch) => ({ ...current, ...patch }));
+    const adapter = submitRegistry.getAdapter();
+    adapter.fetchImportResult = jest.fn().mockResolvedValue({ status: 'pending' });
+    adapter.fetchOrderDetail = jest.fn().mockRejectedValueOnce(new Error('Matching vendor order is unavailable'))
+      .mockResolvedValueOnce({ code: 'RV-example' });
+
+    await service.reconcileMerchizeImports(10);
+    expect(adapter.fetchOrderDetail).not.toHaveBeenCalled();
+    adapter.fetchImportResult.mockResolvedValue({ status: 'done', identifier: 'original-import' });
+    await service.reconcileMerchizeImports(10);
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    await expect(service.reconcileMerchizeImports(10)).resolves.toMatchObject({ submitted: 1 });
+    expect(adapter.fetchOrderDetail).toHaveBeenCalledWith('receipt-a', expect.objectContaining({
+      reference: '113-TEST-ORDER', identifier: 'original-import',
+    }));
+    expect(productionPublic.markSentToVendor).toHaveBeenCalledTimes(1);
+    expect(shipmentPublic.ensureFromVendorSubmission).toHaveBeenCalledTimes(1);
+    expect(repository.updateMerchizeImport).toHaveBeenLastCalledWith(
+      expect.objectContaining({ status: 'SUBMITTED', vendorOrderCode: 'RV-example' }), { merchizeImport: null },
+    );
+  });
+
+  test('leaves a known Merchize receipt under scheduler ownership when QC dispatch runs again', async () => {
+    repository.findQcDispatchState.mockResolvedValue({ ...submission, status: 'SUBMITTING',
+      provider: 'MERCHIZE', merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' } });
+    await service.dispatchAfterQc(productionTaskId, { system: true });
+    expect(repository.quarantineStaleClaim).not.toHaveBeenCalled();
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
   });
 
   test('submit to vendor defaults to dry run and does not mutate submission', async () => {
@@ -876,22 +1169,27 @@ describe('vendorSubmission.service', () => {
       expect.objectContaining({ status: 'FAILED' }));
   });
 
-  test('blocks unknown Amazon shipping before sending to BurgerPrints', async () => {
+  test.each(['Priority', 'Expedited'])('blocks Amazon %s if any bundled BurgerPrints item has no matching shipping rate', async (level) => {
+    const firstCenter = { id: 'center-1', sku: 'SKU-1' };
+    const secondCenter = { id: 'center-2', sku: 'SKU-2' };
     const row = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot,
-      vendorCostCenter: { id: 'center-1', sku: 'SKU' }, fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://cdn.example/front.png' }],
+      vendorCostCenter: firstCenter,
+      bundledItems: [{ vendorCostCenter: firstCenter }, { vendorCostCenter: secondCenter }],
       orderSnapshot: { shippingAddress: { name: 'Jane', addressLine1: 'Main', city: 'Austin', stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' } },
     } };
     repository.findById.mockResolvedValue(row);
     repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
     repository.transitionStatus.mockImplementation(async (_id, _from, patch) => ({ ...row, ...patch }));
-    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Priority' } });
+    orderPublic.findById.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level } });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'BURGERPRINTS', status: 'CONNECTED' });
-    vendorPublic.resolveBurgerprintsCatalogSkus.mockResolvedValue(['SKU']);
-    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([{ id: 'center-1' }]);
-    vendorPublic.getBurgerprintsShipping.mockReturnValue(null);
+    vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([firstCenter, secondCenter]);
+    vendorPublic.getBurgerprintsShipping.mockImplementation((_order, center) =>
+      level === 'Expedited' && center.id === firstCenter.id ? { method: 'express' } : null);
     const adapter = { ...require('../../../src/modules/vendorSubmission/services/submitAdapters/burgerprints.adapter'), submitPayload: jest.fn() };
     submitRegistry.getAdapter.mockReturnValue(adapter);
     await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('shipping is unavailable');
+    expect(vendorPublic.listActiveVendorCostCentersByIds).toHaveBeenCalledWith([firstCenter.id, secondCenter.id]);
+    expect(vendorPublic.resolveBurgerprintsCatalogSkus).not.toHaveBeenCalled();
     expect(adapter.submitPayload).not.toHaveBeenCalled();
   });
 
@@ -1026,6 +1324,50 @@ describe('vendorSubmission.service', () => {
     }
   });
 
+  test('reconciles duplicate SKUs by verified vendor line ID or explicitly pooled shipping', async () => {
+    const { reconcileSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    const second = '660000000000000000120099';
+    const snapshot = { ...submission.payloadSnapshot, fulfillQty: 1, vendorClientOrderId: 'ref',
+      vendorCostCenter: { sku: 'SKU', currency: 'USD' }, bundledSubmissionIds: [submissionId, second] };
+    const first = { ...submission, status: 'SUBMITTED', provider: 'BURGERPRINTS', vendorExternalOrderId: 'bp', payloadSnapshot: snapshot };
+    repository.findById.mockResolvedValue(first);
+    repository.listCostBundle.mockResolvedValue([{ ...first, _id: second, orderItemId: 'other' }, first]);
+    const items = [{ id: 'heavy', amount: '23.54', shipping_fee: '9.54' }, { id: 'light', amount: '17.50', shipping_fee: '3.50' }]
+      .map(line => ({ ...line, sub_amount: '14.00', tax_amount: '0', sku: 'SKU', quantity: 1, currency: 'USD' }));
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: async () => ({ id: 'bp', reference_id: 'ref', currency: 'USD', items }) });
+    const preview = options => reconcileSubmittedCosts(submissionId, { preview: true, ...options });
+    await expect(preview({})).rejects.toThrow('Ambiguous');
+    await expect(preview({ lineIds: { [submissionId]: 'light', [second]: 'light' } })).rejects.toThrow('does not match');
+    expect((await preview({ lineIds: { [submissionId]: 'light', [second]: 'heavy' } })).map(x => x.cost.totalAmount)).toEqual([1750, 2354]);
+    expect((await preview({ shareDuplicateShipping: true })).map(x => x.cost.shippingAmount)).toEqual([652, 652]);
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+  });
+
+  test('legacy MangoTee correction verifies both the paid bundle and the unpaid cancelled receipt', async () => {
+    const { reconcileSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    const row = { ...submission, status: 'SUBMITTED', provider: 'MANGOTEE', vendorExternalOrderId: 'new',
+      payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1, vendorCostCenter: { sku: 'A', currency: 'USD' } },
+      submittedResponse: { data: { id: 'old-id', order_id: 'old', total: 23.2 } },
+      vendorCost: { totalAmount: 2320, currency: 'USD', source: 'MANGOTEE_ORDER_RESPONSE' } };
+    const sibling = { ...row, _id: 'other', orderItemId: 'second', vendorCost: null,
+      payloadSnapshot: { ...row.payloadSnapshot, vendorCostCenter: { sku: 'B', currency: 'USD' } } };
+    repository.findById.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row, sibling]);
+    const previous = { id: 'old-id', order_id: 'old', status: 'cancelled', payment_status: 'paid' };
+    const current = { order_id: 'new', status: 'shipped', payment_status: 'paid', total: 40.4, shipping_fee: 12,
+      subtotal: 28.4, items: [{ sku: 'B', quantity: 1 }, { sku: 'A', quantity: 1 }] };
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail: async id => id === 'new' ? current : previous });
+    const run = () => reconcileSubmittedCosts(submissionId, { preview: true, reconcileMango: true });
+    await expect(run()).rejects.toThrow('cancelled and unpaid');
+    previous.payment_status = 'pending';
+    const costs = await run();
+    expect(costs.map(x => x.cost.totalAmount)).toEqual([2020, 2020]);
+    expect(costs[0].cost.allocation.replacesVendorOrderId).toBe('old');
+    current.items[0].sku = 'A';
+    await expect(run()).rejects.toThrow('membership');
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+  });
+
   test('syncs only Merchize fulfillment cost, ignoring the customer invoice', async () => {
     const row = { ...submission, provider: 'MERCHIZE', status: 'SUBMITTED', vendorExternalOrderId: 'receipt',
       vendorOrderCode: 'RB-1', payloadSnapshot: { ...submission.payloadSnapshot, fulfillQty: 1,
@@ -1044,6 +1386,25 @@ describe('vendorSubmission.service', () => {
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'MERCHIZE_ORDER_DETAIL', vendorBaseCostAmount: 250, shippingAmount: 549, taxAmount: 20,
       additionalFeesAmount: 40, totalAmount: 859, currency: 'USD',
+    }), { persistSource: expect.any(Function) });
+  });
+
+  test('syncs TwinklPrint charges only for matching SKU and quantity', async () => {
+    const row = { ...submission, provider: 'TWINKLPRINT', status: 'SUBMITTED', vendorExternalOrderId: 'TW-1',
+      payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: 'TW-1', fulfillQty: 1,
+        vendorCostCenter: { sku: 'TEE', currency: 'USD' } } };
+    repository.recordVendorCostCheck.mockResolvedValue(row);
+    repository.listCostBundle.mockResolvedValue([row]);
+    const detail = { order_id: 'TW-1', subtotal: 18.15, shipping_fee: 9, total: 28.15 };
+    const fetchOrderDetail = jest.fn()
+      .mockResolvedValueOnce({ ...detail, items: [{ sku: 'WRONG', quantity: 1 }] })
+      .mockResolvedValueOnce({ ...detail, items: [{ sku: 'TEE', quantity: 1 }] });
+    submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
+    await service.syncVendorCosts(row);
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+    await service.syncVendorCosts(row);
+    expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
+      source: 'TWINKLPRINT_ORDER_DETAIL', vendorBaseCostAmount: 1815, shippingAmount: 900, additionalFeesAmount: 100, totalAmount: 2815,
     }), { persistSource: expect.any(Function) });
   });
 
@@ -1085,7 +1446,7 @@ describe('vendorSubmission.service', () => {
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS'])('%s persists its client ID before dispatch and retains it on timeout', async (provider) => {
+  test.each(['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS', 'TWINKLPRINT'])('%s persists its client ID before dispatch and retains it on timeout', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     vendorOrderId.allocate.mockResolvedValue('113-ORDER-R3');
     const adapter = {
@@ -1109,7 +1470,157 @@ describe('vendorSubmission.service', () => {
     expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY'])('%s dry run does not reserve an ID', async (provider) => {
+  describe('deferred manual vendor selection guard', () => {
+    let previous;
+    beforeEach(() => {
+      previous = [config.mapping.manualApplyJobsEnabled, config.redis.enabled];
+      config.mapping.manualApplyJobsEnabled = true;
+      config.redis.enabled = true;
+      productionPublic.getTasksByOrderId.mockResolvedValue([readyTask]);
+    });
+    afterEach(() => {
+      [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
+    });
+
+    test.each([1, 2])('sends a ready LNG order with %i stored production tasks', async (itemCount) => {
+      const vendorProduct = { ...readyTask.vendorProduct, vendor: { id: vendorId, code: 'LNG_GROUP' } };
+      const tasks = Array.from({ length: itemCount }, (_, index) => ({
+        _id: index === 0 ? productionTaskId : '660000000000000000120020',
+        orderItemId: index === 0 ? orderItemId : '660000000000000000120021',
+        status: readyTask.status,
+        vendorProductSnapshot: vendorProduct,
+        vendorCostCenterSnapshot: { id: vendorCostCenterId, sku: `LNG-SKU-${index}` },
+      }));
+      productionPublic.getTasksByOrderId.mockResolvedValue(tasks);
+      orderPublic.listItemsByOrder.mockResolvedValue(tasks.map(task => ({ _id: task.orderItemId, quantity: 1 })));
+      vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'LNG_GROUP', status: 'CONNECTED' });
+      const ready = { ...submission, payloadSnapshot: { vendorProduct } };
+      repository.findById.mockResolvedValue(ready);
+      repository.transitionStatus.mockImplementation(async (_id, _statuses, patch) => Object.assign(ready, patch));
+      repository.claimReadyForSubmit.mockImplementation(async () => ({ ...ready, status: 'SUBMITTING' }));
+      const adapter = {
+        provider: 'LNG_GROUP',
+        buildPayload: jest.fn(row => row.payloadSnapshot.fulfillmentOrder),
+        validatePayload: jest.fn(),
+        submitPayload: jest.fn().mockResolvedValue({ externalId: 'LNG-ORDER-1', response: { success: true } }),
+      };
+      submitRegistry.getAdapter.mockReturnValue(adapter);
+
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .resolves.toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'LNG-ORDER-1' });
+      expect(repository.claimReadyForSubmit).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+        taskIds: tasks.map(task => task._id),
+      }));
+      expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
+      expect(adapter.submitPayload.mock.calls[0][0].items.map(item => item.costCenterSnapshot)).toEqual(tasks.map(task =>
+        expect.objectContaining({ vendorProductId, vendorProductSKU: task.vendorCostCenterSnapshot.sku })));
+    });
+
+    test('blocks actual dispatch for the order while a selection is pending', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(withDistributedLock).toHaveBeenCalledWith(`manual-vendor-selection:${orderId}`, expect.any(Function));
+      expect(mappingPublic.isVendorSelectionSyncPending).toHaveBeenCalledWith(orderId);
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(submitRegistry.getAdapter.mock.results[0].value.submitPayload).not.toHaveBeenCalled();
+    });
+
+    test('blocks claim when the order lock is already held', async () => {
+      withDistributedLock.mockResolvedValue(null);
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(mappingPublic.isVendorSelectionSyncPending).not.toHaveBeenCalled();
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('rejects a READY submission snapshot that predates the completed rematch', async () => {
+      productionPublic.getTasksByOrderId.mockResolvedValue([{ ...readyTask, vendorCostCenter: { id: 'new-center' } }]);
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('rejects a bundle whose sibling snapshot predates the completed rematch', async () => {
+      const sibling = {
+        ...readyTask,
+        id: 'sibling-task',
+        orderItemId: 'sibling-item',
+        vendorCostCenter: { id: 'new-sibling-center' },
+      };
+      productionPublic.getTasksByOrderId.mockResolvedValue([readyTask, sibling]);
+      repository.findById.mockResolvedValue({
+        ...submission,
+        payloadSnapshot: {
+          ...submission.payloadSnapshot,
+          bundledTaskIds: [productionTaskId, sibling.id],
+          bundledItems: [
+            { vendorProduct: readyTask.vendorProduct, vendorCostCenter: readyTask.vendorCostCenter, production: { taskId: productionTaskId } },
+            { vendorProduct: sibling.vendorProduct, vendorCostCenter: { id: 'old-sibling-center' }, production: { taskId: sibling.id } },
+          ],
+        },
+      });
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('blocks manual mark-submitted while the vendor selection is pending', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      await expect(service.markSubmitted(submissionId, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(repository.updateById).not.toHaveBeenCalled();
+      expect(repository.transitionStatus).not.toHaveBeenCalled();
+    });
+
+    test('claims the current vendor selection while holding the lock and releases before dispatch', async () => {
+      let held = false;
+      withDistributedLock.mockImplementation(async (_key, run) => {
+        held = true;
+        try {
+          return await run();
+        } finally {
+          held = false;
+        }
+      });
+      const claim = repository.claimReadyForSubmit.getMockImplementation();
+      repository.claimReadyForSubmit.mockImplementation(async (...args) => {
+        expect(held).toBe(true);
+        return claim(...args);
+      });
+      const adapter = submitRegistry.getAdapter();
+      adapter.submitPayload.mockImplementation(async () => {
+        expect(held).toBe(false);
+        return { externalId: 'MZ-LOCK-SAFE', response: { success: true } };
+      });
+
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .resolves.toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'MZ-LOCK-SAFE' });
+      expect(repository.claimReadyForSubmit).toHaveBeenCalledWith(submissionId, expect.objectContaining({
+        taskIds: [productionTaskId],
+      }));
+    });
+
+    test('exposes the protected bundle owner to the rematch guard', async () => {
+      repository.findClaimedBundleOwner.mockResolvedValue({ _id: 'bundle-owner', status: 'SUBMITTING', unused: true });
+      await expect(service.findClaimedBundleOwnerForProductionTask(orderId, productionTaskId))
+        .resolves.toEqual({ id: 'bundle-owner', status: 'SUBMITTING' });
+      expect(repository.findClaimedBundleOwner).toHaveBeenCalledWith({ orderId, productionTaskId },
+        ['SUBMITTING', 'SUBMITTED', 'NEEDS_REVIEW']);
+    });
+
+    test('leaves dry-run and already-submitted reconciliation outside the gate', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+      repository.findById.mockResolvedValue({ ...submission, status: 'SUBMITTED' });
+      await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
+      expect(withDistributedLock).not.toHaveBeenCalled();
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(productionPublic.markSentToVendor).toHaveBeenCalled();
+    });
+  });
+
+  test.each(['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT'])('%s dry run does not reserve an ID', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     submitRegistry.getAdapter.mockReturnValue({ provider, buildPayload: jest.fn(() => ({ order_id: '113-ORDER' })), validatePayload: jest.fn() });
     await service.submitToVendor(submissionId, {}, { system: true });
@@ -1117,49 +1628,82 @@ describe('vendorSubmission.service', () => {
     expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
-  test('uses the configured active MangoTee line for a submission', async () => {
-    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
-    vendorPublic.getVendorProductById.mockResolvedValue({ mangoteeProductionLineId: 'ALPHA' });
-    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [{ id: 'ALPHA', isActive: true }] });
-    const adapter = { provider: 'MANGOTEE', buildPayload: jest.fn((row) => ({ production_line_id: row.payloadSnapshot.mangoteeProductionLineId })), validatePayload: jest.fn() };
-    submitRegistry.getAdapter.mockReturnValue(adapter);
-    const result = await service.submitToVendor(submissionId, {}, { system: true });
-    expect(result.payload.production_line_id).toBe('ALPHA');
-  });
-
-  test('persists the configured MangoTee line before dispatch', async () => {
-    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
-    vendorPublic.getVendorProductById.mockResolvedValue({ mangoteeProductionLineId: 'ALPHA' });
-    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [{ id: 'ALPHA', isActive: true }] });
-    const adapter = { provider: 'MANGOTEE', buildPayload: jest.fn((row) => ({ production_line_id: row.payloadSnapshot.mangoteeProductionLineId })), validatePayload: jest.fn(), submitPayload: jest.fn(async (payload) => {
-      expect(payload.production_line_id).toBe('ALPHA');
-      expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], { payloadSnapshot: expect.objectContaining({ mangoteeProductionLineId: 'ALPHA' }) });
-      throw new Error('socket hang up');
-    }) };
-    submitRegistry.getAdapter.mockReturnValue(adapter);
-    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('socket hang up');
-  });
-
-  test('does not send a bundle configured with different lines', async () => {
-    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
-    vendorPublic.getVendorProductById.mockImplementation(async (id) => ({ mangoteeProductionLineId: id === vendorProductId ? 'ALPHA' : 'ORM1' }));
-    const bundled = { ...submission, payloadSnapshot: { ...submission.payloadSnapshot, bundledItems: [
-      submission.payloadSnapshot, { vendorProduct: { id: '660000000000000000120099' } },
+  test.each([
+    [true, 'ORM1', 'ALPHA', 'US', 'standard', undefined],
+    [false, 'ORM1', 'ALPHA', 'US', 'standard', undefined],
+    [true, 'US1', 'TIKTOK', 'US', 'standard', 'auto'],
+    [false, 'US1', 'TIKTOK', 'US', 'standard', 'auto'],
+    [true, 'TIKTOK', 'TIKTOK', 'CA', 'standard', undefined],
+    [true, 'US1', 'US1', 'US', 'express', undefined],
+    [true, 'US1', null, 'US', 'standard', 'unresolved'],
+  ])('MangoTee uses variant lines for carrier eligibility (dryRun: %s, lines %s/%s, %s %s)', async (dryRun, firstLine, secondLine, countryCode, method, carrier) => {
+    const mangoAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/mangotee.adapter');
+    const snapshot = {
+      ...submission.payloadSnapshot,
+      orderSnapshot: { shippingAddress: {
+        name: 'Jane Buyer', addressLine1: '123 Main', city: 'Boise', stateOrProvince: 'ID',
+        postalCode: '83701', countryCode,
+      } },
+      shippingMethod: method,
+      mangoteeProductionLineId: 'STALE-LINE',
+      vendorCostCenter: { sku: 'ACSO2MT4' },
+    };
+    const bundled = { ...submission, payloadSnapshot: { ...snapshot, bundledItems: [
+      snapshot,
+      { ...snapshot, vendorProduct: { id: '660000000000000000120099' }, vendorCostCenter: { sku: 'CTS-AC-0008' } },
     ] } };
     repository.findById.mockResolvedValue(bundled);
     repository.claimReadyForSubmit.mockResolvedValue({ ...bundled, status: 'SUBMITTING' });
-    submitRegistry.getAdapter.mockReturnValue({ provider: 'MANGOTEE' });
-    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('different production lines');
-    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'FAILED' }));
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
+    vendorPublic.getVendorProductOptions.mockImplementation(async (id) => ({
+      allCandidates: id === vendorProductId
+        ? [{ sku: 'ACSO2MT4', productionLine: firstLine }]
+        : [{ sku: 'CTS-AC-0008', productionLine: secondLine }],
+    }));
+    const adapter = { ...mangoAdapter, submitPayload: jest.fn().mockResolvedValue({
+      externalId: 'MANGO-1', response: { status: true },
+    }) };
+    submitRegistry.getAdapter.mockReturnValue(adapter);
+
+    const submitted = service.submitToVendor(submissionId, { dryRun }, { system: true });
+    if (carrier === 'unresolved') {
+      await expect(submitted).rejects.toMatchObject({ code: 'VALIDATION_ERROR', details: { skus: ['CTS-AC-0008'] } });
+      expect(adapter.submitPayload).not.toHaveBeenCalled();
+      return;
+    }
+    const result = await submitted;
+    const payload = dryRun ? result.payload : adapter.submitPayload.mock.calls[0][0];
+
+    expect(payload.items.map((item) => item.sku)).toEqual(['ACSO2MT4', 'CTS-AC-0008']);
+    expect(payload).not.toHaveProperty('production_line_id');
+    if (carrier) expect(payload.preferred_carrier).toBe(carrier);
+    else expect(payload).not.toHaveProperty('preferred_carrier');
+    if (countryCode !== 'US' || method !== 'standard') {
+      expect(vendorPublic.getVendorProductOptions).not.toHaveBeenCalled();
+    }
+    expect(vendorPublic.getVendorProductById).not.toHaveBeenCalled();
+    expect(vendorPublic.getVendorProductionLines).not.toHaveBeenCalled();
+    if (dryRun) expect(adapter.submitPayload).not.toHaveBeenCalled();
+    else expect(result).toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'MANGO-1' });
   });
 
-  test('does not send when the configured MangoTee line is inactive', async () => {
+  test.each(['US1', 'TIKTOK'])('preserves an explicit USPS carrier for a confirmed %s SKU', async (productionLine) => {
+    const mangoAdapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/mangotee.adapter');
+    repository.findById.mockResolvedValue({ ...submission, payloadSnapshot: {
+      ...submission.payloadSnapshot,
+      orderSnapshot: { shippingAddress: {
+        name: 'Jane Buyer', addressLine1: '123 Main', city: 'Boise', stateOrProvince: 'ID',
+        postalCode: '83701', countryCode: 'US',
+      } },
+      preferredCarrier: 'usps',
+      vendorCostCenter: { sku: 'CONFIRMED-SKU' },
+    } });
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MANGOTEE', status: 'CONNECTED' });
-    vendorPublic.getVendorProductById.mockResolvedValue({ mangoteeProductionLineId: 'ALPHA' });
-    vendorPublic.getVendorProductionLines.mockResolvedValue({ items: [{ id: 'ALPHA', isActive: false }] });
-    submitRegistry.getAdapter.mockReturnValue({ provider: 'MANGOTEE' });
-    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('not active');
-    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'FAILED' }));
+    vendorPublic.getVendorProductOptions.mockResolvedValueOnce({ allCandidates: [{ sku: 'CONFIRMED-SKU', productionLine }] });
+    submitRegistry.getAdapter.mockReturnValue(mangoAdapter);
+
+    const result = await service.submitToVendor(submissionId, { dryRun: true }, { system: true });
+    expect(result.payload).toMatchObject({ preferred_carrier: 'usps' });
   });
 
   test('never sends if the allocated client ID cannot be persisted', async () => {
@@ -1196,7 +1740,7 @@ describe('vendorSubmission.service', () => {
     }));
   });
 
-  test.each(['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
+  test.each(['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'MERCHIZE', 'LNG_GROUP', 'MERCHFOX', 'LENFUL', 'TWINKLPRINT'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
     vendorOrderId.allocate.mockResolvedValue('113-ORDER-R2');
     const error = Object.assign(new Error('gateway timeout'), { details: { statusCode: 504, response: { message: 'timeout' } } });
@@ -1292,6 +1836,70 @@ describe('vendorSubmission.service', () => {
       ['SUBMITTING'],
       expect.objectContaining({ status: 'NEEDS_REVIEW', failureReason: 'socket hang up' }),
     );
+  });
+
+  test('redelivery after the vendor accepted but the connection dropped never posts twice', async () => {
+    const remote = jest.fn().mockRejectedValueOnce(Object.assign(new Error('lost reply'), { code: 'ECONNRESET' }));
+    submitRegistry.getAdapter.mockReturnValue({
+      provider: 'MERCHIZE', buildPayload: () => ({}), validatePayload: jest.fn(), submitPayload: remote,
+    });
+    let status = 'READY';
+    repository.transitionStatus.mockImplementation(async (_id, _from, patch) => {
+      if (patch.status) status = patch.status;
+      return { ...submission, ...patch, status };
+    });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('lost reply');
+    expect(status).toBe('NEEDS_REVIEW');
+    repository.findQcDispatchState.mockResolvedValue({ ...submission, status });
+    await service.dispatchAfterQc(productionTaskId, { system: true });
+    expect(remote).toHaveBeenCalledTimes(1);
+  });
+
+  test('a worker crash during an external send parks the expired claim for reconciliation', async () => {
+    const claimedAt = new Date(Date.now() - 3600000);
+    repository.findQcDispatchState.mockResolvedValue({ ...submission, status: 'SUBMITTING', submitClaimedAt: claimedAt });
+    repository.quarantineStaleClaim.mockResolvedValue({ modifiedCount: 1 });
+    await service.dispatchAfterQc(productionTaskId, { system: true });
+    expect(repository.quarantineStaleClaim).toHaveBeenCalledWith(submissionId, claimedAt, expect.any(Date));
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
+  });
+
+  test.each([200, 409])('an inconclusive vendor receipt (HTTP %s) in the QC worker is held for review', async statusCode => {
+    const error = Object.assign(new Error('missing vendor receipt'), { details: { statusCode, response: {} } });
+    submitRegistry.getAdapter.mockReturnValue({
+      provider: 'MERCHIZE', buildPayload: () => ({}), validatePayload: jest.fn(), submitPayload: jest.fn().mockRejectedValue(error),
+    });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true, source: 'PRODUCTION_QC_DISPATCH' }))
+      .rejects.toThrow('missing vendor receipt');
+    expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'NEEDS_REVIEW' }));
+  });
+
+  test('a retryable failure before the first POST releases the claim', async () => {
+    vendorPublic.getVendorIntegrationCredential.mockRejectedValueOnce(new Error('temporary lookup failure'));
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true, source: 'PRODUCTION_QC_DISPATCH' })).rejects.toThrow('temporary lookup');
+    expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], {
+      status: 'READY', submitClaimedAt: null,
+    });
+    expect(submitRegistry.getAdapter.mock.results[0].value.submitPayload).not.toHaveBeenCalled();
+  });
+
+  test('concurrent sibling QC jobs select the same bundle owner before the external send', async () => {
+    const otherTaskId = '660000000000000000120022';
+    const otherItemId = '660000000000000000120024';
+    const otherSubmissionId = '660000000000000000120021';
+    const task = { ...readyTask, qcStatus: 'PASSED', vendorProduct: { vendor: { code: 'MERCHIZE' } } };
+    const sibling = { ...task, id: otherTaskId, orderItemId: otherItemId };
+    productionPublic.getTaskById.mockImplementation(async id => id === otherTaskId ? sibling : task);
+    productionPublic.getTasksByOrderId.mockResolvedValue([sibling, task]);
+    orderPublic.listItemsByOrder.mockResolvedValue([{ id: otherItemId }, { id: orderItemId }]);
+    repository.findActiveByProductionTask.mockImplementation(async id => ({
+      ...submission, _id: id === otherTaskId ? otherSubmissionId : submissionId, productionTaskId: id, payloadSnapshot: {},
+    }));
+    repository.transitionStatus.mockResolvedValue(null);
+    const results = await Promise.allSettled([productionTaskId, otherTaskId].map(id =>
+      service.createAndSubmitFromProductionTask(id, { system: true })));
+    expect(results.map(r => r.status)).toEqual(['rejected', 'rejected']);
+    expect(repository.transitionStatus.mock.calls.map(([id]) => id)).toEqual([submissionId, submissionId]);
   });
 
   test('moves missing vendor credentials to failed without masking the validation error', async () => {

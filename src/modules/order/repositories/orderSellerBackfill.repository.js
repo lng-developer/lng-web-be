@@ -18,7 +18,7 @@ function orderFilter(scope, from) {
   return { ...scope, orderedAt: { $gte: from } };
 }
 
-async function pageSellerBackfillItems({ scope = {}, sourceCodes, from, afterId, limit = 100, jobId }) {
+async function pageSellerBackfillItems({ scope = {}, sourceCodes, asin, from, afterId, limit = 100, jobId }) {
   const filter = scopeFilter(scope);
   const parentFilter = orderFilter(filter, from);
   const candidates = [];
@@ -38,6 +38,7 @@ async function pageSellerBackfillItems({ scope = {}, sourceCodes, from, afterId,
   return OrderItem.aggregate([
     { $match: {
       ...filter,
+      ...(asin ? { asin: new RegExp('^' + escapeRegex(asin) + '$', 'i') } : {}),
       ...(afterId ? { _id: { $gt: new Types.ObjectId(afterId) } } : {}),
       $or: candidates,
     } },
@@ -57,6 +58,7 @@ async function pageSellerBackfillItems({ scope = {}, sourceCodes, from, afterId,
       salesChannelCode: 1,
       marketplaceCode: 1,
       sku: 1,
+      asin: 1,
       orderedAt: '$parent.orderedAt',
       'externalData.originalSku': 1,
       'externalData.skuNormalization.originalSku': 1,
@@ -66,11 +68,15 @@ async function pageSellerBackfillItems({ scope = {}, sourceCodes, from, afterId,
 }
 
 async function updateSellerBackfillSku({
-  orderItemId, expectedSku, nextSku, originalSku, from, scope = {}, jobId, ruleId, sourceSeller,
+  orderItemId, expectedSku, nextSku, originalSku, asin, from, scope = {}, jobId, ruleId, sourceSeller,
 }) {
   const scoped = scopeFilter(scope);
   const parentFilter = orderFilter(scoped, from);
-  const filter = { _id: orderItemId, ...scoped };
+  const filter = {
+    _id: orderItemId,
+    ...scoped,
+    ...(asin ? { asin: new RegExp('^' + escapeRegex(asin) + '$', 'i') } : {}),
+  };
   const item = await OrderItem.findOne(filter).select('orderId sku externalData.sellerMapping').lean();
   if (!item) return null;
 

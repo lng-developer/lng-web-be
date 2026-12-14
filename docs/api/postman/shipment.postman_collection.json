@@ -172,6 +172,56 @@
           }
         },
         {
+          "name": "PATCH /api/shipments/:id/marketplace-confirmation",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/shipments/{{id}}/marketplace-confirmation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "shipments",
+                "{{id}}",
+                "marketplace-confirmation"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"CONFIRMED\",\n  \"expectedStatus\": \"SUBMITTED\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
           "name": "POST /api/shipments/:id/recheck",
           "request": {
             "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",

@@ -36,6 +36,8 @@ const {
 } = require('../dtos/orderCase.dto');
 const {
   listOrdersQuerySchema,
+  listWorkbenchQuerySchema,
+  workbenchDetailsQuerySchema,
   exportOrdersQuerySchema,
   orderIdParamSchema,
   listOrderItemsQuerySchema,
@@ -94,14 +96,22 @@ async function listOrders(req, res) {
   res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderDto(result) });
 }
 
-async function listOrderWorkbench(req, res) {
-  const query = assertValid(listOrdersQuerySchema, req.query);
+async function respondWithOrderWorkbench(req, res, query) {
   const result = await orderQueryService.listOrderWorkbench(query, req.auth, {
     rid: req.id || null,
     authTimings: req.authTimings || {},
   });
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderWorkbenchDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderWorkbenchDto(result, query.view) });
+}
+
+async function listOrderWorkbench(req, res) {
+  return respondWithOrderWorkbench(req, res, assertValid(listWorkbenchQuerySchema, req.query));
+}
+
+async function listOrderWorkbenchDetails(req, res) {
+  const { recordIds } = assertValid(workbenchDetailsQuerySchema, req.query);
+  return respondWithOrderWorkbench(req, res, { recordIds, page: 1, limit: recordIds.length });
 }
 
 async function rebuildOrderWorkbenchProjection(req, res) {
@@ -382,6 +392,7 @@ module.exports = {
   listOrders,
   exportOrdersCsv,
   listOrderWorkbench,
+  listOrderWorkbenchDetails,
   rebuildOrderWorkbenchProjection,
   listCustomerExceptions,
   getOrderSummary,

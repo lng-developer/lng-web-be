@@ -16,7 +16,7 @@ const createSubmissionSchema = Joi.object({
 
 const previewSubmissionSchema = Joi.object({
   shopId: objectIdSchema.required(),
-  shipmentIds: Joi.array().items(objectIdSchema).min(1).max(200).optional(),
+  shipmentIds: Joi.array().items(objectIdSchema).min(1).max(200).unique().optional(),
   allowBacklogTrackingFallback: Joi.boolean().optional(),
   page: Joi.number().integer().min(1).optional(),
   limit: Joi.number().integer().min(1).max(100).optional(),
@@ -24,6 +24,15 @@ const previewSubmissionSchema = Joi.object({
   filter: Joi.string().valid('PENDING', 'CONFIRMED', 'ALL').optional(),
   sort: Joi.string().valid('shipByDate', '-shipByDate').optional(),
   rowStatus: Joi.string().valid('statusReady', 'statusMissingData', 'statusSubmitted', 'statusFailed', 'statusConfirmed').optional(),
+});
+
+const listTrackingOrdersQuerySchema = paginationSchema.keys({
+  shopId: objectIdSchema.required(),
+  search: Joi.string().trim().max(100).allow('').default(''),
+  filter: Joi.string().valid('PENDING', 'CONFIRMED', 'ALL').default('PENDING'),
+  sort: Joi.string().valid('shipByDate', '-shipByDate'),
+  status: Joi.string().valid('PENDING', 'SUBMITTED', 'CONFIRMED', 'FAILED'),
+  includeAmazonPreview: Joi.boolean().default(false),
 });
 
 const listSubmissionsQuerySchema = paginationSchema.keys({
@@ -60,6 +69,7 @@ const terminalBodySchema = leasePayloadBodySchema.keys({
 module.exports = {
   createSubmissionSchema,
   previewSubmissionSchema,
+  listTrackingOrdersQuerySchema,
   listSubmissionsQuerySchema,
   commandTrackingResultParamsSchema,
   leasePayloadBodySchema,

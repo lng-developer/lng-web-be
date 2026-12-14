@@ -1,6 +1,7 @@
 const Shipment = require('../models/shipment.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
+const { hydratePage } = require('../../../shared/utils/readLargePage');
 const { escapeRegex } = require('../../../shared/utils/search');
 const { shipmentStatuses, AMAZON_TRACKING_NUMBER_PATTERN, AMAZON_SHIPPING_SERVICES } = require('../constants/shipment.constants');
 
@@ -82,7 +83,10 @@ const marketplaceServicePatterns = Object.keys(AMAZON_SHIPPING_SERVICES)
 
 function validMarketplaceTrackingFields() {
   return {
-    carrier: { $in: marketplaceServicePatterns },
+    $or: [
+      { vendorShipMethod: { $in: marketplaceServicePatterns } },
+      { vendorShipMethod: null, carrier: { $in: marketplaceServicePatterns } },
+    ],
     trackingNumber: AMAZON_TRACKING_NUMBER_PATTERN,
     reportedShippedAt: { $type: 'date', $lte: new Date() },
   };
@@ -107,16 +111,250 @@ async function findReadyForMarketplaceUpload(shopId, { limit = 100 } = {}) {
     .lean();
 }
 
-async function findShippedByShop(shopId, { limit = 200, pendingMarketplaceOnly = false } = {}) {
+const amazonTrackingIdentityFields = ['orderItemId', 'externalOrderId'];
+const amazonTrackingDetailFields = [
+  'orderId', 'shopId', 'status', 'carrier', 'trackingNumber', 'provider', 'reportedShippedAt',
+  'vendorShipMethod', 'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt',
+];
+const amazonTrackingFields = [...amazonTrackingIdentityFields, ...amazonTrackingDetailFields].join(' ');
+const amazonTrackingPendingProjection = Object.fromEntries([
+  ...amazonTrackingIdentityFields.map(field => [field, 1]),
+  ...amazonTrackingDetailFields.map(field => [
+    field, { $cond: [{ $eq: ['$marketplaceConfirmationStatus', 'CONFIRMED'] }, '$$REMOVE', `$${field}`] },
+  ]),
+]);
+
+async function findShippedByShop(shopId, {
+  limit = 200, pendingMarketplaceOnly = false, confirmedIdentityOnly = false, shipmentIds, parallelPreview = false,
+} = {}) {
   const direction = pendingMarketplaceOnly ? 1 : -1;
-  return Shipment.find({
+  const filter = {
     shopId: toObjectId(shopId),
     status: shipmentStatuses.SHIPPED,
+    ...(shipmentIds ? { _id: { $in: shipmentIds.map(toObjectId) } } : {}),
     ...(pendingMarketplaceOnly ? { marketplaceConfirmationStatus: { $in: [null, '', 'PENDING', 'FAILED'] } } : {}),
-  })
+  };
+  if (parallelPreview && limit === 0 && !confirmedIdentityOnly && process.env.MONGO_PAGE_READ_STRATEGY !== 'direct') {
+    const keys = await Shipment.find(filter, '_id updatedAt').sort({ shippedAt: direction, _id: direction }).lean();
+    if (!keys.length) return [];
+    if (keys.length > 250 && keys.every(key => key.updatedAt instanceof Date)) {
+      const rows = await hydratePage(keys, ids => Shipment.find(
+        { ...filter, _id: { $in: ids } }, `${amazonTrackingFields} updatedAt`,
+      ).lean().batchSize(ids.length));
+      if (rows) return rows;
+    }
+  }
+  const query = Shipment.find(filter, confirmedIdentityOnly ? amazonTrackingPendingProjection : amazonTrackingFields)
     .sort({ shippedAt: direction, _id: direction })
     .limit(limit)
     .lean();
+  if (!confirmedIdentityOnly) return query;
+  const shipments = await query.batchSize(2500);
+  for (const shipment of shipments) {
+    // This query matches SHIPPED, so only the compact confirmed rows omit status.
+    if (shipment.status === undefined) shipment.marketplaceConfirmationStatus = 'CONFIRMED';
+  }
+  return shipments;
+}
+
+
+const amazonPreviewRowLimit = 200;
+const amazonPreviewFields = Object.fromEntries(amazonTrackingFields.split(' ').map(field => [field, 1]));
+const previewConfirmed = { $eq: ['$marketplaceConfirmationStatus', 'CONFIRMED'] };
+const previewPending = { $ne: ['$marketplaceConfirmationStatus', 'CONFIRMED'] };
+const hasPreviewParent = { $ne: ['$previewParentId', null] };
+const previewOrderPresent = { $ne: ['$previewOrderId', ''] };
+
+function amazonPreviewScope(shopId, orderItemCollection) {
+  return [
+    { $match: { shopId: toObjectId(shopId), status: shipmentStatuses.SHIPPED } },
+    { $set: { previewItemId: { $convert: {
+      input: '$orderItemId', to: 'objectId', onError: '$orderItemId', onNull: null,
+    } } } },
+    { $lookup: {
+      from: orderItemCollection,
+      localField: 'previewItemId',
+      foreignField: '_id',
+      as: 'previewItem',
+    } },
+    { $set: { previewParentId: { $ifNull: [
+      { $arrayElemAt: [{ $filter: {
+        input: '$previewItem.replacementOfOrderItemId',
+        as: 'parent',
+        // Preserve the original match for both scalar and legacy array values.
+        cond: { $eq: [{ $size: { $setIntersection: [
+          { $cond: [{ $isArray: '$$parent' }, '$$parent', ['$$parent']] },
+          [null, ''],
+        ] } }, 0] },
+      } }, 0] },
+      null,
+    ] } } },
+    { $unset: 'previewItem' },
+  ];
+}
+
+async function findAmazonPendingPreviewCandidates(shopId, orderItemCollection) {
+  const [preview] = await Shipment.aggregate([
+    ...amazonPreviewScope(shopId, orderItemCollection),
+    { $facet: {
+      size: [{ $count: 'shipments' }],
+      rows: [
+        { $match: { $expr: { $or: [previewPending, hasPreviewParent] } } },
+        { $sort: { shippedAt: -1, _id: -1 } },
+        { $limit: amazonPreviewRowLimit + 1 },
+        { $project: { ...amazonPreviewFields, previewParentId: 1 } },
+      ],
+    } },
+  ]);
+  if (preview.rows.length > amazonPreviewRowLimit) return null;
+  return { rows: preview.rows, totalShipments: preview.size[0]?.shipments || 0 };
+}
+
+async function summarizeAmazonPendingPreview(shopId, { orderItemCollection, replacements, pendingOrderIds }) {
+  const branches = replacements.map(({ _id, orderItemId, previewParentId, externalOrderId }) => ({
+    case: { $and: [
+      { $eq: ['$_id', _id] },
+      { $eq: ['$previewItemId', toObjectId(orderItemId)] },
+      { $eq: ['$previewParentId', previewParentId] },
+    ] },
+    then: { $literal: externalOrderId },
+  }));
+  const flag = condition => ({ $cond: [condition, 1, 0] });
+  const [preview] = await Shipment.aggregate([
+    ...amazonPreviewScope(shopId, orderItemCollection),
+    { $set: { previewOriginalOrderId: branches.length ? { $switch: { branches, default: null } } : null } },
+    { $set: {
+      previewOrderId: { $ifNull: ['$previewOriginalOrderId', '$externalOrderId', ''] },
+      previewVerified: { $and: [
+        { $eq: [{ $ne: ['$previewOriginalOrderId', null] }, hasPreviewParent] },
+        { $in: [{ $type: '$externalOrderId' }, ['string', 'missing', 'null']] },
+      ] },
+    } },
+    { $facet: {
+      totals: [
+        { $group: {
+          _id: { $cond: [previewOrderPresent, '$previewOrderId', { $toString: '$_id' }] },
+          shipments: { $sum: 1 },
+          pending: { $max: flag(previewPending) },
+          confirmed: { $max: flag(previewConfirmed) },
+          orders: { $max: flag(previewOrderPresent) },
+          confirmedOrders: { $max: flag({ $and: [previewConfirmed, previewOrderPresent] }) },
+          verified: { $min: flag('$previewVerified') },
+        } },
+        { $group: {
+          _id: null,
+          all: { $sum: 1 },
+          totalShipments: { $sum: '$shipments' },
+          pending: { $sum: '$pending' },
+          confirmed: { $sum: '$confirmed' },
+          totalOrders: { $sum: '$orders' },
+          confirmedOrders: { $sum: '$confirmedOrders' },
+          verified: { $min: '$verified' },
+        } },
+      ],
+      rows: [
+        { $match: { $expr: { $or: [previewPending, { $in: ['$previewOrderId', { $literal: pendingOrderIds }] }] } } },
+        { $sort: { shippedAt: -1, _id: -1 } },
+        { $limit: amazonPreviewRowLimit + 1 },
+        { $project: { ...amazonPreviewFields, previewParentId: 1 } },
+      ],
+    } },
+  ]);
+  const totals = preview.totals[0];
+  // Large pending/overlap sets and changed replacement identities use the existing read path.
+  if (!totals?.verified || preview.rows.length > amazonPreviewRowLimit) return null;
+  const { all, pending, confirmed, totalShipments, totalOrders, confirmedOrders } = totals;
+  return { rows: preview.rows, counts: { all, pending, confirmed }, totalShipments, totalOrders, confirmedOrders };
+}
+
+async function listTrackingOrders({ shopId, page, limit, filter, status, search, sort, includeAmazonPreview }, orderCollection) {
+  const scope = { shopId: toObjectId(shopId), status: shipmentStatuses.SHIPPED, trackingNumber: /\S/ };
+  const statusMatches = [];
+  if (filter === 'PENDING') statusMatches.push({ $ne: ['$confirmation', 'CONFIRMED'] });
+  if (filter === 'CONFIRMED') statusMatches.push({ $eq: ['$confirmation', 'CONFIRMED'] });
+  if (status) statusMatches.push({ $eq: ['$confirmation', status] });
+  const included = statusMatches.length ? { $and: statusMatches } : true;
+  const asString = input => ({ $convert: { input, to: 'string', onError: '', onNull: '' } });
+  const searchMatches = search ? { $or: ['$marketplaceOrderId', '$trackingNumber', '$carrier'].map(input => ({
+    $regexMatch: { input: asString(input), regex: escapeRegex(search), options: 'i' },
+  })) } : true;
+  const ordering = sort
+    ? [{ $set: { missingDeadline: { $eq: ['$shipByDate', null] } } }, {
+      $sort: { missingDeadline: 1, shipByDate: sort === '-shipByDate' ? -1 : 1, newest: -1, _id: 1 },
+    }]
+    : [{ $sort: { newest: -1, _id: 1 } }];
+
+  const [result] = await Shipment.aggregate([
+    { $match: scope },
+    { $project: {
+      orderId: 1, externalOrderId: 1, trackingNumber: 1, carrier: 1, shippedAt: 1, marketplaceConfirmationStatus: 1,
+      orderKey: { $convert: { input: '$orderId', to: 'objectId', onError: null, onNull: null } },
+    } },
+    { $lookup: {
+      from: orderCollection,
+      localField: 'orderKey',
+      foreignField: '_id',
+      pipeline: [{ $match: { shopId: scope.shopId } }, { $project: {
+        _id: 0, externalOrderId: 1, shipByDate: 1, 'externalData.replacement.rootExternalOrderId': 1,
+      } }],
+      as: 'order',
+    } },
+    { $set: { order: { $first: '$order' } } },
+    { $set: {
+      marketplaceOrderId: { $ifNull: [
+        '$order.externalData.replacement.rootExternalOrderId', '$order.externalOrderId', '$externalOrderId', '',
+      ] },
+      confirmation: { $cond: [
+        { $in: ['$marketplaceConfirmationStatus', ['CONFIRMED', 'SUBMITTED', 'FAILED']] },
+        '$marketplaceConfirmationStatus', 'PENDING',
+      ] },
+    } },
+    { $group: {
+      _id: { $cond: [{ $ne: ['$marketplaceOrderId', ''] }, { external: '$marketplaceOrderId' }, {
+        local: { $ifNull: ['$orderId', '$_id'] },
+      }] },
+      externalOrderId: { $first: '$marketplaceOrderId' },
+      shipByDate: { $min: '$order.shipByDate' },
+      newest: { $max: { $cond: [included, '$shippedAt', null] } },
+      confirmed: { $max: { $cond: [{ $eq: ['$confirmation', 'CONFIRMED'] }, 1, 0] } },
+      pending: { $max: { $cond: [{ $ne: ['$confirmation', 'CONFIRMED'] }, 1, 0] } },
+      matched: { $max: { $cond: [{ $and: [included, searchMatches] }, 1, 0] } },
+      shipmentIds: { $push: { $cond: [included, '$_id', null] } },
+    } },
+    { $facet: {
+      counts: [{ $group: { _id: null, all: { $sum: 1 }, pending: { $sum: '$pending' }, confirmed: { $sum: '$confirmed' } } }],
+      total: [{ $match: { matched: 1 } }, { $count: 'orders' }],
+      items: [
+        { $match: { matched: 1 } },
+        ...ordering,
+        { $skip: getPaginationOffset({ page, limit }) },
+        { $limit: limit },
+        { $lookup: {
+          from: Shipment.collection.name,
+          localField: 'shipmentIds',
+          foreignField: '_id',
+          pipeline: [
+            { $match: scope },
+            { $sort: { shippedAt: -1, _id: -1 } },
+            { $project: {
+              trackingNumber: 1, carrier: 1, reportedShippedAt: 1, vendorShipDate: 1, shippedAt: 1,
+              marketplaceConfirmationStatus: 1,
+              ...(includeAmazonPreview && {
+                shopId: 1, status: 1, provider: 1, vendorShipMethod: 1, orderId: 1, orderItemId: 1, externalOrderId: 1,
+              }),
+            } },
+          ],
+          as: 'shipments',
+        } },
+        { $project: { externalOrderId: 1, shipByDate: 1, shipments: 1 } },
+      ],
+    } },
+  ]);
+  return {
+    items: result?.items || [],
+    total: result?.total[0]?.orders || 0,
+    counts: result?.counts[0] || { all: 0, pending: 0, confirmed: 0 },
+  };
 }
 
 async function list(query = {}) {
@@ -257,8 +495,17 @@ async function findByIds(shipmentIds = []) {
   return Shipment.find({ _id: { $in: shipmentIds } }).lean();
 }
 
-function findFulfillmentRecords(ids) {
-  return Shipment.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
+const fulfillmentTableFields = 'vendorSubmissionId orderId orderItemId shopId provider vendorExternalOrderId '
+  + 'carrier trackingNumber status lastCheckedAt updatedAt';
+const fulfillmentTableSnapshotFields = Object.fromEntries(
+  ['_id', ...fulfillmentTableFields.split(' ')].map((field) => [field, `$${field}`]),
+);
+
+function findFulfillmentRecords(ids, { table } = {}) {
+  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt reportedShippedAt vendorShipDate '
+    + 'deliveredAt note createdAt marketplaceConfirmationStatus marketplaceConfirmedAt marketplaceSubmissionId';
+  return Shipment.find({ _id: { $in: ids } })
+    .select(table ? fulfillmentTableFields : `${fulfillmentTableFields} ${detail}`).lean();
 }
 
 async function updateMarketplaceConfirmationIfCurrent(shipmentId, expectedStatus, patch) {
@@ -296,6 +543,7 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  fulfillmentTableSnapshotFields,
   withTrackingWrite,
   fulfillmentCollection: Shipment.collection.name,
   findFulfillmentRecords,
@@ -308,6 +556,9 @@ module.exports = {
   findReadyForMarketplaceUpload,
   updateVendorShipDateIfCurrent,
   findShippedByShop,
+  findAmazonPendingPreviewCandidates,
+  summarizeAmazonPendingPreview,
+  listTrackingOrders,
   updateMarketplaceConfirmation,
   updateMarketplaceConfirmationIfCurrent,
   findByOrderItem,

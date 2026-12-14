@@ -344,6 +344,56 @@
           }
         },
         {
+          "name": "POST /api/vendor-submissions/:id/place",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:WRITE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/vendor-submissions/{{id}}/place",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "vendor-submissions",
+                "{{id}}",
+                "place"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{id}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"vendorExternalOrderId\": \"TWINKLPRINT-ORDER-001\",\n  \"expectedTotalAmount\": 1299\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
           "name": "POST /api/vendor-submissions/:id/reconcile",
           "request": {
             "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:WRITE.",

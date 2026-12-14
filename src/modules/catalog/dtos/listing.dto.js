@@ -6,6 +6,7 @@ const {
 function toListingDto(listing, {
   asinSalesStats = null,
   detail = false,
+  view,
   psdRequested = null,
   psdReadyCount = 0,
   psdVariantCount = 0,
@@ -26,21 +27,15 @@ function toListingDto(listing, {
     title: listing.title,
     productImageUrl: listing.previewImageUrl || listing.productImageUrl || null,
     previewImageUrl: listing.previewImageUrl || null,
-    seller: listing.seller ? {
-      employeeCode: listing.seller.employeeCode || null,
-      name: listing.seller.name || null,
-    } : null,
     designType: listing.designType || null,
+    baseCostAmount: listing.baseCostAmount,
+    currency: listing.currency,
     defaultPsdTemplateAssetId: toId(listing.defaultPsdTemplateAssetId),
     variantCount,
     psdReadyCount,
     psdVariantCount,
     ...(typeof psdRequested === 'boolean' ? { psdRequested } : {}),
-    baseCostAmount: listing.baseCostAmount,
-    currency: listing.currency,
     status: listing.status,
-    qcStatus: listing.qcStatus,
-    createdAt: listing.createdAt,
     updatedAt: listing.updatedAt,
     salesStats: salesStats || {
       orderCount: 0,
@@ -49,6 +44,22 @@ function toListingDto(listing, {
       lastSoldAt: null,
     },
   };
+
+  if (view === 'table') {
+    // A preview is also the display image; send the shared URL only once.
+    if (dto.previewImageUrl) dto.productImageUrl = null;
+    dto.salesStats = { quantitySold: dto.salesStats.quantitySold, orderCount: dto.salesStats.orderCount };
+    return dto;
+  }
+
+  Object.assign(dto, {
+    seller: listing.seller ? {
+      employeeCode: listing.seller.employeeCode || null,
+      name: listing.seller.name || null,
+    } : null,
+    qcStatus: listing.qcStatus,
+    createdAt: listing.createdAt,
+  });
 
   if (asinSalesStats) {
     dto.asinSalesStats = asinSalesStats;

@@ -96,6 +96,7 @@ describe('shipmentWebhook.service', () => {
       vendorExternalOrderId: body.order_id || root.order_id || '',
       trackingNumber: tracking.trackingNumber || tracking.tracking_number || '',
       carrier: tracking.carrier || tracking.carrierName || tracking.carrier_name || '',
+      vendorShipMethod: tracking.shipMethod,
       trackingUrl: tracking.trackingUrl || tracking.tracking_url || '',
       vendorStatus,
       delivered: vendorStatus === 'delivered',
@@ -250,6 +251,7 @@ describe('shipmentWebhook.service', () => {
         vendorSubmissionId,
         trackingNumber: '9400111899223850000001',
         carrier: 'USPS',
+        shipMethod: 'USPS Priority Mail',
         status: 'shipped',
       },
     }));
@@ -258,6 +260,7 @@ describe('shipmentWebhook.service', () => {
     expect(shipments).toEqual([expect.objectContaining({
       _id: shipmentId,
       carrier: 'USPS',
+      vendorShipMethod: 'USPS Priority Mail',
       trackingNumber: '9400111899223850000001',
       status: 'SHIPPED',
     })]);

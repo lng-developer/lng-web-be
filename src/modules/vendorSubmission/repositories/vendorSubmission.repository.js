@@ -6,7 +6,7 @@ const { getPaginationOffset, normalizePagination, toPaginatedResult } = require(
 const { escapeRegex } = require('../../../shared/utils/search');
 const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.constants');
 
-const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP', 'BURGERPRINTS'];
+const AUTOMATED_TRACKING_PROVIDERS = ['LENFUL', 'MERCHFOX', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LNG_GROUP', 'BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'];
 const packedSnapshotFields = ['fulfillmentOrder', 'fileChecks', 'vendorCostCenter'];
 
 function packSnapshot(record) {
@@ -84,6 +84,7 @@ function buildTrackingFilter(query = {}) {
   };
   const filter = {
     status: vendorSubmissionStatuses.SUBMITTED,
+    'merchizeImport.stage': { $ne: 'HANDOFF' },
     $or: provider && provider !== 'MANGOTEE'
       ? [completeIdentity]
       : [completeIdentity, legacyMangoteeIdentity],
@@ -102,6 +103,27 @@ async function findById(submissionId) {
   return readSubmissionSnapshot(await VendorSubmission.findById(submissionId).lean());
 }
 
+// Polling needs vendor identity and BurgerPrints item allocation, not artwork or response history.
+const trackingFields = {
+  shopId: 1, orderId: 1, orderItemId: 1, status: 1, provider: 1,
+  vendorExternalOrderId: 1, vendorOrderCode: 1,
+  'payloadSnapshot.vendorProduct.vendor': 1,
+  'payloadSnapshot.orderItem.externalOrderId': 1, 'payloadSnapshot.orderItem.quantity': 1,
+  'payloadSnapshot.orderSnapshot.externalOrderId': 1, 'payloadSnapshot.orderItemSnapshot.externalOrderId': 1,
+  'payloadSnapshot.externalOrderId': 1, 'payloadSnapshot.merchizeExternalOrderId': 1,
+  'payloadSnapshot.vendorClientOrderId': 1, 'payloadSnapshot.bundledSubmissionIds': 1,
+  'payloadSnapshot.fulfillQty': 1, 'payloadSnapshot.vendorCostCenter.sku': 1,
+  // Older rows can have the SKU inside the packed cost center and the provider only in the snapshot.
+  'payloadSnapshot._packedBson': { $cond: [
+    { $in: ['$provider', AUTOMATED_TRACKING_PROVIDERS.filter(provider => provider !== 'BURGERPRINTS')] },
+    '$$REMOVE', '$payloadSnapshot._packedBson',
+  ] },
+};
+
+async function findTrackingContextById(submissionId) {
+  return readSubmissionSnapshot(await VendorSubmission.findById(submissionId, trackingFields).lean());
+}
+
 async function listTrackingSiblingIds({ shopId, orderId, provider, vendorExternalOrderId }) {
   if (!shopId || !orderId || !provider || !vendorExternalOrderId) return [];
   const rows = await VendorSubmission.find({
@@ -118,7 +140,7 @@ async function listCostBundle({ provider, vendorExternalOrderId, orderId, shopId
 function listPendingVendorCosts(limit, now, legacyCheckedBefore) {
   const eligibleProviders = [
     { provider: 'MANGOTEE' },
-    { provider: { $in: ['BURGERPRINTS', 'MERCHIZE'] }, 'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' } },
+    { provider: { $in: ['BURGERPRINTS', 'MERCHIZE', 'TWINKLPRINT', 'BEEFUL'] }, 'payloadSnapshot.vendorClientOrderId': { $type: 'string', $ne: '' } },
   ];
   return VendorSubmission.aggregate([
     { $match: {
@@ -164,6 +186,59 @@ function listPendingVendorCosts(limit, now, legacyCheckedBefore) {
     { $limit: limit },
     { $replaceWith: '$anchor' },
   ]);
+}
+
+function quarantineStaleClaim(id, claimedAt, now) {
+  const reason = 'Worker stopped before the vendor outcome was recorded';
+  return VendorSubmission.updateOne({ _id: id, status: 'SUBMITTING', submitClaimedAt: claimedAt || null,
+    'merchizeImport.stage': { $ne: 'PENDING' } }, {
+    $set: { status: 'NEEDS_REVIEW', failedAt: now, failureReason: reason },
+    $push: { statusHistory: { status: 'NEEDS_REVIEW', at: now, reason } },
+    $inc: { __v: 1 },
+  });
+}
+
+function findQcDispatchState(productionTaskId) {
+  return VendorSubmission.findOne({ productionTaskId, status: { $ne: 'CANCELLED' } })
+    .select('_id orderId productionTaskId status submitClaimedAt merchizeImport').lean();
+}
+
+function findClaimedBundleOwner(submission, statuses = ['SUBMITTING', 'SUBMITTED', 'FAILED', 'NEEDS_REVIEW']) {
+  return VendorSubmission.findOne({
+    orderId: submission.orderId,
+    $or: [
+      { dispatchTaskIds: String(submission.productionTaskId) },
+      ...(submission._id ? [{ 'payloadSnapshot.bundledSubmissionIds': String(submission._id) }] : []),
+    ],
+    submitClaimedAt: { $type: 'date' },
+    status: { $in: statuses },
+  }).select('_id status submitClaimedAt merchizeImport').lean();
+}
+
+async function listMerchizeImports(limit) {
+  const rows = await VendorSubmission.find({
+    provider: 'MERCHIZE',
+    $or: [
+      { status: 'SUBMITTING', 'merchizeImport.stage': 'PENDING', vendorOrderCode: null },
+      { status: 'SUBMITTED', 'merchizeImport.stage': 'HANDOFF' },
+    ],
+    $expr: { $eq: ['$vendorExternalOrderId', '$merchizeImport.receiptId'] },
+  }).sort({ updatedAt: 1, _id: 1 }).limit(limit).lean();
+  return rows.map(readSubmissionSnapshot);
+}
+
+async function updateMerchizeImport(submission, patch) {
+  const { receiptId, stage } = submission.merchizeImport;
+  return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate({
+    _id: submission._id,
+    provider: 'MERCHIZE',
+    status: submission.status,
+    vendorExternalOrderId: receiptId,
+    vendorOrderCode: submission.vendorOrderCode || null,
+    'merchizeImport.receiptId': receiptId,
+    'merchizeImport.stage': stage,
+    ...(Number.isInteger(submission.__v) && { __v: submission.__v }),
+  }, { $set: patch, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true }).lean());
 }
 
 async function findActiveByProductionTask(productionTaskId) {
@@ -236,9 +311,61 @@ async function list(query = {}) {
   return toPaginatedResult({ items: items.map(readSubmissionSnapshot), total, page, limit });
 }
 
-async function findFulfillmentRecords(ids) {
-  const items = await VendorSubmission.find({ _id: { $in: ids } }).sort({ updatedAt: -1, _id: -1 }).lean();
-  return items.map(readSubmissionSnapshot);
+const fulfillmentFields = [
+  'productionTaskId', 'orderId', 'orderItemId', 'shopId', 'fulfillmentPlanId', 'vendorProductId', 'vendorCostCenterId',
+  'status', 'provider', 'submitClaimedAt', 'submitAttemptCount', 'vendorExternalOrderId', 'vendorOrderCode',
+  'vendorCost', 'submittedBy', 'submittedAt', 'failedBy', 'failedAt', 'failureReason',
+  'cancelledBy', 'cancelledAt', 'cancelReason', 'updatedAt',
+  'payloadSnapshot.merchizeExternalOrderId', 'payloadSnapshot.vendorClientOrderId',
+  'payloadSnapshot.orderSnapshot.externalOrderId', 'payloadSnapshot.externalOrderId', 'payloadSnapshot._packedBson',
+  'payloadSnapshot.vendorProduct.name', 'payloadSnapshot.vendorProduct.code', 'payloadSnapshot.vendorProduct.vendorName',
+  'payloadSnapshot.vendorProduct.vendor.id', 'payloadSnapshot.vendorProduct.vendor._id', 'payloadSnapshot.vendorProduct.vendor.name',
+  'payloadSnapshot.vendorCostCenter.code', 'payloadSnapshot.vendorCostCenter.sku',
+  ...['orderItem', 'orderItemSnapshot', 'listing', 'listingSnapshot'].flatMap((key) =>
+    ['externalOrderId', 'title', 'sku'].map((field) => `payloadSnapshot.${key}.${field}`)),
+];
+
+const fulfillmentTableFields = [
+  'orderId', 'orderItemId', 'shopId', 'status', 'provider', 'vendorExternalOrderId',
+  'vendorOrderCode', 'submittedAt', 'failureReason', 'updatedAt',
+  'payloadSnapshot.vendorProduct.vendor.name', 'payloadSnapshot.vendorProduct.vendorName',
+];
+
+function fulfillmentResponse(statuses) {
+  const errors = (field) => ({ $cond: [{ $isArray: field }, { $slice: [field, 10] }, null] });
+  return { $cond: [
+    { $and: [{ $in: ['$status', statuses] }, { $ne: [{ $ifNull: ['$submittedResponse', null] }, null] }] },
+    { message: '$submittedResponse.message', errors: errors('$submittedResponse.errors'),
+      data: { errors: errors('$submittedResponse.data.errors') } },
+    { $cond: [
+      { $and: [{ $eq: ['$provider', 'TWINKLPRINT'] }, { $eq: ['$status', 'SUBMITTED'] },
+        { $eq: [{ $ifNull: ['$vendorCost.totalAmount', null] }, null] },
+        { $gt: ['$submittedResponse.awaitingPaymentAmount', 0] }] },
+      { awaitingPaymentAmount: '$submittedResponse.awaitingPaymentAmount' },
+      '$REMOVE',
+    ] },
+  ] };
+}
+
+const fulfillmentTableSnapshotFields = {
+  ...Object.fromEntries(fulfillmentTableFields.filter((field) => !field.includes('.')).map((field) => [field, `$${field}`])),
+  _id: '$_id',
+  payloadSnapshot: { vendorProduct: {
+    vendorName: '$payloadSnapshot.vendorProduct.vendorName',
+    vendor: { name: '$payloadSnapshot.vendorProduct.vendor.name' },
+  } },
+  submittedResponse: fulfillmentResponse([vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW]),
+};
+
+async function findFulfillmentRecords(ids, { table } = {}) {
+  const items = await VendorSubmission.aggregate([
+    { $match: { _id: { $in: ids.map(toObjectId) } } },
+    { $project: {
+      ...Object.fromEntries((table ? fulfillmentTableFields : fulfillmentFields).map((path) => [path, 1])),
+      submittedResponse: fulfillmentResponse([vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW]),
+    } },
+  ]);
+  return table ? items : items.map(readSubmissionSnapshot);
 }
 
 function findCancelledFulfillmentRecords(ids) {
@@ -255,16 +382,15 @@ async function listSubmittedForTracking(query = {}) {
     {
       $lookup: {
         from: 'shipments',
-        let: { vendorSubmissionId: '$_id' },
-        pipeline: [
-          { $match: { $expr: { $eq: ['$vendorSubmissionId', '$$vendorSubmissionId'] } } },
-          { $sort: { updatedAt: -1, _id: -1 } },
-          { $limit: 1 },
-          { $project: { lastCheckedAt: 1, status: 1, trackingNumber: 1, carrier: 1, shippedAt: 1, reportedShippedAt: 1, marketplaceConfirmationStatus: 1 } },
-        ],
+        localField: '_id',
+        foreignField: 'vendorSubmissionId',
         as: 'trackingShipment',
       },
     },
+    // A submission can have cancelled shipment history. Evaluate only the most recent record.
+    { $set: { trackingShipment: { $slice: [
+      { $sortArray: { input: '$trackingShipment', sortBy: { updatedAt: -1, _id: -1 } } }, 1,
+    ] } } },
     { $unwind: { path: '$trackingShipment', preserveNullAndEmptyArrays: true } },
     {
       $match: {
@@ -465,20 +591,36 @@ async function updateById(submissionId, patch) {
   ).lean());
 }
 
-async function claimReadyForSubmit(submissionId, { provider, operationKey, claimedAt }) {
-  return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate(
-    { _id: submissionId, status: vendorSubmissionStatuses.READY },
-    {
-      $set: {
-        status: vendorSubmissionStatuses.SUBMITTING,
-        provider,
-        submitOperationKey: operationKey,
-        submitClaimedAt: claimedAt,
+let dispatchIndex;
+function ensureDispatchIndex() {
+  if (!dispatchIndex) {
+    const [keys, options] = VendorSubmission.schema.indexes().find(([key]) => key.dispatchTaskIds);
+    dispatchIndex = VendorSubmission.collection.createIndex(keys, options).catch(error => {
+      dispatchIndex = null;
+      throw error;
+    });
+  }
+  return dispatchIndex;
+}
+
+async function claimReadyForSubmit(submissionId, { provider, operationKey, claimedAt, taskIds, version }) {
+  await ensureDispatchIndex();
+  try {
+    return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate(
+      { _id: submissionId, status: vendorSubmissionStatuses.READY, __v: version ?? { $exists: false } },
+      {
+        $set: {
+          status: vendorSubmissionStatuses.SUBMITTING, provider,
+          submitOperationKey: operationKey, submitClaimedAt: claimedAt, dispatchTaskIds: taskIds,
+        },
+        $inc: { __v: 1, submitAttemptCount: 1 },
       },
-      $inc: { __v: 1, submitAttemptCount: 1 },
-    },
-    { returnDocument: 'after', runValidators: true },
-  ).lean());
+      { returnDocument: 'after', runValidators: true },
+    ).lean());
+  } catch (error) {
+    if (error.code === 11000 && error.keyPattern?.dispatchTaskIds) return null;
+    throw error;
+  }
 }
 
 async function transitionStatus(submissionId, fromStatuses, patch, session) {
@@ -487,6 +629,37 @@ async function transitionStatus(submissionId, fromStatuses, patch, session) {
     { $set: packSubmissionSnapshot(patch), $inc: { __v: 1 } },
     { returnDocument: 'after', runValidators: true, ...(session && { session }) },
   ).lean());
+}
+
+function twinklprintPaymentFilter(row) {
+  return {
+    orderId: row.orderId, shopId: row.shopId, provider: 'TWINKLPRINT', status: vendorSubmissionStatuses.SUBMITTED,
+    vendorExternalOrderId: row.vendorExternalOrderId, 'payloadSnapshot.vendorClientOrderId': row.vendorExternalOrderId,
+    'submittedResponse.placed': false, 'submittedResponse.awaitingPaymentAmount': row.submittedResponse.awaitingPaymentAmount,
+  };
+}
+
+async function claimTwinklprintPlace(anchor, now) {
+  // All lines in one vendor order contend on the same document, even without Redis.
+  const result = await VendorSubmission.updateOne({
+    ...twinklprintPaymentFilter(anchor), _id: anchor._id, 'vendorCost.totalAmount': null,
+    $or: [{ 'submittedResponse.placeClaimedAt': null },
+      { 'submittedResponse.placeClaimedAt': { $lt: new Date(now.getTime() - 120000) } }],
+  }, { $set: { 'submittedResponse.placeClaimedAt': now }, $inc: { __v: 1 } });
+  return result.modifiedCount === 1;
+}
+
+async function finishTwinklprintPlace(members, paidStatus) {
+  const result = await VendorSubmission.updateMany({
+    ...twinklprintPaymentFilter(members[0]), _id: { $in: members.map(row => row._id) },
+  }, {
+    $unset: { 'submittedResponse.placeClaimedAt': 1, ...(paidStatus && { 'submittedResponse.awaitingPaymentAmount': 1 }) },
+    ...(paidStatus && { $set: {
+      'submittedResponse.placed': true, 'submittedResponse.status': paidStatus, vendorCostNextCheckAt: null,
+    } }),
+    $inc: { __v: 1 },
+  });
+  return result.matchedCount;
 }
 
 async function recordVendorCostCheck(submissionId, { provider, vendorExternalOrderId, previousCheckedAt, checkedAt, nextCheckAt }) {
@@ -504,18 +677,26 @@ async function recordVendorCostCheck(submissionId, { provider, vendorExternalOrd
   ).lean());
 }
 
-async function saveSubmittedVendorCost({ submissionId, orderItemId, provider, vendorExternalOrderId, vendorCost }, session) {
+async function saveSubmittedVendorCost({ submissionId, orderItemId, provider, vendorExternalOrderId, vendorCost, previousCost, cancelledVendorOrderId }, session) {
+  if (cancelledVendorOrderId) {
+    const prior = await VendorSubmission.findOne({ orderItemId, provider, vendorExternalOrderId: cancelledVendorOrderId,
+      status: vendorSubmissionStatuses.CANCELLED }).select('_id').session(session).lean();
+    if (!prior || cancelledVendorOrderId === vendorExternalOrderId) return false;
+  }
   const result = await VendorSubmission.updateOne({
     _id: submissionId,
     orderItemId,
     status: vendorSubmissionStatuses.SUBMITTED,
     provider,
     vendorExternalOrderId,
-    $or: [{ 'vendorCost.totalAmount': null }, {
+    ...(previousCost ? {
+      'vendorCost.totalAmount': previousCost.totalAmount, 'vendorCost.capturedAt': previousCost.capturedAt,
+      'vendorCost.source': previousCost.source, 'vendorCost.currency': previousCost.currency,
+    } : { $or: [{ 'vendorCost.totalAmount': null }, {
       'vendorCost.totalAmount': vendorCost.totalAmount,
       'vendorCost.source': vendorCost.source,
       'vendorCost.capturedAt': vendorCost.capturedAt ?? null,
-    }],
+    }] }),
   }, { $set: { vendorCost }, $inc: { __v: 1 } }, { session, runValidators: true });
   return result.matchedCount === 1;
 }
@@ -558,13 +739,17 @@ function rewritePayloadStorage({ mode, ...options }) {
 }
 
 module.exports = {
+  fulfillmentTableSnapshotFields,
   rewritePayloadStorage,
   fulfillmentCollection: VendorSubmission.collection.name,
   findFulfillmentRecords,
   findCancelledFulfillmentRecords,
   listTrackingSiblingIds,
+  findTrackingContextById,
   listCostBundle,
   listPendingVendorCosts,
+  claimTwinklprintPlace,
+  finishTwinklprintPlace,
   recordVendorCostCheck,
   saveSubmittedVendorCost,
   recordVendorOrderCode,
@@ -573,6 +758,11 @@ module.exports = {
   claimReadyForSubmit,
   create,
   findActiveByProductionTask,
+  findClaimedBundleOwner,
+  findQcDispatchState,
+  quarantineStaleClaim,
+  listMerchizeImports,
+  updateMerchizeImport,
   findById,
   findByOrderItemId,
   findByProviderExternalOrderId,

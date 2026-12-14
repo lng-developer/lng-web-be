@@ -1,3 +1,4 @@
+const readLargePage = require('../../../shared/utils/readLargePage');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 const Listing = require('../models/listing.model');
@@ -6,6 +7,8 @@ const {
   recordStatuses,
   salesChannelCodes,
 } = require('../constants/catalog.constants');
+
+const tableFields = 'shopId salesChannelCode marketplaceCode sku asin etsyListingId title previewImageUrl productImageUrl defaultPsdTemplateAssetId designType baseCostAmount currency status updatedAt';
 
 function buildFilter({
   shopId,
@@ -72,14 +75,32 @@ async function findIdsBySellerCode(employeeCode) {
   return Listing.distinct('_id', { sku: { $regex: `^${escaped}-`, $options: 'i' } });
 }
 
-async function findByIds(listingIds = []) {
+async function findByIds(listingIds = [], view) {
   if (!listingIds.length) return [];
-  return Listing.find({ _id: { $in: listingIds } }).lean();
+  return Listing.find({ _id: { $in: listingIds } }, view === 'table' ? tableFields : undefined).lean();
 }
 
-async function findByAsins(asins = []) {
+async function findDesignTaskRefs(listingIds) {
+  if (!listingIds.length) return [];
+  const ids = listingIds;
+  const fields = {
+    sku: 1, title: 1, asin: 1, etsyListingId: 1, productImageUrl: 1, designType: 1,
+    'imageSync.sourceUrl': { $cond: [
+      { $eq: ['$imageSync.sourceUrl', '$productImageUrl'] }, '$$REMOVE', '$imageSync.sourceUrl',
+    ] },
+  };
+  // Design maps these references by ID. Its fallback image only uses a distinct source URL.
+  const batchSize = Math.max(16, Math.ceil(ids.length / 4));
+  const reads = [];
+  for (let i = 0; i < ids.length; i += batchSize) {
+    reads.push(Listing.find({ _id: { $in: ids.slice(i, i + batchSize) } }, fields).lean());
+  }
+  return (await Promise.all(reads)).flat();
+}
+
+async function findByAsins(asins = [], view) {
   if (!asins.length) return [];
-  return Listing.find({ asin: { $in: asins } }).lean();
+  return Listing.find({ asin: { $in: asins } }, view === 'table' ? tableFields : undefined).lean();
 }
 
 async function findSummariesByIds(listingIds = []) {
@@ -140,14 +161,13 @@ async function findUniqueEtsySku({ shopId, salesChannelCode, marketplaceCode, sk
   return !listing.etsyListingId || listing.etsyListingId === etsyListingId ? listing : null;
 }
 
-async function list({ page = 1, limit = 20, ...filters } = {}) {
+async function list({ page = 1, limit = 20, view, ...filters } = {}) {
   const filter = buildFilter(filters);
+  const projection = view === 'table' ? tableFields : tableFields + ' shop seller qcStatus createdAt';
+  const readPage = (fields = projection) => Listing.find(filter, fields)
+    .sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean();
   const [items, total] = await Promise.all([
-    Listing.find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(getPaginationOffset({ page, limit }))
-      .limit(limit)
-      .lean(),
+    readLargePage(limit, readPage, ids => Listing.find({ $and: [filter, { _id: { $in: ids } }] }, projection).lean()),
     Listing.countDocuments(filter),
   ]);
 
@@ -244,6 +264,7 @@ module.exports = {
   create,
   findById,
   findByIds,
+  findDesignTaskRefs,
   findSummariesByIds,
   findByAsin,
   findByAsins,

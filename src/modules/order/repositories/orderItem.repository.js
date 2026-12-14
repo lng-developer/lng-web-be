@@ -1,5 +1,6 @@
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const mongoose = require('mongoose');
+const Order = require('../models/order.model');
 const OrderItem = require('../models/orderItem.model');
 
 function toObjectId(value) {
@@ -64,21 +65,26 @@ async function create(payload) {
   return orderItem.toObject();
 }
 
-async function findById(orderItemId, { session } = {}) {
+async function findById(orderItemId, { session, select } = {}) {
   const query = OrderItem.findById(orderItemId);
+  if (select) query.select(select);
   if (session) query.session(session);
   return query.lean();
 }
 
-async function findItemListingRefs(listingIds = []) {
-  if (!listingIds.length) return [];
-  return OrderItem.find({ listingId: { $in: listingIds.map(toObjectId) } })
+async function findItemListingRefs(listingIds = [], itemIds) {
+  if (!listingIds.length || itemIds?.length === 0) return [];
+  return OrderItem.find({ listingId: { $in: listingIds.map(toObjectId) },
+    ...(itemIds ? { _id: { $in: itemIds.map(toObjectId) } } : {}) })
     .select('_id listingId').lean();
 }
 
-async function findByIds(orderItemIds = []) {
+async function findByIds(orderItemIds = [], { select, replacementsOnly = false } = {}) {
   if (!orderItemIds.length) return [];
-  return OrderItem.find({ _id: { $in: orderItemIds.map(toObjectId) } }).lean();
+  return OrderItem.find({
+    _id: { $in: orderItemIds.map(toObjectId) },
+    ...(replacementsOnly ? { replacementOfOrderItemId: { $ne: null } } : {}),
+  }, select).lean();
 }
 
 async function pageIds(after, limit) {
@@ -87,7 +93,10 @@ async function pageIds(after, limit) {
   return rows.map((row) => row._id);
 }
 
-async function pageFinanceItems(query = {}, after, limit = 500) {
+const pendingFinanceItemPages = new Map();
+const MAX_FINANCE_ORDER_DATE_WINDOW_MS = 90 * 86400000;
+
+async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollection } = {}) {
   const { dateFrom, dateTo, ...scope } = query;
   const filter = buildFilter(scope);
   if (after) filter._id = { $gt: toObjectId(after) };
@@ -99,15 +108,56 @@ async function pageFinanceItems(query = {}, after, limit = 500) {
   const dates = {};
   if (dateFrom) dates.$gte = new Date(dateFrom);
   if (dateTo) dates.$lte = new Date(dateTo);
-  return OrderItem.aggregate([
+  const snapshotStages = snapshotCollection ? [
+    { $lookup: {
+      from: snapshotCollection,
+      localField: '_id',
+      foreignField: 'orderItemId',
+      as: 'financeSnapshot',
+    } },
+    { $match: { 'financeSnapshot.0': { $exists: false } } },
+  ] : [];
+  const itemFields = { _id: 1, orderId: 1, shopId: 1, salesChannelCode: 1, marketplaceCode: 1, sku: 1, price: 1 };
+  // Start from indexed purchase dates for short reports without a narrower item index.
+  const dateWindowMs = dates.$lte - dates.$gte;
+  const startFromOrders = snapshotCollection && dateWindowMs >= 0 && dateWindowMs <= MAX_FINANCE_ORDER_DATE_WINDOW_MS &&
+    !filter.shopId && !filter.orderId && !filter.externalOrderId && !filter.$or &&
+    !query.orderItemId && !Array.isArray(query.orderItemIds);
+  const source = startFromOrders ? Order : OrderItem;
+  const sourceStages = startFromOrders ? [
+    { $match: { orderedAt: dates } },
+    { $project: { _id: 1, orderedAt: 1 } },
+    { $lookup: {
+      from: OrderItem.collection.name,
+      localField: '_id',
+      foreignField: 'orderId',
+      as: 'orderItem',
+      pipeline: [{ $match: filter }, { $project: itemFields }],
+    } },
+    { $unwind: '$orderItem' },
+    { $replaceWith: { $mergeObjects: ['$orderItem', { orderedAt: '$orderedAt' }] } },
+    ...snapshotStages,
+  ] : [
     { $match: filter },
-    { $lookup: { from: 'orders', localField: 'orderId', foreignField: '_id', as: 'parent' } },
+    ...snapshotStages,
+    { $lookup: { from: Order.collection.name, localField: 'orderId', foreignField: '_id', as: 'parent' } },
     { $set: { orderedAt: { $arrayElemAt: ['$parent.orderedAt', 0] } } },
     ...(Object.keys(dates).length ? [{ $match: { orderedAt: dates } }] : []),
+  ];
+  const pipeline = [
+    ...sourceStages,
     { $sort: { _id: 1 } }, { $limit: limit },
-    { $project: { _id: 1, orderId: 1, shopId: 1, salesChannelCode: 1, marketplaceCode: 1,
-      sku: 1, price: 1, orderedAt: 1, currency: '$price.currency' } },
-  ]);
+    { $project: { ...itemFields, orderedAt: 1, currency: '$price.currency' } },
+  ];
+  if (!snapshotCollection) return OrderItem.aggregate(pipeline);
+
+  // The dashboard can request the same missing-snapshot page for several reports at once.
+  const key = mongoose.mongo.BSON.EJSON.stringify(pipeline);
+  const pending = pendingFinanceItemPages.get(key);
+  if (pending) return pending;
+  const rows = Promise.resolve(source.aggregate(pipeline)).finally(() => pendingFinanceItemPages.delete(key));
+  pendingFinanceItemPages.set(key, rows);
+  return rows;
 }
 
 async function findIds(query = {}) {
@@ -119,6 +169,19 @@ async function hasSellerSku(orderId, employeeCode) {
   return Boolean(await OrderItem.findOne({ orderId: toObjectId(orderId),
     sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' },
   }).select('_id').lean());
+}
+
+async function findFullyFulfilledOrderIds(orderIds) {
+  if (!orderIds.length) return [];
+  const rows = await OrderItem.aggregate([
+    { $match: { orderId: { $in: orderIds.map(toObjectId) } } },
+    { $group: { _id: '$orderId', allFulfilled: { $min: { $or: [
+      { $eq: ['$fulfillmentStatus', 'FULFILLED'] }, { $eq: ['$status', 'SHIPPED'] },
+    ] } } } },
+    { $match: { allFulfilled: true } },
+    { $project: { _id: 1 } },
+  ]);
+  return rows.map((row) => String(row._id));
 }
 
 async function findListingIdsByOrderIds(orderIds = []) {
@@ -285,8 +348,9 @@ async function listByOrder(orderId, { page = 1, limit = 20, status, employeeCode
   return toPaginatedResult({ items, total, page, limit });
 }
 
-async function listAllByOrder(orderId, { session } = {}) {
+async function listAllByOrder(orderId, { session, select } = {}) {
   const query = OrderItem.find({ orderId }).sort({ createdAt: 1, _id: 1 });
+  if (select) query.select(select);
   if (session) query.session(session);
   return query.lean();
 }
@@ -544,6 +608,7 @@ module.exports = {
   findByIds,
   findIds,
   pageIds,
+  findFullyFulfilledOrderIds,
   findListingIdsByOrderIds,
   findDistinctAsins,
   findDistinctAsinsByListingId,

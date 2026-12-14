@@ -4,6 +4,7 @@ const mongoose = require('mongoose');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const shareInFlight = require('../../../shared/utils/shareInFlight');
 const authPublic = require('../../auth/public');
 const catalogPublic = require('../../catalog/public');
 const hrPublic = require('../../hr/public');
@@ -30,6 +31,8 @@ const { toFinanceSnapshotDto, toOrderFinanceSummaryDto, toPaginatedResponse, toO
 
 const { isDeepStrictEqual } = require('node:util');
 const requests = require('../repositories/financeRecalculationRequest.repository');
+const pendingSnapshotPages = new Map();
+const reportDateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' });
 
 async function withOrderGuard(orderId, work) {
   await requests.prepareGuard(orderId);
@@ -339,12 +342,19 @@ function calculateOrderPnl(snapshot = {}) {
   };
 }
 
-async function loadOrderItem(orderItemId) {
+const snapshotItemFields = 'orderId orderedAt shopId salesChannelCode marketplaceCode sku price status externalStatus finance externalData.finance';
+
+async function loadOrderItem(orderItemId, select) {
   assertValidObjectId(orderItemId, 'orderItemId');
-  const item = await orderPublic.findItemById(orderItemId);
+  const item = await orderPublic.findItemById(orderItemId, { select });
   if (!item) throw notFound('Order item not found');
+  return item;
+}
+
+async function loadSnapshotItem(orderItemId) {
+  const item = await loadOrderItem(orderItemId, snapshotItemFields);
   if (item.orderedAt) return item;
-  const order = await orderPublic.findById(item.orderId);
+  const order = await orderPublic.findById(item.orderId, { select: 'orderedAt' });
   return { ...item, orderedAt: order?.orderedAt || null };
 }
 
@@ -368,46 +378,59 @@ async function listSnapshots(query = {}, authContext) {
     orderItemIds === null ? snapshotQuery : { ...snapshotQuery, orderItemIds },
     authContext,
   );
-  const [result, summaryByCurrency, missing] = await Promise.all([
-    repository.list(resolvedSnapshotQuery),
-    repository.summarizeOrderPnl(resolvedSnapshotQuery),
-    missingSnapshotItems(resolvedSnapshotQuery),
-  ]);
+  const key = mongoose.mongo.BSON.EJSON.stringify([resolvedSnapshotQuery, Boolean(authContext)]);
+  const { result, response } = await shareInFlight(pendingSnapshotPages, key, () =>
+    readSnapshotPage(resolvedSnapshotQuery, authContext),
+  );
+  assertSnapshotReadAccess(result.items, authContext);
+  return response;
+}
+
+function assertSnapshotReadAccess(snapshots, authContext) {
   if (authContext) {
-    result.items.forEach((snapshot) =>
+    snapshots.forEach((snapshot) =>
       financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.READ),
     );
   }
-  const orderItems = await orderPublic.findItemsByIds(result.items.map((snapshot) => String(snapshot.orderItemId)));
-  const externalOrderIds = new Map(
-    orderItems.map((item) => [String(item._id || item.id), item.externalOrderId || null]),
-  );
+}
+
+async function hydrateSnapshotPage(result, authContext) {
+  assertSnapshotReadAccess(result.items, authContext);
+  const orderItems = await orderPublic.findItemsByIds(result.items.map((snapshot) => String(snapshot.orderItemId)), {
+    select: 'externalOrderId listingId title sku listingImage.sourceUrl externalData.etsy.listingImageUrl externalData.etsy.listingImageThumbnailUrl externalData.productImageUrl externalData.imageUrl',
+  });
   const listingIds = [...new Set(orderItems.map((i) => i.listingId).filter(Boolean).map(String))];
   const listings = listingIds.length ? await catalogPublic.getListingSummariesByIds(listingIds) : [];
   const listingById = new Map(listings.map((l) => [String(l._id || l.id), l]));
   const itemById = new Map(orderItems.map((item) => [String(item._id || item.id), item]));
-  const response = {
-    ...toPaginatedResponse({
-      ...result,
-      items: result.items.map((snapshot) => {
-        const item = itemById.get(String(snapshot.orderItemId));
-        const listing = item?.listingId ? listingById.get(String(item.listingId)) : null;
-        return {
-          ...snapshot,
-          externalOrderId: externalOrderIds.get(String(snapshot.orderItemId)) || null,
-          productImageUrl: resolveOrderItemImageUrl(item, listing),
-          productTitle: item?.title || listing?.title || null,
-          productSku: item?.sku || listing?.sku || null,
-          orderPnl: calculateOrderPnl(snapshot),
-        };
-      }),
+  return { result, response: toPaginatedResponse({
+    ...result,
+    items: result.items.map((snapshot) => {
+      const item = itemById.get(String(snapshot.orderItemId));
+      const listing = item?.listingId ? listingById.get(String(item.listingId)) : null;
+      return {
+        ...snapshot,
+        externalOrderId: item?.externalOrderId || null,
+        productImageUrl: resolveOrderItemImageUrl(item, listing),
+        productTitle: item?.title || listing?.title || null,
+        productSku: item?.sku || listing?.sku || null,
+        orderPnl: calculateOrderPnl(snapshot),
+      };
     }),
-    summaryByCurrency: applyMissingCoverage(summaryByCurrency || [], missing),
-    missingSnapshotCount: missing.length,
-  };
+  }) };
+}
+
+async function readSnapshotPage(query, authContext) {
+  const [{ result, response }, summaryByCurrency, missing] = await Promise.all([
+    repository.list(query).then((result) => hydrateSnapshotPage(result, authContext)),
+    repository.summarizeOrderPnl(query),
+    missingSnapshotItems(query),
+  ]);
+  response.summaryByCurrency = applyMissingCoverage(summaryByCurrency || [], missing);
+  response.missingSnapshotCount = missing.length;
   if (result.groupedRows) response.items = applyMissingCoverage(result.groupedRows, missing, ['orderId', 'currency'], false).map(row => toOrderFinanceRowDto(row,
     response.items.filter(item => item.orderId === String(row.orderId) && item.revenue.currency === row.currency))).filter(Boolean);
-  return response;
+  return { result, response };
 }
 
 function csvCell(value) {
@@ -551,11 +574,9 @@ async function missingSnapshotItems(query = {}) {
   const dimensions = new Map();
   let after;
   for (;;) {
-    const items = await orderPublic.pageFinanceItems(query, after, 500);
+    const items = await orderPublic.pageFinanceItems(query, after, 500, { snapshotCollection: repository.snapshotCollection });
     if (!items.length) break;
-    const existing = new Set((await repository.listCalculationTimes(items.map(item => item._id))).map(row => String(row.orderItemId)));
     for (const item of items) {
-      if (existing.has(String(item._id))) continue;
       const code = parseSellerEmployeeCode(item.sku);
       if (!dimensions.has(code)) dimensions.set(code, await resolveSellerDimensions(item));
       const row = { ...item, ...dimensions.get(code), date: item.orderedAt ? reportDateKey(item.orderedAt) : null };
@@ -673,7 +694,7 @@ function toDate(value) {
 }
 
 function reportDateKey(value) {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh' }).format(new Date(value));
+  return reportDateFormatter.format(new Date(value));
 }
 
 function countDays(dateFrom, dateTo) {
@@ -792,10 +813,18 @@ async function summarizeByTeam(query = {}) {
 }
 
 async function buildSnapshotPayload(orderItemId, authContext, session) {
-  const item = await loadOrderItem(orderItemId);
-  const [existingSnapshot, sellerDimensions] = await Promise.all([
+  const item = await loadSnapshotItem(orderItemId);
+  const loadFinancialInputs = () => Promise.all([
+    mappingPublic.getFulfillmentPlanForOrderItem(orderItemId),
+    shipmentPublic.getShipmentByOrderItem(orderItemId),
+    financeImportRepository.sumFeesByOrderItem(orderItemId),
+    financeImportRepository.sumRefundsByOrderItem(orderItemId),
+    financeImportRepository.hasAllocatedFeesByOrderItem(orderItemId),
+  ]);
+  const [existingSnapshot, sellerDimensions, financialInputs] = await Promise.all([
     session ? repository.findByOrderItem(orderItemId, { session }) : repository.findByOrderItem(orderItemId),
     resolveSellerDimensions(item),
+    authContext?.system === true ? loadFinancialInputs() : null,
   ]);
   financeAccess.assertSnapshotAccess(
     existingSnapshot || { shopId: item.shopId, ...sellerDimensions },
@@ -803,15 +832,8 @@ async function buildSnapshotPayload(orderItemId, authContext, session) {
     financePermissions.WRITE,
   );
 
-  const [fulfillmentPlan, shipment] = await Promise.all([
-    mappingPublic.getFulfillmentPlanForOrderItem(orderItemId),
-    shipmentPublic.getShipmentByOrderItem(orderItemId),
-  ]);
-  const [feeAmount, refundAmount, hasAllocatedFees] = await Promise.all([
-    financeImportRepository.sumFeesByOrderItem(orderItemId),
-    financeImportRepository.sumRefundsByOrderItem(orderItemId),
-    financeImportRepository.hasAllocatedFeesByOrderItem(orderItemId),
-  ]);
+  const [fulfillmentPlan, shipment, feeAmount, refundAmount, hasAllocatedFees] =
+    financialInputs || await loadFinancialInputs();
   const revenue = calculateRevenue(item, { feeAmount, refundAmount, hasAllocatedFees });
   const isCancelled = revenue.financialStatus === 'CANCELLED' || String(item.status || '').toUpperCase() === 'CANCELLED';
   const isZeroCost = isCancelled && existingSnapshot?.actualVendorTotalAmount == null
@@ -928,7 +950,7 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
     }
     return result;
   };
-  const item = await loadOrderItem(orderItemId);
+  const item = await loadOrderItem(orderItemId, 'orderId');
   return withOrderGuard(item.orderId, work);
 }
 
@@ -943,25 +965,37 @@ async function recordFailedRequest(orderItemId, version, error) {
   });
 }
 
-async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource } = {}) {
+async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost } = {}) {
+  if ((replacesVendorOrderId || previousCost) && typeof persistSource !== 'function') {
+    throw appError('Cost reconciliation requires a guarded submission write', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+  }
   const item = await orderPublic.findItemById(orderItemId);
   if (!item) return null;
   return withOrderGuard(item.orderId, async (session) => {
     if (persistSource && !await persistSource(session)) return null;
-    return applyActualVendorCost(orderItemId, vendorCost, { session });
+    return applyActualVendorCost(orderItemId, vendorCost, { session }, { replacesVendorOrderId, previousCost });
   });
 }
 
-async function applyActualVendorCost(orderItemId, vendorCost, options) {
+async function applyActualVendorCost(orderItemId, vendorCost, options, { replacesVendorOrderId, previousCost }) {
   let existingSnapshot = await repository.findByOrderItem(orderItemId, options);
   if (!existingSnapshot) {
     const { payload } = await buildSnapshotPayload(orderItemId, { system: true });
     existingSnapshot = await repository.upsertByOrderItem(orderItemId, payload, options);
   }
+  if (previousCost && (existingSnapshot.actualVendorTotalAmount !== previousCost.totalAmount
+    || existingSnapshot.actualVendorCurrency !== previousCost.currency
+    || existingSnapshot.actualVendorSource !== previousCost.source)) {
+    throw appError('Previous finance charge changed during reconciliation', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+  }
   if (vendorCost.capturedAt && existingSnapshot.actualVendorCapturedAt
-    && new Date(vendorCost.capturedAt) < new Date(existingSnapshot.actualVendorCapturedAt)) return toFinanceSnapshotDto(existingSnapshot);
+    && new Date(vendorCost.capturedAt) < new Date(existingSnapshot.actualVendorCapturedAt)) {
+    if (replacesVendorOrderId || previousCost) throw appError('Newer finance charge exists', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+    return toFinanceSnapshotDto(existingSnapshot);
+  }
   if (existingSnapshot.actualVendorAllocation?.vendorOrderId && vendorCost.allocation?.vendorOrderId
-    && existingSnapshot.actualVendorAllocation.vendorOrderId !== vendorCost.allocation.vendorOrderId) {
+    && existingSnapshot.actualVendorAllocation.vendorOrderId !== vendorCost.allocation.vendorOrderId
+    && existingSnapshot.actualVendorAllocation.vendorOrderId !== replacesVendorOrderId) {
     throw appError('Replacement vendor charge needs reconciliation', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
   }
   const actualCost = vendorCostFields(vendorCost);

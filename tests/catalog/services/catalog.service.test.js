@@ -532,6 +532,21 @@ describe('catalog.service', () => {
     expect(result.items[0].seller).toBeNull();
   });
 
+  test('listing table keeps the display image and sales counts and omits detail fields', async () => {
+    listingRepository.list.mockResolvedValue({
+      items: [{ _id: listingId, shopId, sku: 'SKU', previewImageUrl: 'preview', productImageUrl: 'imported', currency: 'USD' }],
+      total: 1, page: 1, limit: 100,
+    });
+    const result = await service.listListings({ view: 'table' }, scopedShopAuth(['CATALOG:WRITE']));
+    const [row] = result.items;
+    expect(row.productImageUrl).toBeNull();
+    expect(row.salesStats).toEqual({ orderCount: 0, quantitySold: 0 });
+    expect(row.currency).toBe('USD');
+    expect(row.previewImageUrl).toBe('preview');
+    expect(row).not.toHaveProperty('qcStatus');
+    expect(listingRepository.list).toHaveBeenCalledWith(expect.objectContaining({ view: 'table', shopIds: [shopId] }));
+  });
+
   test('listListings loads shops in one batch', async () => {
     listingRepository.list.mockResolvedValue({
       items: [{ _id: listingId, shopId, sku: 'J2508-TS2S-280226-2017', title: 'Test Listing', status: 'ACTIVE' }],
@@ -621,7 +636,7 @@ describe('catalog.service', () => {
     expect(orderPublic.listTopSalesByListing).toHaveBeenCalledWith({
       page: 1, limit: 1, sort: 'quantitySoldDesc',
     });
-    expect(listingRepository.findByIds).toHaveBeenCalledWith([listingA, listingB]);
+    expect(listingRepository.findByIds).toHaveBeenCalledWith([listingA, listingB], undefined);
     expect(result.items).toHaveLength(1);
     expect(result.items[0].id).toBe(listingB);
   });

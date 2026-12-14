@@ -23,6 +23,7 @@ jest.mock("../../../../src/modules/order/public", () => ({
   findItemById: jest.fn(),
   findById: jest.fn(),
   validateAddress: jest.fn(),
+  ensureOpenOrderCase: jest.fn(),
 }));
 
 jest.mock("../../../../src/modules/customization/public", () => ({
@@ -92,6 +93,70 @@ describe("postImportMapping.worker", () => {
     });
   });
 
+  describe("address validation failures", () => {
+    const order = {
+      _id: payload.orderId, status: "PROCESSING", shippingAddress: { countryCode: "US" },
+      addressValidationStatus: "NOT_CHECKED",
+    };
+    const failure = Object.assign(new Error("Smarty returned HTTP 402"), { code: "SMARTY_REQUEST_FAILED" });
+    const job = { data: { ...payload, deferred: true }, opts: { attempts: 3 }, attemptsMade: 2 };
+
+    beforeEach(() => {
+      rawRecordRepository.findPostImportStepRecords.mockResolvedValue([{
+        _id: payload.rawRecordId, source: "AMAZON_EXTENSION_REPORT",
+        postImportStep: "MAPPING", postImportStatus: "PROCESSING",
+      }]);
+      orderPublic.findById.mockResolvedValue(order);
+      orderPublic.validateAddress.mockRejectedValue(failure);
+    });
+
+    test("keeps retries quiet, then opens a high-priority case and retains the import issue", async () => {
+      await expect(processPostImportMappingJob({ ...job, attemptsMade: 1 })).rejects.toBe(failure);
+      expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+      expect(issueRepository.create).not.toHaveBeenCalled();
+
+      await expect(processPostImportMappingJob(job)).rejects.toBe(failure);
+      expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith({
+        orderId: payload.orderId, caseType: "ADDRESS", severity: "HIGH",
+        title: "Address validation failed", description: failure.message,
+      }, { system: true });
+      expect(issueRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+        issueType: "ADDRESS_VALIDATION_FAILED", errorCode: failure.code,
+      }));
+      expect(mappingPublic.recheckFulfillmentPlan).not.toHaveBeenCalled();
+    });
+
+    test("shares one case when another item is on its last attempt", async () => {
+      const results = await Promise.allSettled([0, 2, 2].map((attemptsMade, index) =>
+        processPostImportMappingJob({
+          ...job, attemptsMade, data: { ...job.data, orderItemId: `item-${index}` },
+        })));
+      expect(results.map((r) => r.reason)).toEqual([failure, failure, failure]);
+      expect(orderPublic.validateAddress).toHaveBeenCalledTimes(1);
+      expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledTimes(1);
+    });
+
+    test("also handles a failed second check when the address changes during customization", async () => {
+      orderPublic.findById.mockResolvedValueOnce({ ...order, addressValidationStatus: "VALID" });
+      orderPublic.validateAddress.mockRejectedValueOnce(new Error("internal details"));
+      await expect(processPostImportMappingJob(job)).rejects.toThrow("internal details");
+      expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith(expect.objectContaining({
+        caseType: "ADDRESS", description: "Address verification failed after the final import attempt.",
+      }), { system: true });
+    });
+
+    test.each([{ addressValidationStatus: "VALID" }, { addressValidationStatus: "OVERRIDDEN" }, { status: "CANCELLED" }])(
+      "does not open a stale case when the order changes to %j", async (patch) => {
+        orderPublic.validateAddress.mockImplementationOnce(async () => {
+          orderPublic.findById.mockResolvedValue({ ...order, ...patch });
+          throw failure;
+        });
+        await expect(processPostImportMappingJob(job)).rejects.toBe(failure);
+        expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   test("gates mapping on address readiness and resumes from the persisted mapping step", async () => {
     let step = "ADDRESS";
     rawRecordRepository.findPostImportStepRecords.mockImplementation(async () => [{
@@ -104,6 +169,7 @@ describe("postImportMapping.worker", () => {
     const deferred = { ...payload, deferred: true };
 
     await expect(processPostImportMappingJob({ data: deferred })).rejects.toThrow("requires review");
+    expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
     expect(mappingPublic.recheckFulfillmentPlan).not.toHaveBeenCalled();
     expect(step).toBe("ADDRESS");
 

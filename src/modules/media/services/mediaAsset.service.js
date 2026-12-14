@@ -408,7 +408,7 @@ async function findDevelopmentAvatar(root, asset) {
   }
 }
 
-async function buildLocalReadAccess(assetId, existingAsset = null, { allowDevelopmentAvatar = false, signal } = {}) {
+async function buildLocalReadAccess(assetId, existingAsset = null, { signal, allowDevelopmentAvatar = false } = {}) {
   const mediaAsset = existingAsset || await repository.findById(assetId);
 
   if (!mediaAsset) {
@@ -491,12 +491,12 @@ async function withReadAccess(readAccess, callback) {
   }
 }
 
-async function withAssetLocalReadFile(assetId, callback, { allowDevelopmentAvatar = false, signal } = {}) {
+async function withAssetLocalReadFile(assetId, callback, { signal, allowDevelopmentAvatar = false } = {}) {
   if (typeof callback !== 'function') {
     throw serviceError('callback is required', 'MEDIA_ASSET_READ_CALLBACK_REQUIRED');
   }
 
-  return withReadAccess(await buildLocalReadAccess(assetId, null, { allowDevelopmentAvatar, signal }), callback);
+  return withReadAccess(await buildLocalReadAccess(assetId, null, { signal, allowDevelopmentAvatar }), callback);
 }
 
 function toId(value) {
@@ -649,9 +649,10 @@ async function withAuthorizedAssetLocalReadFile(assetId, authContext, callback) 
   return withReadAccess(await buildLocalReadAccess(assetId, asset), callback);
 }
 
-async function getAssetsByIds(assetIds = []) {
+async function getAssetsByIds(assetIds = [], { summary = false } = {}) {
   const ids = [...new Set((assetIds || []).filter(Boolean).map(String))];
   if (!ids.length) return [];
+  if (summary) return repository.findSummariesByIds(ids);
   return (await repository.findByIds(ids)).filter((asset) => asset.ownerType !== 'EXTERNAL_ORDER_IMPORT');
 }
 

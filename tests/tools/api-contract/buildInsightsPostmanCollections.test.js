@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildInsightsPostmanCollections');
 
-const expectedCounts = { finance: 30, report: 18, audit: 5, notification: 4, workScore: 7, customer: 8, system: 3 };
+const expectedCounts = { finance: 31, report: 18, audit: 5, notification: 4, workScore: 7, customer: 8, system: 3 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('insight Postman collections', () => {

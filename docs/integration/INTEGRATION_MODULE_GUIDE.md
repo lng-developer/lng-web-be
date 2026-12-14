@@ -11,6 +11,18 @@ Current integration surfaces:
 
 `GET /api/integration/health` reports the top-level module health. SQL Attendance is mounted under the HR URL because it is an HR operator surface, but its external adapter and cursor state remain owned by Integration.
 
+## Tracking Center
+
+See [Amazon US tracking fields, carrier codes and shipping services](AMAZON_US_TRACKING_MAPPING.md) for the Portal mapping and source references.
+
+`GET /api/integration/amazon-tracking-submissions/tracking-orders` lists shipped orders with recorded tracking for one authorized shop. It accepts `shopId`, `page`, `limit`, `filter` (`PENDING`, `CONFIRMED`, or `ALL`), and optional `status`, `search`, and `sort` (`shipByDate` or `-shipByDate`). Search matches the marketplace order ID, tracking number, or recorded carrier. The response contains `items`, the filtered order `total`, and shop-level `counts` by tab. An order with confirmed and unconfirmed shipments counts in both tabs and once in All.
+
+Set `includeAmazonPreview=true` to include the outgoing Amazon order ID, tracking number, carrier code, ship date, ship method, and any validation issues for each shipment on the current page. Submission and TSV export still validate the selected shipments against current data.
+
+Amazon preview keeps a supported carrier code visible even when the service is missing. A vendor shipment may provide a separate `vendorShipMethod`. Older records can still hold a full service name in `carrier`. Tracking-based service inference runs only when no service was reported and the selected route allows it. A missing method or a conflict between the carrier, service and tracking blocks export and submission.
+
+Each item contains `key`, `externalOrderId`, `shipByDate`, and `shipments`. The shipment records contain `id`, `trackingNumber`, `carrier`, `shippedAt`, and `status`. The list uses recorded fields. On demand, Portal passes selected shipment IDs to `POST /api/integration/amazon-tracking-submissions/preview` to validate a TSV export or prepare an Etsy command. Creating an Amazon submission validates its selected shipment IDs on the server.
+
 ## Boundary
 
 ```mermaid

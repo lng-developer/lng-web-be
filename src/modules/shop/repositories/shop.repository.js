@@ -72,6 +72,7 @@ function listActiveForOptions({ shopIds } = {}) {
 }
 
 module.exports = {
+  get fulfillmentShopCollection() { return Shop.collection.name; },
   create,
   findById,
   findByIds,

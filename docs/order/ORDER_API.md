@@ -155,9 +155,11 @@ Returns the order list plus compact joined item context for the fulfillment work
 
 Each item may include:
 
+- the current SKU and, when available, the recorded original SKU in the full workbench detail
 - compact customization customer inputs
 - selected mapping/vendor cost center
 - production status, `scaleBy` (`employeeCode` and `name`), and `qcBy`
+- `production.scaleWorkers` lists distinct employees credited on completed scale outputs
 - shipment tracking summary
 
 Tracking shape:
@@ -178,6 +180,10 @@ Tracking shape:
 ```
 
 If no shipment exists for the item, `tracking` is `null`.
+
+### GET `/api/orders/workbench/details`
+
+Returns full workbench rows for a comma-separated `recordIds` list of 1 to 100 unique internal order IDs. It uses the workbench response shape and order read permissions. Orders outside the caller's scope and missing orders are omitted. The response has a single page.
 
 ### GET `/api/orders/:orderId`
 
@@ -518,7 +524,9 @@ Use `null` to clear the assignment.
 
 ### POST `/api/orders/:orderId/validate-address`
 
-Re-runs Smarty validation for the current shipping address. Valid US addresses are normalized on `shippingAddress`, and provider evidence is stored in `externalData.addressValidation`.
+This operator action requests a fresh lookup from the configured provider (Smarty or USPS), even for a previously verified address. Valid US addresses are normalized on `shippingAddress`, and provider evidence is stored in `externalData.addressValidation`.
+
+Automatic imports keep an unchanged `VALID` or `OVERRIDDEN` address. A change to the delivery address resets verification. Other US addresses reuse results from the same provider for 180 days for `VALID` and 24 hours for `WARNING` or `INVALID`, measured from the provider check. Only a valid response can be reused by both its original and normalized address. Concurrent orders share the lookup and save their results separately. Provider failures are never cached.
 
 ### GET `/api/orders/items/:orderItemId/readiness`
 
@@ -565,6 +573,8 @@ Query:
 - `page`: default `1`
 - `limit`: max `100`
 
+Order and order item history show operator-requested mapping rechecks and fulfillment outcomes. Legacy mapping rechecks with no recorded actor are filtered before pagination and counting.
+
 Timeline event types include:
 
 - `ORDER_IMPORTED`
@@ -577,7 +587,10 @@ Timeline event types include:
 - `CUSTOMIZATION_PARSED`
 - `CUSTOMIZATION_NEEDS_REVIEW`
 - `MAPPING_PENDING`
+- `FULFILLMENT_PLAN_BLOCKED`
 - `FULFILLMENT_PLAN_READY`
+- `FULFILLMENT_PLAN_RECHECKED`
+- `PRODUCTION_MANUAL_FILE_CHECK_ADDED`
 - `PRODUCTION_TASK_CREATED`
 - `VENDOR_SUBMISSION_SENT`
 - `TRACKING_AVAILABLE`
@@ -605,6 +618,7 @@ Response item shape:
 ```
 
 `metadata.rawRecordId` and `metadata.rawRecordIds` are removed from API responses.
+New `PRODUCTION_MANUAL_FILE_CHECK_ADDED` events carry the production slot code in `message`.
 
 ### GET `/api/orders/items/:orderItemId/timeline`
 

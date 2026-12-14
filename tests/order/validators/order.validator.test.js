@@ -2,6 +2,7 @@ const {
   buyerSchema,
   csNoteSchema,
   listOrdersQuerySchema,
+  workbenchDetailsQuerySchema,
   shippingServiceSchema,
   validate,
 } = require('../../../src/modules/order/validators/order.validator');
@@ -90,4 +91,21 @@ describe('order.validator listOrdersQuerySchema', () => {
     expect(validate(csNoteSchema, { csNote: null }).details).toBeNull();
     expect(validate(csNoteSchema, {}).details).not.toBeNull();
   });
+});
+
+describe('order.validator workbenchDetailsQuerySchema', () => {
+  const ids = Array.from({ length: 101 }, (_, index) => index.toString(16).padStart(24, '0'));
+
+  test('accepts a bounded CSV of exact order IDs', () => {
+    const recordIds = ids.slice(0, 100);
+    const result = validate(workbenchDetailsQuerySchema, { recordIds: recordIds.join(',').toUpperCase() });
+    expect(result).toEqual({ details: null, value: { recordIds } });
+  });
+
+  test.each(['', ids.join(','), `${ids[10]},${ids[10].toUpperCase()}`, `${ids[0]},x`])(
+    'rejects empty, excessive, repeated or malformed ID batches',
+    (recordIds) => {
+      expect(validate(workbenchDetailsQuerySchema, { recordIds }).details).not.toBeNull();
+    },
+  );
 });

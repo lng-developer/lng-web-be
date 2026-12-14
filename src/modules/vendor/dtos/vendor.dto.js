@@ -1,3 +1,5 @@
+const twinklprintFees = require('../utils/twinklprintFees');
+
 function toId(value) {
   return value === undefined || value === null ? null : String(value);
 }
@@ -117,6 +119,7 @@ function toVendorCostCenterDto(costCenter, { detail = false } = {}) {
     facilityName: costCenter.metadata?.burgerprints?.partnerName || null,
     importTaxAmount: costCenter.importTaxAmount,
     additionalCosts: costCenter.additionalCosts || {},
+    ...(costCenter.metadata?.twinklprint && { printSurcharges: twinklprintFees(costCenter.metadata.twinklprint) }),
     status: costCenter.status,
   };
 
@@ -160,6 +163,24 @@ function toVendorIntegrationConfigDto(config) {
     metadata: config.metadata || {},
     createdAt: config.createdAt,
     updatedAt: config.updatedAt,
+  };
+}
+
+function toBeefulVariantDto(row) {
+  const { sku, variant_id, name, brand, style, size, color, colorCode, productCode, hex, stock,
+    height, length, width, weight, weight_unit, dimension_unit } = row;
+  return { sku, variant_id, name, brand, style, size, color, colorCode, productCode, hex, stock,
+    height, length, width, weight, weight_unit, dimension_unit };
+}
+
+function toBeefulOrderDto(order) {
+  const { code, strOrderId, status, shippingMethod, shippingProvider, trackingId, cost, chargeShippingFee } = order;
+  return {
+    code, strOrderId, status, shippingMethod, shippingProvider, trackingId, cost, chargeShippingFee,
+    ...(order.tracking && !order.tracking.deletedAt && { tracking: {
+      trackingNumber: order.tracking.trackingNumber, pickedUpAt: order.tracking.pickedUpAt, deliveredAt: order.tracking.deliveredAt,
+    } }),
+    items: Array.isArray(order.items) ? order.items.map(({ sku, quantity, cost }) => ({ sku, quantity, cost })) : [],
   };
 }
 
@@ -216,5 +237,7 @@ module.exports = {
   toVendorCostCenterDto,
   toVendorIntegrationConfigDto,
   toVendorProductDto,
+  toBeefulOrderDto,
+  toBeefulVariantDto,
   toLenfulOrderDto,
 };

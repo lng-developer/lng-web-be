@@ -1,3 +1,6 @@
+const { Readable } = require('node:stream');
+jest.mock('../../../src/shared/network/safeRemoteFetchStream', () => ({ safeRemoteFetchStream: jest.fn() }));
+const { safeRemoteFetchStream } = require('../../../src/shared/network/safeRemoteFetchStream');
 const adapter = require('../../../src/modules/vendorSubmission/services/submitAdapters/merchize.adapter');
 
 describe('merchize submit adapter', () => {
@@ -178,6 +181,49 @@ describe('merchize submit adapter', () => {
     });
   });
 
+
+  test.each([10_000_000, 10_000_001])('checks the byte limit on the artwork fallback used as the product image (%s bytes)', async (size) => {
+    const snapshot = {
+      ...submission.payloadSnapshot,
+      orderItemSnapshot: { ...submission.payloadSnapshot.orderItemSnapshot, productImageUrl: null },
+    };
+    const payload = adapter.buildPayload({ ...submission, payloadSnapshot: snapshot });
+    const getAsset = jest.fn().mockResolvedValue({ size });
+    if (size > 10_000_000) {
+      await expect(adapter.validateImageSizes(payload, snapshot, getAsset))
+        .rejects.toMatchObject({ statusCode: 400, details: { field: 'items[0].image', maxBytes: 10_000_000 } });
+    } else {
+      await expect(adapter.validateImageSizes(payload, snapshot, getAsset)).resolves.toBeUndefined();
+    }
+    expect(getAsset).toHaveBeenCalledWith(snapshot.fileChecks[0].outputAssetId);
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  test('checks the final CDN image when it is different from the print artwork', async () => {
+    const snapshot = {
+      ...submission.payloadSnapshot,
+      orderItemSnapshot: { ...submission.payloadSnapshot.orderItemSnapshot, productImageUrl: 'https://m.media-amazon.com/image.png' },
+    };
+    const payload = adapter.buildPayload({ ...submission, payloadSnapshot: snapshot });
+    const getAsset = jest.fn();
+    safeRemoteFetchStream.mockResolvedValueOnce({ stream: Readable.from([]), metadata: { contentLength: 10_000_001 } });
+    await expect(adapter.validateImageSizes(payload, snapshot, getAsset)).rejects.toThrow('10 MB');
+    expect(getAsset).not.toHaveBeenCalled();
+    expect(safeRemoteFetchStream).toHaveBeenCalledWith(payload.items[0].image, expect.objectContaining({ maxBytes: 10_000_000 }));
+  });
+
+  test('finds an import error using the exact receipt and strips the signed URL', async () => {
+    global.fetch.mockResolvedValue({ ok: true, json: async () => ({ success: true, data: { importers: [
+      { _id: 'old-receipt', status: 'done' },
+      { _id: 'current-receipt', status: 'failed', error: 'Creating product failed. The image size must not exceed 10MB. https://files.example/art?secret=hidden' },
+    ] } }) });
+    await expect(adapter.fetchImportResult('current-receipt', {
+      credential: { baseUrl: 'https://merchize.example', accessToken: 'token' },
+      reference: '113-TEST-ORDER',
+    })).resolves.toEqual({ status: 'failed', failureReason: 'Merchize image must not exceed 10 MB' });
+    expect(new URL(global.fetch.mock.calls[0][0]).searchParams.get('external_number')).toBe('113-TEST-ORDER');
+  });
+
   test('submits payload with bearer token and returns external id', async () => {
     global.fetch.mockResolvedValueOnce({
       ok: true,
@@ -208,6 +254,7 @@ describe('merchize submit adapter', () => {
     expect(result).toMatchObject({
       provider: 'MERCHIZE',
       externalId: 'MZ-ID-1',
+      importPending: true,
       response: { success: true },
     });
   });

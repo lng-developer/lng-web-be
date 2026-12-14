@@ -1,5 +1,5 @@
 const {
-  selectTracking, cleanString, trackingDates,
+  selectTracking, cleanString, trackingDates, trackingMethod,
   normalizeVendorTrackingPayload,
 } = require('../vendorTrackingNormalizer.service');
 const requestJson = require('./requestJson');
@@ -29,6 +29,7 @@ function normalizeMerchizeTracking(externalOrderId, payload = {}, vendorOrderCod
     provider: 'MERCHIZE',
     externalOrderId,
     vendorOrderCode: cleanString(row?.code) || (row?.name && vendorOrderCode ? vendorOrderCode : null),
+    ...trackingMethod(selected, row),
     carrier: cleanString(selected.tracking_company || selected.carrier || row.tracking_company || row.carrier),
     trackingNumber: cleanString(selected.tracking_number || selected.trackingNumber),
     trackingUrl: cleanString(selected.tracking_url || selected.trackingUrl || row.tracking_url || row.trackingUrl),
@@ -60,6 +61,7 @@ function normalizeMerchizeOrderDetail(externalOrderId, payload = {}, vendorOrder
     provider: 'MERCHIZE',
     externalOrderId,
     vendorOrderCode: cleanString(row?.code) || null,
+    ...trackingMethod(shipment, row),
     carrier: cleanString(shipment?.tracking_company || shipment?.carrier || row?.tracking_company || row?.carrier),
     trackingNumber: cleanString(shipment?.tracking_number || shipment?.trackingNumber),
     trackingUrl: cleanString(shipment?.tracking_url || shipment?.trackingUrl || row?.tracking_url || row?.trackingUrl),
@@ -136,7 +138,12 @@ module.exports = Object.freeze({
     ) {
       const detail = normalizeMerchizeOrderDetail(reference || vendorOrderCode, detailResult.json, vendorOrderCode);
       if (trackingOk) selectTracking([tracking, detail]);
-      if (trackingOk && tracking.trackingNumber) return { ...tracking, vendorOrderCode: detail.vendorOrderCode || tracking.vendorOrderCode };
+      if (trackingOk && tracking.trackingNumber) return {
+        ...tracking,
+        ...(detail.trackingNumber === tracking.trackingNumber && !tracking.vendorShipMethod
+          && detail.vendorShipMethod && { vendorShipMethod: detail.vendorShipMethod }),
+        vendorOrderCode: detail.vendorOrderCode || tracking.vendorOrderCode,
+      };
       if (trackingOk && detail.vendorOrderCode) {
         const matched = normalizeMerchizeTracking(reference || detail.vendorOrderCode, result.json || {}, detail.vendorOrderCode);
         if (matched.trackingNumber) return matched;

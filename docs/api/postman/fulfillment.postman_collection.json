@@ -68,6 +68,10 @@
     {
       "key": "vendorWebhookSecret",
       "value": "replace-locally"
+    },
+    {
+      "key": "trackingRecheckJobId",
+      "value": ""
     }
   ],
   "item": [
@@ -102,6 +106,139 @@
                 {
                   "key": "sort",
                   "value": "-updatedAt"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Pending Tracking",
+      "item": [
+        {
+          "name": "GET /api/fulfillment/pending-tracking/shipment-ids",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/pending-tracking/shipment-ids?provider=MANGOTEE&page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "pending-tracking",
+                "shipment-ids"
+              ],
+              "query": [
+                {
+                  "key": "provider",
+                  "value": "MANGOTEE"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Tracking Recheck Jobs",
+      "item": [
+        {
+          "name": "POST /api/fulfillment/tracking-recheck-jobs",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/tracking-recheck-jobs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "tracking-recheck-jobs"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"provider\": \"MANGOTEE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "GET /api/fulfillment/tracking-recheck-jobs/:id",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/tracking-recheck-jobs/{{trackingRecheckJobId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "tracking-recheck-jobs",
+                "{{trackingRecheckJobId}}"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{trackingRecheckJobId}}"
                 }
               ]
             },

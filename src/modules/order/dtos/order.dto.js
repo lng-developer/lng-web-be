@@ -1,4 +1,5 @@
 const { deriveOrderItemWorkflow } = require('../services/orderWorkflow.service');
+const { toMarketplaceItemFields, toOriginalSku } = require('./orderItem.dto');
 
 function toId(value) {
   return value === undefined || value === null ? null : String(value);
@@ -214,7 +215,7 @@ function toExpandedOrderSummary(order = {}) {
 
 function toExpandedOrderItem(item = {}) {
   return {
-    ...require('./orderItem.dto').toMarketplaceItemFields(item),
+    ...toMarketplaceItemFields(item),
     id: toId(item._id || item.id),
     externalItemId: item.externalItemId,
     sku: item.sku || null,
@@ -345,6 +346,7 @@ function toWorkbenchProduction(production = null) {
     scaleStatus: production.scaleStatus || null,
     qcStatus: production.qcStatus || null,
     scaleBy: toWorkbenchScaleBy(production),
+    ...(production.scaleWorkers?.length ? { scaleWorkers: production.scaleWorkers.map(toWorkbenchAssignee) } : {}),
     qcBy: toId(production.qcBy),
     ...(production.qcByUser ? { qcByUser: production.qcByUser } : {}),
     ...(production.scaledOutputs?.length ? { scaledOutputs: production.scaledOutputs } : {}),
@@ -516,6 +518,7 @@ function toWorkbenchMapping(fulfillmentPlan = null, listingVariant = null, listi
       code: vendorCostCenter.code || null,
       name: vendorCostCenter.name || null,
       sku: vendorCostCenter.sku || null,
+      ...(vendorCostCenter.productionLine && { productionLine: vendorCostCenter.productionLine }),
       lngCode: vendorCostCenter.lngCode || null,
       size: vendorCostCenter.standardSize || vendorCostCenter.vendorSize || null,
       color: vendorCostCenter.standardColor || vendorCostCenter.vendorColor || null,
@@ -529,7 +532,7 @@ function toWorkbenchItem(row = {}) {
 
   return {
     item: {
-      ...require('./orderItem.dto').toMarketplaceItemFields({
+      ...toMarketplaceItemFields({
         ...item,
         salesChannelCode: item.salesChannelCode || row.order?.salesChannelCode,
         externalListingId: item.externalListingId || row.listing?.etsyListingId,
@@ -538,6 +541,7 @@ function toWorkbenchItem(row = {}) {
       orderId: toId(item.orderId),
       externalItemId: item.externalItemId || null,
       sku: item.sku || null,
+      originalSku: toOriginalSku(item),
       title: item.title || null,
       asin: item.asin || row.listing?.asin || null,
       quantity: item.quantity || 0,
@@ -585,11 +589,34 @@ function toWorkbenchItem(row = {}) {
   };
 }
 
-function toOrderWorkbenchDto(result = {}) {
+function toWorkbenchTableOrder(row) {
+  const { id, externalOrderId, createdAt, orderedAt, shipByDate, status, buyer, pricing, shopId, shop,
+    addressValidationStatus, shippingService, caseStatus, caseTitle } = toWorkbenchOrder(row);
+  return { id, externalOrderId, createdAt, orderedAt, shipByDate, status, buyer: { name: buyer.name }, shopId, shop,
+    pricing: { baseCostAmount: pricing.baseCostAmount, totalCostAmount: pricing.totalCostAmount, currency: pricing.currency },
+    addressValidationStatus, shippingService: { name: shippingService.name, level: shippingService.level }, caseStatus, caseTitle };
+}
+
+function toWorkbenchTableItem(row, order) {
+  const { item = {}, fulfillmentPlan, production } = row;
+  const { stage } = deriveOrderItemWorkflow({
+    item, order, customization: row.customization, mapping: fulfillmentPlan,
+    listing: row.listing, production, shipment: row.tracking,
+  });
+  return {
+    item: { id: toId(item._id || item.id), sku: item.sku || null, status: item.status || null },
+    workflow: { stage },
+    mapping: fulfillmentPlan ? { status: fulfillmentPlan.status || null } : null,
+    production: production ? { status: production.status || production.productionStatus || null } : null,
+  };
+}
+
+function toOrderWorkbenchDto(result = {}, view) {
   return {
     items: (result.items || []).map((row) => ({
-      order: toWorkbenchOrder(row),
-      items: (row.items || []).map((item) => toWorkbenchItem({ ...item, order: row.order })),
+      order: view === 'table' ? toWorkbenchTableOrder(row) : toWorkbenchOrder(row),
+      items: (row.items || []).map((item) => view === 'table'
+        ? toWorkbenchTableItem(item, row.order) : toWorkbenchItem({ ...item, order: row.order })),
     })),
     pagination: toPagination(result),
     ...(result.totalItems !== undefined ? { totalItems: result.totalItems } : {}),

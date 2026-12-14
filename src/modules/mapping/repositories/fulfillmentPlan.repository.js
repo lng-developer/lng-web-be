@@ -2,7 +2,7 @@ const FulfillmentPlan = require('../models/fulfillmentPlan.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination } = require('../../../shared/utils/pagination');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
-const { fulfillmentPipelineStageBlockers } = require('../constants/fulfillmentPlan.constants');
+const { fulfillmentPipelineStageBlockers, fulfillmentPlanStatuses } = require('../constants/fulfillmentPlan.constants');
 
 const { BSON } = mongoose.mongo;
 const centerPath = 'snapshot.vendorCostCenter';
@@ -78,11 +78,12 @@ async function updateSnapshot(orderItemId, snapshot, { session } = {}) {
   ).lean());
 }
 
-async function listByOrderItemIds(orderItemIds = []) {
+async function listByOrderItemIds(orderItemIds = [], { session } = {}) {
   if (!orderItemIds.length) return [];
-  const plans = await FulfillmentPlan.find({ orderItemId: { $in: orderItemIds } })
-    .select('orderId orderItemId listingId listingVariantId status selectionMode snapshot _packedBson blockingReasons checks resolvedAt createdAt updatedAt')
-    .lean();
+  const query = FulfillmentPlan.find({ orderItemId: { $in: orderItemIds } })
+    .select('orderId orderItemId listingId listingVariantId status selectionMode snapshot _packedBson blockingReasons checks resolvedAt createdAt updatedAt');
+  if (session) query.session(session);
+  const plans = await query.lean();
   return plans.map(readPlan);
 }
 
@@ -141,13 +142,14 @@ async function listBlockedOrderItemIdsForRuleScope(query = {}) {
     .lean();
 }
 
-async function upsertByOrderItem(orderItemId, payload) {
+async function upsertByOrderItem(orderItemId, payload, { session } = {}) {
   const update = await planWrite(payload);
   return readPlan(await FulfillmentPlan.findOneAndUpdate(
     { orderItemId },
     update,
     {
       upsert: true,
+      session,
       returnDocument: 'after',
       runValidators: true,
       setDefaultsOnInsert: true,
@@ -199,7 +201,7 @@ const liveOrderItemStages = Object.freeze([
 
 async function listUnmatched(query = {}) {
   const { page, limit } = normalizePagination(query);
-  const filter = { ...buildFilter(query), status: 'BLOCKED' };
+  const filter = { ...buildFilter(query), status: fulfillmentPlanStatuses.BLOCKED };
   if (query.blocker) filter.blockingReasons = query.blocker;
   if (query.blockers?.length) filter.blockingReasons = { $in: query.blockers };
   if (query.age) {
@@ -257,6 +259,7 @@ async function summarize(query = {}) {
           { $group: { _id: '$blockingReasons', count: { $sum: 1 } } },
         ],
         byStage: [
+          { $match: { status: fulfillmentPlanStatuses.BLOCKED } },
           {
             $project: {
               stages: {

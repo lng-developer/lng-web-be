@@ -343,11 +343,15 @@ function normalizeSkuNormalizePayload(payload = {}, { defaults = false } = {}) {
       'salesChannelCode',
       'marketplaceCode',
       'configCode',
+      'asin',
       'patternType',
       'segmentRole',
       'outputAction',
       'replacementValue',
     ]),
+    ...(Object.prototype.hasOwnProperty.call(payload, 'amazonAdsCampaignId')
+      ? { amazonAdsCampaignId: String(payload.amazonAdsCampaignId || '').trim() || null }
+      : {}),
     ...(Object.prototype.hasOwnProperty.call(payload, 'appliesWhenValues') || defaults
       ? { appliesWhenValues: (payload.appliesWhenValues || []).map(normalizeUpper).filter(Boolean) }
       : {}),
@@ -356,13 +360,19 @@ function normalizeSkuNormalizePayload(payload = {}, { defaults = false } = {}) {
 }
 
 function assertSellerRuleDates(rule) {
+  if ((rule.asin || rule.amazonAdsCampaignId) && (!isSellerRule(rule) || !hasSellerCodes(rule))) {
+    throw validationError('ASIN and campaign selectors require a first-segment seller code replacement');
+  }
+  if (rule.amazonAdsCampaignId && !isAmazonAdsSellerRule(rule)) {
+    throw validationError('Campaign ID requires an Amazon seller mapping', { field: 'amazonAdsCampaignId' });
+  }
   if (rule.ordersEffectiveFrom && (!isSellerRule(rule) || !hasSellerCodes(rule))) {
     throw validationError('Orders effective date requires a first-segment seller code replacement', {
       field: 'ordersEffectiveFrom',
     });
   }
   if (rule.amazonAdsEffectiveFrom && !isAmazonAdsSellerRule(rule)) {
-    throw validationError('Amazon Ads requires a first-segment employee code replacement without a SKU config', {
+    throw validationError('Amazon Ads requires an Amazon seller mapping and an ASIN or Campaign ID when using a SKU config', {
       field: 'amazonAdsEffectiveFrom',
     });
   }
@@ -682,6 +692,8 @@ async function updateSkuNormalizeRule(ruleId, patch, authContext = {}) {
     'salesChannelCode',
     'marketplaceCode',
     'configCode',
+    'asin',
+    'amazonAdsCampaignId',
     'patternType',
     'segmentIndex',
     'segmentRole',
@@ -829,7 +841,9 @@ async function listActiveSkuNormalizeRulesForContext(context = {}, { includeRule
 
 async function normalizeSkuForContext(sku, context = {}) {
   const rules = await listActiveSkuNormalizeRulesForContext(context);
-  return applySkuNormalizeRules(sku, rules.filter((rule) => isOrderRuleEffective(rule, context.orderedAt)));
+  return applySkuNormalizeRules(sku, rules.filter((rule) => isOrderRuleEffective(rule, context.orderedAt)), {
+    asin: context.asin,
+  });
 }
 
 async function normalizeAmazonAdsSellerRows(rows, context) {
@@ -844,7 +858,11 @@ async function normalizeAmazonAdsSellerRows(rows, context) {
     if (!row.reportDate || !row.sellerEmployeeCode) return row;
     const reportDay = row.reportDate.toISOString().slice(0, 10);
     const applicable = rules.filter((rule) => rule.amazonAdsEffectiveFrom <= reportDay);
-    const { canonicalSku } = applySkuNormalizeRules(row.sellerEmployeeCode, applicable);
+    const { canonicalSku } = applySkuNormalizeRules(row.sellerEmployeeCode, applicable, {
+      amazonAds: true,
+      campaignId: row.campaignId,
+      campaignName: row.campaignName,
+    });
     return { ...row, sellerEmployeeCode: canonicalSku };
   });
 }
@@ -878,7 +896,7 @@ function normalizeEvaluationRule(ruleType, rule) {
 }
 
 function evaluateSkuNormalizeSample(rule, input) {
-  const result = applySkuNormalizeRules(input, [rule]);
+  const result = applySkuNormalizeRules(input, [rule], { asin: rule.asin });
   return { input, output: result.canonicalSku, matched: result.appliedRuleIds.length > 0 };
 }
 
@@ -943,6 +961,9 @@ function sameRulePattern(ruleType, left, right) {
   if (ruleType === 'skuNormalize') {
     return left.patternType === right.patternType
       && left.segmentIndex === right.segmentIndex
+      && (sameScopeValue(left.asin, right.asin)
+        || (left.amazonAdsEffectiveFrom && right.amazonAdsEffectiveFrom && left.amazonAdsCampaignId
+          && sameScopeValue(left.amazonAdsCampaignId, right.amazonAdsCampaignId)))
       && (left.appliesWhenValues || []).some((value) => (right.appliesWhenValues || [])
         .map(normalizeUpper).includes(normalizeUpper(value)));
   }
@@ -1343,7 +1364,7 @@ async function buildNormalizedInputs({
   parsingConfig = {},
 } = {}) {
   const rawInputs = toRawInputs(customerInputs);
-  const rules = await normalizationRepository.listActiveForContext(context);
+  const rules = rawInputs.length ? await normalizationRepository.listActiveForContext(context) : [];
   const ruleInputs = rawInputs.flatMap((input) => {
     const matched = rules
       .filter((rule) => ruleMatches(rule, input))

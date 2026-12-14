@@ -80,12 +80,352 @@
     {
       "key": "sha256",
       "value": ""
+    },
+    {
+      "key": "attendanceDeviceToken",
+      "value": ""
+    },
+    {
+      "key": "attendanceRunId",
+      "value": ""
+    },
+    {
+      "key": "attendanceLeaseToken",
+      "value": ""
     }
   ],
   "item": [
     {
       "name": "Integrations",
       "item": [
+        {
+          "name": "GET /api/hr/integrations/sql-attendance/device-control",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-control"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/integrations/sql-attendance/device-control/cancel",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/cancel",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-control",
+                "cancel"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{attendanceRunId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/integrations/sql-attendance/device-control/finish",
+          "request": {
+            "description": "Attendance device worker token required.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Device-Token",
+                "value": "{{attendanceDeviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/finish",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-control",
+                "finish"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{attendanceRunId}}\",\n  \"leaseToken\": \"{{attendanceLeaseToken}}\",\n  \"success\": true,\n  \"count\": 1\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/integrations/sql-attendance/device-control/poll",
+          "request": {
+            "description": "Attendance device worker token required.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Device-Token",
+                "value": "{{attendanceDeviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/poll",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-control",
+                "poll"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/integrations/sql-attendance/device-control/renew",
+          "request": {
+            "description": "Attendance device worker token required.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Device-Token",
+                "value": "{{attendanceDeviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/renew",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-control",
+                "renew"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"id\": \"{{attendanceRunId}}\",\n  \"leaseToken\": \"{{attendanceLeaseToken}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/integrations/sql-attendance/device-control/runs",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/runs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-control",
+                "runs"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fromDate\": \"2026-12-10\",\n  \"toDate\": \"2026-12-10\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PUT /api/hr/integrations/sql-attendance/device-control/schedule",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/schedule",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-control",
+                "schedule"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"enabled\": false,\n  \"time\": \"22:00\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/integrations/sql-attendance/device-punches",
+          "request": {
+            "description": "Attendance device worker token required.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "X-Device-Token",
+                "value": "{{attendanceDeviceToken}}"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-punches",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "integrations",
+                "sql-attendance",
+                "device-punches"
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"punches\": [\n    {\n      \"employeeCode\": \"J2508\",\n      \"occurredAt\": \"2026-12-10T01:00:00.000Z\"\n    }\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
         {
           "name": "GET /api/hr/integrations/sql-attendance/status",
           "request": {

@@ -257,6 +257,20 @@ describe('vendorSubmission routes', () => {
     });
   });
 
+  test('passes the explicit direct resend option to retry', async () => {
+    service.retry.mockResolvedValue({ id: submissionId, status: 'SUBMITTED' });
+    const result = await request(createServer(), {
+      method: 'POST',
+      path: `/${submissionId}/retry`,
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['VENDOR_SUBMISSIONS:WRITE'] }) },
+      body: { reason: 'Vendor rejection resolved', resend: true },
+    });
+    expect(result.statusCode).toBe(200);
+    expect(service.retry).toHaveBeenCalledWith(submissionId, {
+      reason: 'Vendor rejection resolved', resend: true,
+    }, expect.objectContaining({ permissions: ['VENDOR_SUBMISSIONS:WRITE'] }));
+  });
+
   test('submit to vendor requires write permission and defaults to dry run', async () => {
     service.submitToVendor.mockResolvedValue({
       provider: 'MERCHIZE',
@@ -288,6 +302,18 @@ describe('vendorSubmission routes', () => {
       source: 'HTTP',
       auditContext: expect.objectContaining({ requestId: null }),
     });
+  });
+
+  test('requires write access, a vendor reference and the displayed amount for Place', async () => {
+    const path = '/' + submissionId + '/place';
+    const body = { vendorExternalOrderId: 'TEST-1', expectedTotalAmount: 1100 };
+    const post = (permission, data) => request(createServer(), { method: 'POST', path, body: data,
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: [permission] }) } });
+    expect((await post('VENDOR_SUBMISSIONS:READ', body)).statusCode).toBe(403);
+    expect((await post('VENDOR_SUBMISSIONS:WRITE', {})).statusCode).toBe(400);
+    service.placeTwinklprintOrder.mockResolvedValueOnce({ status: 'SUBMITTED' });
+    expect((await post('VENDOR_SUBMISSIONS:WRITE', body)).statusCode).toBe(200);
+    expect(service.placeTwinklprintOrder).toHaveBeenCalledWith(submissionId, body, expect.any(Object));
   });
 
   test('forwards explicit dryRun false to the submit service', async () => {

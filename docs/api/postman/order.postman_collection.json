@@ -1448,7 +1448,7 @@
         {
           "name": "GET /api/orders/recheck-jobs/:jobId",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE, MAPPING:WRITE.",
             "method": "GET",
             "header": [],
             "url": {
@@ -1561,6 +1561,42 @@
                 {
                   "key": "limit",
                   "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/orders/workbench/details",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/orders/workbench/details?recordIds={{orderItemId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "orders",
+                "workbench",
+                "details"
+              ],
+              "query": [
+                {
+                  "key": "recordIds",
+                  "value": "{{orderItemId}}"
                 }
               ]
             },

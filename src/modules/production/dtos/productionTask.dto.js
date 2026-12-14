@@ -530,6 +530,32 @@ function toProductionTaskDto(task) {
   };
 }
 
+function toProductionTaskTableDto(task, isQcView) {
+  return {
+    detailProjection: isQcView ? 'qc-summary' : 'summary',
+    id: toId(task),
+    status: task.status,
+    qcStatus: task.qcStatus,
+    ...(!isQcView && {
+      designType: task.designType || null,
+      scaleContext: { use: { listing: { scaleDifficulty: task.listingSnapshot?.scaleDifficulty || null } } },
+    }),
+    shopId: toId(task.shopId),
+    shop: toShopDto(task),
+    seller: toSellerDto(task),
+    assignedDesignUserId: toId(task.assignedDesignUserId),
+    ...assignmentUserFields(task),
+    orderItem: {
+      externalOrderId: task.orderItemSnapshot?.externalOrderId || null,
+      salesChannelCode: task.orderItemSnapshot?.salesChannelCode || null,
+    },
+    createdAt: task.createdAt,
+    updatedAt: task.updatedAt,
+    orderDate: task.orderSnapshot?.orderedAt || task.createdAt || null,
+    shipByDate: task.orderSnapshot?.shipByDate || null,
+  };
+}
+
 function toProductionTaskSummaryDto(task) {
   if (!task) return null;
   return {
@@ -610,4 +636,5 @@ module.exports = {
   toQcTaskSummaryDto,
   toProductionTaskDto,
   toProductionTaskSummaryDto,
+  toProductionTaskTableDto,
 };

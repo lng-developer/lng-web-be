@@ -1,6 +1,6 @@
 const shipmentPublic = require('../../shipment/public');
 const { printMethodValues } = require('../../../shared/constants/printMethods');
-const { fetchReadOnly } = require('../../../shared/utils/outboundPolicy');
+const { assertOutboundAllowed, fetchReadOnly } = require('../../../shared/utils/outboundPolicy');
 
 const CONNECTION_PROBE_ORDER_ID = '__connection_test__';
 const BURGERPRINTS_API_BASE_URL = 'https://api.burgerprints.com/v2';
@@ -26,7 +26,7 @@ async function fetchMangoteeProductionLines({ credential } = {}) {
   };
 }
 
-async function fetchMangoteeCatalog({ credential, query = {} } = {}) {
+async function fetchMangoteeCatalog({ credential, query = {}, signal } = {}) {
   const baseUrl = String(credential?.baseUrl || 'https://v3.mangoteeprints.com/api/public/v1').replace(/\/+$/, '');
   const apiKey = credential?.accessToken || credential?.apiKey;
   if (!baseUrl || !apiKey) throw new Error('MANGOTEE catalog credentials are not configured');
@@ -42,6 +42,7 @@ async function fetchMangoteeCatalog({ credential, query = {} } = {}) {
   }
 
   const response = await fetch(url, {
+    signal,
     headers: { Accept: 'application/json', 'X-API-Key': apiKey },
   });
   const body = await response.json().catch(() => ({}));
@@ -63,7 +64,7 @@ async function fetchMangoteeCatalog({ credential, query = {} } = {}) {
   };
 }
 
-async function fetchMangoteeVariations({ credential, productId, productName, page = 1, limit = 200 } = {}) {
+async function fetchMangoteeVariations({ credential, productId, productName, page = 1, limit = 200, signal } = {}) {
   const baseUrl = String(credential?.baseUrl || 'https://v3.mangoteeprints.com/api/public/v1').replace(/\/+$/, '');
   const apiKey = credential?.accessToken || credential?.apiKey;
   const targetId = productId || productName;
@@ -75,7 +76,7 @@ async function fetchMangoteeVariations({ credential, productId, productName, pag
     productsUrl.searchParams.set('page', '1');
     productsUrl.searchParams.set('limit', '50');
     productsUrl.searchParams.set('name', String(productName).trim());
-    const productsResponse = await fetch(productsUrl, { headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
+    const productsResponse = await fetch(productsUrl, { signal, headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
     const productsBody = await productsResponse.json().catch(() => ({}));
     const pData = productsBody.data || productsBody || {};
     const productList = Array.isArray(pData.items) ? pData.items : Array.isArray(pData) ? pData : [];
@@ -87,7 +88,7 @@ async function fetchMangoteeVariations({ credential, productId, productName, pag
   const url = new URL(`${baseUrl}/products/${encodeURIComponent(resolvedProductId)}/variations`);
   url.searchParams.set('page', String(page));
   url.searchParams.set('limit', String(limit));
-  const response = await fetch(url, { headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
+  const response = await fetch(url, { signal, headers: { Accept: 'application/json', 'X-API-Key': apiKey } });
   const body = await response.json().catch(() => ({}));
   if (!response.ok || body.status === false) throw new Error('MANGOTEE variations request failed');
   const vData = body.data || body || {};
@@ -243,11 +244,19 @@ async function fetchLenfulOrder({ credential, orderNumber } = {}) {
 function getAdapter(adapterKey) {
   const provider = String(adapterKey || '').trim().toUpperCase();
   if (!provider) return null;
+  if (provider === 'TWINKLPRINT') return require('./twinklprint.adapter');
+  if (provider === 'BEEFUL') return require('./beeful.adapter');
   if (provider === 'BURGERPRINTS') return Object.freeze({
     provider,
     async fetchCatalog({ credential, query = {} } = {}) {
-      const baseUrl = String(credential?.baseUrl || BURGERPRINTS_API_BASE_URL).replace(/\/+$/, '');
-      if (!credential?.accessToken) throw new Error('BURGERPRINTS API key is not configured');
+      const development = process.env.APP_ENV === 'development';
+      const baseUrl = development
+        ? BURGERPRINTS_API_BASE_URL
+        : String(credential?.baseUrl || BURGERPRINTS_API_BASE_URL).replace(/\/+$/, '');
+      const accessToken = development ? process.env.BURGERPRINTS_LOCAL_CATALOG_API_KEY?.trim() : credential?.accessToken;
+      const enabled = process.env.BURGERPRINTS_LOCAL_CATALOG_ENABLED === 'true' && Boolean(accessToken);
+      if (development && !enabled) assertOutboundAllowed();
+      if (!accessToken) throw new Error('BURGERPRINTS API key is not configured');
       const page = Number(query.page || 1);
       const limit = Number(query.limit || 20);
       const search = String(query.q || '').trim().toLowerCase();
@@ -256,11 +265,11 @@ function getAdapter(adapterKey) {
         url.searchParams.set('page', String(requestedPage));
         url.searchParams.set('page_size', String(pageSize));
         const response = await fetchReadOnly(url, {
-          headers: { Accept: 'application/json', 'api-key': credential.accessToken },
+          headers: { Accept: 'application/json', 'api-key': accessToken },
           signal: AbortSignal.timeout(12000),
         }, {
           endpoint: `${BURGERPRINTS_API_BASE_URL}/product`,
-          enabled: process.env.BURGERPRINTS_LOCAL_CATALOG_ENABLED === 'true',
+          enabled,
         });
         const body = await response.json().catch(() => ({}));
         if (!response.ok || Number(body.code) !== 200 || !Array.isArray(body.data?.result)) throw new Error('BURGERPRINTS catalog request failed');

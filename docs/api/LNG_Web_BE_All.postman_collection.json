@@ -318,6 +318,10 @@
       "value": "2026-12"
     },
     {
+      "key": "trackingRecheckJobId",
+      "value": ""
+    },
+    {
       "key": "profileId",
       "value": "64b000000000000000000001"
     },
@@ -395,6 +399,18 @@
     },
     {
       "key": "sha256",
+      "value": ""
+    },
+    {
+      "key": "attendanceDeviceToken",
+      "value": ""
+    },
+    {
+      "key": "attendanceRunId",
+      "value": ""
+    },
+    {
+      "key": "attendanceLeaseToken",
       "value": ""
     },
     {
@@ -7095,6 +7111,43 @@
               }
             },
             {
+              "name": "GET /api/finance/settlements/:settlementId/order-reconciliation",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/finance/settlements/{{settlementId}}/order-reconciliation",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "finance",
+                    "settlements",
+                    "{{settlementId}}",
+                    "order-reconciliation"
+                  ],
+                  "variable": [
+                    {
+                      "key": "settlementId",
+                      "value": "{{settlementId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
               "name": "POST /api/finance/settlements/:settlementId/reconcile",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): FINANCE:WRITE.",
@@ -7251,6 +7304,139 @@
                     {
                       "key": "sort",
                       "value": "-updatedAt"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Pending Tracking",
+          "item": [
+            {
+              "name": "GET /api/fulfillment/pending-tracking/shipment-ids",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/fulfillment/pending-tracking/shipment-ids?provider=MANGOTEE&page=1&limit=20",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "fulfillment",
+                    "pending-tracking",
+                    "shipment-ids"
+                  ],
+                  "query": [
+                    {
+                      "key": "provider",
+                      "value": "MANGOTEE"
+                    },
+                    {
+                      "key": "page",
+                      "value": "1"
+                    },
+                    {
+                      "key": "limit",
+                      "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Tracking Recheck Jobs",
+          "item": [
+            {
+              "name": "POST /api/fulfillment/tracking-recheck-jobs",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/fulfillment/tracking-recheck-jobs",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "fulfillment",
+                    "tracking-recheck-jobs"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"provider\": \"MANGOTEE\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/fulfillment/tracking-recheck-jobs/:id",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/fulfillment/tracking-recheck-jobs/{{trackingRecheckJobId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "fulfillment",
+                    "tracking-recheck-jobs",
+                    "{{trackingRecheckJobId}}"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{trackingRecheckJobId}}"
                     }
                   ]
                 },
@@ -11911,6 +12097,334 @@
           "name": "Integrations",
           "item": [
             {
+              "name": "GET /api/hr/integrations/sql-attendance/device-control",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-control"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/hr/integrations/sql-attendance/device-control/cancel",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/cancel",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-control",
+                    "cancel"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"id\": \"{{attendanceRunId}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/hr/integrations/sql-attendance/device-control/finish",
+              "request": {
+                "description": "Attendance device worker token required.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Device-Token",
+                    "value": "{{attendanceDeviceToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/finish",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-control",
+                    "finish"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"id\": \"{{attendanceRunId}}\",\n  \"leaseToken\": \"{{attendanceLeaseToken}}\",\n  \"success\": true,\n  \"count\": 1\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/hr/integrations/sql-attendance/device-control/poll",
+              "request": {
+                "description": "Attendance device worker token required.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Device-Token",
+                    "value": "{{attendanceDeviceToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/poll",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-control",
+                    "poll"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/hr/integrations/sql-attendance/device-control/renew",
+              "request": {
+                "description": "Attendance device worker token required.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Device-Token",
+                    "value": "{{attendanceDeviceToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/renew",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-control",
+                    "renew"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"id\": \"{{attendanceRunId}}\",\n  \"leaseToken\": \"{{attendanceLeaseToken}}\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/hr/integrations/sql-attendance/device-control/runs",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/runs",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-control",
+                    "runs"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"fromDate\": \"2026-12-10\",\n  \"toDate\": \"2026-12-10\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "PUT /api/hr/integrations/sql-attendance/device-control/schedule",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
+                "method": "PUT",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-control/schedule",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-control",
+                    "schedule"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"enabled\": false,\n  \"time\": \"22:00\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/hr/integrations/sql-attendance/device-punches",
+              "request": {
+                "description": "Attendance device worker token required.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "X-Device-Token",
+                    "value": "{{attendanceDeviceToken}}"
+                  },
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/hr/integrations/sql-attendance/device-punches",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "hr",
+                    "integrations",
+                    "sql-attendance",
+                    "device-punches"
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"punches\": [\n    {\n      \"employeeCode\": \"J2508\",\n      \"occurredAt\": \"2026-12-10T01:00:00.000Z\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
               "name": "GET /api/hr/integrations/sql-attendance/status",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): HR_INTEGRATIONS:MANAGE, HR_ATTENDANCE:MANAGE.",
@@ -16280,7 +16794,7 @@
             {
               "name": "GET /api/orders/recheck-jobs/:jobId",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
+                "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE, MAPPING:WRITE.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -16393,6 +16907,42 @@
                     {
                       "key": "limit",
                       "value": "20"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/orders/workbench/details",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/orders/workbench/details?recordIds={{orderItemId}}",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "orders",
+                    "workbench",
+                    "details"
+                  ],
+                  "query": [
+                    {
+                      "key": "recordIds",
+                      "value": "{{orderItemId}}"
                     }
                   ]
                 },
@@ -18485,7 +19035,7 @@
                 "method": "GET",
                 "header": [],
                 "url": {
-                  "raw": "{{baseUrl}}/api/reports/finance/by-seller?dateFrom=2026-08-01&dateTo=2026-08-31",
+                  "raw": "{{baseUrl}}/api/reports/finance/by-seller?dateFrom=2026-08-01&dateTo=2026-08-31&includeSellerAvatars=true",
                   "host": [
                     "{{baseUrl}}"
                   ],
@@ -18503,6 +19053,10 @@
                     {
                       "key": "dateTo",
                       "value": "2026-08-31"
+                    },
+                    {
+                      "key": "includeSellerAvatars",
+                      "value": "true"
                     }
                   ]
                 },
@@ -19024,6 +19578,56 @@
                       "type": "string"
                     }
                   ]
+                }
+              }
+            },
+            {
+              "name": "PATCH /api/shipments/:id/marketplace-confirmation",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/shipments/{{id}}/marketplace-confirmation",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "shipments",
+                    "{{id}}",
+                    "marketplace-confirmation"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"status\": \"CONFIRMED\",\n  \"expectedStatus\": \"SUBMITTED\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             },
@@ -20286,6 +20890,179 @@
               }
             },
             {
+              "name": "GET /api/vendors/:vendorId/integration/beeful/catalog",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/beeful/catalog",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "beeful",
+                    "catalog"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/:vendorId/integration/beeful/catalog/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/beeful/catalog/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "beeful",
+                    "catalog",
+                    "import"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"styles\": [\n    \"TEE-001\"\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/beeful/order",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/beeful/order?orderNumber=ORDER-001",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "beeful",
+                    "order"
+                  ],
+                  "query": [
+                    {
+                      "key": "orderNumber",
+                      "value": "ORDER-001"
+                    }
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/beeful/products",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/beeful/products",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "beeful",
+                    "products"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
               "name": "GET /api/vendors/:vendorId/integration/burgerprints/catalog",
               "request": {
                 "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
@@ -20910,6 +21687,97 @@
                       "type": "string"
                     }
                   ]
+                }
+              }
+            },
+            {
+              "name": "GET /api/vendors/:vendorId/integration/twinklprint/catalog",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:READ.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/twinklprint/catalog",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "twinklprint",
+                    "catalog"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/vendors/:vendorId/integration/twinklprint/catalog/import",
+              "request": {
+                "description": "Bearer token required. Permissions (ALL): VENDORS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendors/{{vendorId}}/integration/twinklprint/catalog/import",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendors",
+                    "{{vendorId}}",
+                    "integration",
+                    "twinklprint",
+                    "catalog",
+                    "import"
+                  ],
+                  "variable": [
+                    {
+                      "key": "vendorId",
+                      "value": "{{vendorId}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"products\": [\n    {\n      \"id\": \"TP-001\",\n      \"name\": \"T-shirt\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
                 }
               }
             }
@@ -21863,6 +22731,56 @@
               }
             },
             {
+              "name": "POST /api/vendor-submissions/:id/place",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/vendor-submissions/{{id}}/place",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "vendor-submissions",
+                    "{{id}}",
+                    "place"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"vendorExternalOrderId\": \"TWINKLPRINT-ORDER-001\",\n  \"expectedTotalAmount\": 1299\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
               "name": "POST /api/vendor-submissions/:id/reconcile",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:WRITE.",
@@ -22224,7 +23142,7 @@
             {
               "name": "GET /api/work-scores",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK.",
+                "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -22279,7 +23197,7 @@
             {
               "name": "GET /api/work-scores/:scoreId",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK.",
+                "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {
@@ -22482,7 +23400,7 @@
             {
               "name": "GET /api/work-scores/summary",
               "request": {
-                "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK.",
+                "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
                 "method": "GET",
                 "header": [],
                 "url": {

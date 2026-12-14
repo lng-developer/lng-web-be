@@ -1170,6 +1170,43 @@
           }
         },
         {
+          "name": "GET /api/finance/settlements/:settlementId/order-reconciliation",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/settlements/{{settlementId}}/order-reconciliation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "settlements",
+                "{{settlementId}}",
+                "order-reconciliation"
+              ],
+              "variable": [
+                {
+                  "key": "settlementId",
+                  "value": "{{settlementId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
           "name": "POST /api/finance/settlements/:settlementId/reconcile",
           "request": {
             "description": "Bearer token required. Permissions (ANY): FINANCE:WRITE.",
