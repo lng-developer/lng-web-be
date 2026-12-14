@@ -29,13 +29,13 @@ async function runOnce() {
       await vendorSubmissionPublic.reconcileMerchizeImports(Math.min(limit(), 5)).catch((error) => {
         logger.warn('merchize_import_recovery_failed', { errorCode: error.code || null });
       });
+      await retryPendingCosts().catch((error) => {
+        logger.warn('vendor_order_cost_retry_failed', { error });
+      });
       const result = await vendorSubmissionPublic.recheckReadyProductionTasks(
         { limit: limit() },
         { system: true, source: 'VENDOR_SUBMISSION_RECOVERY_SCHEDULER' },
       );
-      await retryPendingCosts().catch((error) => {
-        logger.warn('vendor_order_cost_retry_failed', { error });
-      });
       const level = result.checked || result.createdOrExisting || result.skipped ? 'info' : 'debug';
       logger[level]('vendor_submission_recovery_completed', result);
       return result;

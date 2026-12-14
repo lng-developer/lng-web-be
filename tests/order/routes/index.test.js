@@ -316,7 +316,7 @@ describe('order routes', () => {
     expect(orderQueryService.listOrderWorkbench).toHaveBeenCalledWith(
       expect.objectContaining({ page: 1, limit: 20, search: 'napkin' }),
       expect.objectContaining({ permissions: expect.arrayContaining(['ORDERS:READ']) }),
-      { rid: 'workbench-request', authTimings: { authAccount: 5420, employeeProfile: 17 } },
+      { rid: 'workbench-request', authTimings: { authAccount: 5420, employeeProfile: 17 }, includeActualCosts: true },
     );
   });
 

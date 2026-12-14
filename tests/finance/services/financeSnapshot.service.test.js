@@ -35,6 +35,7 @@ jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository'
   list: jest.fn(),
   listByOrder: jest.fn(),
   listByOrderItemIds: jest.fn(),
+  listFulfillmentCostFields: jest.fn(),
   summarizeOrderPnl: jest.fn(),
   summarizeBySeller: jest.fn(),
   summarizeSellerDaily: jest.fn(),
@@ -89,6 +90,19 @@ describe('financeSnapshot.service', () => {
   const shipmentId = '660000000000000000140007';
   let transactionSession;
 
+  test('Workbench costs require Finance read scope and return only confirmed effective totals', async () => {
+    await expect(service.listActualFulfillmentTotals([orderItemId], { permissions: ['ORDERS:READ'] })).resolves.toEqual([]);
+    expect(repository.listFulfillmentCostFields).not.toHaveBeenCalled();
+    repository.listFulfillmentCostFields.mockResolvedValueOnce([
+      { orderItemId, calculationVersion: 2, costSource: 'ACTUAL', effectiveFulfillmentCostAmount: 2479, currency: 'USD' },
+      { orderItemId: 'estimated', calculationVersion: 2, costSource: 'ESTIMATED', effectiveFulfillmentCostAmount: 1169, currency: 'USD' },
+      { orderItemId: 'mismatch', actualVendorTotalAmount: 100, actualVendorCurrency: 'EUR', currency: 'USD' },
+    ]);
+    const auth = { scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['FINANCE:READ'] }] };
+    await expect(service.listActualFulfillmentTotals([orderItemId], auth))
+      .resolves.toEqual([{ orderItemId, totalAmount: 2479, currency: 'USD' }]);
+    expect(repository.listFulfillmentCostFields).toHaveBeenCalledWith({ orderItemIds: [orderItemId], accessOr: [{ shopId }] });
+  });
   test('operating costs use Vietnam report days rather than UTC boundary dates', async () => {
     repository.summarizeBySeller.mockResolvedValueOnce([{ sellerAccountId: 'seller', currency: 'USD', revenueAmount: 10000, grossProfitAmount: 6000 }]);
     authPublic.listOperatingCostAccounts.mockResolvedValueOnce([{ _id: 'seller', operatingCostAmount: 100,

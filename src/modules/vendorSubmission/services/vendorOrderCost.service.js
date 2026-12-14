@@ -3,7 +3,7 @@ const financePublic = require('../../finance/public');
 const vendorPublic = require('../../vendor/public');
 const logger = require('../../../shared/utils/logger');
 const repository = require('../repositories/vendorSubmission.repository');
-const { vendorSubmissionStatuses } = require('../constants/vendorSubmission.constants');
+const { vendorSubmissionStatuses, twinklprintTerminalCostStatus } = require('../constants/vendorSubmission.constants');
 const adapter = require('./submitAdapters/registry');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 
@@ -234,7 +234,17 @@ async function syncSubmittedCosts(submission, members, options = {}) {
   const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
   const detail = await adapter.getAdapter(provider).fetchOrderDetail(externalId, {
     credential, reference, vendorOrderCode: submission.vendorOrderCode || owner?.vendorOrderCode,
+    ...(options.allowPendingCost && { allowPendingCost: true }),
   });
+  if (detail.pendingCost) {
+    if (provider === 'TWINKLPRINT' && !options.preview) {
+      if (detail.status === 'New' && !matchesVendorItems(members, detail.items)) {
+        throw new Error('Unverified vendor order membership');
+      }
+      await repository.recordTwinklprintReadback(members, detail.status, detail.awaitingPaymentAmount);
+    }
+    return [];
+  }
   const now = new Date();
   if (legacyMango || provider === 'TWINKLPRINT') {
     if (!matchesVendorItems(members, detail.items) || (legacyMango && detail.payment_status !== 'paid')) {
@@ -282,7 +292,7 @@ async function syncSubmittedCosts(submission, members, options = {}) {
 async function reconcileSubmittedCosts(id, options = {}) {
   const submission = await repository.findById(id);
   if (!submission || !canCheckCost(submission)) throw new Error('Submission is not eligible for vendor cost reconciliation');
-  return syncSubmittedCosts(submission, await repository.listCostBundle(submission), options);
+  return syncSubmittedCosts(submission, await repository.listCostBundle(submission), { ...options, allowPendingCost: false });
 }
 
 function persistSubmittedVendorCost(source) {
@@ -296,6 +306,7 @@ function persistSubmittedVendorCost(source) {
 function canCheckCost(row) {
   return detailProviders.has(row.provider) && row.status === vendorSubmissionStatuses.SUBMITTED
     && row.vendorExternalOrderId && !/^ASAMPLE/i.test(row.vendorExternalOrderId)
+    && (row.provider !== 'TWINKLPRINT' || !twinklprintTerminalCostStatus.test(row.submittedResponse?.status))
     && (row.provider === 'MANGOTEE' || row.payloadSnapshot?.vendorClientOrderId);
 }
 
@@ -317,7 +328,7 @@ async function trySyncSubmittedCosts(submission) {
       previousCheckedAt: anchor.vendorCostCheckedAt ?? null, checkedAt, nextCheckAt,
     });
     if (!pending) return false;
-    await syncSubmittedCosts(pending, members);
+    await syncSubmittedCosts(pending, members, { allowPendingCost: true });
     return true;
   } catch (error) {
     logger.warn('vendor_order_cost_sync_failed', { provider: submission.provider, submissionId: submissionId(submission),
