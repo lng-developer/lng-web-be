@@ -32,8 +32,11 @@ function lineKey(sku, quantity) {
 
 function matchesVendorItems(members, items) {
   if (!Array.isArray(items) || items.length !== members.length) return false;
-  const expected = members.map(({ payloadSnapshot: snap }) => lineKey(snap.vendorCostCenter?.sku,
-    Number(snap.fulfillQty ?? snap.orderItemSnapshot?.quantity ?? snap.orderItem?.quantity))).sort();
+  const bundle = findBundle(members);
+  const expected = members.map((row) => {
+    const snap = row.payloadSnapshot;
+    return lineKey(memberSku(row, bundle), Number(snap.fulfillQty ?? snap.orderItemSnapshot?.quantity ?? snap.orderItem?.quantity));
+  }).sort();
   const actual = items.map(item => lineKey(item.sku, Number(item.quantity))).sort();
   return isDeepStrictEqual(actual, expected);
 }

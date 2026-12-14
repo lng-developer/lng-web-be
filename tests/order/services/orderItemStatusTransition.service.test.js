@@ -30,6 +30,13 @@ const service = require('../../../src/modules/order/services/orderItemStatusTran
 const orderPublic = require('../../../src/modules/order/public');
 
 describe('orderItemStatusTransition.service', () => {
+  test('only a production case hold can move a ready item back to production', () => {
+    const hold = { source: 'PRODUCTION', openCase: true };
+    expect(service.canTransition('READY_TO_SEND_VENDOR', 'NEED_PRODUCTION', hold)).toBe(true);
+    expect(service.canTransition('READY_TO_SEND_VENDOR', 'NEED_PRODUCTION', { source: 'PRODUCTION' })).toBe(false);
+    expect(service.canTransition('SENT_TO_VENDOR', 'NEED_PRODUCTION', hold)).toBe(false);
+  });
+
   test.each(['SENT_TO_VENDOR', 'TRACKING_PENDING', 'SHIPPED', 'FAILED', 'REFUNDED'])('allows explicit local cancellation from %s', (status) => {
     expect(service.canTransition(status, 'CANCELLED', { localOrderCancellation: true })).toBe(true);
     expect(service.canTransition(status, 'CANCELLED')).toBe(false);
