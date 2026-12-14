@@ -242,3 +242,26 @@ test('PM2 profiles preserve production environment selection', () => {
     expect(app.env.NODE_ENV).toBe('production');
   }
 });
+
+test.each([['blue', '3000'], ['green', '3001']])('isolates the %s API and shares durable queue settings', (slot, port) => {
+  const previous = process.env.LNG_RELEASE_SLOT;
+  try {
+    process.env.LNG_RELEASE_SLOT = slot;
+    jest.isolateModules(() => {
+      const { apps } = require('../../ecosystem.split.config');
+      expect(apps.map(app => app.name)).toEqual([`lng-web-be-${slot}`, 'lng-web-be-worker', 'lng-web-be-scheduler']);
+      expect(apps[0].env).toMatchObject({ RUNTIME_ROLE: 'api', HOST: '127.0.0.1', PORT: port });
+      for (const app of apps) {
+        expect(app).toMatchObject({ instances: 1, wait_ready: true });
+        expect(app.env).toMatchObject({
+          MAPPING_DURABLE_SIDE_EFFECTS_ENABLED: 'true',
+          FINANCE_DURABLE_RECALCULATION_ENABLED: 'true',
+          VENDOR_TRACKING_QUEUE_ENABLED: 'true',
+        });
+      }
+    });
+  } finally {
+    if (previous === undefined) delete process.env.LNG_RELEASE_SLOT;
+    else process.env.LNG_RELEASE_SLOT = previous;
+  }
+});

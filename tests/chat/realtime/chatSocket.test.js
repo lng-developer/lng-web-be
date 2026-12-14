@@ -3,10 +3,12 @@ const mockSocketEvents = {};
 const mockSocketRooms = new Set();
 const mockEmit = jest.fn();
 const mockToEmit = jest.fn();
+const mockLocalEmit = jest.fn();
 const mockClose = jest.fn();
 
 jest.mock('socket.io', () => ({
   Server: jest.fn().mockImplementation(() => ({
+    local: { to: (room) => ({ emit: (event, data) => mockLocalEmit(room, event, data) }) },
     use(fn) { mockServerEvents.middleware = fn; },
     on(event, fn) { mockServerEvents[event] = fn; },
     to(room) {
@@ -77,6 +79,20 @@ describe('chat socket', () => {
       conversationId: '660000000000000000000010',
       accountId: '660000000000000000000001',
     });
+  });
+
+  test('delivers relayed notifications locally and API notifications across both slots', async () => {
+    const { events } = require('../../../src/modules/notification/public');
+    const io = attachChatSocket({});
+    const data = { recipientAccountId: 'one' };
+    events.emit('notification.created', data, { relayed: true });
+    expect(mockLocalEmit).toHaveBeenCalledWith('account:one', 'notification.created', data);
+    expect(mockToEmit).not.toHaveBeenCalled();
+    events.emit('notification.created', data);
+    expect(mockToEmit).toHaveBeenCalledWith('account:one', 'notification.created', data);
+    await io.close();
+    events.emit('notification.created', data, { relayed: true });
+    expect(mockLocalEmit).toHaveBeenCalledTimes(1);
   });
 
   test('authenticates socket token and registers chat events', async () => {
