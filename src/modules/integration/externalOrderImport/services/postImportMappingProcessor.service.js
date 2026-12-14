@@ -163,20 +163,51 @@ async function autoRequestPsdForFulfillmentPlan(result, payload) {
   }
 }
 
-async function requireReadyAddress(order) {
+async function openAddressFailureCase(orderId, error) {
+  const current = await orderPublic.findById(orderId);
+  if (!current || isTerminalOrderOrItem(current) || current.shippingAddress?.countryCode !== "US") return;
+  if (current.addressValidationStatus && current.addressValidationStatus !== "NOT_CHECKED") return;
+  await orderPublic.ensureOpenOrderCase({
+    orderId,
+    caseType: "ADDRESS",
+    severity: "HIGH",
+    title: "Address validation failed",
+    description: ["SMARTY_REQUEST_FAILED", "USPS_REQUEST_FAILED"].includes(error.code)
+      ? getErrorMessage(error)
+      : "Address verification failed after the final import attempt.",
+  }, { system: true });
+}
+
+async function requireReadyAddress(order, isFinalAttempt) {
   if (!order?.shippingAddress?.countryCode) throw new Error("Shipping country is required before mapping");
   if (order.shippingAddress.countryCode !== "US") return;
   const ready = (current) => ["VALID", "OVERRIDDEN"].includes(current?.addressValidationStatus);
   if (ready(order)) return;
   const orderId = order._id || order.id;
   const key = String(orderId);
-  if (!addressChecks.has(key)) {
-    addressChecks.set(key, withDistributedLock(`post-import-address:${key}`, async () => {
+  let check = addressChecks.get(key);
+  if (check) {
+    // Items sharing one address check can be on different retry attempts.
+    check.isFinalAttempt ||= isFinalAttempt;
+  } else {
+    check = { isFinalAttempt };
+    check.promise = withDistributedLock(`post-import-address:${key}`, async () => {
       const current = await orderPublic.findById(orderId);
-      return ready(current) ? current : orderPublic.validateAddress(orderId);
-    }).finally(() => addressChecks.delete(key)));
+      if (ready(current)) return current;
+      try {
+        return await orderPublic.validateAddress(orderId);
+      } catch (error) {
+        if (check.isFinalAttempt) {
+          await openAddressFailureCase(orderId, error).catch((caseError) => {
+            logger.error("Failed to open address validation case", { orderId, error: caseError });
+          });
+        }
+        throw error;
+      }
+    }).finally(() => addressChecks.delete(key));
+    addressChecks.set(key, check);
   }
-  const checked = await addressChecks.get(key);
+  const checked = await check.promise;
   if (!checked) throw new Error("Address verification is in progress");
   if (!ready(checked)) throw new Error("Shipping address requires review before mapping");
 }
@@ -256,7 +287,7 @@ async function processPostImportMapping(
       if (step !== "PRODUCTION") {
         // Wait for both branches before releasing the lease, even if one fails.
         const [address, customization] = await Promise.allSettled([
-          requireReadyAddress(order),
+          requireReadyAddress(order, isFinalAttempt),
           prepareCustomization(),
         ]);
         if (customization.status === "rejected") throw customization.reason;
@@ -279,7 +310,7 @@ async function processPostImportMapping(
       if (isTerminalOrderOrItem(currentOrder, currentItem)) return await skipTerminal();
       if (step !== "PRODUCTION") {
         try {
-          await requireReadyAddress(currentOrder);
+          await requireReadyAddress(currentOrder, isFinalAttempt);
         } catch (error) {
           step = "ADDRESS";
           throw error;
