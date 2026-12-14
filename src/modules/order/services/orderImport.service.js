@@ -60,6 +60,7 @@ const {
   buildItemUpdatePayload,
   buildOrderCreatePayload,
   buildOrderUpdatePayload,
+  shippingAddressChanged,
 } = require('./orderImport.payloads');
 
 function getCustomerPublic() {
@@ -135,6 +136,7 @@ function assertOrderOwnedByShop(order, requestedShopId, identity) {
 async function filterUnchangedAmazonImports(candidates) {
   const unchangedStatus = candidates.filter(({ dto, order }) =>
     dto.source === externalOrderSources.AMAZON_EXTENSION_REPORT
+    && !shippingAddressChanged(dto, order)
     && (!dto.externalStatus || order.externalStatus === dto.externalStatus));
   const orderIdsWithAsins = unchangedStatus
     .filter(({ dto }) => dto.items.some((item) => normalizeAmazonAsin(item.asin)))
@@ -240,7 +242,7 @@ async function upsertOrder(dto, identity, now) {
   }
   const order = await orderRepository.updateFromExternalImport(
     getEntityId(existingOrder),
-    buildOrderUpdatePayload(dto, now),
+    buildOrderUpdatePayload(dto, now, existingOrder),
   );
 
   return { order, created: false, updated: true };

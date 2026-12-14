@@ -1,4 +1,4 @@
-// Real domain services and repositories; only external address/queue transport is replaced.
+// Real domain services and repositories with local substitutes for Smarty, queues and Redis locks.
 jest.mock('dotenv', () => ({ config: () => ({ parsed: {} }) }));
 jest.mock('../../src/shared/clients/smartyClient', () => ({
   validateUsStreetAddress: jest.fn().mockResolvedValue([{
@@ -10,9 +10,22 @@ jest.mock('../../src/shared/clients/smartyClient', () => ({
 jest.mock('../../src/config/queue', () => ({
   createQueue: (queueName) => ({ add: async (name, payload) => { mockJobs.push({ queueName, name, payload }); return { id: String(mockJobs.length) }; } }),
 }));
-jest.mock('../../src/config/redis', () => ({
-  getRedisClient: () => { throw new Error('Real Redis is forbidden in Etsy flow tests'); },
-}));
+jest.mock('../../src/config/redis', () => {
+  const locks = new Map();
+  return { getRedisClient: () => ({
+    status: 'ready',
+    async set(key, token) {
+      if (locks.has(key)) return null;
+      locks.set(key, token);
+      return 'OK';
+    },
+    async eval(_script, _count, key, token) {
+      if (locks.get(key) !== token) return 0;
+      locks.delete(key);
+      return 1;
+    },
+  }) };
+});
 
 const mockJobs = [];
 require('../../src/config').redis.enabled = true;
@@ -99,6 +112,8 @@ test('Etsy import creates one listing and PSD task before mapping, including rep
       shopId: String(shop._id), marketplaceCode: 'ETSY_US',
     });
     expect(result.failedCount).toBe(0);
+    expect(require('../../src/shared/clients/smartyClient').validateUsStreetAddress).toHaveBeenCalledTimes(1);
+    expect(await Order.countDocuments({ addressValidationStatus: 'VALID' })).toBe(2);
     const listings = await Listing.find().lean();
     expect(listings).toHaveLength(1);
     const tasks = await DesignTask.find({ taskType: 'PSD_TEMPLATE' }).lean();
@@ -125,6 +140,9 @@ test('CSV import persists identity and personalization; repeated import keeps on
   expect(listing).toMatchObject({ qcStatus: 'APPROVED', sku: 'TEST-ORNAMENT' });
   await importRows();
   expect(await Order.countDocuments()).toBe(1);
+  const reimported = await Order.findById(order._id).lean();
+  expect(reimported.externalData.addressValidation.checkedAt).toEqual(order.externalData.addressValidation.checkedAt);
+  expect(reimported.shippingAddress.addressLine1).toBe('1 Test St');
   expect(await Item.countDocuments()).toBe(1);
   expect(await Listing.countDocuments()).toBe(1);
   expect(String((await Item.findOne().lean())._id)).toBe(String(item._id));

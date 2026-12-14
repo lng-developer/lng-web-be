@@ -10,6 +10,8 @@ const addressValidationCacheSchema = new mongoose.Schema(
       trim: true,
       index: true,
     },
+    normalizedKey: { type: String, index: true, sparse: true },
+    validatedAt: Date,
     rawAddress: {
       street: { type: String, trim: true, default: '' },
       city: { type: String, trim: true, default: '' },
