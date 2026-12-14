@@ -236,6 +236,27 @@ describe('financeSnapshot.repository', () => {
     expect(project.costedItemCount).toBe(1);
   });
 
+  test('matches whole Ads source days and buckets orders by the selected reporting calendar', async () => {
+    FinanceSnapshot.aggregate.mockResolvedValueOnce([]);
+    AdsSpendDaily.aggregate.mockResolvedValueOnce([]);
+
+    await repository.summarizeDailyProfit({
+      dateBasis: 'ORDERED_AT',
+      timeZone: 'America/Los_Angeles',
+      dateFrom: new Date('2026-11-01T07:00:00.000Z'),
+      dateTo: new Date('2026-11-02T07:59:59.999Z'),
+    });
+
+    const orders = FinanceSnapshot.aggregate.mock.calls.at(-1)[0];
+    const ads = AdsSpendDaily.aggregate.mock.calls.at(-1)[0];
+    expect(orders.find(stage => stage.$group).$group._id.date.$dateToString.timezone).toBe('America/Los_Angeles');
+    expect(ads[0].$match.reportDate).toEqual({
+      $gte: new Date('2026-11-01T00:00:00.000Z'),
+      $lte: new Date('2026-11-01T23:59:59.999Z'),
+    });
+    expect(ads[1].$group._id.date.$dateToString).toEqual({ format: '%Y-%m-%d', date: '$reportDate' });
+  });
+
   test('summarizes ads daily by date, channel, marketplace, and currency', async () => {
     AdsSpendDaily.aggregate.mockResolvedValueOnce([]);
 

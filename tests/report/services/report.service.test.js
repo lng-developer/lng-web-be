@@ -261,6 +261,51 @@ describe('report.service', () => {
     ]);
   });
 
+  test('returns Sales Report profit after R&C, total fulfillment cost, ads and operating cost', async () => {
+    financePublic.summarizeSellerDaily.mockResolvedValueOnce([{
+      date: '2026-12-01',
+      sellerEmployeeCode: 'J2508',
+      sellerName: 'Seller',
+      sellerAccountId: 'account-1',
+      currency: 'USD',
+      itemCount: 1,
+      revenueAmount: 10000,
+      refundAmount: 300,
+      cancelledRevenueAdjustmentAmount: 200,
+      discountAmount: 400,
+      marketplaceFeeAmount: 1500,
+      baseCostAmount: 4000,
+      totalCostAmount: 4500,
+      operatingCostAmount: 200,
+      operatingCostCoverage: 'RECORDED',
+    }]);
+    financePublic.summarizeAdsSellerDaily.mockResolvedValueOnce([
+      { date: '2026-12-01', sellerEmployeeCode: 'J2508', currency: 'USD', adSpendAmount: 800 },
+    ]);
+    financePublic.resolveOperatingCosts.mockResolvedValue(new Map([
+      ['account-1|2026-12-01', 200],
+      ['account-1|2026-12-02', 120],
+    ]));
+
+    const [row] = await service.getFinanceSellerDaily({
+      dateFrom: '2026-11-30T17:00:00.000Z',
+      dateTo: '2026-12-02T16:59:59.999Z',
+    }, { permissions: ['REPORTS:READ'] });
+
+    expect(row.salesProfit).toEqual({
+      refundAndCancelAmount: 500,
+      refundAndCancelMissing: null,
+      totalCostAmount: 4500,
+      profit1Amount: 3100,
+      profit1MissingInputs: [],
+      profit2Amount: 2100,
+      profit2MissingInputs: [],
+    });
+    expect(row.salesProfitOnEmptyDates).toEqual({
+      '2026-12-02': { profit2Amount: -120, profit2MissingInputs: ['ads'] },
+    });
+  });
+
   test('returns a scoped operating-cost calendar without assuming ads for inactive days', async () => {
     financePublic.summarizeSellerDaily.mockResolvedValueOnce([{ date: '2026-11-01', sellerEmployeeCode: 'J2508', sellerAccountId: 'account-1', sellerName: 'Seller', currency: 'USD', grossProfitAmount: 1000, operatingCostAmount: 0, operatingCostCoverage: 'RECORDED' }]);
     financePublic.resolveOperatingCosts.mockResolvedValue(new Map([['account-1|2026-11-01', 0], ['account-1|2026-11-02', 0]]));
