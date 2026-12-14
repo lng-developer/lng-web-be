@@ -5,6 +5,7 @@ const extensionCommandRepository = require('../../extensionCommand/repositories/
 const shipmentPublic = require('../../../shipment/public');
 const authPublic = require('../../../auth/public');
 const auditPublic = require('../../../audit/public');
+const { terminalBodySchema } = require('../validators/amazonTrackingSubmission.validator');
 
 jest.mock('../repositories/amazonTrackingSubmission.repository');
 jest.mock('../../extensionCommand/repositories/extensionCommand.repository');
@@ -751,20 +752,22 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(res.amazonBatchId).toBe('9876543210');
     });
 
-    it('marks terminal SUCCEEDED and confirms shipments', async () => {
+    it.each(['legacy', 'raw history', 'raw report'])('marks terminal SUCCEEDED from %s and confirms shipments', async (source) => {
+      const feedHistory = 'Status: Done Number of records processed from this upload: 1 Number of records that were activated: 1 Number of records with errors: 0';
+      const processingReport = '\ufeffNumber of records processed\t1\r\nNumber of records successful\t1\r\n';
       repository.findById.mockResolvedValue({
-        _id: submissionId, commandId, status: 'SUBMITTED',
+        _id: submissionId, commandId, status: 'SUBMITTED', amazonBatchId: '123',
         shipmentIds: [shipmentId1],
         rowCount: 1,
+        rows: [{ shipmentId: shipmentId1, externalOrderId: 'order-a', trackingNumber: 'track-a' }],
       });
 
-      repository.updateById.mockResolvedValue({
-        _id: submissionId,
-        status: 'SUCCEEDED',
-        rowCount: 1,
+      repository.updateById.mockImplementationOnce(async (_id, patch) => ({
+        _id: submissionId, rowCount: 1,
         shipmentIds: [shipmentId1],
-        result: { importedCount: 1, failedCount: 0, diagnostics: [] },
-      });
+        rows: [{ shipmentId: shipmentId1, externalOrderId: 'order-a', trackingNumber: 'track-a' }],
+        ...patch,
+      }));
 
       extensionCommandRepository.updateClaimed.mockResolvedValue({
         _id: commandId,
@@ -780,11 +783,9 @@ describe('AmazonTrackingSubmission Service', () => {
           clientId: 'client-1',
           label: 'label-1',
           leaseToken,
-          status: 'SUCCEEDED',
-          result: {
-            importedCount: 1, failedCount: 0,
-            diagnostics: ['Status: Done Number of records processed from this upload: 1 Number of records that were activated: 1 Number of records with errors: 0'],
-          },
+          ...(source === 'raw report' ? { result: { processingReport } }
+            : source === 'raw history' ? { result: { feedHistory } }
+              : { status: 'SUCCEEDED', result: { importedCount: 1, failedCount: 0, diagnostics: [feedHistory] } }),
         },
         authExtension
       );
@@ -808,7 +809,7 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(res.status).toBe('SUCCEEDED');
     });
 
-    it('stores a long report and applies mixed results only to matching shipments', async () => {
+    it.each(['legacy diagnostics', 'raw report'])('stores a long report from %s and applies mixed results only to matching shipments', async (source) => {
       const report = [
         '\tNumber of records processed\t\t2',
         '\tNumber of records successful\t\t1',
@@ -829,9 +830,14 @@ describe('AmazonTrackingSubmission Service', () => {
       repository.updateById.mockImplementationOnce(async (_id, patch) => ({ ...snapshot, ...patch }));
       extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId });
 
-      const result = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'FAILED', result: { diagnostics: [report] },
-      }, authExtension);
+      const { error, value: callback } = terminalBodySchema.validate({
+        clientId: 'client-1', label: 'label-1', leaseToken,
+        ...(source === 'raw report'
+          ? { result: { processingReport: report } }
+          : { status: 'FAILED', result: { diagnostics: [report] } }),
+      });
+      expect(error).toBeUndefined();
+      const result = await service.markTerminal(commandId, submissionId, callback, authExtension);
 
       expect(result).toMatchObject({ status: 'PARTIAL_FAILED', result: { importedCount: 1, failedCount: 1 } });
       const patch = repository.updateById.mock.calls[0][1];
@@ -848,12 +854,30 @@ describe('AmazonTrackingSubmission Service', () => {
       );
       repository.findById.mockResolvedValueOnce({ ...snapshot, ...patch });
       extensionCommandRepository.findCommandById.mockResolvedValueOnce({ agentId, leaseTokenHash, status: 'PARTIAL_FAILED' });
-      const replay = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'FAILED', result: { diagnostics: [report] },
-      }, authExtension);
+      const replay = await service.markTerminal(commandId, submissionId, callback, authExtension);
       expect(replay.status).toBe('PARTIAL_FAILED');
       expect(repository.updateById).toHaveBeenCalledTimes(1);
       expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { feedHistory: '123 DONE', processingReport: '<html>Sign in</html>' },
+      { feedHistory: '123 PROCESSING Number of records that were activated: 1 Number of records with errors: 0' },
+      { feedHistory: '123 DONE Number of records with errors: 1' },
+      { processingReport: 'Number of records processed\t2\nNumber of records successful\t1' },
+    ])('keeps a batch waiting when the extension sends incomplete raw evidence %#', async (evidence) => {
+      extensionCommandRepository.findCommandById.mockResolvedValue({ agentId, leaseTokenHash, status: 'WAITING_AMAZON' });
+      repository.findById.mockResolvedValue({
+        _id: submissionId, commandId, status: 'WAITING_AMAZON', amazonBatchId: '123',
+        rowCount: 1, shipmentIds: [shipmentId1],
+        rows: [{ shipmentId: shipmentId1, externalOrderId: 'order-a' }],
+      });
+
+      await expect(service.markTerminal(commandId, submissionId, {
+        clientId: 'client-1', leaseToken, result: evidence,
+      }, authExtension)).resolves.toMatchObject({ status: 'WAITING_AMAZON' });
+      expect(repository.updateById).not.toHaveBeenCalled();
+      expect(shipmentPublic.updateMarketplaceConfirmation).not.toHaveBeenCalled();
     });
 
     it('waits for complete processing results before finalizing shipments', async () => {
@@ -951,9 +975,9 @@ describe('AmazonTrackingSubmission Service', () => {
     });
 
     it.each([
-      '123456789 CANCELLED',
-      '123456789\tDec 11, 2026\tCANCELLED',
-    ])('fails every shipment when Amazon explicitly rejects the full feed (%s)', async (statusRow) => {
+      { status: 'FAILED', result: { diagnostics: ['123456789 CANCELLED'] } },
+      { result: { feedHistory: '123456789\tDec 11, 2026\tCANCELLED' } },
+    ])('fails every shipment when Amazon explicitly rejects the full feed (%#)', async (evidence) => {
       const snapshot = {
         _id: submissionId, commandId, status: 'SUBMITTED', submittedAt: new Date(), amazonBatchId: '123456789',
         rowCount: 2, shipmentIds: [shipmentId1, shipmentId2],
@@ -963,8 +987,7 @@ describe('AmazonTrackingSubmission Service', () => {
       extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId, status: 'FAILED' });
 
       const result = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'FAILED',
-        result: { importedCount: 0, failedCount: 1, diagnostics: [statusRow] },
+        clientId: 'client-1', leaseToken, ...evidence,
       }, authExtension);
 
       expect(result).toMatchObject({ status: 'FAILED', result: { importedCount: 0, failedCount: 2 } });
