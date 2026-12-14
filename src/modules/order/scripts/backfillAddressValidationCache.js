@@ -78,6 +78,7 @@ async function backfillAddressValidationCache({ apply = false, batchSize = 100 }
               countryCode: shippingAddress.countryCode || 'US',
             },
             provider: validationData.provider || 'smarty',
+            validatedAt: validationData.validatedAt || validationData.checkedAt || order._id.getTimestamp(),
             status: 'VALID',
             reason: validationData.reason || 'Backfilled from verified valid order',
             normalizedAddress,
