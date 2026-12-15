@@ -27,7 +27,7 @@ describe('BurgerPrints tracking adapter', () => {
       const result = await adapter.fetchTrackingByExternalOrderId('B1', {
         credential: { accessToken: 'key' }, orderExternalOrderId: 'A',
       });
-      expect(result).toMatchObject({ trackingNumber: 'T', reportedShippedAt: expected, shippedAt: expected });
+      expect(result).toMatchObject({ trackingNumber: 'T', vendorStatus: 'shipped', reportedShippedAt: expected, shippedAt: expected });
     } finally { jest.useRealTimers(); }
   });
   test.each([

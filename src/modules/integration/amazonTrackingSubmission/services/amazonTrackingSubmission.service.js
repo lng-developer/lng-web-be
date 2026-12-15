@@ -117,8 +117,8 @@ async function resolveShipmentRows(shipments, {
   shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false,
   orderItemById = null, parallelPreview = false,
 } = {}) {
-  const missingDates = allowBacklogTrackingFallback ? shipments.filter(row =>
-    row.provider && row.provider !== 'TWINKLPRINT' && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
+  const missingDates = allowBacklogTrackingFallback && !strict ? shipments.filter(row =>
+    row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.observedDispatchedAt
     && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
     && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
   const [items, estimates] = await Promise.all([
@@ -134,7 +134,7 @@ async function resolveShipmentRows(shipments, {
   for (const shipment of shipments) {
     const firstSeen = estimates.get(String(shipment._id));
     const {
-      carrier, carrierCode, carrierName, shipDate, shipDateEstimated = false, shipMethod, trackingNumber,
+      carrier, carrierCode, carrierName, shipDate, previewDate, shipDateEstimated = false, shipMethod, trackingNumber,
       trackingFallbackApplied, trackingCarrierMismatch, carrierMethodMismatch, trackingMethodMismatch,
     } = await shipmentPublic.normalizeTrackingForAmazon(firstSeen ? { ...shipment, firstSeen } : shipment, { allowBacklogTrackingFallback });
     const isWrongShop = Boolean(shopId && String(shipment.shopId) !== String(shopId));
@@ -186,7 +186,7 @@ async function resolveShipmentRows(shipments, {
       externalItemId: item?.replacementOfOrderItemId ? item.marketplaceExternalItemId || null : item?.externalItemId || null,
       isReplacement: Boolean(item?.replacementOfOrderItemId),
       quantity: marketplaceQuantity || null,
-      shipDate,
+      shipDate: shipDate || previewDate || '',
       shipDateEstimated,
       carrier,
       carrierCode,

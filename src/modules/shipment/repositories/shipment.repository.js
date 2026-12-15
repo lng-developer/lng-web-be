@@ -113,7 +113,7 @@ async function findReadyForMarketplaceUpload(shopId, { limit = 100 } = {}) {
 
 const amazonTrackingIdentityFields = ['orderItemId', 'externalOrderId'];
 const amazonTrackingDetailFields = [
-  'orderId', 'shopId', 'status', 'carrier', 'trackingNumber', 'provider', 'reportedShippedAt',
+  'orderId', 'shopId', 'status', 'carrier', 'trackingNumber', 'provider', 'reportedShippedAt', 'observedDispatchedAt',
   'vendorShipMethod', 'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt',
 ];
 const amazonTrackingFields = [...amazonTrackingIdentityFields, ...amazonTrackingDetailFields].join(' ');
@@ -337,7 +337,7 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
             { $match: scope },
             { $sort: { shippedAt: -1, _id: -1 } },
             { $project: {
-              trackingNumber: 1, carrier: 1, reportedShippedAt: 1, vendorShipDate: 1, shippedAt: 1,
+              trackingNumber: 1, carrier: 1, reportedShippedAt: 1, observedDispatchedAt: 1, vendorShipDate: 1, shippedAt: 1,
               marketplaceConfirmationStatus: 1,
               ...(includeAmazonPreview && {
                 shopId: 1, status: 1, provider: 1, vendorShipMethod: 1, orderId: 1, orderItemId: 1, externalOrderId: 1,
@@ -502,7 +502,7 @@ const fulfillmentTableSnapshotFields = Object.fromEntries(
 );
 
 function findFulfillmentRecords(ids, { table } = {}) {
-  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt reportedShippedAt vendorShipDate '
+  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt reportedShippedAt observedDispatchedAt vendorShipDate '
     + 'deliveredAt note createdAt marketplaceConfirmationStatus marketplaceConfirmedAt marketplaceSubmissionId';
   return Shipment.find({ _id: { $in: ids } })
     .select(table ? fulfillmentTableFields : `${fulfillmentTableFields} ${detail}`).lean();
