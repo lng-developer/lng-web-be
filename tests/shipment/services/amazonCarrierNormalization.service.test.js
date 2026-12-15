@@ -91,6 +91,28 @@ describe('Amazon tracking normalization', () => {
     },
   );
 
+  const twinkl = { provider: 'TWINKLPRINT', carrier: 'TWINKLPRINT', vendorShipMethod: 'Standard',
+    trackingNumber: '9214490123456700000018', firstSeen: '2026-11-17T01:00:00Z' };
+  const fallbackOptions = { ...options, allowBacklogTrackingFallback: true };
+  it.each(['9214490123456700000018', '9235990374015300614928'])(
+    'maps TwinklPrint Standard %s without treating a label as dispatch', trackingNumber => {
+      const row = { ...twinkl, trackingNumber, vendorShipDate: '2026-11-17' };
+      expect(normalizeForAmazon(row, fallbackOptions)).toMatchObject({
+        carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', trackingFallbackApplied: true, shipDate: '',
+      });
+      expect(normalizeForAmazon({ ...row, reportedShippedAt: input.reportedShippedAt }, fallbackOptions))
+        .toMatchObject({ shipDate: '2026-11-18' });
+      expect(normalizeForAmazon(row, options)).toMatchObject({ carrierCode: '', shipMethod: '' });
+    },
+  );
+
+  it.each([
+    { trackingNumber: '9214490123456700000019' }, { trackingNumber: '9205590000000000000002' },
+    { vendorShipMethod: 'Express' }, { carrier: 'UPS' }, { provider: 'LENFUL' },
+  ])('does not infer a TwinklPrint service for %j', changes => {
+    expect(normalizeForAmazon({ ...twinkl, ...changes }, fallbackOptions).trackingFallbackApplied).toBe(false);
+  });
+
   it.each(['UniUni', 'USPS', 'UPS', 'FedEx'])('preserves the carrier %s without a service', carrier => {
     expect(normalizeForAmazon({ carrier }, options)).toMatchObject({ carrierCode: carrier, shipMethod: '' });
   });
