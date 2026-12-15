@@ -1,6 +1,7 @@
 const catalogService = require('./services/catalog.service');
 
 const publicPort = {
+  getListingSummary: catalogService.getListingSummary,
   canReadSellerAsset: catalogService.canReadSellerAsset,
   findListingIdsBySellerCode: require('./repositories/listing.repository').findIdsBySellerCode,
   ...require('./services/listingImage.service'),

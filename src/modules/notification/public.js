@@ -39,6 +39,7 @@ async function migrateLegacyItems(items, options) {
 }
 
 module.exports = {
+  getUnreadCount: service.getUnreadCount,
   notify,
   notifyMany,
   migrateLegacyItems,

@@ -6,6 +6,10 @@ const { pageSellerBackfillAds, applySellerBackfillAds } = require('./services/ad
 const { canReadAdsSpendInScope } = require('./services/financeAccess.service');
 
 const publicPort = {
+  async getMonthlyRevenueTarget(month, auth) {
+    const result = await require('./services/monthlyRevenueTarget.service').getTarget(month, auth);
+    return require('./dtos/monthlyRevenueTarget.dto').toMonthlyRevenueTargetDto(month, result);
+  },
   getSnapshotByOrderItem: service.getSnapshotByOrderItem,
   listFilterOptions: service.listFilterOptionsByQuery,
   listSnapshotsByOrderItemIds: service.listSnapshotsByOrderItemIds,
@@ -18,6 +22,9 @@ const publicPort = {
   requestSnapshotRecalculation: enqueueSnapshotRecalculation,
   reconcileSnapshots,
   summarizeBySeller: service.summarizeBySeller,
+  dashboardRevisions: service.dashboardRevisions,
+  dashboardDays: service.dashboardDays,
+  summarizeSellerRanking: service.summarizeSellerRanking,
   summarizeSellerDaily: service.summarizeSellerDaily,
   summarizeByTeam: service.summarizeByTeam,
   summarizeAdsByChannel: service.summarizeAdsByChannel,

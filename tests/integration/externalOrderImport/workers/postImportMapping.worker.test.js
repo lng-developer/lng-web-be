@@ -174,10 +174,12 @@ describe("postImportMapping.worker", () => {
     expect(step).toBe("ADDRESS");
 
     orderPublic.findById.mockResolvedValue({ ...order, addressValidationStatus: "OVERRIDDEN" });
+    orderPublic.validateAddress.mockClear();
     mappingPublic.recheckFulfillmentPlan.mockRejectedValueOnce(new Error("mapping unavailable"));
     await expect(processPostImportMappingJob({ data: deferred })).rejects.toThrow("mapping unavailable");
+    expect(orderPublic.validateAddress).not.toHaveBeenCalled();
+    expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
     expect(step).toBe("MAPPING");
-    orderPublic.validateAddress.mockClear();
 
     mappingPublic.recheckFulfillmentPlan.mockResolvedValue({ status: "READY" });
     await processPostImportMappingJob({ data: deferred });

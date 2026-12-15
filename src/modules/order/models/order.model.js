@@ -203,6 +203,8 @@ const orderSchema = new mongoose.Schema(
         default: null,
       },
     },
+    // Fingerprint of the marketplace address before normalization or manual edits.
+    lastImportedAddressKey: String,
     addressValidationStatus: {
       type: String,
       enum: Object.values(addressValidationStatuses),

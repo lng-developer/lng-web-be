@@ -123,6 +123,18 @@ function toFinanceDailyProfitDto(row = {}) {
   };
 }
 
+function toSellerRankingDto(row) {
+  return {
+    sellerEmployeeCode: row.sellerEmployeeCode || null,
+    sellerName: row.sellerName || null,
+    ...(row.sellerAvatarUrl !== undefined && { sellerAvatarUrl: row.sellerAvatarUrl }),
+    currency: row.currency || null,
+    itemCount: numberValue(row.itemCount),
+    revenueAmount: numberValue(row.revenueAmount),
+    previousRevenueAmount: nullableNumber(row.previousRevenueAmount),
+  };
+}
+
 function toFinanceBySellerDto(row = {}) {
   return {
     sellerEmployeeCode: row.sellerEmployeeCode || null,
@@ -367,6 +379,7 @@ module.exports = {
   toAdsSellerDailyDto,
   toBuyerInsightsDto,
   toFinanceBySellerDto,
+  toSellerRankingDto,
   toFinanceCoverageDto,
   toFinanceSellerDailyDto,
   toFinanceByTeamDto,

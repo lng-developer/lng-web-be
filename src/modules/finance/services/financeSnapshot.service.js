@@ -742,6 +742,32 @@ function applyOperatingCost(row, operatingCostAmount, extra = {}) {
   };
 }
 
+async function dashboardRevisions(query) {
+  const [finance, orders] = await Promise.all([
+    repository.dashboardFinanceRevisions(query), orderPublic.dashboardOrderRevisions(query),
+  ]);
+  return [...finance, orders];
+}
+
+async function dashboardDays(query) {
+  const [daily, sellers, missing] = await Promise.all([
+    repository.summarizeDailyProfit(query), repository.dashboardSellerDays(query), missingSnapshotItems(query),
+  ]);
+  return {
+    daily: applyMissingCoverage(daily, missing, ['date', 'shopId', 'salesChannelCode', 'marketplaceCode', 'currency']),
+    // A missing snapshot contributes a current item, never revenue or a prior-period sale.
+    sellers: [...sellers, ...missing.map(({ date, sellerEmployeeCode, currency, salesChannelCode }) => ({
+      date, sellerEmployeeCode, currency, salesChannelCode, itemCount: 1, missing: true,
+    }))],
+  };
+}
+
+async function summarizeSellerRanking(query) {
+  // Include missing snapshots in the current item count only, as in the full seller report.
+  const [rows, missing] = await Promise.all([repository.summarizeSellerRanking(query), missingSnapshotItems(query)]);
+  return applyMissingCoverage(rows, missing, ['sellerEmployeeCode', 'currency'], false);
+}
+
 async function summarizeBySeller(query = {}) {
   const [rows, reportDates] = await Promise.all([summarizeWithCoverage('summarizeBySeller', query, ['sellerEmployeeCode', 'currency']), getReportDateKeys(query)]);
   const operatingCosts = await resolveOperatingCosts(
@@ -1186,6 +1212,9 @@ module.exports = {
   recalculateOrderItem,
   updateActualVendorCost,
   summarizeBySeller,
+  dashboardRevisions,
+  dashboardDays,
+  summarizeSellerRanking,
   summarizeSellerDaily,
   summarizeByTeam,
   summarizeAdsByChannel,

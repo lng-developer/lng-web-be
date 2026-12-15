@@ -5,6 +5,7 @@ jest.mock('../../../src/modules/auth/public', () => ({ canAccessScope: jest.fn()
 jest.mock('../../../src/modules/finance/public', () => ({
   listFilterOptions: jest.fn(),
   summarizeBySeller: jest.fn(),
+  summarizeSellerRanking: jest.fn(),
   summarizeByTeam: jest.fn(),
   summarizeSellerDaily: jest.fn(),
   summarizeDaily: jest.fn(),
@@ -820,6 +821,20 @@ describe('report.service', () => {
         partialGrossProfitAmount: 6000,
       }),
     ]);
+  });
+
+  test('seller ranking scopes both periods and skips operating costs and ads', async () => {
+    const range = { rankingCompareFrom: new Date('2026-11-16'), dateFrom: new Date('2026-12-01'), dateTo: new Date('2026-12-15') };
+    financePublic.summarizeSellerRanking.mockResolvedValueOnce([
+      { sellerEmployeeCode: 'J1', currency: 'USD', revenueAmount: 8000, previousRevenueAmount: 0, itemCount: 2 },
+    ]);
+    hrPublic.listEmployeeProfilesByEmployeeCodes.mockResolvedValueOnce([{ employeeCode: 'J1', avatarUrl: '/image' }]);
+    const rows = await service.getFinanceBySeller({ ...range, includeSellerAvatars: true }, scopedAuth);
+    expect(financePublic.summarizeSellerRanking).toHaveBeenCalledWith({ ...range, shopIds: [shopId] }, expect.any(Object));
+    expect(financePublic.summarizeBySeller).not.toHaveBeenCalled();
+    expect(financePublic.summarizeAdsBySeller).not.toHaveBeenCalled();
+    expect(rows[0]).toMatchObject({ sellerAvatarUrl: '/image', itemCount: 2, revenueAmount: 8000, previousRevenueAmount: 0 });
+    expect(rows[0]).not.toHaveProperty('grossProfitAmount');
   });
 
   test('finance by seller includes profile avatars only when requested', async () => {

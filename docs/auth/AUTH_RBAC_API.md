@@ -126,7 +126,18 @@ Requires:
 Authorization: Bearer <accessToken>
 ```
 
-Returns account, global role codes, global permission codes, and non-global scoped assignments. Profile data is intentionally absent.
+Returns account, global role codes, global permission codes, and non-global scoped assignments. Profile data is absent by default.
+
+The portal can request `GET /api/auth/me?bootstrap=1` when opening the workspace. For fully configured accounts, `data.bootstrap` contains the same per-account DTOs as the following reads.
+
+| Field | Equivalent GET |
+| --- | --- |
+| `profile` | `/api/hr/employee-profiles/me` |
+| `teams` | `/api/integration/teams/oauth/status` |
+| `chat` | `/api/chat/unread-count` |
+| `notifications` | `/api/notifications/unread-count` |
+
+Sections run concurrently. A failed or timed-out section is omitted, and the client can load it independently. Authentication errors still fail the request. Accounts pending setup and extension tokens retain the original response.
 
 Response also includes scoped assignments. `scopeType: "global"` is flattened into top-level `roles` and `permissions`, so it is not repeated in `scopes`:
 

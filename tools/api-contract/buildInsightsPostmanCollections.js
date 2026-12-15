@@ -25,6 +25,11 @@ const descriptionByRoute = {
 };
 
 const queryByRoute = {
+  'GET /api/dashboard/overview': {
+    dateFrom: '2026-11-30T17:00:00.000Z', dateTo: '2026-12-15T16:59:59.999Z',
+    previousDateFrom: '2026-11-15T17:00:00.000Z', previousDateTo: '2026-11-30T16:59:59.999Z',
+    financeDateFrom: '2026-10-31T17:00:00.000Z', month: '2026-12', timeZone: 'Asia/Ho_Chi_Minh',
+  },
   'GET /api/finance/import-batches': { page: '1', limit: '20' },
   'GET /api/finance/imported-data/:sourceType': { page: '1', limit: '20' },
   'GET /api/finance/snapshots': { page: '1', limit: '20', dateFrom: '2026-08-01', dateTo: '2026-08-31' },
