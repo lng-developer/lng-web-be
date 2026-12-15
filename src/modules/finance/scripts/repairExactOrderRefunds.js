@@ -1,3 +1,4 @@
+const { ensureRefundCase } = require('../services/refundCase');
 const mongoose = require('mongoose');
 const { connectDatabase, disconnectDatabase } = require('../../../config/database');
 const RefundRecord = require('../models/refundRecord.model');
@@ -132,11 +133,11 @@ async function repairExactOrderRefunds({ dryRun = true } = {}) {
         summary.skipped.REFUND_CHANGED_AFTER_DRY_RUN = (summary.skipped.REFUND_CHANGED_AFTER_DRY_RUN || 0) + 1;
         continue;
       }
-      const orderCase = await orderPublic.ensureOpenOrderCase({
+      const orderCase = await ensureRefundCase({
         orderId: String(candidate.order._id || candidate.order.id), caseType: 'REFUND', severity: 'MEDIUM',
         title: 'Repaired full order refund',
         description: 'A historical order-level refund exactly matched all item charges. Fulfillment history remains unchanged.',
-      }, { system: true });
+      }, { system: true }, { ...candidate.refunds[0], refundRecordIds:candidate.refunds.map(r=>r._id || r.id).filter(Boolean) });
       await auditPublic.record({
         actorType: 'SYSTEM', actorSnapshot: {}, action: 'FINANCE_ORDER_REFUND_REPAIRED', entityType: 'REFUND_RECORD',
         entityId: String(candidate.refunds[0]._id), scopeType: 'SHOP', scopeId: String(candidate.refunds[0].shopId), outcome: 'SUCCEEDED',

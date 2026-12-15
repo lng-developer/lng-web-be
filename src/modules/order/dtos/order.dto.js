@@ -57,6 +57,7 @@ function toOrderDto(order) {
     costCenterStatus: order.costCenterStatus,
     psdStatus: order.psdStatus,
     paymentStatus: order.paymentStatus,
+    ...caseSummary(order),
     caseStatus: order.caseStatus,
     importSources: order.importSources || [],
     orderedAt: order.orderedAt,
@@ -125,6 +126,7 @@ function toOrderListDto(order) {
     costCenterStatus: order.costCenterStatus,
     psdStatus: order.psdStatus,
     paymentStatus: order.paymentStatus,
+    ...caseSummary(order),
     caseStatus: order.caseStatus,
     deliveredAt: order.deliveredAt,
     flags: {
@@ -369,6 +371,16 @@ function toWorkbenchCost({ item = {}, fulfillmentPlan, actualFulfillmentCost }, 
   };
 }
 
+function caseSummary(order,row={}) {
+  const lead = row.case;
+  return {
+    ...(order.openCaseCount != null && {openCaseCount:order.openCaseCount,blockingCaseCount:order.blockingCaseCount,
+      hasBlockingCase:order.hasBlockingCase,hasOrderLevelBlock:order.hasOrderLevelBlock,
+      blockingOrderItemIds:(order.blockingOrderItemIds || []).map(String)}),
+    ...(lead && {caseReasonCode:lead.reasonCode || null, caseBlocking:lead.blocking !== false,caseFirstDetectedAt:lead.firstDetectedAt || lead.createdAt || null}),
+  };
+}
+
 function toWorkbenchOrder(row = {}) {
   const order = row.order || {};
   const shop = row.shop || null;
@@ -428,6 +440,7 @@ function toWorkbenchOrder(row = {}) {
     shippingAddress: order.shippingAddress || {},
     shippingService: order.shippingService || {},
     caseStatus: order.caseStatus || null,
+    ...caseSummary(order,row),
     caseTitle: row.case?.title || null,
     assignedStaffIds: (order.assignedStaffIds || []).map(toId).filter(Boolean),
   };
@@ -608,7 +621,7 @@ function toWorkbenchTableOrder(row) {
   return { id, externalOrderId, createdAt, orderedAt, shipByDate, status, buyer: { name: buyer.name }, shopId, shop,
     pricing: { baseCostAmount: pricing.baseCostAmount, totalCostAmount: pricing.totalCostAmount,
       ...(pricing.costSource ? { costSource: pricing.costSource } : {}), currency: pricing.currency },
-    addressValidationStatus, shippingService: { name: shippingService.name, level: shippingService.level }, caseStatus, caseTitle };
+    addressValidationStatus, shippingService: { name: shippingService.name, level: shippingService.level }, caseStatus, caseTitle, ...caseSummary(row.order,row) };
 }
 
 function toWorkbenchTableItem(row, order) {
@@ -627,6 +640,7 @@ function toWorkbenchTableItem(row, order) {
 
 function toOrderWorkbenchDto(result = {}, view) {
   return {
+    caseFiltersSupported: true,
     items: (result.items || []).map((row) => ({
       order: view === 'table' ? toWorkbenchTableOrder(row) : toWorkbenchOrder(row),
       items: (row.items || []).map((item) => view === 'table'

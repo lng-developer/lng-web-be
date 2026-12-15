@@ -1,3 +1,4 @@
+const { reconcileReview, partialCancellation } = require('./otherCaseSignals');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const orderRepository = require('../repositories/order.repository');
@@ -58,15 +59,16 @@ async function reconcile(order) {
   const vendor = require('../../vendorSubmission/public');
   const submissions = await Promise.all(active.map((item) => vendor.getByOrderItemId(item._id || item.id)));
 
-  if (submissions.some((s) => ['SUBMITTED', 'SUBMITTING', 'NEEDS_REVIEW'].includes(s?.status))
+  if (partialCancellation.includes(order.externalStatus) || submissions.some((s) => ['SUBMITTED', 'SUBMITTING', 'NEEDS_REVIEW'].includes(s?.status))
     || active.some((item) => !cancellableStatuses.has(item.status))) {
+    if (await reconcileReview(order, 'MARKETPLACE_CANCELLED')) return false;
     const caseService = require('./orderCase.service');
     await caseService.ensureOpenOrderCase({
       orderId: String(order._id || order.id),
       caseType: 'OTHER',
       severity: 'HIGH',
-      title: 'Amazon order cancelled after submission',
-      description: 'Buyer cancelled on Amazon but order was already in production or submitted to vendor.',
+      title: 'Amazon cancellation requires review',
+      description: 'Review the Amazon cancellation status and fulfillment work before proceeding.',
     }, context);
     return false;
   }

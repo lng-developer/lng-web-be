@@ -7,6 +7,8 @@ const { withDistributedLock } = require('../../../shared/utils/distributedLock')
 const logger = require('../../../shared/utils/logger');
 const smartyClient = require('../../../shared/clients/smartyClient');
 const uspsAddressClient = require('../../../shared/clients/uspsAddressClient');
+const { addressSignals, addressReasons } = require('./otherCaseSignals');
+const validationFailures = new WeakMap();
 const orderRepository = require('../repositories/order.repository');
 const addressValidationCacheRepository = require('../repositories/addressValidationCache.repository');
 const { addressValidationStatuses, orderCaseTypes } = require('../constants/orderStatuses');
@@ -92,6 +94,9 @@ function auditAddressValidation(order, authContext, skippedValidation, session) 
 }
 
 async function persistAddressValidation(order, patch, authContext, skippedValidation) {
+  const auto = require('./autoCase.service');
+  const live = auto.getAutoCaseMode('ADDRESS_INVALID', order.shopId) === 'live';
+  let effects;
   const updated = await withOrderOperation(async (session) => {
     const persisted = await orderRepository.updateAddressValidation(order._id, patch, {
       session,
@@ -101,14 +106,31 @@ async function persistAddressValidation(order, patch, authContext, skippedValida
     if (!persisted) throw conflict();
     await appendAddressTimeline(persisted, orderTimelineEventTypes.ADDRESS_VALIDATED, authContext, session);
     await auditAddressValidation(persisted, authContext, skippedValidation, session);
+    if (addressReasons.some(code => auto.getAutoCaseMode(code, order.shopId) !== 'off')) {
+      const signals = addressSignals({
+        ...order, ...persisted,
+        externalData: { addressValidation: patch['externalData.addressValidation'] },
+      });
+      if (signals.length) effects = await auto.reconcileOrderCases(signals, { session });
+    }
     return persisted;
   });
+  await effects?.afterCommit?.();
   await syncProductionOrderAddress(updated);
   await orderWorkbenchProjectionService.updateOrderWorkbenchOrder(updated._id || updated.id, {
     addressValidationStatus: updated.addressValidationStatus,
     'order.addressValidationStatus': updated.addressValidationStatus,
     ...(updated.shippingAddress ? { 'order.shippingAddress': updated.shippingAddress } : {}),
   }, { source: 'ORDER_ADDRESS_VALIDATION' });
+  if (live) {
+    if (effects?.some(row => ['RESOLVED', 'OPENED'].includes(row.effect))) return orderRepository.findById(order._id);
+    if (updated.addressValidationStatus === addressValidationStatuses.OVERRIDDEN) {
+      const recheck = require('./orderProductionRecheck.service');
+      const productionRecheck = await recheck.recheckProductionForOrder(order._id, authContext || {}, 'ADDRESS_OVERRIDDEN');
+      return { ...updated, productionRecheck };
+    }
+    return updated;
+  }
   if (!skippedValidation) {
     if (updated.addressValidationStatus === addressValidationStatuses.VALID) {
       const orderCaseService = require('./orderCase.service');
@@ -306,12 +328,49 @@ async function validateAddressForOrder(orderId, authContext = null, { automatic 
       inFlight.set(key, lookupAddress(order.shippingAddress, addressKey, provider, startedAt)
         .finally(() => inFlight.delete(key)));
     }
-    ({ cached, validation } = await inFlight.get(key));
+    try {
+      ({ cached, validation } = await inFlight.get(key));
+    } catch (error) {
+      // Concurrent orders share a rejected lookup. Keep its address identity per caller, outside logs and DTOs.
+      if (automatic && error && typeof error === 'object' && error.code !== errorCodes.CONFLICT_ERROR) {
+        const keys = validationFailures.get(error) || new Map();
+        keys.set(String(orderId), { addressKey, shopId: order.shopId });
+        validationFailures.set(error, keys);
+      }
+      throw error;
+    }
   }
   if (cached) addressValidationCacheRepository.recordHit(cached.addressKey).catch(() => {});
   const patch = cached ? buildCachedPatch(order, cached) : validationPatch(order, validation);
   patch['externalData.addressValidation'].inputKey = order.externalData?.addressValidation?.inputKey || addressKey;
   return persistAddressValidation(order, patch, authContext, false);
+}
+
+async function recordAddressFailure(orderId, error) {
+  const auto = require('./autoCase.service');
+  const { addressKey: expectedKey, shopId } = validationFailures.get(error)?.get(String(orderId)) || {};
+  const mode = auto.getAutoCaseMode('ADDRESS_API_FAILED', shopId);
+  if (mode === 'off') return false;
+  if (!expectedKey) return mode === 'live';
+  const current = await orderRepository.findById(orderId);
+  if (!current || ['CANCELLED', 'REFUNDED'].includes(current.status)
+    || current.shippingAddress?.countryCode !== 'US' || current.addressValidationStatus !== 'NOT_CHECKED'
+    || expectedKey !== addressValidationCacheRepository.computeAddressKey(current.shippingAddress)) return mode === 'live';
+  const validation = { checkedAt: new Date(), status: 'NOT_CHECKED', retryExhausted: true, inputKey: expectedKey };
+  const signals = addressSignals({ ...current, externalData: { addressValidation: validation } });
+  if (mode === 'shadow') {
+    await auto.reconcileOrderCases(signals);
+    return false;
+  }
+  const effects = await withOrderOperation(async session => {
+    const saved = await orderRepository.updateAddressValidation(orderId, {
+      'externalData.addressValidation': validation,
+    }, { session, expectedShippingAddress: current.shippingAddress, expectedAddressValidationStatus: 'NOT_CHECKED' });
+    if (!saved) return null;
+    return auto.reconcileOrderCases(signals, { session });
+  });
+  await effects?.afterCommit?.();
+  return true;
 }
 
 async function overrideAddressValidation(orderId, payload = {}, authContext = null) {
@@ -332,6 +391,7 @@ async function overrideAddressValidation(orderId, payload = {}, authContext = nu
       checkedAt: new Date(),
     },
   }, authContext, true);
+  if (require('./autoCase.service').getAutoCaseMode('ADDRESS_INVALID', order.shopId) === 'live') return updated;
   const orderCaseService = require('./orderCase.service');
   const resolvedCase = await orderCaseService.resolveOpenOrderCaseByType({
     orderId,
@@ -395,6 +455,7 @@ async function updateShippingAddress(orderId, shippingAddressPatch = {}, authCon
 }
 
 module.exports = {
+  recordAddressFailure,
   validateAddress,
   validateAddressForOrder,
   overrideAddressValidation,

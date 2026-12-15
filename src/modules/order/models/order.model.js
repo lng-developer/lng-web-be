@@ -77,6 +77,9 @@ const orderSchema = new mongoose.Schema(
       default: paymentStatuses.UNKNOWN,
       index: true,
     },
+    openCaseCount: Number, blockingCaseCount: Number,
+    hasBlockingCase: Boolean, hasOrderLevelBlock: Boolean,
+    blockingOrderItemIds: { type: [mongoose.Schema.Types.ObjectId], default: undefined },
     caseStatus: {
       type: String,
       enum: Object.values(caseStatuses),

@@ -867,6 +867,12 @@ function preserveExistingScaledOutputs(fileChecks = [], existingFileChecks = [])
   return [...derived, ...manualChecks];
 }
 
+function isReadyExceptCase(task) {
+  return task?.status === productionTaskStatuses.BLOCKED && task.blockers?.length === 1
+    && task.blockers[0] === productionBlockers.OPEN_CASE
+    && aggregateStatus(task.fileChecks || []).status === productionTaskStatuses.READY_TO_SEND_VENDOR;
+}
+
 function aggregateStatus(fileChecks = [], extraBlockers = [], options = {}) {
   const hard = hardBlockers(fileChecks, extraBlockers);
   if (hard.length > 0) {
@@ -1089,8 +1095,8 @@ function toListingSnapshot(listing, fallbackEtsyListingId = null) {
   };
 }
 
-function orderCaseBlockers(order = {}) {
-  return String(order?.caseStatus || '').toUpperCase() === 'OPEN'
+function orderCaseBlockers(order = {}, orderItemId) {
+  return (orderPublic.blocksItem ? orderPublic.blocksItem(order, orderItemId) : String(order?.caseStatus || '').toUpperCase() === 'OPEN')
     ? [productionBlockers.OPEN_CASE]
     : [];
 }
@@ -1668,7 +1674,17 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
         && !check.inputAssetId && !check.outputAssetId))
       : current?.fileChecks;
     const fileChecks = preserveExistingScaledOutputs(derivedFileChecks, existingFileChecks);
-    const aggregate = aggregateStatus(fileChecks, orderCaseBlockers(order));
+    let caseBlockers = orderCaseBlockers(order, orderItemId);
+    if (caseBlockers.length && current && order.hasBlockingCase) {
+      const prior = await getVendorSubmissionPublic().getRematchPredecessor({
+        productionTaskId: toId(current), orderItemId, shopId: item.shopId, orderId: item.orderId,
+        vendorProductId: toId(plan.vendorProduct), vendorCostCenterId: toId(plan.vendorCostCenter),
+      }, session);
+      if (prior && !await orderPublic.hasBlockingOrderCase(order, {
+        action: 'REMAP', replacesSubmissionId: prior._id, orderItemId, session,
+      })) caseBlockers = [];
+    }
+    const aggregate = aggregateStatus(fileChecks, caseBlockers);
     const {
       fileChecks: initialFileChecks,
       status: initialStatus,
@@ -3532,6 +3548,7 @@ const productionTaskService = {
   getCsAssignees,
   getTaskById,
   getTasksByOrderId,
+  isReadyExceptCase,
   getTaskByOrderItem,
   getScaleAssignees,
   listPsdBlockedTasksByListing,

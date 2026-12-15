@@ -2,7 +2,16 @@ require('./loadEnv');
 const Joi = require('joi');
 
 
+const caseMode = Joi.string().valid('off', 'shadow', 'live');
 const schema = Joi.object({
+  AUTO_CASE_MODE: caseMode.default('off'),
+  AUTO_CASE_SHOP_IDS: Joi.string().allow('').pattern(/^\s*[a-fA-F0-9]{24}(?:\s*,\s*[a-fA-F0-9]{24})*\s*$/),
+  AUTO_CASE_ADDRESS_MODE: caseMode,
+  AUTO_CASE_VENDOR_MODE: caseMode,
+  AUTO_CASE_TRACKING_MODE: caseMode,
+  AUTO_CASE_AMAZON_MODE: caseMode,
+  AUTO_CASE_REFUND_MODE: caseMode,
+  AUTO_CASE_CANCELLATION_MODE: caseMode,
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
   BACKGROUND_JOBS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
   AUDIT_EVENTS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
