@@ -115,10 +115,10 @@ function marketplaceOrderId(shipment, item) {
 
 async function resolveShipmentRows(shipments, {
   shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false,
-  orderItemById = null, parallelPreview = false, confirmedHandoffs = [],
+  orderItemById = null, parallelPreview = false, confirmedHandoffs = [], scheduled = false,
 } = {}) {
   const confirmations = new Map(confirmedHandoffs.map(entry => [entry.shipmentId, entry]));
-  const missingDates = allowBacklogTrackingFallback && (!strict || confirmations.size) ? shipments.filter(row =>
+  const missingDates = allowBacklogTrackingFallback && (!strict || scheduled || confirmations.size) ? shipments.filter(row =>
     row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.observedDispatchedAt
     && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
     && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
@@ -165,7 +165,9 @@ async function resolveShipmentRows(shipments, {
       throw conflict('Shipment tracking or ship date changed. Refresh the selection and confirm again.');
     }
     const operatorConfirmed = canConfirm && Boolean(handoff);
-    if (!shipDate && !operatorConfirmed) issues.push('missing_shipped_at');
+    // Scheduled uploads use the Pacific-capped estimate without asserting an operator handoff.
+    const useEstimate = operatorConfirmed || (scheduled && canConfirm);
+    if (!shipDate && !useEstimate) issues.push('missing_shipped_at');
     if (strict && allowBacklogTrackingFallback && !['PENDING', 'FAILED'].includes(confirmationStatus)) {
       issues.push('tracking_already_submitted');
     }
@@ -311,10 +313,9 @@ async function prepareFeedRows(shipments, options = {}) {
 async function planScheduledBatch(shopId) {
   const shipments = await shipmentPublic.findShippedByShop(shopId, { limit: 0, pendingMarketplaceOnly: true });
   const { validShipmentIds, skippedRows } = await prepareFeedRows(shipments, {
-    shopId, allowBacklogTrackingFallback: true, keepSelectedItems: true, validateOnly: true,
+    shopId, allowBacklogTrackingFallback: true, keepSelectedItems: true, validateOnly: true, scheduled: true,
   });
-  // Leave estimates for manual confirmation without stalling other ready shipments.
-  const unmatched = skippedRows.find(row => !row.canConfirmShipDate);
+  const [unmatched] = skippedRows;
   if (!unmatched) return { shipmentIds: validShipmentIds.slice(0, 100), warning: null };
 
   const order = String(unmatched.externalOrderId || unmatched.shipmentId).slice(0, 100);
@@ -370,7 +371,7 @@ async function createManualDraft(payload = {}, authContext) {
   }));
 }
 
-async function createSubmission(payload, authContext) {
+async function createSubmission(payload, authContext, { scheduled = false } = {}) {
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:WRITE');
 
   const agent = await extensionCommandRepository.findAgentById(payload.agentId);
@@ -389,6 +390,7 @@ async function createSubmission(payload, authContext) {
     keepSelectedItems: true,
     allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback,
     confirmedHandoffs: payload.confirmedHandoffs,
+    scheduled,
   });
 
   const { tsv, checksum, filename } = buildTsvFeed(feedRows);

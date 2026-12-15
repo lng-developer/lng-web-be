@@ -118,7 +118,7 @@ function normalizeForAmazon(
   const actual = amazonShipDate(dateOnly ? vendorShipDate : reportedShippedAt, now);
   const observed = !actual && allowBacklogTrackingFallback && amazonShipDate(observedDispatchedAt, now);
   const shipDate = actual || observed || '';
-  // Only the preview can display a capped label or tracking date. Never put it in the feed field.
+  // Keep capped estimates separate so the upload flow can apply its own confirmation rules.
   const previewDate = !shipDate && allowBacklogTrackingFallback && validTracking && (
     amazonShipDate(vendorShipDate, now, { previewOnly: true })
     || amazonShipDate(firstSeen, now, { previewOnly: true })
