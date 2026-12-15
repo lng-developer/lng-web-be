@@ -2,6 +2,12 @@ const Joi = require('joi');
 
 const objectIdSchema = Joi.string().hex().length(24);
 
+const confirmedHandoffs = Joi.array().items(Joi.object({
+  shipmentId: objectIdSchema.required(),
+  trackingNumber: Joi.string().alphanum().max(50).required(),
+  shipDate: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).required(),
+})).min(1).max(200).unique('shipmentId');
+
 const paginationSchema = Joi.object({
   page: Joi.number().integer().min(1).default(1),
   limit: Joi.number().integer().min(1).max(100).default(20),
@@ -10,11 +16,13 @@ const paginationSchema = Joi.object({
 const createSubmissionSchema = Joi.object({
   shopId: objectIdSchema.required(),
   agentId: objectIdSchema.required(),
+  confirmedHandoffs,
   shipmentIds: Joi.array().items(objectIdSchema).min(1).max(200).required(),
   allowBacklogTrackingFallback: Joi.boolean().optional(),
 });
 
 const previewSubmissionSchema = Joi.object({
+  confirmedHandoffs,
   shopId: objectIdSchema.required(),
   shipmentIds: Joi.array().items(objectIdSchema).min(1).max(200).unique().optional(),
   allowBacklogTrackingFallback: Joi.boolean().optional(),
