@@ -316,6 +316,23 @@ describe('AmazonTrackingSubmission Service', () => {
       } finally { spy.mockRestore(); }
     });
 
+    it('holds TwinklPrint in preview and scheduled upload until the vendor confirms dispatch', async () => {
+      const row = { ...shipment, provider: 'TWINKLPRINT', carrier: 'TWINKLPRINT', vendorShipMethod: 'Standard',
+        trackingNumber: '9235990374015300614928', vendorShipDate: '2025-12-12' };
+      shipmentPublic.findShippedByShop.mockResolvedValue([row]);
+      shipmentPublic.findByIds.mockResolvedValue([row]);
+      const input = { shopId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true };
+      const preview = await service.previewSubmission(input, authUser);
+      expect(preview.items[0]).toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage',
+        shipDate: '', isReady: false, issues: ['missing_shipped_at'] });
+      expect(preview.rowCount).toBe(0);
+      expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([]);
+      row.reportedShippedAt = new Date('2025-12-12T00:00:00Z');
+      expect((await service.previewSubmission(input, authUser)).items[0])
+        .toMatchObject({ shipDate: '2025-12-12', isReady: true, shipDateEstimated: false });
+      expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1]);
+    });
+
     it('selects the same eligible LNG Group row that preview maps to UniUni', async () => {
       const legacyShipment = { ...shipment, marketplaceConfirmationStatus: undefined };
       shipmentPublic.findShippedByShop.mockResolvedValue([legacyShipment]);

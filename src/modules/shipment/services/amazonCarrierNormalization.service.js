@@ -82,8 +82,13 @@ function normalizeForAmazon(
   const usps = uspsBarcode(validTracking);
   const supported = SUPPORTED_TRACKING_PROVIDERS.includes(provider);
   const mangoteeStandard = provider === 'MANGOTEE' && ['fastus', 'supplier'].includes(reported) && service === 'standard';
-  const fallback = (!service || mangoteeStandard) && !explicitMethod && supported && allowBacklogTrackingFallback
-    ? backlogShipMethod(provider, reported, validTracking, usps) : '';
+  const twinklStandard = provider === 'TWINKLPRINT' && service === 'standard'
+    && ['', 'twinklprint', 'usps'].includes(reported) && usps && /^92(?:1449|3599)/.test(usps.trackingNumber);
+  let fallback = '';
+  if (!explicitMethod && supported && allowBacklogTrackingFallback) {
+    if (twinklStandard) fallback = usps.method;
+    else if (!service || mangoteeStandard) fallback = backlogShipMethod(provider, reported, validTracking, usps);
+  }
   const shipMethod = explicitMethod || fallback;
   const methodCarrier = AMAZON_SHIPPING_SERVICES[shipMethod];
   const carrierCode = directCode || methodCarrier || '';
@@ -93,10 +98,15 @@ function normalizeForAmazon(
     || (usps && carrierCode !== 'USPS')
     || (carrierCode === 'UniUni' && /^92\d{20}$/.test(validTracking))
   ));
-  // LNG Group's package date is authoritative for existing shipments.
   const label = supported && vendorShipDate;
-  const vendorDate = (provider === 'LNG_GROUP' && label) || reportedShippedAt || label;
-  const estimated = !vendorDate && allowBacklogTrackingFallback && supported && firstSeen;
+  const twinkl = provider === 'TWINKLPRINT';
+  // TwinklPrint assigns barcodes before production. Only a confirmed dispatch can date the shipment.
+  let vendorDate = reportedShippedAt || (!twinkl && label);
+  if (provider === 'LNG_GROUP' && label) vendorDate = label;
+  // Keep date-only dispatches on the vendor's calendar day instead of shifting midnight UTC to Pacific.
+  if (twinkl && reportedShippedAt && /^\d{4}-\d{2}-\d{2}$/.test(label)
+    && new Date(reportedShippedAt).getTime() === Date.parse(label)) vendorDate = label;
+  const estimated = !twinkl && !vendorDate && allowBacklogTrackingFallback && supported && firstSeen;
   const sourceDate = vendorDate || estimated || (fallback && provider === 'MERCHIZE' ? shippedAt : null);
   const date = sourceDate ? new Date(sourceDate) : null;
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate);

@@ -554,7 +554,8 @@ async function resolveSafeShipDate(shipment, vendorShippedAt) {
   const vendorShippedAt = payload.shippedAt ? new Date(payload.shippedAt) : null;
   let shippedAt = null;
   if (!keepPending) {
-    if (shipment.provider === 'BURGERPRINTS') shippedAt = reportedShippedAt || asDateOrNull(vendorShipDate);
+    if (shipment.provider === 'TWINKLPRINT') shippedAt = reportedShippedAt || null;
+    else if (shipment.provider === 'BURGERPRINTS') shippedAt = reportedShippedAt || asDateOrNull(vendorShipDate);
     else shippedAt = payload.useVendorLabelDate ? vendorShippedAt : await resolveSafeShipDate(shipment, vendorShippedAt);
   }
   const nextTrackingStatus = keepPending ? shipmentStatuses.TRACKING_PENDING : shipmentStatuses.SHIPPED;
@@ -873,6 +874,8 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     vendorShipMethod: update.vendorShipMethod,
     vendorShipDate,
     keepTrackingPending: (update.provider === 'LNG_GROUP' && !lngReady)
+      || (update.provider === 'TWINKLPRINT' && !update.reportedShippedAt
+        && (!nextStatus || nextStatus === shipmentStatuses.SHIPPED))
       || (update.provider === 'BEEFUL' && !nextStatus),
     useVendorLabelDate: lngReady,
     note: update.note || null,
@@ -918,7 +921,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
     if (submission.status !== 'SUBMITTED' || trackingOrderKey(deriveTrackingIdentity(submission), submission.vendorExternalOrderId) !== siblingOf.key) return;
     const current = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
     if (!current || shouldSkipShipment(current)) return;
-    if (current.trackingNumber && (!['BURGERPRINTS', 'BEEFUL'].includes(current.provider)
+    if (current.trackingNumber && (!['BURGERPRINTS', 'BEEFUL', 'TWINKLPRINT'].includes(current.provider)
       || current.trackingNumber !== siblingOf.trackingNumber)) return;
   }
   const pending = poll?.pending;
@@ -1157,7 +1160,7 @@ function isReadyForMarketplace(shipment) {
     shipment
     && String(shipment.trackingNumber || '').trim()
     && String(shipment.carrier || '').trim()
-    && (shipment.provider === 'BURGERPRINTS'
+    && (['BURGERPRINTS', 'TWINKLPRINT'].includes(shipment.provider)
       ? shipment.reportedShippedAt || shipment.marketplaceConfirmationStatus === 'CONFIRMED'
       : shipment.shippedAt)
   );
