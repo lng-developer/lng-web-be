@@ -912,6 +912,28 @@ describe('shipment.service', () => {
       expect.objectContaining({ vendorShipMethod: null }));
   });
 
+  test('keeps TwinklPrint labels pending and rechecks previously auto-dated shipments', async () => {
+    const pending = { ...shipment, provider: 'TWINKLPRINT' };
+    const label = { provider: pending.provider, trackingNumber: '9214490123456700000018', vendorShipMethod: 'Standard' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(pending);
+    repository.findById.mockResolvedValue(pending);
+    await service.applyTrackingUpdate(vendorSubmissionId, label, { system: true });
+    expect(repository.updatePendingTracking).toHaveBeenCalledWith(shipmentId,
+      expect.objectContaining({ status: 'TRACKING_PENDING', shippedAt: null, reportedShippedAt: null }));
+
+    const legacy = { ...pending, ...label, carrier: pending.provider, status: 'SHIPPED', shippedAt: new Date('2025-12-09') };
+    expect(service.shouldSkipShipment(legacy)).toBe(false);
+    expect(service.shouldSkipShipment({ ...legacy, marketplaceConfirmationStatus: 'CONFIRMED' })).toBe(true);
+    repository.findActiveByVendorSubmission.mockResolvedValue(legacy);
+    repository.findById.mockResolvedValue(legacy);
+    const reportedShippedAt = new Date('2025-12-10T10:00:00Z');
+    const result = await service.applyTrackingUpdate(vendorSubmissionId, {
+      ...label, shipmentStatus: 'SHIPPED', reportedShippedAt,
+    }, { system: true });
+    expect(result.shipment).toMatchObject({ shippedAt: reportedShippedAt, reportedShippedAt });
+    expect(service.shouldSkipShipment(result.shipment)).toBe(true);
+  });
+
   test('backfills a matching BurgerPrints label without recording an actual handoff', async () => {
     const existing = { ...shipment, status: 'SHIPPED', provider: 'BURGERPRINTS', carrier: 'usps',
       trackingNumber: '9235990374015300614928', trackingUrl: null, shippedAt: new Date('2025-12-08') };

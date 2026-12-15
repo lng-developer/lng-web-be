@@ -403,9 +403,9 @@ async function listSubmittedForTracking(query = {}) {
             $or: [
               { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
               { 'trackingShipment.carrier': { $in: [null, ''] } },
-              { 'trackingShipment.shippedAt': { $in: [null, ''] }, provider: { $ne: 'BURGERPRINTS' } },
+              { 'trackingShipment.shippedAt': { $in: [null, ''] }, provider: { $nin: ['BURGERPRINTS', 'TWINKLPRINT'] } },
               {
-                provider: 'BURGERPRINTS',
+                provider: { $in: ['BURGERPRINTS', 'TWINKLPRINT'] },
                 'trackingShipment.reportedShippedAt': null,
                 'trackingShipment.marketplaceConfirmationStatus': { $ne: 'CONFIRMED' },
               },

@@ -118,7 +118,7 @@ async function resolveShipmentRows(shipments, {
   orderItemById = null, parallelPreview = false,
 } = {}) {
   const missingDates = allowBacklogTrackingFallback ? shipments.filter(row =>
-    row.provider && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
+    row.provider && row.provider !== 'TWINKLPRINT' && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
     && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
     && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
   const [items, estimates] = await Promise.all([
