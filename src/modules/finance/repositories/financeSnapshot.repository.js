@@ -290,6 +290,7 @@ async function summarizeDaily(query = {}) {
   const timeZone = resolveReportTimeZone(query.timeZone);
   return FinanceSnapshot.aggregate([
     { $match: filter },
+    { $set: { shippingCostBreakdown: fulfillmentBreakdownFields().shippingCostBreakdown } },
     ...canonicalStages(),
     {
       $group: {
@@ -302,7 +303,17 @@ async function summarizeDaily(query = {}) {
         },
         sellerEmployeeCodes: { $addToSet: { $ifNull: ['$sellerEmployeeCode', 'UNASSIGNED'] } },
         itemCount: { $sum: 1 },
+        orderIds: { $addToSet: '$orderId' },
         revenueAmount: { $sum: '$customerPaidAmount' },
+        recognizedNetRevenueAmount: { $sum: { $ifNull: [
+          '$recognizedNetRevenueAmount',
+          { $cond: [{ $eq: ['$financialStatus', 'CANCELLED'] }, 0, { $subtract: [
+            { $ifNull: ['$netRevenueAmount', { $subtract: ['$customerPaidAmount', { $ifNull: ['$refundAmount', 0] }] }] },
+            { $ifNull: ['$discountAmount', 0] },
+          ] }] },
+        ] } },
+        shippingCostAmount: { $sum: '$shippingCostBreakdown' },
+        shippingCostCount: { $sum: { $cond: [{ $isNumber: '$shippingCostBreakdown' }, 1, 0] } },
         netRevenueAmount: { $sum: { $ifNull: ['$netRevenueAmount', { $subtract: ['$customerPaidAmount', { $ifNull: ['$refundAmount', 0] }] }] } },
         baseCostAmount: { $sum: { $ifNull: ['$baseCostAmount', 0] } },
         totalCostAmount: { $sum: { $ifNull: ['$totalCostAmount', 0] } },
@@ -329,7 +340,12 @@ async function summarizeDaily(query = {}) {
         currency: '$_id.currency',
         sellerEmployeeCodes: 1,
         itemCount: 1,
+        orderIds: 1,
+        orderCount: { $size: '$orderIds' },
         revenueAmount: 1,
+        recognizedNetRevenueAmount: 1,
+        shippingCostAmount: { $cond: [{ $eq: ['$shippingCostCount', '$itemCount'] }, '$shippingCostAmount', null] },
+        knownCostAmount: '$totalCostAmount',
         netRevenueAmount: 1,
         baseCostAmount: 1,
         totalCostAmount: { $cond: [{ $eq: ['$missingCostCount', 0] }, '$totalCostAmount', null] },
@@ -529,15 +545,7 @@ async function summarizeAdsSellerDaily(query = {}) {
   ]);
 }
 
-async function listOrderProfitability(query = {}) {
-  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
-  const dateField = `$${profitabilityDateField(query)}`;
-  const coverageStages =
-    query.costCoverage === 'MISSING'
-      ? [{ $match: { missingCostCount: { $gt: 0 } } }]
-      : query.costCoverage === 'COMPLETE'
-        ? [{ $match: { missingCostCount: 0 } }]
-        : [];
+function fulfillmentBreakdownFields() {
   const actualCostUsed = { $cond: [
     { $eq: ['$calculationVersion', 2] },
     { $eq: ['$costSource', 'ACTUAL'] },
@@ -558,12 +566,24 @@ async function listOrderProfitability(query = {}) {
     { $cond: [{ $and: [{ $eq: ['$financialStatus', 'CANCELLED'] }, { $eq: ['$totalCostAmount', 0] }] }, 0, null] },
   ] } } };
 
+  return {
+    productCostBreakdown: breakdownAmount('$actualVendorBaseCostAmount', '$baseCostAmount'),
+    shippingCostBreakdown: breakdownAmount('$actualVendorShippingAmount', estimateShippingAmount),
+  };
+}
+
+async function listOrderProfitability(query = {}) {
+  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
+  const dateField = `$${profitabilityDateField(query)}`;
+  const coverageStages =
+    query.costCoverage === 'MISSING'
+      ? [{ $match: { missingCostCount: { $gt: 0 } } }]
+      : query.costCoverage === 'COMPLETE'
+        ? [{ $match: { missingCostCount: 0 } }]
+        : [];
   const [result = {}] = await FinanceSnapshot.aggregate([
     { $match: buildFilter(query) },
-    { $set: {
-      productCostBreakdown: breakdownAmount('$actualVendorBaseCostAmount', '$baseCostAmount'),
-      shippingCostBreakdown: breakdownAmount('$actualVendorShippingAmount', estimateShippingAmount),
-    } },
+    { $set: fulfillmentBreakdownFields() },
     ...canonicalStages(),
     {
       $group: {
@@ -817,6 +837,8 @@ async function summarizeDailyProfit(query = {}) {
     const current = rows.get(key) || {
       ...row,
       itemCount: 0,
+      orderCount: 0,
+      orderIds: [],
       revenueAmount: 0,
       baseCostAmount: 0,
       grossProfitAmount: null,

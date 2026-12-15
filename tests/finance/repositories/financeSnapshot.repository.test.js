@@ -88,6 +88,14 @@ describe('financeSnapshot.repository', () => {
     expect(pipeline.find((stage) => stage.$group).$group._id.date).toEqual({
       $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: 'Asia/Ho_Chi_Minh' },
     });
+    const group = pipeline.find(stage => stage.$group).$group;
+    const project = pipeline.find(stage => stage.$project).$project;
+    expect(group.recognizedNetRevenueAmount.$sum.$ifNull[0]).toBe('$recognizedNetRevenueAmount');
+    expect(group.shippingCostAmount).toEqual({ $sum: '$shippingCostBreakdown' });
+    expect(project.knownCostAmount).toBe('$totalCostAmount');
+    expect(project.shippingCostAmount.$cond).toEqual([
+      { $eq: ['$shippingCostCount', '$itemCount'] }, '$shippingCostAmount', null,
+    ]);
   });
 
   test('counts distinct orders in each seller-day profitability row', async () => {
@@ -209,8 +217,11 @@ describe('financeSnapshot.repository', () => {
     await repository.summarizeDaily();
 
     const pipeline = FinanceSnapshot.aggregate.mock.calls.at(-1)[0];
+    const group = pipeline.find((stage) => stage.$group).$group;
     const project = pipeline.find((stage) => stage.$project).$project;
 
+    expect(group.orderIds).toEqual({ $addToSet: '$orderId' });
+    expect(project.orderCount).toEqual({ $size: '$orderIds' });
     expect(project.grossProfitAmount).toEqual({
       $cond: [{ $and: [{ $eq: ['$missingCostCount', 0] }, { $eq: ['$missingProfitCount', 0] }] }, '$grossProfitAmount', null],
     });

@@ -82,6 +82,10 @@ Each item:
 
 Returns daily total-cost P&L rows, including revenue, fees, refunds, discounts, fulfillment cost, gross profit, ads spend, net profit, margin, and missing-cost count.
 
+Daily Summary uses `recognizedNetRevenueAmount` after cancellations, refunds and discounts. `totalCostAmount` includes base cost, shipping and other fulfillment charges. `shippingCostAmount` is nullable when any shipping breakdown or required cost is unavailable. `profitAfterAdsAmount` already deducts marketplace fees, fulfillment and recorded ad spend. It excludes operating costs and stays null for incomplete financial or advertising coverage.
+
+`knownCostAmount` is the subtotal of fulfillment costs for items with a recorded cost. It remains available for dashboard estimates when `missingCostCount` is positive and `totalCostAmount` is null. Estimates do not change reported profit.
+
 The rows also expose `totalCostAmount`, `additionalFulfillmentCostAmount`, `marketplaceFeeAmount`, `refundAmount`, and `discountAmount` so the UI can show each net-profit deduction. Missing fulfillment cost remains `null` rather than being displayed as zero.
 
 ## GET /api/reports/finance/orders-profitability
