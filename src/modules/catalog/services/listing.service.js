@@ -426,19 +426,23 @@ async function enrichExistingListing(existing, { asin, sku, productImageUrl }) {
   const patch = {
     ...(asin && !existing.asin ? { asin } : {}),
     ...(asin && sku && existing.asin === asin && existing.sku === asin && sku !== asin ? { sku } : {}),
-    ...(productImageUrl && !existing.productImageUrl && existing.imageSync?.source !== 'MANUAL' ? { productImageUrl, 'imageSync.source': 'IMPORTED' } : {}),
   };
-  if (!Object.keys(patch).length) return existing;
-  try {
-    if (patch.productImageUrl) {
-      const updated = await listingRepository.compareAndSetImage(existing, patch);
-      if (updated) return updated;
-      delete patch.productImageUrl;
-      delete patch['imageSync.source'];
+  let listing = existing;
+  if (Object.keys(patch).length) {
+    try {
+      listing = await listingRepository.update(existing._id || existing.id, patch);
+    } catch (error) {
+      await mapDuplicate(error, 'Listing ASIN already exists for this marketplace');
     }
-    return Object.keys(patch).length ? listingRepository.update(existing._id || existing.id, patch) : existing;
+  }
+  if (!listing || !productImageUrl || listing.previewImageUrl || listing.productImageUrl || listing.imageSync?.source === 'MANUAL') return listing;
+  try {
+    const updated = await listingRepository.compareAndSetImage(listing, { productImageUrl, 'imageSync.source': 'IMPORTED' });
+    // A manual upload may have won the race. Project its current image.
+    return updated || await listingRepository.findById(listing._id || listing.id);
   } catch (error) {
-    await mapDuplicate(error, 'Listing ASIN already exists for this marketplace');
+    logger.warn('Listing import image update failed', { listingId: listing._id || listing.id, code: error.code });
+    return listing;
   }
 }
 

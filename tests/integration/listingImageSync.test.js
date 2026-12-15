@@ -52,6 +52,25 @@ async function acknowledge(batch, item, fields = {}, file = image) {
   return sync.recordResult(batch.commandId, item.id, { ...batch.lease, asin: item.asin, sourceUrl, ...fields }, file, extAuth);
 }
 
+test.each(['IMPORTED', 'AMAZON_SYNC'])('sets %s fields atomically on a legacy null imageSync', async (source) => {
+  const row = await listing();
+  await Listing.collection.updateOne({ _id: row._id }, { $set: { imageSync: null } });
+  const legacy = await Listing.findById(row._id).lean();
+  const patch = { productImageUrl: sourceUrl, 'imageSync.source': source };
+  if (source === 'AMAZON_SYNC') patch['imageSync.hash'] = 'hash';
+  const updated = await catalog.applySyncedListingImage(legacy, patch);
+  expect(updated).toMatchObject({ productImageUrl: sourceUrl, imageSync: { source } });
+  if (source === 'AMAZON_SYNC') expect(updated.imageSync.hash).toBe('hash');
+});
+
+test('a legacy image write cannot replace concurrent manual metadata', async () => {
+  const row = await listing();
+  const legacy = await Listing.findById(row._id).lean();
+  await Listing.collection.updateOne({ _id: row._id }, { $set: { imageSync: { source: 'MANUAL' } } });
+  expect(await catalog.applySyncedListingImage(legacy, { productImageUrl: sourceUrl, 'imageSync.source': 'IMPORTED' })).toBeNull();
+  expect((await Listing.findById(row._id).lean()).imageSync.source).toBe('MANUAL');
+});
+
 test.each([true, false])('image candidates exclude zero and absent sales, retaining all-time positive sales (manual=%s)', async (manual) => {
   const sold = await listing({}, 2);
   await listing({}, 0);
