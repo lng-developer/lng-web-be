@@ -566,6 +566,12 @@ async function assertAssetReadAccess(asset, authContext = {}) {
     authPublic.canAccessScope(authContext, permission, scope)
   ));
   if (allowed) return;
+  // Legacy PSD uploads may have no owner even after the design task was approved.
+  if (!ownerType && !asset.ownerId && !asset.shopId && asset.assetPurpose === 'PSD_TEMPLATE'
+    && asset.uploadStatus === 'READY' && !asset.discardedAt) {
+    const design = require('../../design/public');
+    if (await design.canReadApprovedPsdAsset(toId(asset._id), authContext)) return;
+  }
   if (await canReadProductionTaskAsset(asset, authContext)) return;
   const productionPublic = require('../../production/public');
   if (await productionPublic.canReadAssignedTaskInputAsset(toId(asset._id), authContext)) return;

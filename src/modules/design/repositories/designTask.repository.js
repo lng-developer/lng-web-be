@@ -528,6 +528,15 @@ function listApprovedForWorkScore(limit) {
     .sort({ _id: 1 }).limit(limit).lean();
 }
 
+function findApprovedPsdTaskByAsset(assetId, query) {
+  return DesignTask.findOne({
+    ...buildFilter(query),
+    taskType: designTaskTypes.PSD_TEMPLATE,
+    status: designTaskStatuses.APPROVED,
+    approvedAssetId: toObjectId(assetId),
+  }).select('taskType shopId listingId assignedDesignerId requestedByAccountId').lean();
+}
+
 function findTaskReferencingAsset(assetId, query) {
   const filter = buildFilter(query);
   return DesignTask.findOne({ ...filter, $and: [...(filter.$and || []), { $or: [
@@ -541,6 +550,7 @@ module.exports = {
   listAsinGroups,
   listListingGroups,
   findTaskReferencingAsset,
+  findApprovedPsdTaskByAsset,
   buildFilter,
   buildSort,
   countActiveByDesigner,

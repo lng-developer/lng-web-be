@@ -2,6 +2,7 @@ const service = require('./services/designTask.service');
 
 module.exports = {
   canReadSellerAsset: service.canReadSellerAsset,
+  canReadApprovedPsdAsset: service.canReadApprovedPsdAsset,
   cancelAutoRequestedPsdTasksForListing: service.cancelAutoRequestedPsdTasksForListing,
   createPsdTemplateTask: service.createPsdTemplateTask,
   createPsdTemplateTaskFromListing: service.createPsdTemplateTaskFromListing,
