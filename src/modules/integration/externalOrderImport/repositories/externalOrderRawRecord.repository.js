@@ -148,6 +148,49 @@ async function checkpointPostImportStep(rawRecordIds, leaseToken, postImportStep
   if (result.matchedCount !== rawRecordIds.length) throw new Error('Post-import lease no longer held');
 }
 
+const mappingReview = {
+  importStatus: 'IMPORTED',
+  postImportStatus: 'FAILED',
+  postImportStep: 'MAPPING',
+  postImportErrorCode: 'MAPPING_REVIEW_REQUIRED',
+  postImportLeaseToken: null,
+  postImportLeaseExpiresAt: null,
+};
+
+function listMappingReviews({ afterId, limit = 50 } = {}) {
+  return ExternalOrderRawRecord.find({
+    ...mappingReview,
+    orderItemId: { $ne: null },
+    ...(afterId ? { _id: { $gt: afterId } } : {}),
+  }).select('_id orderItemId').sort({ _id: 1 }).limit(limit).lean();
+}
+
+async function completeManualMapping(plan, taskId) {
+  // Copy the old failure and clear it in the same conditional write, even for duplicate import rows.
+  const result = await ExternalOrderRawRecord.updateMany({
+    ...mappingReview,
+    orderId: plan.orderId,
+    orderItemId: plan.orderItemId,
+    postImportFinishedAt: { $lte: plan.resolvedAt },
+  }, [{ $set: {
+    manualMappingResolution: {
+      previousErrorCode: '$postImportErrorCode',
+      previousErrorMessage: '$postImportErrorMessage',
+      failedAt: '$postImportFinishedAt',
+      fulfillmentPlanId: new mongoose.Types.ObjectId(plan.id),
+      productionTaskId: new mongoose.Types.ObjectId(taskId),
+      mappedAt: new Date(plan.resolvedAt),
+      reconciledAt: '$$NOW',
+    },
+    postImportStatus: 'COMPLETED',
+    postImportStep: 'PRODUCTION',
+    postImportFinishedAt: '$$NOW',
+    postImportErrorCode: null,
+    postImportErrorMessage: null,
+  } }], { updatePipeline: true });
+  return result.modifiedCount;
+}
+
 async function listStalePostImportRecords({ cutoff, limit = 50 } = {}) {
   return ExternalOrderRawRecord.find({
     importStatus: 'IMPORTED',
@@ -309,6 +352,8 @@ module.exports = {
   claimPostImportRecords,
   updatePostImportResultForLease,
   listStalePostImportRecords,
+  listMappingReviews,
+  completeManualMapping,
   findPostImportStepRecords,
   checkpointPostImportStep,
   listAllByJob,
