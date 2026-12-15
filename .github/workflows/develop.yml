@@ -22,36 +22,13 @@ concurrency:
 jobs:
   release-source:
     name: release-source
-    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - name: Require develop as the release source
         env:
           RELEASE_SOURCE: ${{ github.head_ref }}
         run: test "$RELEASE_SOURCE" = 'develop'
-
-  draft-targeted-tests:
-    name: draft-targeted-tests
-    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      NODE_OPTIONS: --experimental-vm-modules
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm i -g npm@11.6.2
-      - run: npm ci
-      - run: node --test .github/scripts/draft-test-scope.check.cjs
-      - name: Run system tests for this change
-        shell: bash
-        run: bash .github/scripts/run-core-tests.sh
 
   core-test:
     name: Core test ${{ matrix.shard }}/2
@@ -111,7 +88,7 @@ jobs:
 
   package-pr:
     needs: [core-test, windows-powershell-test, startup-smoke]
-    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
