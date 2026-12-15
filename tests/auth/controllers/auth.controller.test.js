@@ -10,7 +10,7 @@ describe('authController', () => {
     const shopPort = require('../../../src/modules/shop/public');
     shopPort.assertShopIsActive.mockResolvedValue({ _id: '507f1f77bcf86cd799439011', name: 'Etsy test', code: 'ET01', privateField: 'hidden' });
     const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
-    await authController.me({ auth: { tokenType: 'EXTENSION', scopes: [{ scopeType: 'shop', scopeId: '507f1f77bcf86cd799439011' }] } }, res);
+    await authController.me({ query: { bootstrap: '1' }, auth: { tokenType: 'EXTENSION', scopes: [{ scopeType: 'shop', scopeId: '507f1f77bcf86cd799439011' }] } }, res);
     expect(res.json).toHaveBeenCalledWith({ success: true, data: { tokenType: 'EXTENSION', shop: { id: '507f1f77bcf86cd799439011', name: 'Etsy test' } } });
     expect(authManager.getCurrentAccount).not.toHaveBeenCalled();
   });

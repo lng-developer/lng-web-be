@@ -894,6 +894,37 @@ function marginProjection() {
   };
 }
 
+function dashboardFinanceRevisions(query) {
+  const revision = (model, filter, date, timezone) => model.aggregate([
+    { $match: filter },
+    { $group: {
+      _id: { $dateToString: { format: '%Y-%m-%d', date, timezone } },
+      count: { $sum: 1 }, last: { $max: '$updatedAt' },
+    } },
+  ]);
+  return Promise.all([
+    revision(FinanceSnapshot, buildFilter(query), '$orderedAt', query.timeZone),
+    revision(AdsSpendDaily, buildAdsFilter(query), '$reportDate', 'UTC'),
+  ]);
+}
+
+// Keep zero/negative days until the complete current and comparison ranges are folded.
+function dashboardSellerDays(query) {
+  return FinanceSnapshot.aggregate([
+    { $match: buildFilter(query) },
+    { $group: {
+      _id: {
+        date: { $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: query.timeZone } },
+        sellerEmployeeCode: '$sellerEmployeeCode', currency: '$currency', salesChannelCode: '$salesChannelCode',
+      },
+      sellerName: { $max: '$sellerName' }, itemCount: { $sum: 1 }, revenueAmount: { $sum: '$customerPaidAmount' },
+    } },
+    { $replaceWith: { $mergeObjects: ['$_id', {
+      sellerName: '$sellerName', itemCount: '$itemCount', revenueAmount: '$revenueAmount',
+    }] } },
+  ]);
+}
+
 async function summarizeSellerRanking(query) {
   const filter = buildFilter({ ...query, dateFrom: query.rankingCompareFrom });
   const current = { $gte: [`$${profitabilityDateField(query)}`, toDate(query.dateFrom)] };
@@ -1232,6 +1263,8 @@ module.exports = {
   summarizeOrderPnl,
   summarizeQuality,
   summarizeBySeller,
+  dashboardFinanceRevisions,
+  dashboardSellerDays,
   summarizeSellerRanking,
   summarizeSellerDaily,
   summarizeByTeam,

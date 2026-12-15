@@ -96,6 +96,23 @@ async function pageIds(after, limit) {
 const pendingFinanceItemPages = new Map();
 const MAX_FINANCE_ORDER_DATE_WINDOW_MS = 90 * 86400000;
 
+// Missing-snapshot coverage depends on the order date and the current set of items.
+function dashboardOrderRevisions({ dateFrom, dateTo, timeZone }) {
+  return Order.aggregate([
+    { $match: { orderedAt: { $gte: dateFrom, $lte: dateTo } } },
+    { $project: { orderedAt: 1, updatedAt: 1 } },
+    { $lookup: {
+      from: OrderItem.collection.name, localField: '_id', foreignField: 'orderId',
+      pipeline: [{ $project: { updatedAt: 1, _id: 0 } }], as: 'items',
+    } },
+    { $group: {
+      _id: { $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: timeZone } },
+      orders: { $sum: 1 }, items: { $sum: { $size: '$items' } },
+      lastOrder: { $max: '$updatedAt' }, lastItem: { $max: { $max: '$items.updatedAt' } },
+    } },
+  ]);
+}
+
 async function pageFinanceItems(query = {}, after, limit = 500, { snapshotCollection } = {}) {
   const { dateFrom, dateTo, ...scope } = query;
   const filter = buildFilter(scope);
@@ -596,6 +613,7 @@ function sellerSkuFilter(employeeCode) {
 module.exports = {
   get orderItemCollection() { return OrderItem.collection.name; },
   sellerSkuFilter,
+  dashboardOrderRevisions,
   pageFinanceItems,
   findItemListingRefs,
   updateQuantity,

@@ -27,21 +27,9 @@ async function getStatus(req, res) {
 
 async function getOAuthStatus(req, res) {
   const accountId = req.auth?.accountId || req.authContext?.accountId;
-  const userMapping = accountId ? await teamsUserMappingRepository.findByAccountId(accountId) : null;
   const authModel = accountId ? await authPublic.getCurrentAccount(accountId) : null;
-  const hasMicrosoftIdentity = Boolean(authModel?.account?.microsoftId);
-  const grantRecord = userMapping?.entraUserId
-    ? await teamsUserMappingRepository.getWithRefreshToken(userMapping.entraUserId)
-    : null;
-
-  return res.status(httpStatus.OK).json({
-    success: true,
-    data: {
-      enabled: config.teams.enabled,
-      userLinked: Boolean(userMapping?.entraUserId || hasMicrosoftIdentity),
-      grantStatus: grantRecord?.encryptedRefreshToken ? 'CONNECTED' : (userMapping?.entraUserId ? 'REAUTH_REQUIRED' : 'NOT_CONNECTED'),
-    },
-  });
+  const data = await teamsOAuthService.getOAuthStatus(accountId, Boolean(authModel?.account?.microsoftId));
+  return res.status(httpStatus.OK).json({ success: true, data });
 }
 
 async function startOAuth(req, res) {

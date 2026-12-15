@@ -960,6 +960,8 @@ async function exportReportCsv(query = {}, authContext) {
 }
 
 module.exports = {
+  hasGlobalReportRead,
+  withSellerAvatars,
   getProductSales,
   exportReportCsv,
   getAdsChannelPerformance,
