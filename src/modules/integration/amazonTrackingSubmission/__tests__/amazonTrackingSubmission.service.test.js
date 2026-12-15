@@ -869,6 +869,35 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(res.status).toBe('WAITING_AMAZON');
     });
 
+    it('dispatches a confirmed row only after validating the current shipment generation', async () => {
+      const orders = require('../../../order/public');
+      const mode = jest.spyOn(orders, 'getAutoCaseMode').mockReturnValue('live');
+      const reconcile = jest.spyOn(orders, 'reconcileOrderCases').mockResolvedValue([]);
+      const context = jest.spyOn(orders, 'getTrackingCaseContext').mockResolvedValue({
+        order: { _id: 'o', shopId }, items: [{ _id: 'i', orderId: 'o', externalItemId: 'item-a' }],
+      });
+      const row = { shipmentId: shipmentId1, orderId: 'o', externalOrderId: 'order-a', externalItemId: 'item-a',
+        trackingNumber: 'ABC123456', carrierCode: 'UPS' };
+      const snapshot = { _id: submissionId, commandId, shopId, status: 'SUBMITTED', amazonBatchId: '123',
+        shipmentIds: [shipmentId1], rowCount: 1, rows: [row] };
+      repository.findById.mockResolvedValue(snapshot);
+      repository.updateById.mockImplementationOnce(async (_id, patch) => ({ ...snapshot, ...patch }));
+      extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId });
+      shipmentPublic.findByIds.mockResolvedValueOnce([{ _id: shipmentId1, shopId, orderId: 'o', orderItemId: 'i',
+        marketplaceSubmissionId: submissionId, externalOrderId: 'order-a', carrier: 'UPS', trackingNumber: 'ABC123456' }]);
+      try {
+        await service.markTerminal(commandId, submissionId, { clientId: 'client-1', label: 'label', leaseToken,
+          result: { processingReport: 'Number of records processed\t1\nNumber of records successful\t1' } }, authExtension);
+        expect(reconcile).toHaveBeenCalledWith([expect.objectContaining({
+          reasonCode: 'AMAZON_UPLOAD_FAILED', state: 'CLEARED', shipmentId: shipmentId1, marketplaceSubmissionId: submissionId,
+        })]);
+      } finally {
+        mode.mockRestore();
+        context.mockRestore();
+        reconcile.mockRestore();
+      }
+    });
+
     it('records amazonBatchId', async () => {
       repository.findById.mockResolvedValue({ _id: submissionId });
       repository.updateById.mockResolvedValue({ _id: submissionId, amazonBatchId: '9876543210' });

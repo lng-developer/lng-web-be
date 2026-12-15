@@ -1,3 +1,4 @@
+const { reconcileUploadCases } = require('./uploadCaseSignal');
 const crypto = require('crypto');
 const httpStatus = require('../../../../shared/constants/httpStatus');
 const errorCodes = require('../../../../shared/constants/errorCodes');
@@ -848,6 +849,8 @@ async function markTerminal(commandId, submissionId, body, authContext) {
   });
   if (failed.length) await shipmentPublic.updateMarketplaceConfirmation(failed, { status: 'FAILED', expectedSubmissionId });
 
+  await reconcileUploadCases(submission);
+
   // Close the command last so retries can finish any pending shipment updates.
   const completed = await extensionCommandRepository.updateClaimed({
     commandId,
@@ -942,6 +945,7 @@ async function failSubmissionByCommandId(commandId, errorMessage) {
       status: 'FAILED',
       expectedSubmissionId: submission._id,
     });
+    await reconcileUploadCases(failed);
   }
 }
 

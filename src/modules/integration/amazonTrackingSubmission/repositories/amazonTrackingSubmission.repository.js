@@ -45,7 +45,14 @@ async function listSubmissions({ shopIds, page, limit }) {
   return toPaginatedResult({ items, total, page, limit });
 }
 
+function findCaseReports(ids, shopId, session) {
+  return AmazonTrackingSubmission.find({ _id: { $in: ids }, shopId })
+    .select('shopId shipmentIds rows rowCount status result tsv completedAt submittedAt amazonBatchId errorMessage')
+    .session(session || null).lean();
+}
+
 module.exports = {
+  findCaseReports,
   create,
   findById,
   findDraftByChecksum,
