@@ -14,6 +14,7 @@ const trackingSubmissionRowSchema = new mongoose.Schema({
   trackingNumber: { type: String, required: true },
   shipMethod: { type: String, required: true },
   trackingFallbackApplied: { type: Boolean, default: false },
+  operatorConfirmed: { type: Boolean, default: false },
 }, { _id: false });
 
 const amazonTrackingSubmissionSchema = new mongoose.Schema({

@@ -115,9 +115,10 @@ function marketplaceOrderId(shipment, item) {
 
 async function resolveShipmentRows(shipments, {
   shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false,
-  orderItemById = null, parallelPreview = false,
+  orderItemById = null, parallelPreview = false, confirmedHandoffs = [],
 } = {}) {
-  const missingDates = allowBacklogTrackingFallback && !strict ? shipments.filter(row =>
+  const confirmations = new Map(confirmedHandoffs.map(entry => [entry.shipmentId, entry]));
+  const missingDates = allowBacklogTrackingFallback && (!strict || confirmations.size) ? shipments.filter(row =>
     row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.observedDispatchedAt
     && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
     && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
@@ -156,7 +157,15 @@ async function resolveShipmentRows(shipments, {
     if (trackingCarrierMismatch) issues.push('tracking_carrier_mismatch');
     if (carrierMethodMismatch) issues.push('carrier_method_mismatch');
     if (trackingMethodMismatch) issues.push('tracking_method_mismatch');
-    if (!shipDate) issues.push('missing_shipped_at');
+    // An operator may confirm the exact selected tracking and Pacific date even if the vendor omitted a dispatch time.
+    const handoff = confirmations.get(String(shipment._id));
+    const canConfirm = !shipDate && Boolean(previewDate && trackingNumber)
+      && ['PENDING', 'FAILED'].includes(confirmationStatus);
+    if (handoff && (handoff.trackingNumber !== trackingNumber || handoff.shipDate !== (shipDate || previewDate))) {
+      throw conflict('Shipment tracking or ship date changed. Refresh the selection and confirm again.');
+    }
+    const operatorConfirmed = canConfirm && Boolean(handoff);
+    if (!shipDate && !operatorConfirmed) issues.push('missing_shipped_at');
     if (strict && allowBacklogTrackingFallback && !['PENDING', 'FAILED'].includes(confirmationStatus)) {
       issues.push('tracking_already_submitted');
     }
@@ -178,7 +187,10 @@ async function resolveShipmentRows(shipments, {
       issues.push('missing_marketplace_item_id');
     }
 
+    const canConfirmShipDate = canConfirm && issues.length === 1 && issues[0] === 'missing_shipped_at';
     const row = {
+      ...(canConfirmShipDate && { canConfirmShipDate }),
+      ...(operatorConfirmed && { operatorConfirmed: true }),
       shipmentId: shipment._id,
       orderId: shipment.orderId || null,
       orderItemId: shipment.orderItemId || null,
@@ -191,7 +203,7 @@ async function resolveShipmentRows(shipments, {
       carrier,
       carrierCode,
       carrierName,
-      trackingNumber: issues.length ? shipment.trackingNumber || '' : trackingNumber,
+      trackingNumber: issues.length && !canConfirmShipDate ? shipment.trackingNumber || '' : trackingNumber,
       shipMethod,
       trackingFallbackApplied,
       marketplaceConfirmationStatus: confirmationStatus,
@@ -301,7 +313,8 @@ async function planScheduledBatch(shopId) {
   const { validShipmentIds, skippedRows } = await prepareFeedRows(shipments, {
     shopId, allowBacklogTrackingFallback: true, keepSelectedItems: true, validateOnly: true,
   });
-  const unmatched = skippedRows[0];
+  // Leave estimates for manual confirmation without stalling other ready shipments.
+  const unmatched = skippedRows.find(row => !row.canConfirmShipDate);
   if (!unmatched) return { shipmentIds: validShipmentIds.slice(0, 100), warning: null };
 
   const order = String(unmatched.externalOrderId || unmatched.shipmentId).slice(0, 100);
@@ -375,6 +388,7 @@ async function createSubmission(payload, authContext) {
     strict: true,
     keepSelectedItems: true,
     allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback,
+    confirmedHandoffs: payload.confirmedHandoffs,
   });
 
   const { tsv, checksum, filename } = buildTsvFeed(feedRows);
@@ -558,6 +572,7 @@ async function previewSubmission(payload, authContext) {
   let prepared;
   let mongoTotals;
   if (keepSelectedItems) {
+    options.confirmedHandoffs = payload.confirmedHandoffs;
     shipments = await shipmentPublic.findByIds(payload.shipmentIds);
     if (shipments.length !== payload.shipmentIds.length || shipments.some(row => String(row.shopId) !== String(payload.shopId))) {
       throw badRequest('Select existing shipments from the same shop');
