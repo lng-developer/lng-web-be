@@ -14,6 +14,7 @@ jest.mock('../../../src/modules/catalog/repositories/listing.repository', () => 
   create: jest.fn(),
   findByAsin: jest.fn(),
   claimAsin: jest.fn(),
+  compareAndSetImage: jest.fn(),
   findByEtsyListingId: jest.fn(),
   findUniqueEtsySku: jest.fn(),
   findById: jest.fn(),
@@ -1503,6 +1504,46 @@ describe('catalog.service', () => {
     expect(listingRepository.claimAsin).toHaveBeenCalledWith(listingId, 'B0TESTASIN');
     expect(result).toMatchObject({ _id: listingId, asin: 'B0TESTASIN' });
   });
+
+  test('reads the winning manual upload after a concurrent listing change', async () => {
+    const existing = listingFixture({ asin: 'B0TESTASIN', sku: 'SKU-1', productImageUrl: null, previewImageUrl: null, imageSync: null });
+    const manual = { ...existing, previewImageUrl: 'https://example.com/manual.jpg' };
+    listingRepository.findByAsin.mockResolvedValue(existing);
+    listingRepository.compareAndSetImage.mockResolvedValueOnce(null);
+    listingRepository.findById.mockResolvedValueOnce(manual);
+    const result = await service.findOrCreateDraftListingForOrderItem({
+      shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US', asin: existing.asin, sku: existing.sku,
+      title: 'Test Listing', productImageUrl: 'https://example.com/import.jpg',
+    }, { system: true });
+    expect(result).toEqual(manual);
+  });
+
+  test('an optional image failure preserves the listing and its corrected SKU for mapping', async () => {
+    const existing = listingFixture({ asin: 'B0TESTASIN', sku: 'B0TESTASIN', productImageUrl: null, previewImageUrl: null, imageSync: null });
+    const corrected = { ...existing, sku: 'SKU-1' };
+    listingRepository.findByAsin.mockResolvedValue(existing);
+    listingRepository.update.mockResolvedValue(corrected);
+    listingRepository.compareAndSetImage.mockRejectedValueOnce(Object.assign(new Error('Image write failed'), { code: 28 }));
+    const result = await service.findOrCreateDraftListingForOrderItem({
+      shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US', asin: existing.asin, sku: corrected.sku,
+      title: 'Test Listing', productImageUrl: 'https://m.media-amazon.com/images/I/test.jpg',
+    }, { system: true });
+    expect(result).toEqual(corrected);
+    expect(logger.warn).toHaveBeenCalledWith('Listing import image update failed', { listingId, code: 28 });
+  });
+
+  test.each([{ previewImageUrl: 'https://example.com/manual.jpg' }, { imageSync: { source: 'MANUAL' } }])(
+    'respects manual images during import %j', async (manual) => {
+      const existing = listingFixture({ asin: 'B0TESTASIN', sku: 'SKU-1', productImageUrl: null, previewImageUrl: null, ...manual });
+      listingRepository.findByAsin.mockResolvedValue(existing);
+      const result = await service.findOrCreateDraftListingForOrderItem({
+        shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US', asin: existing.asin, sku: existing.sku,
+        title: 'Test Listing', productImageUrl: 'https://example.com/import.jpg',
+      }, { system: true });
+      expect(result).toEqual(existing);
+      expect(listingRepository.compareAndSetImage).not.toHaveBeenCalled();
+    },
+  );
 
   test('findOrCreateDraftListingForOrderItem replaces a legacy ASIN fallback SKU', async () => {
     const existing = listingFixture({ asin: 'B0TESTASIN', sku: 'B0TESTASIN', qcStatus: 'APPROVED' });

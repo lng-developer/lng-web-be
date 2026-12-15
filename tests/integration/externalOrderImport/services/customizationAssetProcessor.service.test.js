@@ -96,6 +96,21 @@ describe('customizationAssetProcessor.service', () => {
     expect(postImportMappingQueue.enqueuePostImportMappingJob).toHaveBeenCalled();
   });
 
+  test('inline image failures do not block mapping after the listing is linked', async () => {
+    listingImageSync.enqueueSoldListingImage.mockRejectedValueOnce(new Error('queue unavailable'));
+    orderPublic.syncOrderWorkbenchListingImage.mockRejectedValueOnce(new Error('projection unavailable'));
+    await processCustomizationAssets({ ...payload }, { inline: true });
+    expect(listingImageSync.enqueueSoldListingImage).toHaveBeenCalled();
+    expect(orderPublic.syncOrderWorkbenchListingImage).toHaveBeenCalledWith('listing-1', 'https://m.media-amazon.com/images/I/preview.png');
+  });
+
+  test('projects a manual preview even without a customization image', async () => {
+    catalogPublic.findOrCreateDraftListingForOrderItem.mockResolvedValue({ id: 'listing-1', previewImageUrl: 'https://example.com/manual.jpg' });
+    await processCustomizationAssets({ ...payload }, { inline: true });
+    expect(listingImageSync.enqueueSoldListingImage).not.toHaveBeenCalled();
+    expect(orderPublic.syncOrderWorkbenchListingImage).toHaveBeenCalledWith('listing-1', 'https://example.com/manual.jpg');
+  });
+
   test('processes assets before enqueueing post-import mapping', async () => {
     await processCustomizationAssets(payload);
 
