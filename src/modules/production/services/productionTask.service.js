@@ -1807,6 +1807,14 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
   });
   if (!operation) return null;
   const task = operation.task;
+  if (plan.selectionMode === 'MANUAL') {
+    try {
+      await require('../../integration/public').externalOrderImport.resolveManualMapping(plan, toProductionTaskSummaryDto(task));
+    } catch (error) {
+      // The task is committed. Import recovery retries this separately.
+      logger.warn('Manual mapping import history update failed', { orderItemId, code: error.code });
+    }
+  }
   if (
     !operation.created
     && operation.previousStatus !== productionTaskStatuses.BLOCKED

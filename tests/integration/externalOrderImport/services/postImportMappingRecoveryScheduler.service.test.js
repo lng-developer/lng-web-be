@@ -1,5 +1,6 @@
 jest.mock('../../../../src/modules/integration/externalOrderImport/repositories/externalOrderRawRecord.repository', () => ({
   listStalePostImportRecords: jest.fn(),
+  listMappingReviews: jest.fn().mockResolvedValue([]),
 }));
 
 jest.mock('../../../../src/modules/integration/externalOrderImport/services/postImportMappingProcessor.service', () => ({
@@ -37,5 +38,6 @@ describe('postImportMappingRecoveryScheduler.service', () => {
       orderItemId: '660000000000000000000401',
     }), { isFinalAttempt: true });
     expect(result).toEqual({ checked: 1, processed: 1, skipped: 0, failed: 0 });
+    expect(rawRecordRepository.listMappingReviews).toHaveBeenCalledWith({ afterId: null, limit: 50 });
   });
 });

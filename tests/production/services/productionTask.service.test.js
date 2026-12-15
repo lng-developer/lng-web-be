@@ -1,3 +1,7 @@
+jest.mock('../../../src/modules/integration/public', () => ({
+  externalOrderImport: { resolveManualMapping: jest.fn() },
+}));
+
 jest.mock('../../../src/modules/vendor/public', () => ({
   listVendorCostCenterFacilitiesByIds: jest.fn().mockResolvedValue([]),
 }));
@@ -484,6 +488,19 @@ describe('productionTask.service', () => {
     expect(result.designType).toBe(expected);
     expect(repository.upsertByOrderItemWithResult).toHaveBeenCalledWith(orderItemId,
       expect.objectContaining({ designType: expected, designTypeSource: 'AUTO' }), expect.anything());
+  });
+
+  test('hands off the committed manual task without failing production on an import outage', async () => {
+    const { resolveManualMapping } = require('../../../src/modules/integration/public').externalOrderImport;
+    resolveManualMapping.mockRejectedValueOnce(new Error('unavailable'));
+    const manual = { ...plan, selectionMode: 'MANUAL', resolvedAt: new Date() };
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValueOnce(manual);
+    const task = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(resolveManualMapping).toHaveBeenCalledWith(manual, expect.objectContaining({
+      id: task.id, orderItemId, fulfillmentPlanId: plan.id,
+      vendorProduct: expect.objectContaining({ id: plan.vendorProduct.id }),
+      vendorCostCenter: expect.objectContaining({ id: plan.vendorCostCenter.id }),
+    }));
   });
 
   test.each(['NORMAL', 'CUSTOM_IMAGE'])('uses listing design type %s for new tasks', async (designType) => {
