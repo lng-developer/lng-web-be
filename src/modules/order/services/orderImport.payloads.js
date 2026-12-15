@@ -25,6 +25,7 @@ function buildOrderCreatePayload(dto, identity, now) {
     deliveredByDate: dto.deliveredByDate,
     buyer: dto.buyer,
     shippingAddress: dto.shippingAddress,
+    lastImportedAddressKey: dto.shippingAddress?.addressLine1 ? computeAddressKey(dto.shippingAddress) : undefined,
     shippingService: dto.shippingService,
     addressValidationStatus: dto.addressValidationStatus,
     status: orderStatuses.IMPORTED,
@@ -38,15 +39,19 @@ function buildOrderCreatePayload(dto, identity, now) {
 function shippingAddressChanged(dto, order) {
   if (!dto.shippingAddress?.addressLine1) return false;
   const incoming = computeAddressKey(dto.shippingAddress);
+  if (order.addressValidationStatus === 'OVERRIDDEN' && order.lastImportedAddressKey) {
+    return incoming !== order.lastImportedAddressKey;
+  }
   return incoming !== order.externalData?.addressValidation?.inputKey
     && (!order.shippingAddress || incoming !== computeAddressKey(order.shippingAddress));
 }
 
 function buildOrderUpdatePayload(dto, now, order = {}) {
-  const changed = shippingAddressChanged(dto, order);
+  const locked = order.addressValidationStatus === 'OVERRIDDEN';
+  const changed = !locked && shippingAddressChanged(dto, order);
   const validation = order.externalData?.addressValidation;
   const keepAddress = !changed && dto.shippingAddress && order.shippingAddress
-    && ['VALID', 'OVERRIDDEN'].includes(order.addressValidationStatus);
+    && order.addressValidationStatus === 'VALID';
   const shippingAddress = keepAddress ? {
     ...order.shippingAddress,
     ...compactObject({
@@ -58,8 +63,9 @@ function buildOrderUpdatePayload(dto, now, order = {}) {
   } : dto.shippingAddress;
   let externalData = dto.externalData;
   if (changed) externalData = { ...(dto.externalData ?? order.externalData), addressValidation: null };
-  else if (validation && dto.externalData) externalData = { ...dto.externalData, addressValidation: validation };
+  else if (validation) externalData = dto.externalData ? { ...dto.externalData, addressValidation: validation } : undefined;
   return {
+    expectedUpdatedAt: order.updatedAt,
     set: compactObject({
       shopConnectionId: dto.shopConnectionId,
       externalAccountId: dto.externalAccountId,
@@ -69,7 +75,8 @@ function buildOrderUpdatePayload(dto, now, order = {}) {
       shipByDate: dto.shipByDate,
       deliveredByDate: dto.deliveredByDate,
       buyer: dto.buyer,
-      shippingAddress,
+      shippingAddress: locked ? undefined : shippingAddress,
+      lastImportedAddressKey: dto.shippingAddress?.addressLine1 ? computeAddressKey(dto.shippingAddress) : undefined,
       shippingService: dto.shippingService,
       addressValidationStatus: changed ? 'NOT_CHECKED' : undefined,
       externalData,
