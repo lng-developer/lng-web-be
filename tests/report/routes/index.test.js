@@ -188,6 +188,16 @@ describe('report routes', () => {
     expect(service.getOperationsOverview).toHaveBeenCalledWith({}, auth);
   });
 
+  test('seller ranking requires a distinct earlier comparison period', async () => {
+    const headers = { 'X-Auth-Context': JSON.stringify(auth) };
+    const path = '/finance/by-seller?dateFrom=2026-12-01&dateTo=2026-12-15&rankingCompareFrom=';
+    expect((await request(createServer(), { path: path + '2026-12-01', headers })).statusCode).toBe(400);
+    expect((await request(createServer(), { path: path + '2026-11-16', headers })).statusCode).toBe(200);
+    expect(service.getFinanceBySeller).toHaveBeenCalledWith(
+      expect.objectContaining({ rankingCompareFrom: new Date('2026-11-16') }), auditedAuth(),
+    );
+  });
+
   test('finance seller reports use report read permission', async () => {
     const headers = { 'X-Auth-Context': JSON.stringify(auth) };
     const bySeller = await request(createServer(), {

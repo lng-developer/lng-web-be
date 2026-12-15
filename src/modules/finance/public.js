@@ -18,6 +18,7 @@ const publicPort = {
   requestSnapshotRecalculation: enqueueSnapshotRecalculation,
   reconcileSnapshots,
   summarizeBySeller: service.summarizeBySeller,
+  summarizeSellerRanking: service.summarizeSellerRanking,
   summarizeSellerDaily: service.summarizeSellerDaily,
   summarizeByTeam: service.summarizeByTeam,
   summarizeAdsByChannel: service.summarizeAdsByChannel,

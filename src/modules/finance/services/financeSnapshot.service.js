@@ -742,6 +742,12 @@ function applyOperatingCost(row, operatingCostAmount, extra = {}) {
   };
 }
 
+async function summarizeSellerRanking(query) {
+  // Include missing snapshots in the current item count only, as in the full seller report.
+  const [rows, missing] = await Promise.all([repository.summarizeSellerRanking(query), missingSnapshotItems(query)]);
+  return applyMissingCoverage(rows, missing, ['sellerEmployeeCode', 'currency'], false);
+}
+
 async function summarizeBySeller(query = {}) {
   const [rows, reportDates] = await Promise.all([summarizeWithCoverage('summarizeBySeller', query, ['sellerEmployeeCode', 'currency']), getReportDateKeys(query)]);
   const operatingCosts = await resolveOperatingCosts(
@@ -1186,6 +1192,7 @@ module.exports = {
   recalculateOrderItem,
   updateActualVendorCost,
   summarizeBySeller,
+  summarizeSellerRanking,
   summarizeSellerDaily,
   summarizeByTeam,
   summarizeAdsByChannel,

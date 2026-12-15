@@ -38,7 +38,8 @@ const financeReportQuerySchema = baseReportQuerySchema.keys({
 
 const financeBySellerQuerySchema = financeReportQuerySchema.keys({
   includeSellerAvatars: Joi.boolean(),
-});
+  rankingCompareFrom: Joi.date().iso().less(Joi.ref('dateFrom')),
+}).with('rankingCompareFrom', ['dateFrom', 'dateTo']);
 
 const financeOrderProfitabilityQuerySchema = financeReportQuerySchema.keys({
   costCoverage: Joi.string().trim().uppercase().valid('MISSING', 'COMPLETE'),

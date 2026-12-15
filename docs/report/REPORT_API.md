@@ -105,6 +105,8 @@ Returns `{ items, pagination, summaryByCurrency }`. Each item includes `orderId`
 
 ## GET /api/reports/finance/by-seller
 
+For dashboard rankings, pass `rankingCompareFrom` before `dateFrom` and supply `dateTo`. This returns only sellers with positive current revenue, grouped by employee code and currency, with seller name, optional avatar, current item count, revenue and `previousRevenueAmount` for [rankingCompareFrom, dateFrom). Both periods use the same report permissions. A missing prior period returns null. Omit this parameter for the full profitability report.
+
 Returns profitability grouped by seller and currency, including attributed team/department, operating cost, and net profit.
 
 Pass `includeSellerAvatars=true` to include `sellerAvatarUrl` from the seller's employee profile. The field is `null` when no avatar is available. Protected avatar URLs use the existing HR avatar access rules.

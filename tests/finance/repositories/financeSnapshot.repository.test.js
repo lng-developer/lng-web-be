@@ -6,6 +6,20 @@ const AdsSpendDaily = require('../../../src/modules/finance/models/adsSpendDaily
 const repository = require('../../../src/modules/finance/repositories/financeSnapshot.repository');
 
 describe('financeSnapshot.repository', () => {
+  test('seller ranking applies scope once and splits both periods at the selected start', async () => {
+    FinanceSnapshot.aggregate.mockResolvedValueOnce([]);
+    const rankingCompareFrom = new Date('2026-11-16T08:00:00Z');
+    const dateFrom = new Date('2026-12-01T08:00:00Z');
+    const dateTo = new Date('2026-12-16T07:59:59.999Z');
+    await repository.summarizeSellerRanking({ rankingCompareFrom, dateFrom, dateTo, currency: 'USD', sellerEmployeeCode: 'J2' });
+    const [match, group] = FinanceSnapshot.aggregate.mock.calls.at(-1)[0];
+    expect(match.$match).toMatchObject({ orderedAt: { $gte: rankingCompareFrom, $lte: dateTo }, currency: 'USD', sellerEmployeeCode: 'J2' });
+    const current = { $gte: ['$orderedAt', dateFrom] };
+    expect(group.$group.revenueAmount.$sum.$cond).toEqual([current, '$customerPaidAmount', 0]);
+    expect(group.$group.previousRevenueAmount.$sum.$cond).toEqual([current, 0, '$customerPaidAmount']);
+    expect(group.$group.itemCount.$sum.$cond).toEqual([current, 1, 0]);
+  });
+
   test('includes a provisional seller-day profit for snapshots missing cost', async () => {
     FinanceSnapshot.aggregate.mockResolvedValueOnce([]);
     await repository.summarizeSellerDaily({});
