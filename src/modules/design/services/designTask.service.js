@@ -1988,6 +1988,20 @@ async function cancelAutoRequestedPsdTasksForListing(listingId, payload = {}, au
   return cancelled;
 }
 
+async function canReadApprovedPsdAsset(assetId, authContext = {}) {
+  if (!assetId || !authContext.accountId) return false;
+  try {
+    const query = await applyReadAccessFilter({ taskType: designTaskTypes.PSD_TEMPLATE }, authContext);
+    const task = await repository.findApprovedPsdTaskByAsset(assetId, query);
+    if (!task) return false;
+    await assertCanReadTask(task, authContext);
+    return true;
+  } catch (error) {
+    if (error.statusCode === httpStatus.FORBIDDEN) return false;
+    throw error;
+  }
+}
+
 async function canReadSellerAsset(assetId, authContext) {
   if (!hasExplicitPermission(authContext, designPermissions.READ) && !hasPsdRequesterPermission(authContext)) return false;
   const scope = await sellerPsdScope(authContext);
@@ -1999,6 +2013,7 @@ module.exports = {
   replacePsdTaskAsset,
   listAsinSummary,
   canReadSellerAsset,
+  canReadApprovedPsdAsset,
   approveTask,
   assignTask,
   bulkAssignTasks,
