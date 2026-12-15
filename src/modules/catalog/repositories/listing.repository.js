@@ -240,12 +240,23 @@ function findImageSyncCandidates({ shopId, now = new Date(), manual = false, asi
   }).sort({ createdAt: 1, _id: 1 }).skip(offset).limit(10001).lean();
 }
 function compareAndSetImage(listing, patch) {
+  const update = { ...patch };
+  // MongoDB cannot create dotted fields below an explicitly null parent.
+  if (listing.imageSync == null) {
+    const imageSync = {};
+    for (const key of Object.keys(update)) {
+      if (!key.startsWith('imageSync.')) continue;
+      imageSync[key.slice('imageSync.'.length)] = update[key];
+      delete update[key];
+    }
+    if (Object.keys(imageSync).length) update.imageSync = imageSync;
+  }
   return Listing.findOneAndUpdate({
     _id: listing._id, shopId: listing.shopId, asin: listing.asin,
     productImageUrl: listing.productImageUrl ?? null,
     updatedAt: listing.updatedAt,
-    'imageSync.source': { $ne: 'MANUAL' },
-  }, { $set: patch }, { returnDocument: 'after', runValidators: true }).lean();
+    ...(listing.imageSync == null ? { imageSync: null } : { 'imageSync.source': { $ne: 'MANUAL' } }),
+  }, { $set: update }, { returnDocument: 'after', runValidators: true }).lean();
 }
 
 function findAssetReference(assetId, listingIds) {
