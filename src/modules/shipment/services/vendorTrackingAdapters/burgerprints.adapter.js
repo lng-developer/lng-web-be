@@ -1,4 +1,4 @@
-const { cleanString, trackingDates, trackingMethod, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
+const { cleanString, isDispatchStatus, trackingDates, trackingMethod, normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
 
 function manualAllocation() {
   return Object.assign(new Error('BURGERPRINTS returned multiple tracking numbers requiring manual review'),
@@ -37,7 +37,10 @@ function shipmentDates(rows, detail, trackingNumber, single) {
   const orderTime = single ? trackingDates(detail || {}).reportedShippedAt : null;
   const shippedAt = [...times][0] || orderTime || null;
   const labels = new Set(dates.map(row => row.vendorShipDate).filter(Boolean));
-  return { shippedAt, vendorShipDate: !shippedAt && labels.size === 1 ? [...labels][0] : null };
+  const states = new Set(matching.map(row => cleanString(row.state || row.tracking_status).toLowerCase()).filter(Boolean));
+  const [state] = states;
+  const vendorStatus = states.size === 1 && isDispatchStatus(state) ? state : '';
+  return { shippedAt, vendorStatus, vendorShipDate: labels.size === 1 ? [...labels][0] : null };
 }
 
 async function readOrder(url, credential, signal) {
@@ -75,12 +78,12 @@ module.exports = Object.freeze({
     }
     const normalize = (tracking = {}) => {
       const trackingNumber = cleanString(tracking.tracking_code);
-      const { shippedAt, vendorShipDate } = shipmentDates(rows, detail, trackingNumber, numbers.size === 1);
+      const { shippedAt, vendorShipDate, vendorStatus = '' } = shipmentDates(rows, detail, trackingNumber, numbers.size === 1);
       return {
         provider: 'BURGERPRINTS', externalOrderId, trackingNumber,
         ...trackingMethod(tracking),
         carrier: cleanString(tracking.tracking_carrier), trackingUrl: cleanString(tracking.url),
-        shippedAt, reportedShippedAt: shippedAt, vendorShipDate, vendorStatus: '',
+        shippedAt, reportedShippedAt: shippedAt, vendorShipDate, vendorStatus,
       };
     };
     if (numbers.size <= 1) return normalize(rows.find(row => cleanString(row.tracking_code)));

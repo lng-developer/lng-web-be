@@ -5,7 +5,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const vendorSubmissionPublic = require('../../vendorSubmission/public');
-const { shipmentPermissions, shipmentStatuses, vendorWebhookOutcomes } = require('../constants/shipment.constants');
+const { shipmentPermissions, shipmentStatuses, vendorWebhookOutcomes, MANUAL_TRACKING_ALLOCATION_REQUIRED } = require('../constants/shipment.constants');
 const { toWebhookLogPageDto } = require('../dtos/shipment.dto');
 const webhookLogRepository = require('../repositories/vendorWebhookLog.repository');
 const shipmentRepository = require('../repositories/shipment.repository');
@@ -13,7 +13,8 @@ const shipmentService = require('./shipment.service');
 const { deriveTrackingIdentity } = require('./shipmentIdentity.service');
 const { getTrackingAdapter } = require('./vendorTrackingAdapterRegistry.service');
 const { verifyVendorWebhook: verifyWebhookRequest } = require('./vendorWebhookVerifierRegistry.service');
-const { normalizeProviderKey, normalizeShipmentStatus } = require('./vendorTrackingNormalizer.service');
+const { validTrackingNumber, resolveVendorTrackingNumber } = require('./amazonCarrierNormalization.service');
+const { normalizeProviderKey, normalizeShipmentStatus, dispatchObservation } = require('./vendorTrackingNormalizer.service');
 
 const SHOP_SCOPE_TYPE = 'shop';
 
@@ -220,13 +221,18 @@ async function receiveVendorWebhook(provider, req) {
     }
     const isLateCancellation = shipmentStatus === shipmentStatuses.CANCELLED
       && [shipmentStatuses.DELIVERED, shipmentStatuses.RETURNED].includes(existing?.status);
-    const trackingChanged = normalized.trackingNumber
-      && (existing?.trackingNumber !== normalized.trackingNumber
-        || (existing?.status === shipmentStatuses.SHIPPED && normalized.vendorShipMethod
-          && normalized.vendorShipMethod !== existing.vendorShipMethod));
+    const observedDispatchedAt = dispatchObservation(normalized);
+    const newEvidence = (observedDispatchedAt && !existing?.observedDispatchedAt)
+      || (normalized.reportedShippedAt && new Date(normalized.reportedShippedAt).getTime() !== new Date(existing?.reportedShippedAt).getTime());
+    const trackingNumber = resolveVendorTrackingNumber(normalized.trackingNumber, existing?.trackingNumber);
+    const trackingChanged = trackingNumber && (existing?.trackingNumber !== trackingNumber
+      || (existing?.status === shipmentStatuses.SHIPPED && (
+        (normalized.vendorShipMethod && normalized.vendorShipMethod !== existing.vendorShipMethod)
+        || (normalized.carrier && normalized.carrier !== existing.carrier)
+      )));
     const statusOnlyTransition = [shipmentStatuses.CANCELLED, shipmentStatuses.RETURNED].includes(shipmentStatus);
     const canApplyStatus = existing && (!trackingChanged || statusOnlyTransition) && (
-      existing.status === shipmentStatus
+      (existing.status === shipmentStatus && !(shipmentStatus === shipmentStatuses.SHIPPED && newEvidence))
       || isLateCancellation
       || (shipmentStatus === shipmentStatuses.DELIVERED && existing.status === shipmentStatuses.SHIPPED)
       || (shipmentStatus === shipmentStatuses.RETURNED && existing.status === shipmentStatuses.EXCEPTION)
@@ -280,7 +286,15 @@ async function receiveVendorWebhook(provider, req) {
       return { statusCode: httpStatus.ACCEPTED, data: result };
     }
 
-    if (!normalized.trackingNumber) {
+    if (existing?.status === shipmentStatuses.SHIPPED && validTrackingNumber(existing.trackingNumber)
+      && trackingNumber !== existing.trackingNumber) {
+      const result = { reason: MANUAL_TRACKING_ALLOCATION_REQUIRED, vendorSubmissionId: submission.id };
+      await writeLog({ provider, outcome: vendorWebhookOutcomes.SKIPPED, httpStatus: httpStatus.ACCEPTED,
+        message: result.reason, normalized, submission, rawPayload: body, result, req });
+      return { statusCode: httpStatus.ACCEPTED, data: result };
+    }
+
+    if (!trackingNumber || (!normalized.trackingNumber && !newEvidence && !normalized.vendorShipMethod && !normalized.carrier)) {
       if ([shipmentStatuses.EXCEPTION, shipmentStatuses.RETURNED].includes(shipmentStatus)) {
         if (existing?.status === shipmentStatuses.SHIPPED) {
           const finalShipment = await shipmentService.updateStatus(
@@ -326,11 +340,15 @@ async function receiveVendorWebhook(provider, req) {
 
     const shipment = await shipmentService.createFromVendorSubmission(submission.id, webhookAuthContext(), guardedWrite);
     const updated = await shipmentService.updateTracking(shipment.id, {
-      carrier: normalized.carrier || (existing?.trackingNumber === normalized.trackingNumber && existing.carrier)
+      carrier: normalized.carrier || (existing?.trackingNumber === trackingNumber && existing.carrier)
         || normalizeProviderKey(provider),
       vendorShipMethod: normalized.vendorShipMethod,
-      trackingNumber: normalized.trackingNumber,
-      trackingUrl: normalized.trackingUrl || (normalized.vendorShipMethod && existing?.trackingNumber === normalized.trackingNumber && existing.trackingUrl) || null,
+      trackingNumber,
+      trackingUrl: (normalized.trackingNumber === trackingNumber && normalized.trackingUrl)
+        || (existing?.trackingNumber === trackingNumber && existing.trackingUrl) || null,
+      reportedShippedAt: normalized.reportedShippedAt,
+      vendorShipDate: normalized.vendorShipDate,
+      observedDispatchedAt,
       note: `Vendor webhook: ${normalizeProviderKey(provider)}`,
     }, webhookAuthContext(), guardedWrite);
     const finalShipment = shipmentStatus && shipmentStatus !== shipmentStatuses.SHIPPED
