@@ -13,6 +13,9 @@ jest.mock('../../../src/modules/vendor/public', () => ({
 }));
 
 jest.mock('../../../src/modules/order/public', () => ({
+  getAutoCaseMode: jest.fn(),
+  getTrackingCaseContext: jest.fn(),
+  reconcileOrderCases: jest.fn(),
   personalSellerItemIds: jest.fn(),
   appendTimeline: jest.fn(),
   appendTimelineOnce: jest.fn(),
@@ -606,6 +609,17 @@ describe('shipment.service', () => {
       mock.mockRestore();
       config.shipment.trackingQueueEnabled = previous;
     }
+  });
+
+  test('a worker retains sanitized production failure and observation time in pending updates', async () => {
+    getTrackingAdapter.mockReturnValue({ fetchTrackingByExternalOrderId: async () => ({
+      vendorStatus: 'ON_HOLD', productionStatus: 'FAILED', reasonCode: 'private', raw: 'hidden',
+    }) });
+    const remember = jest.fn().mockResolvedValue(false);
+    const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, { renew: async () => true, remember });
+    expect(result.reason).toBe('LEASE_LOST');
+    expect(remember.mock.calls[0][0].caseEvidence).toMatchObject({ vendorStatus: 'ON_HOLD', productionStatus: 'FAILED', reasonCode: null, evidenceAt: expect.any(Date) });
+    expect(orderPublic.reconcileOrderCases).not.toHaveBeenCalled();
   });
 
   test('worker drops a stale vendor response before mutating a shipment', async () => {

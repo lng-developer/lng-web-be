@@ -1,3 +1,4 @@
+const { ensureRefundCase } = require('./refundCase');
 const { allocateTransactionFee, resolveTransactionOrder } = require('./transactionFeeAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const config = require('../../../config');
@@ -231,13 +232,14 @@ async function autoConfirmExactOrderRefund(identity, summary, authContext) {
     || expectedAmount !== refundAmount
     || allocationsByRefund.some((allocations) => !allocations)) {
     const formatted = `${(refundAmount / 100).toFixed(2)} ${currency}`;
-    await orderPublic.ensureOpenOrderCase({
+    await ensureRefundCase({
       orderId: String(order._id || order.id),
       caseType: 'REFUND',
       severity: 'MEDIUM',
       title: `Refund recorded (${formatted})`,
       description: `A refund of ${formatted} was imported from transaction reports. Please review and reconcile with order items.`,
-    }, authContext || { system: true, source: 'FINANCE_IMPORT' });
+    }, authContext || { system: true, source: 'FINANCE_IMPORT' }, { ...refunds[0], shopId: identity.shopId, refundRecordIds: refunds.map(r=>r._id || r.id).filter(Boolean),
+      refundedAt: refunds.map(r=>r.refundedAt).filter(Boolean).sort((a,b)=>+new Date(b)- +new Date(a))[0] });
     return 0;
   }
 
@@ -267,13 +269,14 @@ async function autoConfirmExactOrderRefund(identity, summary, authContext) {
   } finally {
     await session.endSession();
   }
-  await orderPublic.ensureOpenOrderCase({
+  await ensureRefundCase({
     orderId: String(order._id || order.id),
     caseType: 'REFUND',
     severity: 'MEDIUM',
     title: 'Confirmed full order refund',
     description: 'An order-level finance transaction exactly matches every item charge. Fulfillment history remains unchanged.',
-  }, authContext || { system: true });
+  }, authContext || { system: true }, { ...refunds[0], shopId: identity.shopId, refundRecordIds: refunds.map(r=>r._id || r.id).filter(Boolean),
+      refundedAt: refunds.map(r=>r.refundedAt).filter(Boolean).sort((a,b)=>+new Date(b)- +new Date(a))[0] });
   return refunds.length;
 }
 
@@ -1056,14 +1059,14 @@ async function confirmRefund(orderItemId, authContext, httpContext) {
     actorId: authContext.accountId || null,
     allowFinancialRefundConfirmation: true,
   });
-  const orderCase = await orderPublic.ensureOpenOrderCase({
+  const orderCase = await ensureRefundCase({
     orderId: review.orderId,
     orderItemId,
     caseType: 'REFUND',
     severity: 'MEDIUM',
     title: 'Confirmed customer refund',
     description: 'Finance confirmed a full customer refund. Fulfillment history remains unchanged.',
-  }, authContext);
+  }, authContext, { ...item, refundRecordIds:review.refundRecordIds });
   await auditPublic.record({ actorType: authContext.accountId ? 'ACCOUNT' : 'SYSTEM', actorAccountId: authContext.accountId || null, actorSnapshot: {}, action: 'FINANCE_REFUND_CONFIRMED', entityType: 'ORDER_ITEM', entityId: String(orderItemId), scopeType: 'SHOP', scopeId: String(item.shopId || ''), outcome: 'SUCCEEDED', source: 'MANUAL', requestId: httpContext?.requestId || null, ipAddress: httpContext?.ipAddress || null, userAgent: httpContext?.userAgent || null, metadata: { allocatedAmount: review.allocatedAmount, expectedCustomerChargeAmount: review.expectedCustomerChargeAmount, refundRecordIds: review.refundRecordIds }, deduplicationKey: `finance-refund-confirmed:${orderItemId}` }, {});
   return { orderItemId: String(orderItemId), status: item.status, orderCaseId: orderCase.id };
 }

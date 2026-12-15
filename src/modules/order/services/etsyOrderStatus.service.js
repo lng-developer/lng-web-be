@@ -1,3 +1,4 @@
+const { reconcileReview } = require('./otherCaseSignals');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const orderRepository = require('../repositories/order.repository');
@@ -22,6 +23,7 @@ async function createReviewCase(order, context, reason) {
   const orderPublic = require('../public');
   const isRefund = ['REFUNDED', 'PARTIALLY_REFUNDED'].includes(order.externalStatus)
     || order.paymentStatus === 'REFUNDED';
+  if (await reconcileReview(order, isRefund ? 'REFUND' : 'MARKETPLACE_CANCELLED')) return;
   return orderPublic.ensureOpenOrderCase({
     orderId: String(order._id || order.id),
     caseType: isRefund ? 'REFUND' : 'OTHER',

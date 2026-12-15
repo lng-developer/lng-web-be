@@ -193,6 +193,9 @@ async function syncParentOrderStatus(orderId, context = {}) {
     : Object.keys(patch).length
       ? await orderRepository.updateStatus(orderId, nextStatus, patch)
       : await orderRepository.updateStatus(orderId, nextStatus);
+  if (nextStatus === 'CANCELLED' && order?.caseStatus === 'OPEN') {
+    await require('./autoCase.service').cancelOperationalCases(orderId, { session: context.session });
+  }
   await appendOrderStatusTimeline(order, nextStatus, context);
   if (updated) {
     const projectionPatch = { status: updated.status, 'order.status': updated.status };

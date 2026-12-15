@@ -654,3 +654,10 @@ docs/order/postman/LNG_Web_BE_Order_Customization.postman_collection.json
 ```
 
 Run `Auth - Login` first, then run order requests.
+
+
+## Auto Case
+
+The existing case list and order workbench now advertise `caseFiltersSupported: true`. Each order can have multiple open cases. Use `caseStatus` to show the queue, and `hasBlockingCase`, `hasOrderLevelBlock` and `blockingOrderItemIds` to determine fulfillment eligibility. A legacy OPEN without summary metadata remains blocking. Detail and list include scoped actions and vendor context when available. See [the Auto Case contract](2026-12-15-auto-case-design.md).
+
+`GET /api/orders/cases` accepts `source`, `blocking`, `vendorId`, `reasonCode`, `minAgeHours` and `shipByOverdue` alongside the existing pagination and shop filters. Commenting requires order write access. Managing cases also requires case management permission. `REVIEW_VENDOR` indicates a submission awaiting investigation. Automatic dispatch is prohibited while acceptance remains ambiguous. Manual cases stay under operator control.

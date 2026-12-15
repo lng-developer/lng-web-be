@@ -17,6 +17,7 @@ jest.mock('mongoose', () => ({
 
 jest.mock('../../../src/modules/order/public', () => ({
   personalSellerItemIds: jest.fn(),
+  hasBlockingOrderCase: jest.fn(),
   assertMarketplaceAllowsFulfillment: jest.fn(),
   appendTimeline: jest.fn(),
   deriveOrderItemWorkflow: jest.requireActual('../../../src/modules/order/services/orderWorkflow.service').deriveOrderItemWorkflow,
@@ -91,6 +92,7 @@ jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   cancel: jest.fn(),
   createAndSubmitFromProductionTask: jest.fn(),
   getById: jest.fn(),
+  getRematchPredecessor: jest.fn(),
   getByProductionTaskId: jest.fn(),
   listLatestByProductionTaskIds: jest.fn(),
 }));
@@ -709,6 +711,21 @@ describe('productionTask.service', () => {
     expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
       eventType: 'PRODUCTION_VENDOR_CHANGED_RESTARTED',
     }), expect.any(Object));
+  });
+
+  test.each([true, false])('rematch preflight preserves independent case blockers (%s)', async blocked => {
+    repository.findByOrderItem.mockResolvedValueOnce({ _id: taskId, orderItemId, shopId, status: 'BLOCKED',
+      fileChecks: [{ _id: fileCheckId, slotKey: 'FRONT', sourceType: 'CUSTOMER_IMAGE', inputAssetId: mediaAssetId,
+        outputAssetId, scaleStatus: 'SCALED', qcStatus: 'PASSED' }] });
+    orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ ...order, caseStatus: 'OPEN', hasBlockingCase: true });
+    repository.updateByIdIf.mockImplementationOnce(async (id, _, patch) => ({ _id: id, orderItemId, shopId, ...patch }));
+    vendorSubmissionPublic.getRematchPredecessor.mockResolvedValue({ _id: vendorSubmissionId });
+    orderPublic.hasBlockingOrderCase.mockResolvedValue(blocked);
+    const result = await service.restartForVendorChange(orderItemId, { permissions: ['PRODUCTION:WRITE'] },
+      { includeDisplayDetails: false, deferVendorSubmission: true });
+    expect(result.status).toBe(blocked ? 'BLOCKED' : 'READY_TO_SEND_VENDOR');
+    expect(orderPublic.hasBlockingOrderCase).toHaveBeenCalledWith(expect.anything(),
+      expect.objectContaining({ action: 'REMAP', replacesSubmissionId: vendorSubmissionId, orderItemId }));
   });
 
   test('triggers vendor submission when restartForVendorChange resolves to READY_TO_SEND_VENDOR', async () => {

@@ -12,7 +12,7 @@ jest.mock('../../../src/modules/order/repositories/orderCase.repository', () => 
   findById: jest.fn(),
   findOpenByOrderAndType: jest.fn(),
   list: jest.fn(),
-  listLatestOpenByOrderIds: jest.fn(),
+  listOpenByOrder: jest.fn(),
   update: jest.fn(),
   addComment: jest.fn(),
   countOpenByOrder: jest.fn(),
@@ -20,10 +20,13 @@ jest.mock('../../../src/modules/order/repositories/orderCase.repository', () => 
 
 jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
   findById: jest.fn(),
+  findByIds: jest.fn(async()=>[]),
   updateCaseStatus: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/order/repositories/orderWorkbenchProjection.repository',()=>({caseDetails:jest.fn(async()=>[])}));
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({
+  caseItems:jest.fn(async()=>[]),
   findById: jest.fn(),
 }));
 
@@ -102,10 +105,11 @@ describe('orderCase.service', () => {
     });
     repository.countOpenByOrder.mockResolvedValue(0);
     repository.findOpenByOrderAndType.mockResolvedValue(null);
-    repository.listLatestOpenByOrderIds.mockResolvedValue([]);
+    repository.listOpenByOrder.mockResolvedValue([]);
   });
 
   test('creates a case and rechecks existing production tasks after marking the order open', async () => {
+    repository.listOpenByOrder.mockResolvedValueOnce([{_id:caseId,orderId,orderItemId,shopId,status:'OPEN',title:'Need replacement'}]);
     const result = await service.createOrderCase({
       orderId,
       orderItemId,
@@ -122,11 +126,11 @@ describe('orderCase.service', () => {
       status: 'OPEN',
       createdBy: '660000000000000000009001',
     }), { session: mockSession });
-    expect(orderRepository.updateCaseStatus).toHaveBeenCalledWith(orderId, 'OPEN', { session: mockSession });
+    expect(orderRepository.updateCaseStatus).toHaveBeenCalledWith(orderId, 'OPEN', { session: mockSession, summary:expect.objectContaining({openCaseCount:1}) });
     const recheck = orderProductionRecheckService.recheckProductionForOrder;
     expect(recheck).toHaveBeenCalledWith(
       orderId, expect.objectContaining({ accountId: '660000000000000000009001' }),
-      'ORDER_CASE_OPENED', { existingOnly: true },
+      'ORDER_CASE_OPENED', { existingOnly: true, onlyItemId:orderItemId },
     );
     expect(recheck.mock.invocationCallOrder[0]).toBeGreaterThan(mockSession.endSession.mock.invocationCallOrder[0]);
     expect(projectionService.updateOrderWorkbenchOrder).toHaveBeenCalledWith(
@@ -198,8 +202,8 @@ describe('orderCase.service', () => {
       resolutionNote: 'Done',
       resolvedBy: '660000000000000000009001',
     }), { session: mockSession, expectedStatus: 'OPEN' });
-    expect(repository.countOpenByOrder).toHaveBeenCalledWith(orderId, { session: mockSession });
-    expect(orderRepository.updateCaseStatus).toHaveBeenCalledWith(orderId, 'NONE', { session: mockSession });
+    expect(repository.listOpenByOrder).toHaveBeenCalledWith(orderId, { session: mockSession });
+    expect(orderRepository.updateCaseStatus).toHaveBeenCalledWith(orderId, 'NONE', { session: mockSession, summary:expect.objectContaining({openCaseCount:0}) });
     expect(orderTimelineService.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
       orderId,
       orderItemId,
@@ -216,11 +220,13 @@ describe('orderCase.service', () => {
       orderId,
       expect.objectContaining({ accountId: '660000000000000000009001' }),
       'ORDER_CASE_RESOLVED',
+      { onlyItemId:orderItemId },
     );
   });
 
   test('resolving ADDRESS by type preserves other cases and is a no-op when repeated', async () => {
     const addressCase = {
+      source: 'SYSTEM',
       _id: caseId, orderId, shopId, caseType: 'ADDRESS', status: 'OPEN',
     };
     orderRepository.findById.mockResolvedValue({
@@ -228,8 +234,7 @@ describe('orderCase.service', () => {
     });
     repository.findOpenByOrderAndType.mockResolvedValueOnce(addressCase).mockResolvedValueOnce(null);
     repository.findById.mockResolvedValueOnce(addressCase);
-    repository.countOpenByOrder.mockResolvedValueOnce(1);
-    repository.listLatestOpenByOrderIds.mockResolvedValueOnce([{
+    repository.listOpenByOrder.mockResolvedValueOnce([{
       _id: '660000000000000000000702', orderId, status: 'OPEN', caseType: 'OTHER',
     }]);
     const payload = { orderId, caseType: 'ADDRESS', resolutionNote: 'Smarty validated' };
@@ -253,7 +258,7 @@ describe('orderCase.service', () => {
   });
 
   test('cancel keeps order open when another open case remains', async () => {
-    repository.countOpenByOrder.mockResolvedValueOnce(1);
+    repository.listOpenByOrder.mockResolvedValueOnce([{orderId,status:'OPEN',title:'Other'}]);
 
     await service.cancelOrderCase(caseId, { cancelReason: 'Duplicate' }, {
       permissions: ['ORDERS:WRITE'],
@@ -264,7 +269,7 @@ describe('orderCase.service', () => {
       status: 'CANCELLED',
       cancelReason: 'Duplicate',
     }), { session: mockSession, expectedStatus: 'OPEN' });
-    expect(orderRepository.updateCaseStatus).toHaveBeenCalledWith(orderId, 'OPEN', { session: mockSession });
+    expect(orderRepository.updateCaseStatus).toHaveBeenCalledWith(orderId, 'OPEN', { session: mockSession, summary:expect.objectContaining({openCaseCount:1}) });
     expect(orderTimelineService.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
       orderId,
       orderItemId,
@@ -277,6 +282,7 @@ describe('orderCase.service', () => {
       orderId,
       expect.objectContaining({ accountId: '660000000000000000009001' }),
       'ORDER_CASE_CANCELLED',
+      { onlyItemId:orderItemId },
     );
   });
 
@@ -309,8 +315,7 @@ describe('orderCase.service', () => {
   });
 
   test('keeps the latest remaining open case in the workbench projection', async () => {
-    repository.countOpenByOrder.mockResolvedValueOnce(1);
-    repository.listLatestOpenByOrderIds.mockResolvedValueOnce([{
+    repository.listOpenByOrder.mockResolvedValueOnce([{
       _id: '660000000000000000000702', orderId, status: 'OPEN', title: 'Another open case',
     }]);
 

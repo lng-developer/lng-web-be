@@ -53,8 +53,8 @@ async function recoverForVendorRematch(orderItemId, payload = {}, authContext = 
     if (submission) {
       await vendorSubmission.cancel(submission.id, {
         cancelReason: reason,
-        ...(isFailed && { expectedStatus: 'FAILED' }),
-      }, authContext);
+        expectedStatus: submission.status,
+      }, { ...authContext, source: 'VENDOR_REMATCH_RECOVERY' });
     }
   }
   await production.cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, requireRework }, authContext);

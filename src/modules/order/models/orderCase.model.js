@@ -2,6 +2,18 @@ const mongoose = require('mongoose');
 const { orderCaseStatuses, orderCaseSeverities } = require('../constants/orderStatuses');
 
 const orderCaseSchema = new mongoose.Schema({
+  source: { type: String, enum: ['SYSTEM','MANUAL','LEGACY'], default: 'LEGACY', immutable: true },
+  reasonCode: { type: String, enum: Object.keys(require('../constants/autoCaseRules')), immutable: true },
+  blocking: { type: Boolean, default: true },
+  scopeType: { type: String, enum: ['ORDER','ITEM','SUBMISSION','SHIPMENT'], immutable: true },
+  scopeId: { type: mongoose.Schema.Types.ObjectId, immutable: true },
+  vendorSubmissionId: mongoose.Schema.Types.ObjectId,
+  shipmentId: mongoose.Schema.Types.ObjectId,
+  vendorId: mongoose.Schema.Types.ObjectId,
+  deduplicationKey: { type: String, immutable: true },
+  firstDetectedAt: Date, lastDetectedAt: Date, evidenceAt: Date, recoveredAt: Date,
+  incidentId: String, eventId: String, errorCode: String, runId: String,
+  resolvedSource: { type: String, enum: ['SYSTEM','MANUAL'] },
   orderId: {
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Order',
@@ -78,5 +90,12 @@ const orderCaseSchema = new mongoose.Schema({
 orderCaseSchema.index({ shopId: 1, status: 1, createdAt: -1 });
 orderCaseSchema.index({ orderId: 1, status: 1 });
 orderCaseSchema.index({ orderId: 1, status: 1, createdAt: -1, _id: -1 });
+
+orderCaseSchema.index({ deduplicationKey: 1 }, {
+  name: 'unique_open_system_case', unique: true,
+  partialFilterExpression: { status: 'OPEN', source: 'SYSTEM', deduplicationKey: { $type: 'string' } },
+});
+orderCaseSchema.index({ deduplicationKey: 1, evidenceAt: -1 }, { sparse: true });
+orderCaseSchema.index({ shopId: 1, status: 1, reasonCode: 1, firstDetectedAt: 1 });
 
 module.exports = mongoose.model('OrderCase', orderCaseSchema);

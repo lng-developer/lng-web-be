@@ -9,12 +9,90 @@ jest.mock('../../src/modules/notification/public');
 jest.mock('../../src/modules/order/repositories/orderItem.repository');
 jest.mock('../../src/modules/organization/public');
 
+jest.mock('../../src/modules/order/public', () => ({ getAutoCaseMode: jest.fn() }));
+jest.mock('../../src/modules/vendorSubmission/public', () => ({ findTrackingDeadlineCandidates: jest.fn() }));
+jest.mock('../../src/modules/shipment/public', () => ({
+  reconcileTrackingDeadlines: jest.fn(),
+  listTrackingForCaseOrders: jest.fn(),
+  validTrackingNumber: require('../../src/modules/shipment/services/amazonCarrierNormalization.service').validTrackingNumber,
+}));
+
 describe('OrderTrackingDeadlineScanner', () => {
   const baseTime = new Date('2026-11-17T12:00:00.000Z');
 
   beforeEach(() => {
     jest.clearAllMocks();
+    orderRepository.findByIds.mockResolvedValue([]);
     orderItemRepository.findFullyFulfilledOrderIds.mockResolvedValue([]);
+  });
+
+  it('skips complete shipped orders in both deadline sources and retains partial shipments and open cases', async () => {
+    const orders = require('../../src/modules/order/public');
+    const vendors = require('../../src/modules/vendorSubmission/public');
+    const shipments = require('../../src/modules/shipment/public');
+    orders.getAutoCaseMode.mockReturnValue('live');
+    const ids = ['complete', 'missing', 'open'];
+    const shipped = ids.map(_id => ({ _id, status: 'SHIPPED', caseStatus: _id === 'open' ? 'OPEN' : 'NONE' }));
+    orderRepository.findByIds.mockResolvedValue(shipped);
+    orderRepository.findTrackingDeadlineCandidates.mockResolvedValue([]);
+    orderItemRepository.caseItems.mockResolvedValue(ids.map(orderId => ({ _id: orderId + '-item', orderId, status: 'SHIPPED' })));
+    shipments.listTrackingForCaseOrders.mockResolvedValue([
+      ...ids.map(orderId => ({ orderId, orderItemId: orderId + '-item', status: 'SHIPPED', vendorSubmissionId: orderId + '-sub', trackingNumber: 'ABC123456' })),
+      { orderId: 'missing', orderItemId: 'missing-item', status: 'TRACKING_PENDING' },
+    ]);
+    vendors.findTrackingDeadlineCandidates.mockResolvedValue(ids.map(orderId => ({ orderId, _id: orderId + '-sub' })));
+    const deadlines = require('../../src/modules/order/repositories/trackingDeadlineCandidates.repository');
+    const lookup = jest.spyOn(deadlines, 'findOverdueOrders').mockResolvedValue(shipped);
+    try {
+      await orderTrackingDeadlineScanner.scanOrderTrackingDeadlines({ now: baseTime });
+      expect(shipments.reconcileTrackingDeadlines.mock.calls.map(([id]) => id)).toEqual(['missing', 'open']);
+    } finally {
+      orders.getAutoCaseMode.mockReset();
+      orderRepository.findByIds.mockReset();
+      lookup.mockRestore();
+    }
+  });
+
+  it('scans submissions with no Ship By or recipients using a past cutoff', async () => {
+    const orders = require('../../src/modules/order/public');
+    const vendors = require('../../src/modules/vendorSubmission/public');
+    const shipments = require('../../src/modules/shipment/public');
+    orders.getAutoCaseMode.mockReturnValue('live');
+    vendors.findTrackingDeadlineCandidates.mockResolvedValue([{ orderId: 'unassigned', submittedAt: new Date(+baseTime - 48 * 3600000) }]);
+    orderRepository.findTrackingDeadlineCandidates.mockResolvedValue([]);
+    const deadlines = require('../../src/modules/order/repositories/trackingDeadlineCandidates.repository');
+    const lookup = jest.spyOn(deadlines, 'findOverdueOrders').mockResolvedValue([]);
+    try {
+      await orderTrackingDeadlineScanner.scanOrderTrackingDeadlines({ now: baseTime });
+      expect(vendors.findTrackingDeadlineCandidates).toHaveBeenCalledWith(expect.objectContaining({ cutoff: new Date('2026-11-15T12:00:00Z') }));
+      expect(shipments.reconcileTrackingDeadlines).toHaveBeenCalledWith('unassigned', { now: baseTime });
+      expect(notificationPublic.notify).not.toHaveBeenCalled();
+    } finally {
+      orders.getAutoCaseMode.mockReset();
+      lookup.mockRestore();
+    }
+  });
+
+  it('leaves overdue notices to live case transitions and retains the existing approaching-deadline alert', async () => {
+    const orders = require('../../src/modules/order/public');
+    const vendors = require('../../src/modules/vendorSubmission/public');
+    orders.getAutoCaseMode.mockReturnValue('live');
+    vendors.findTrackingDeadlineCandidates.mockResolvedValue([]);
+    orderRepository.findTrackingDeadlineCandidates.mockResolvedValue([
+      { _id: 'late', shopId: 'live', shipByDate: baseTime, assignedStaffIds: ['tester'] },
+      { _id: 'early', shopId: 'live', shipByDate: new Date(+baseTime + 30 * 3600000), assignedStaffIds: ['tester'] },
+    ]);
+    notificationPublic.notify.mockResolvedValue({ delivered: true });
+    const deadlines = require('../../src/modules/order/repositories/trackingDeadlineCandidates.repository');
+    const lookup = jest.spyOn(deadlines, 'findOverdueOrders').mockResolvedValue([]);
+    try {
+      await orderTrackingDeadlineScanner.scanOrderTrackingDeadlines({ now: baseTime });
+      expect(notificationPublic.notify).toHaveBeenCalledTimes(1);
+      expect(notificationPublic.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'ORDER_TRACKING_DUE_48H' }));
+    } finally {
+      orders.getAutoCaseMode.mockReset();
+      lookup.mockRestore();
+    }
   });
 
   it('scans candidate orders and sends 48h alert to sellers only', async () => {

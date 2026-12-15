@@ -12,6 +12,9 @@ async function discover(ids, now = new Date(), provider) {
   } catch (error) {
     if (error.code !== 11000 || !error.writeErrors?.every(e => e.code === 11000)) throw error;
   }
+  // Evidence-only webhook records enter the normal queue on first discovery.
+  await Poll.updateMany({ _id: { $in: ids }, nextCheckAt: { $exists: false },
+    $or: [{ vendorEvidence: { $exists: true } }, { carrierEvidence: { $exists: true } }] }, { $set: { nextCheckAt: now } });
   // Older workers stopped bundled BurgerPrints submissions before reading vendor tracking.
   const reopen = provider === 'BURGERPRINTS' ? ['COMPLETE', MANUAL_TRACKING_ALLOCATION_REQUIRED] : ['COMPLETE'];
   await Poll.updateMany({ _id: { $in: ids }, nextCheckAt: null, lastOutcome: { $in: reopen } },
@@ -68,7 +71,18 @@ function withOwnedWrite(id, token, mutate) {
   });
 }
 
-module.exports = { discover, due, claim, renew, remember, finish, withOwnedWrite };
+async function saveCaseEvidence(id, field, evidence, session) {
+  const previous = await Poll.findById(id).select(field).session(session).lean();
+  if (previous?.[field]?.evidenceAt >= evidence.evidenceAt) return false;
+  await Poll.updateOne({ _id: id }, { $set: { [field]: evidence } }, { upsert: true, session });
+  return true;
+}
+
+function findCaseEvidence(ids, session) {
+  return Poll.find({ _id: { $in: ids } }).select('vendorEvidence carrierEvidence').session(session).lean();
+}
+
+module.exports = { saveCaseEvidence, findCaseEvidence, discover, due, claim, renew, remember, finish, withOwnedWrite };
 
 async function summarizeByProvider(now = new Date()) {
   return Poll.aggregate([

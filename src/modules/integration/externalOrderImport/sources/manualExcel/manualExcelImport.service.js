@@ -333,7 +333,8 @@ async function validateImportedAddress({ dto, importResult }) {
     await orderPublic.validateAddress(importResult.orderId);
     return 0;
   } catch (error) {
-    if (typeof orderPublic.ensureOpenOrderCase === 'function') {
+    const handled = await orderPublic.recordAddressFailure?.(importResult.orderId, error);
+    if (!handled && typeof orderPublic.ensureOpenOrderCase === 'function') {
       await orderPublic.ensureOpenOrderCase({
         orderId: importResult.orderId,
         caseType: 'ADDRESS',

@@ -43,7 +43,7 @@ function normalizeMangoteeTracking(externalOrderId, payload = {}) {
       || data.tracking_provider
       || data.trackingProvider,
     ),
-    vendorStatus,
+    vendorStatus: /^on[ _-]hold$/i.test(data.status) ? 'ON_HOLD' : vendorStatus,
     shippedAt: shippedAt || (normalized.trackingNumber ? normalized.shippedAt : null),
   };
 }

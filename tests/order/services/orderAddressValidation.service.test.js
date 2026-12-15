@@ -1,3 +1,10 @@
+jest.mock('../../../src/modules/order/services/autoCase.service', () => ({
+  getAutoCaseMode: jest.fn(() => 'off'),
+  reconcileOrderCase: jest.fn(),
+  reconcileOrderCases: jest.fn(),
+  cancelOperationalCases: jest.fn(),
+}));
+const autoCase = require('../../../src/modules/order/services/autoCase.service');
 const mockSession = {
   withTransaction: jest.fn(async (work) => work()),
   endSession: jest.fn(),
@@ -71,6 +78,7 @@ describe('orderAddressValidation.service', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    autoCase.getAutoCaseMode.mockReturnValue('off');
     delete process.env.ADDRESS_VALIDATION_PROVIDER;
     orderRepository.findById.mockReset();
     orderCaseService.resolveOpenOrderCaseByType.mockReset();
@@ -104,6 +112,34 @@ describe('orderAddressValidation.service', () => {
       ...patch,
     }));
     orderTimelineService.appendTimeline.mockResolvedValue({});
+  });
+
+  test('live override clears only system address keys in the address transaction', async () => {
+    autoCase.getAutoCaseMode.mockReturnValue('live');
+    const afterCommit = jest.fn();
+    autoCase.reconcileOrderCases.mockResolvedValue(Object.assign([], { afterCommit }));
+    await service.overrideAddressValidation(orderId, { reason: 'Confirmed' });
+    const [signals, options] = autoCase.reconcileOrderCases.mock.calls[0];
+    expect(options.session).toBe(mockSession);
+    expect(signals).toHaveLength(3);
+    expect(signals.every(s => s.state === 'CLEARED' && s.scopeId === orderId)).toBe(true);
+    expect(orderCaseService.resolveOpenOrderCaseByType).not.toHaveBeenCalled();
+    expect(afterCommit).toHaveBeenCalledTimes(1);
+  });
+
+  test('exhausted provider errors are scoped to the checked address and never copied into case data', async () => {
+    autoCase.getAutoCaseMode.mockReturnValue('live');
+    smartyClient.validateUsStreetAddress.mockRejectedValue(Object.assign(new Error('secret'), { code: 'SMARTY_REQUEST_FAILED' }));
+    const error = await service.validateAddress(orderId).catch(e => e);
+    await service.recordAddressFailure(orderId, error);
+    expect(autoCase.reconcileOrderCases).toHaveBeenCalledWith(expect.arrayContaining([
+      expect.objectContaining({ reasonCode: 'ADDRESS_API_FAILED', state: 'ACTIVE' }),
+    ]), expect.objectContaining({ session: mockSession }));
+    expect(JSON.stringify(autoCase.reconcileOrderCases.mock.calls[0][0])).not.toContain('secret');
+    const current = await orderRepository.findById(orderId);
+    orderRepository.findById.mockResolvedValueOnce({ ...current, shippingAddress: { ...current.shippingAddress, city: 'Other' } });
+    await service.recordAddressFailure(orderId, error);
+    expect(autoCase.reconcileOrderCases).toHaveBeenCalledTimes(1);
   });
 
   test('valid smarty candidate marks address valid and normalizes shipping address', async () => {

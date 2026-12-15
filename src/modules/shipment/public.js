@@ -7,6 +7,11 @@ const genericTrackingAdapter = require('./services/vendorTrackingAdapters/generi
 const service = () => require('./services/shipment.service');
 
 const publicPort = {
+  validTrackingNumber: require('./services/amazonCarrierNormalization.service').validTrackingNumber,
+  findCaseShipment: repository.findCaseShipment,
+  listTrackingForCaseOrders: repository.listTrackingForCaseOrders,
+  getTrackingCaseSignals(...args) { return require('./services/trackingCaseSnapshot').getTrackingCaseSignals(...args); },
+  reconcileTrackingDeadlines(...args) { return require('./services/trackingCaseSnapshot').reconcileTrackingDeadlines(...args); },
   trackingSyncPermission: shipmentPermissions.WRITE,
   supportedTrackingProviders: SUPPORTED_TRACKING_PROVIDERS,
   recheckSelectedShipments(...args) {

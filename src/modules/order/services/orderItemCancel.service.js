@@ -35,6 +35,7 @@ async function cancelOrderItem(orderItemId, payload = {}, authContext = {}) {
   const submission = await vendorSubmissionPublic.getByOrderItemId(orderItemId);
   const cancellationContext = { ...authContext, system: true, source: 'ORDER_CANCEL', localOrderCancellation: true };
 
+  let caseEffects;
   const updated = await withOrderOperation(async (session) => {
     const current = await orderItemRepository.findById(orderItemId, { session });
     if (!current) throw notFound('Order item not found');
@@ -46,6 +47,7 @@ async function cancelOrderItem(orderItemId, payload = {}, authContext = {}) {
       { ...authContext, localOrderCancellation: true, source: authContext.system === true && authContext.source === 'IMPORT' ? orderTimelineSources.IMPORT : orderTimelineSources.USER, session },
     );
 
+    caseEffects = await require('./autoCase.service').cancelOperationalCases(current.orderId, { orderItemId, session });
     await orderTimelineService.appendTimeline({
       orderId: current.orderId,
       orderItemId,
@@ -69,6 +71,7 @@ async function cancelOrderItem(orderItemId, payload = {}, authContext = {}) {
 
     return updated;
   });
+  await caseEffects?.afterCommit?.();
   if (submission && submission.status !== 'CANCELLED') {
     await vendorSubmissionPublic.cancel(submission.id, {
       cancelReason: payload.reason || 'Order item cancelled locally; vendor cancellation is separate',

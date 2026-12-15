@@ -31,6 +31,7 @@ jest.mock('../../src/modules/order/public', () => ({
   appendTimeline: jest.fn(),
   appendTimelineOnce: jest.fn(),
   assertMarketplaceAllowsFulfillment: jest.fn(),
+  hasBlockingOrderCase: (...args) => require('../../src/modules/order/services/autoCase.service').hasBlockingOrderCase(...args),
   deriveOrderItemWorkflow: jest.requireActual('../../src/modules/order/services/orderWorkflow.service').deriveOrderItemWorkflow,
   findById: jest.fn(),
   findItemById: jest.fn(),

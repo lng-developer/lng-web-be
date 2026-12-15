@@ -1,3 +1,10 @@
+jest.mock('../../../src/modules/order/services/autoCase.service', () => ({
+  getAutoCaseMode: jest.fn(() => 'off'),
+  reconcileOrderCase: jest.fn(),
+  reconcileOrderCases: jest.fn(),
+  cancelOperationalCases: jest.fn(),
+}));
+const autoCase = require('../../../src/modules/order/services/autoCase.service');
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({
   findById: jest.fn(),
   hasActiveByListingId: jest.fn(),
@@ -91,6 +98,7 @@ describe('orderItemCancel.service', () => {
       system: true, source: 'IMPORT', permissions: ['ORDERS:WRITE'],
     });
     expect(transitionService.transitionItemStatus).toHaveBeenCalledWith(orderItemId, 'CANCELLED', expect.objectContaining({ source: 'IMPORT' }));
+    expect(autoCase.cancelOperationalCases).toHaveBeenCalledWith(orderId, { orderItemId, session: mockSession });
     expect(orderTimelineService.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({ source: 'IMPORT' }), expect.any(Object));
   });
 
