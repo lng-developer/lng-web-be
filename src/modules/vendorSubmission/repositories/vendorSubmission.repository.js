@@ -378,7 +378,7 @@ function findCancelledFulfillmentRecords(ids) {
     .select('shopId orderItemId').lean();
 }
 
-async function listSubmittedForTracking(query = {}) {
+async function listSubmittedForTracking(query = {}, orderCollection) {
   const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 100);
   return VendorSubmission.aggregate([
     { $match: { ...buildTrackingFilter(query), ...(query.submissionIds && { _id: { $in: query.submissionIds } }) } },
@@ -417,6 +417,12 @@ async function listSubmittedForTracking(query = {}) {
         ],
       },
     },
+    // A local cancellation can precede the submission and shipment updates.
+    { $lookup: {
+      from: orderCollection, localField: 'orderId', foreignField: '_id', as: 'cancelledOrder',
+      pipeline: [{ $match: { status: 'CANCELLED' } }, { $project: { _id: 1 } }],
+    } },
+    { $match: { 'cancelledOrder.0': { $exists: false } } },
     { $sort: { 'trackingShipment.lastCheckedAt': 1, updatedAt: 1, _id: 1 } },
     { $limit: limit },
     {
@@ -439,13 +445,13 @@ async function listSubmittedForTracking(query = {}) {
   ]);
 }
 
-async function listTrackingDiscoveryPage({ provider, limit, afterId }) {
+async function listTrackingDiscoveryPage({ provider, limit, afterId }, orderCollection) {
   const filter = buildTrackingFilter({ provider });
   if (afterId) filter._id = { $gt: toObjectId(afterId) };
   const page = await VendorSubmission.find(filter).sort({ _id: 1 }).limit(limit).select('_id').lean();
   const rows = page.length ? await listSubmittedForTracking({
     provider, limit, submissionIds: page.map(row => row._id),
-  }) : [];
+  }, orderCollection) : [];
   return { ids: rows.map(row => String(row._id)), afterId: page.length === limit ? String(page[limit - 1]._id) : null };
 }
 

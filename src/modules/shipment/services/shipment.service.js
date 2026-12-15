@@ -941,6 +941,15 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
         reason: 'NO_LONGER_ELIGIBLE', shipment: existing ? toShipmentDto(existing) : null };
     }
   }
+  async function orderCancelled() {
+    const order = await orderPublic.findById(submission.orderId, { select: 'status' });
+    return order?.status === 'CANCELLED';
+  }
+  if (await orderCancelled()) {
+    return { vendorSubmissionId: payload.vendorSubmissionId, provider: submission.provider,
+      externalOrderId: submission.vendorExternalOrderId, tracking: null, applied: false,
+      reason: 'NO_LONGER_ELIGIBLE', shipment: null };
+  }
   const snapshot = submission.payloadSnapshot;
   const quantity = Number(snapshot?.fulfillQty ?? snapshot?.orderItem?.quantity);
   if (!pending && submission.provider === 'BURGERPRINTS' && (!Number.isSafeInteger(quantity) || quantity < 1)) {
@@ -957,6 +966,11 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
   let requestedAt;
 
   async function apply(tracking, guardKey) {
+    // A cancellation during the vendor request must also prevent the follow-up timestamp write.
+    if (!pending && await orderCancelled()) {
+      requestedAt = null;
+      return { applied: false, reason: 'NO_LONGER_ELIGIBLE' };
+    }
     let observed;
     if (poll) {
       const fresh = await vendorSubmissionPublic.getById(payload.vendorSubmissionId, undefined, { forTracking: true });
