@@ -118,7 +118,7 @@ describe('vendorRematchRecovery.service', () => {
     const result = await service.recoverForVendorRematch(orderItemId, { reason: 'Change vendor before submit' }, authContext);
 
     expect(result.status).toBe('MAPPING_PENDING');
-    expect(vendorSubmission.cancel).toHaveBeenCalledWith('660000000000000000000501', { cancelReason: 'Change vendor before submit' }, authContext);
+    expect(vendorSubmission.cancel).toHaveBeenCalledWith('660000000000000000000501', { cancelReason: 'Change vendor before submit', expectedStatus: 'READY' }, { ...authContext, source: 'VENDOR_REMATCH_RECOVERY' });
     expect(vendorSubmission.cancelAfterExternalCancellation).not.toHaveBeenCalled();
     expect(production.cancelTaskAfterExternalVendorCancellation).toHaveBeenCalledWith(
       orderItemId,
@@ -137,7 +137,7 @@ describe('vendorRematchRecovery.service', () => {
 
     expect(result.status).toBe('MAPPING_PENDING');
     expect(vendorSubmission.cancel).toHaveBeenCalledWith(
-      submissionId, { cancelReason: 'SKU out of stock', expectedStatus: 'FAILED' }, authContext,
+      submissionId, { cancelReason: 'SKU out of stock', expectedStatus: 'FAILED' }, { ...authContext, source: 'VENDOR_REMATCH_RECOVERY' },
     );
     expect(production.cancelTaskAfterExternalVendorCancellation).toHaveBeenCalledWith(
       orderItemId, { reason: 'SKU out of stock', requireRework: false }, authContext,

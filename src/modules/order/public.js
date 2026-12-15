@@ -80,6 +80,7 @@ const publicPort = {
   hasShipmentTrackingEvent: orderTimelineRepository.hasShipmentTrackingEvent,
   appendTimeline: orderTimelineService.appendTimeline,
   appendTimelineOnce: orderTimelineService.appendTimelineOnce,
+  recordAddressFailure: orderAddressValidationService.recordAddressFailure,
   validateAddress: orderAddressValidationService.validateAddress,
   updateShippingAddress: orderAddressValidationService.updateShippingAddress,
   markFulfillmentReady: orderReadinessService.markFulfillmentReady,

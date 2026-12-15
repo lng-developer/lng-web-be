@@ -3,9 +3,16 @@ const repository = require('./repositories/vendorSubmission.repository');
 const { toFulfillmentSubmissionDto, toFulfillmentSubmissionTableDto } = require('./dtos/vendorSubmission.dto');
 const { vendorSubmissionPermissions, vendorSubmissionStatuses } = require('./constants/vendorSubmission.constants');
 
+const { getVendorCaseSignals } = require('./services/submissionCaseSignals');
+
 const publicPort = {
+  getVendorCaseSignals,
+  getRematchPredecessor: service.getRematchPredecessor,
   listCaseDetails: repository.listCaseDetails,
+  ensureCaseDeadlineIndex: repository.ensureCaseDeadlineIndex,
   findCaseSubmission: repository.findCaseSubmission,
+  listCaseSubmissions: repository.listCaseSubmissions,
+  findTrackingDeadlineCandidates: repository.findTrackingDeadlineCandidates,
   fulfillmentReadSource: {
     permission: vendorSubmissionPermissions.READ,
     collection: repository.fulfillmentCollection,

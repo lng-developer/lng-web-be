@@ -1,3 +1,10 @@
+jest.mock('../../../src/modules/order/services/autoCase.service', () => ({
+  getAutoCaseMode: jest.fn(() => 'off'),
+  reconcileOrderCase: jest.fn(),
+  reconcileOrderCases: jest.fn(),
+  cancelOperationalCases: jest.fn(),
+}));
+const autoCase = require('../../../src/modules/order/services/autoCase.service');
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({ listAllByOrder: jest.fn(), findById: jest.fn() }));
 jest.mock('../../../src/modules/order/repositories/order.repository', () => ({ findById: jest.fn() }));
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({ getByOrderItemId: jest.fn() }));
@@ -69,4 +76,14 @@ test('fulfillment guard blocks when order item status is CANCELLED', async () =>
   require('../../../src/modules/order/repositories/order.repository').findById.mockResolvedValue({ ...order, externalStatus: 'SHIPPED' });
   items.findById.mockResolvedValue({ _id: 'item', orderId: 'order', status: 'CANCELLED' });
   await expect(service.assertCanFulfill('order', 'item')).rejects.toThrow(/Amazon cancellation requires manual review/i);
+});
+
+test.each(['PARTIALLY_CANCELLED', 'CANCELLATION_PENDING'])('%s never cancels every active item', async externalStatus => {
+  autoCase.getAutoCaseMode.mockReturnValue('live');
+  expect(await service.reconcile({ ...order, externalStatus })).toBe(false);
+  expect(cancel.cancelOrderItem).not.toHaveBeenCalled();
+  expect(autoCase.reconcileOrderCase).toHaveBeenCalledWith(expect.objectContaining({
+    reasonCode: 'MARKETPLACE_CANCELLED', orderId: 'order', shopId: 'shop', scopeType: 'ORDER', state: 'ACTIVE',
+  }));
+  expect(orderCase.ensureOpenOrderCase).not.toHaveBeenCalled();
 });

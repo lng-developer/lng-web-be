@@ -275,6 +275,10 @@ describe('orderReplacement.service', () => {
       csNote: 'Use the corrected spelling from CS.',
     });
     orderCaseRepository.listOpenByOrder.mockResolvedValueOnce([{
+      source: 'SYSTEM', caseType: 'SHIPMENT', orderItemId, shipmentId: 'old-package',
+    }, {
+      source: 'MANUAL', caseType: 'CUSTOMIZATION', orderItemId: 'other',
+    }, {
       _id: '660000000000000000000701',
       orderId,
       orderItemId,
@@ -289,6 +293,7 @@ describe('orderReplacement.service', () => {
     expect(orderItemRepository.create).toHaveBeenCalledWith(expect.objectContaining({
       csNote: 'Use the corrected spelling from CS.',
     }));
+    expect(orderCaseService.createOrderCase).toHaveBeenCalledTimes(1);
     expect(orderCaseService.createOrderCase).toHaveBeenCalledWith({
       orderId: replacementOrderId,
       orderItemId: '660000000000000000000402',
