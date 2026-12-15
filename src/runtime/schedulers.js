@@ -33,6 +33,7 @@ async function startSchedulers(registerStop) {
   const schedulers = [
     [mappingPublic.startSellerMappingBackfillScheduler, mappingPublic.stopSellerMappingBackfillScheduler],
     [startMongoIndexUsageSnapshotScheduler, stopMongoIndexUsageSnapshotScheduler],
+    [orderPublic.startAutoCaseScheduler, orderPublic.stopAutoCaseScheduler],
     [orderPublic.startOrderTrackingDeadlineScheduler, orderPublic.stopOrderTrackingDeadlineScheduler],
     [hrPublic.startMonthlyLeaveAccrualScheduler, hrPublic.stopMonthlyLeaveAccrualScheduler],
   ];
