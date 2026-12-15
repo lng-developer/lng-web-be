@@ -76,7 +76,7 @@ function buildCustomerSnapshot(dto, identity, order, itemResults) {
     marketplaceCode: identity.marketplaceCode,
     shop: { id: dto.shopId, name: null },
     buyer: dto.buyer || {},
-    shippingAddress: dto.shippingAddress || {},
+    shippingAddress: order.addressValidationStatus === 'OVERRIDDEN' ? order.shippingAddress : dto.shippingAddress || {},
     pricing: {
       customerPaidAmount: (dto.items || []).reduce((sum, item) => sum + Number(item.price?.amount || item.price || 0), 0),
       totalCostAmount: 0,
@@ -101,7 +101,7 @@ async function projectCustomerSnapshot(dto, identity, order, itemResults) {
   }
 }
 
-async function appendImportTimeline({ order, orderItem, shopId, identity, created, externalItemId, rawRecordId }) {
+async function appendImportTimeline({ order, orderItem, shopId, identity, created, externalItemId, rawRecordId, message }) {
   const eventType = orderItem
     ? (created
       ? orderTimelineEventTypes.ORDER_ITEM_IMPORTED
@@ -117,6 +117,7 @@ async function appendImportTimeline({ order, orderItem, shopId, identity, create
     salesChannelCode: identity.salesChannelCode,
     marketplaceCode: identity.marketplaceCode,
     eventType,
+    message,
     source: orderTimelineSources.IMPORT,
     metadata: orderItem
       ? { externalItemId, rawRecordId }
@@ -235,17 +236,26 @@ async function upsertOrder(dto, identity, now) {
     }
   }
 
-  assertOrderOwnedByShop(existingOrder, dto.shopId, identity);
-  const unchanged = await filterUnchangedAmazonImports([{ dto, order: existingOrder }]);
-  if (unchanged.length) {
-    return { order: existingOrder, created: false, updated: false, skipped: true };
+  // An operator may edit or override the address between the import read and write.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt) existingOrder = await orderRepository.findByExternalIdentity(identity);
+    if (!existingOrder) break;
+    assertOrderOwnedByShop(existingOrder, dto.shopId, identity);
+    const unchanged = await filterUnchangedAmazonImports([{ dto, order: existingOrder }]);
+    if (unchanged.length) {
+      return { order: existingOrder, created: false, updated: false, skipped: true };
+    }
+    const order = await orderRepository.updateFromExternalImport(
+      getEntityId(existingOrder),
+      buildOrderUpdatePayload(dto, now, existingOrder),
+    );
+    if (!order) continue;
+    const addressWarning = existingOrder.addressValidationStatus === 'OVERRIDDEN' && shippingAddressChanged(dto, existingOrder)
+      ? 'Please review the incoming shipping address. The manual override remains in effect.'
+      : undefined;
+    return { order, created: false, updated: true, addressWarning };
   }
-  const order = await orderRepository.updateFromExternalImport(
-    getEntityId(existingOrder),
-    buildOrderUpdatePayload(dto, now, existingOrder),
-  );
-
-  return { order, created: false, updated: true };
+  throw conflictError('Order changed during import. Retry the import.', { identity });
 }
 
 async function upsertItem({ item, dto, identity, orderId, importSources, now }) {
@@ -374,7 +384,7 @@ async function importExternalOrder(externalOrderDto = {}) {
 
   const now = new Date();
   const identity = buildExternalIdentity(externalOrderDto);
-  const { order, created, updated, skipped } = await upsertOrder(externalOrderDto, identity, now);
+  const { order, created, updated, skipped, addressWarning } = await upsertOrder(externalOrderDto, identity, now);
   const orderId = getEntityId(order);
 
   if (skipped) {
@@ -395,6 +405,7 @@ async function importExternalOrder(externalOrderDto = {}) {
     shopId: externalOrderDto.shopId,
     identity,
     created,
+    message: addressWarning,
   });
 
   const itemResults = [];
@@ -480,7 +491,7 @@ async function importExternalOrder(externalOrderDto = {}) {
     updated,
     itemResults,
     terminal,
-    warnings: [],
+    warnings: addressWarning ? [addressWarning] : [],
   };
 }
 
