@@ -894,6 +894,68 @@ function marginProjection() {
   };
 }
 
+function dashboardFinanceRevisions(query) {
+  const revision = (model, filter, date, timezone) => model.aggregate([
+    { $match: filter },
+    { $group: {
+      _id: { $dateToString: { format: '%Y-%m-%d', date, timezone } },
+      count: { $sum: 1 }, last: { $max: '$updatedAt' },
+    } },
+  ]);
+  return Promise.all([
+    revision(FinanceSnapshot, buildFilter(query), '$orderedAt', query.timeZone),
+    revision(AdsSpendDaily, buildAdsFilter(query), '$reportDate', 'UTC'),
+  ]);
+}
+
+// Keep zero/negative days until the complete current and comparison ranges are folded.
+function dashboardSellerDays(query) {
+  return FinanceSnapshot.aggregate([
+    { $match: buildFilter(query) },
+    { $group: {
+      _id: {
+        date: { $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: query.timeZone } },
+        sellerEmployeeCode: '$sellerEmployeeCode', currency: '$currency', salesChannelCode: '$salesChannelCode',
+      },
+      sellerName: { $max: '$sellerName' }, itemCount: { $sum: 1 }, revenueAmount: { $sum: '$customerPaidAmount' },
+    } },
+    { $replaceWith: { $mergeObjects: ['$_id', {
+      sellerName: '$sellerName', itemCount: '$itemCount', revenueAmount: '$revenueAmount',
+    }] } },
+  ]);
+}
+
+async function summarizeSellerRanking(query) {
+  const filter = buildFilter({ ...query, dateFrom: query.rankingCompareFrom });
+  const current = { $gte: [`$${profitabilityDateField(query)}`, toDate(query.dateFrom)] };
+  return FinanceSnapshot.aggregate([
+    { $match: filter },
+    {
+      $group: {
+        _id: { sellerEmployeeCode: '$sellerEmployeeCode', currency: '$currency' },
+        sellerName: { $max: { $cond: [current, '$sellerName', null] } },
+        itemCount: { $sum: { $cond: [current, 1, 0] } },
+        revenueAmount: { $sum: { $cond: [current, '$customerPaidAmount', 0] } },
+        previousItemCount: { $sum: { $cond: [current, 0, 1] } },
+        previousRevenueAmount: { $sum: { $cond: [current, 0, '$customerPaidAmount'] } },
+      },
+    },
+    { $match: { revenueAmount: { $gt: 0 }, '_id.sellerEmployeeCode': { $ne: 'UNASSIGNED' } } },
+    {
+      $project: {
+        _id: 0,
+        sellerEmployeeCode: '$_id.sellerEmployeeCode',
+        currency: '$_id.currency',
+        sellerName: 1,
+        itemCount: 1,
+        revenueAmount: 1,
+        previousRevenueAmount: { $cond: [{ $gt: ['$previousItemCount', 0] }, '$previousRevenueAmount', null] },
+      },
+    },
+    { $sort: { revenueAmount: -1, sellerEmployeeCode: 1, currency: 1 } },
+  ]);
+}
+
 async function summarizeBySeller(query = {}) {
   const filter = buildFilter(query);
   return FinanceSnapshot.aggregate([
@@ -1201,6 +1263,9 @@ module.exports = {
   summarizeOrderPnl,
   summarizeQuality,
   summarizeBySeller,
+  dashboardFinanceRevisions,
+  dashboardSellerDays,
+  summarizeSellerRanking,
   summarizeSellerDaily,
   summarizeByTeam,
   summarizeAdsByChannel,

@@ -50,6 +50,7 @@ const schema = Joi.object({
     .messages({
       'string.pattern.base': 'MONGODB_URI must be a valid MongoDB connection string',
     }),
+  DASHBOARD_PROJECTION_MODE: Joi.string().valid('off', 'shadow', 'read').default('off'),
   REDIS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
   REDIS_HOST: Joi.string().hostname().default('127.0.0.1'),
   REDIS_PORT: Joi.number().port().default(6379),
@@ -90,6 +91,7 @@ if (error) {
 
 module.exports = {
   env: value.NODE_ENV,
+  dashboardProjectionMode: value.DASHBOARD_PROJECTION_MODE,
   backgroundJobsEnabled: value.BACKGROUND_JOBS_ENABLED,
   auditEventsEnabled: value.AUDIT_EVENTS_ENABLED,
   outboundEnabled: !require('../shared/utils/outboundPolicy').isOutboundBlocked(),

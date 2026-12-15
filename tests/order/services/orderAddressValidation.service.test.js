@@ -368,12 +368,15 @@ describe('orderAddressValidation.service', () => {
   });
 
   test('updateShippingAddress merges address, resets validation, and appends timeline', async () => {
+    const original = await orderRepository.findById(orderId);
+    orderRepository.findById.mockResolvedValueOnce({ ...original, addressValidationStatus: 'OVERRIDDEN' });
     const result = await service.updateShippingAddress(orderId, {
       addressLine1: '103 Bluebonnet Cir',
       postalCode: '75182',
     });
 
     expect(orderRepository.updateShippingAddress).toHaveBeenCalledWith(orderId, expect.objectContaining({
+      lastImportedAddressKey: addressValidationCacheRepository.computeAddressKey(original.shippingAddress),
       shippingAddress: expect.objectContaining({
         name: 'Buyer',
         addressLine1: '103 Bluebonnet Cir',
@@ -508,6 +511,8 @@ describe('orderAddressValidation.service', () => {
   });
 
   test('manual validation bypasses cached results and refreshes the provider evidence', async () => {
+    const original = await orderRepository.findById(orderId);
+    orderRepository.findById.mockResolvedValueOnce({ ...original, addressValidationStatus: 'OVERRIDDEN' });
     addressValidationCacheRepository.findByKey.mockResolvedValue({ status: 'VALID' });
     smartyClient.validateUsStreetAddress.mockResolvedValueOnce([]);
     const result = await service.validateAddressForOrder(orderId, { permissions: ['ORDERS:WRITE'] });

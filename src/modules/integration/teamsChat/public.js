@@ -24,6 +24,7 @@ module.exports = {
   setMockGraphHandler: graphClient.setMockGraphHandler,
   clearMockGraphHandler: graphClient.clearMockGraphHandler,
   startOAuth: teamsOAuthService.startAuthorization,
+  getOAuthStatus: teamsOAuthService.getOAuthStatus,
   startTeamsOutboundOutboxScheduler: teamsOutboundOutboxScheduler.startTeamsOutboundOutboxScheduler,
   stopTeamsOutboundOutboxScheduler: teamsOutboundOutboxScheduler.stopTeamsOutboundOutboxScheduler,
 };

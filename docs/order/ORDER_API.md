@@ -526,7 +526,9 @@ Use `null` to clear the assignment.
 
 This operator action requests a fresh lookup from the configured provider (Smarty or USPS), even for a previously verified address. Valid US addresses are normalized on `shippingAddress`, and provider evidence is stored in `externalData.addressValidation`.
 
-Automatic imports keep an unchanged `VALID` or `OVERRIDDEN` address. A change to the delivery address resets verification. Other US addresses reuse results from the same provider for 180 days for `VALID` and 24 hours for `WARNING` or `INVALID`, measured from the provider check. Only a valid response can be reused by both its original and normalized address. Concurrent orders share the lookup and save their results separately. Provider failures are never cached.
+Reimports keep the complete `OVERRIDDEN` shipping address and manual approval, including when the marketplace sends a different address. They can still update other order fields. A changed marketplace address adds a review message to the order's `ORDER_REIMPORTED` timeline entry. Repeating the same report does not repeat the warning. Older orders without an import fingerprint use the previous validation input and saved address for comparison. Only an operator's address edit or fresh validation can replace the override. Automatic address checks skip these orders and do not reopen an Address Case.
+
+For other orders, automatic imports keep an unchanged `VALID` address and reset verification when the delivery address changes. US addresses reuse results from the same provider for 180 days for `VALID` and 24 hours for `WARNING` or `INVALID`, measured from the provider check. Only a valid response can be reused by both its original and normalized address. Concurrent orders share the lookup and save their results separately. Provider failures are never cached.
 
 ### GET `/api/orders/items/:orderItemId/readiness`
 
@@ -534,7 +536,7 @@ Returns a checklist for whether the item can move to fulfillment-ready.
 
 Checks:
 
-- parent order address must be `VALID`
+- parent order address must be `VALID` or `OVERRIDDEN`
 - customization must be ready, or not required
 - no open import issue may exist for the same `externalOrderId + externalItemId`
 - item status must not be terminal or failed

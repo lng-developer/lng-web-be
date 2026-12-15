@@ -54,4 +54,16 @@ async function completeAuthorization({ code, state }) {
   return { connected: true, accountId: String(pending.accountId) };
 }
 
-module.exports = { startAuthorization, completeAuthorization };
+async function getOAuthStatus(accountId, hasMicrosoftIdentity) {
+  const userMapping = accountId ? await mappingRepository.findByAccountId(accountId) : null;
+  const grantRecord = userMapping?.entraUserId
+    ? await mappingRepository.getWithRefreshToken(userMapping.entraUserId)
+    : null;
+  return {
+    enabled: config.teams.enabled,
+    userLinked: Boolean(userMapping?.entraUserId || hasMicrosoftIdentity),
+    grantStatus: grantRecord?.encryptedRefreshToken ? 'CONNECTED' : (userMapping?.entraUserId ? 'REAUTH_REQUIRED' : 'NOT_CONNECTED'),
+  };
+}
+
+module.exports = { startAuthorization, completeAuthorization, getOAuthStatus };

@@ -553,7 +553,7 @@ async function findByExternalIdentity({ shopId, salesChannelCode, marketplaceCod
 
 async function listImportIdentities({ salesChannelCode, marketplaceCode, externalOrderIds }) {
   return Order.find({ salesChannelCode, marketplaceCode, externalOrderId: { $in: externalOrderIds } })
-    .select('_id shopId externalOrderId externalStatus shippingAddress externalData.addressValidation.inputKey').lean();
+    .select('_id shopId externalOrderId externalStatus shippingAddress addressValidationStatus lastImportedAddressKey externalData.addressValidation.inputKey').lean();
 }
 
 async function findByFinanceIdentity({ shopId, salesChannelCode, marketplaceCode, externalOrderId } = {}) {
@@ -581,8 +581,8 @@ function buildAtomicUpdate({ set = {}, addToSet = {} } = {}) {
 }
 
 async function updateFromExternalImport(orderId, payload) {
-  return Order.findByIdAndUpdate(
-    orderId,
+  return Order.findOneAndUpdate(
+    { _id: orderId, ...(payload.expectedUpdatedAt ? { updatedAt: payload.expectedUpdatedAt } : {}) },
     buildAtomicUpdate(payload),
     { returnDocument: 'after', runValidators: true },
   ).lean();
