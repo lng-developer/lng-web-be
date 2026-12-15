@@ -35,7 +35,7 @@ function parseVendorTime(value) {
 function trackingDates(row = {}) {
   const actual = row.actualShipAt || row.shipped_at || row.shippedAt || row.shipped_date;
   const label = row.shipDate || row.shipdate || row.ship_date || row.create_tracking_date || row.createTrackingDate;
-  const reportedShippedAt = parseVendorTime(actual);
+  const reportedShippedAt = parseVendorTime(/^\d{4}-\d{2}-\d{2}$/.test(actual) ? actual + 'T00:00:00Z' : actual);
   const value = /^\d{4}-\d{2}-\d{2}$/.test(actual) ? actual : label;
   const vendorShipDate = /^\d{4}-\d{2}-\d{2}$/.test(value)
     ? (parseVendorTime(value + 'T00:00:00Z') ? value : null)
@@ -72,6 +72,15 @@ function normalizeShipmentStatus(value) {
     'cancel',
   ].includes(status)) return 'CANCELLED';
   return null;
+}
+
+// Observe the first explicit dispatch signal. Generic order completion and label creation are insufficient.
+function isDispatchStatus(status) {
+  return /^(shipped|in[ _-]transit|carrier[ _-]handoff[ _-]confirmed)$/i.test(cleanString(status));
+}
+
+function dispatchObservation(tracking) {
+  return isDispatchStatus(tracking.rawStatus || tracking.vendorStatus || tracking.shipmentStatus) ? new Date() : null;
 }
 
 function isPlainObject(value) {
@@ -340,5 +349,7 @@ module.exports = {
   isValidTrackingNumber,
   normalizeProviderKey,
   normalizeShipmentStatus,
+  dispatchObservation,
+  isDispatchStatus,
   normalizeVendorTrackingPayload,
 };

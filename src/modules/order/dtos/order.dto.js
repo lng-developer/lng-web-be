@@ -355,24 +355,36 @@ function toWorkbenchProduction(production = null) {
   };
 }
 
+function toWorkbenchCost({ item = {}, fulfillmentPlan, actualFulfillmentCost }, orderCurrency) {
+  const costEstimate = fulfillmentPlan?.costEstimate;
+  const currency = item.price?.currency || costEstimate?.currency || orderCurrency || actualFulfillmentCost?.currency || null;
+  const actualAmount = actualFulfillmentCost?.currency === currency && (!orderCurrency || currency === orderCurrency)
+    ? actualFulfillmentCost.totalAmount : null;
+  const totalCostAmount = actualAmount ?? costEstimate?.totalAmount ?? null;
+  return {
+    baseCostAmount: getCostEstimateLineAmount(costEstimate ?? null, 'BASE_COST'),
+    totalCostAmount,
+    ...(totalCostAmount != null ? { costSource: actualAmount != null ? 'ACTUAL' : 'ESTIMATED' } : {}),
+    currency,
+  };
+}
+
 function toWorkbenchOrder(row = {}) {
   const order = row.order || {};
   const shop = row.shop || null;
   const handlingDays = toHandlingDays(order);
   const itemPricing = (row.items || []).map((entry) => {
     const item = entry.item || {};
-    const costEstimate = entry.fulfillmentPlan?.costEstimate || null;
     return {
       customerPaidAmount: toExpandedItemPricing(item, entry.fulfillmentPlan).customerPaidAmount,
-      baseCostAmount: getCostEstimateLineAmount(costEstimate, 'BASE_COST'),
-      totalCostAmount: costEstimate?.totalAmount ?? null,
-      currency: item.price?.currency || costEstimate?.currency || null,
+      ...toWorkbenchCost(entry, order.currency),
     };
   });
   const sumNullable = (field) => {
     const values = itemPricing.map((pricing) => pricing[field]).filter((value) => value !== null && value !== undefined);
     return values.length ? values.reduce((total, value) => total + value, 0) : null;
   };
+  const totalCostAmount = sumNullable('totalCostAmount');
 
   return {
     id: toId(order._id || order.id),
@@ -393,7 +405,10 @@ function toWorkbenchOrder(row = {}) {
     pricing: {
       customerPaidAmount: order.totalAmount || itemPricing.reduce((total, pricing) => total + (pricing.customerPaidAmount || 0), 0),
       baseCostAmount: sumNullable('baseCostAmount'),
-      totalCostAmount: sumNullable('totalCostAmount'),
+      totalCostAmount,
+      ...(totalCostAmount != null ? {
+        costSource: itemPricing.every((pricing) => pricing.costSource === 'ACTUAL') ? 'ACTUAL' : 'ESTIMATED',
+      } : {}),
       currency: order.currency || itemPricing.find((pricing) => pricing.currency)?.currency || null,
       costCenterStatus: order.costCenterStatus || 'MISSING',
     },
@@ -564,8 +579,7 @@ function toWorkbenchItem(row = {}) {
     mapping: toWorkbenchMapping(fulfillmentPlan, row.listingVariant, row.listing),
     pricing: {
       customerPaidAmount: toExpandedItemPricing(item, fulfillmentPlan).customerPaidAmount,
-      baseCostAmount: getCostEstimateLineAmount(fulfillmentPlan?.costEstimate, 'BASE_COST'),
-      totalCostAmount: fulfillmentPlan?.costEstimate?.totalAmount ?? null,
+      ...toWorkbenchCost(row, row.order?.currency),
       ...(fulfillmentPlan?.costEstimate?.signals?.shippingRateKnown === true ? {
         vendorShipping: {
           amount: (getCostEstimateLineAmount(fulfillmentPlan.costEstimate, 'SHIPPING_ECONOMY') ?? 0)
@@ -573,7 +587,6 @@ function toWorkbenchItem(row = {}) {
           currency: fulfillmentPlan.costEstimate.currency || 'USD',
         },
       } : {}),
-      currency: item.price?.currency || fulfillmentPlan?.costEstimate?.currency || null,
     },
     production: toWorkbenchProduction(row.production),
     tracking: row.tracking || null,
@@ -593,7 +606,8 @@ function toWorkbenchTableOrder(row) {
   const { id, externalOrderId, createdAt, orderedAt, shipByDate, status, buyer, pricing, shopId, shop,
     addressValidationStatus, shippingService, caseStatus, caseTitle } = toWorkbenchOrder(row);
   return { id, externalOrderId, createdAt, orderedAt, shipByDate, status, buyer: { name: buyer.name }, shopId, shop,
-    pricing: { baseCostAmount: pricing.baseCostAmount, totalCostAmount: pricing.totalCostAmount, currency: pricing.currency },
+    pricing: { baseCostAmount: pricing.baseCostAmount, totalCostAmount: pricing.totalCostAmount,
+      ...(pricing.costSource ? { costSource: pricing.costSource } : {}), currency: pricing.currency },
     addressValidationStatus, shippingService: { name: shippingService.name, level: shippingService.level }, caseStatus, caseTitle };
 }
 

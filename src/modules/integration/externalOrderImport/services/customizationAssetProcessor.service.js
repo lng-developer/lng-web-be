@@ -135,7 +135,7 @@ async function handleExtractedCustomization(payload, extractResult) {
   return true;
 }
 
-async function syncCustomizationListing(orderItemId, extractResult, resumingExtraction) {
+async function syncCustomizationListing(orderItemId, extractResult, resumingExtraction, inline) {
   const productImageUrl = getCustomerInputs(extractResult)?.listingPreviewImageUrl;
   const item = await orderPublic.findItemById(orderItemId);
   if (!item?.shopId || !item.salesChannelCode || !item.marketplaceCode || !item.sku || !item.title) return;
@@ -160,12 +160,18 @@ async function syncCustomizationListing(orderItemId, extractResult, resumingExtr
   if (resumingExtraction || String(item.listingId || '') !== String(listingId)) {
     if (!await orderPublic.updateItemListingId(orderItemId, listingId)) return;
   }
-  if (syncMainImage) {
-    await listingImageSync.enqueueSoldListingImage({ shopId: item.shopId, listingId, asin });
+  // Standalone jobs can retry image work. Inline imports must still reach mapping.
+  function onImageError(error) {
+    if (!inline) throw error;
+    logger.warn('Inline listing image sync failed', { orderItemId, listingId, code: error.code });
   }
-  if (productImageUrl) {
-    const displayImageUrl = catalogPublic.resolveListingDisplayImage(listing) || productImageUrl;
-    await orderPublic.syncOrderWorkbenchListingImage(listingId, displayImageUrl);
+  if (syncMainImage && !listing.previewImageUrl && listing.imageSync?.source !== 'MANUAL') {
+    await listingImageSync.enqueueSoldListingImage({ shopId: item.shopId, listingId, asin }).catch(onImageError);
+  }
+  const displayImageUrl = catalogPublic.resolveListingDisplayImage(listing)
+    || (listing.imageSync?.source !== 'MANUAL' && productImageUrl);
+  if (displayImageUrl) {
+    await orderPublic.syncOrderWorkbenchListingImage(listingId, displayImageUrl).catch(onImageError);
   }
 }
 
@@ -225,7 +231,7 @@ async function processCustomizationAssets(payload = {}, { isFinalAttempt = false
         });
       }
       if (await handleExtractedCustomization(payload, extractResult)) {
-        await syncCustomizationListing(payload.orderItemId, extractResult, resumingExtraction);
+        await syncCustomizationListing(payload.orderItemId, extractResult, resumingExtraction, inline);
       }
       if (inline && extractResult?.failedCount) throw new Error('Customization ZIP extraction failed');
     }

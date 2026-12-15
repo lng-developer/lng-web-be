@@ -115,10 +115,11 @@ function marketplaceOrderId(shipment, item) {
 
 async function resolveShipmentRows(shipments, {
   shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false,
-  orderItemById = null, parallelPreview = false,
+  orderItemById = null, parallelPreview = false, confirmedHandoffs = [], scheduled = false,
 } = {}) {
-  const missingDates = allowBacklogTrackingFallback ? shipments.filter(row =>
-    row.provider && row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.vendorShipDate
+  const confirmations = new Map(confirmedHandoffs.map(entry => [entry.shipmentId, entry]));
+  const missingDates = allowBacklogTrackingFallback && (!strict || scheduled || confirmations.size) ? shipments.filter(row =>
+    row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.observedDispatchedAt
     && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
     && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
   const [items, estimates] = await Promise.all([
@@ -134,7 +135,7 @@ async function resolveShipmentRows(shipments, {
   for (const shipment of shipments) {
     const firstSeen = estimates.get(String(shipment._id));
     const {
-      carrier, carrierCode, carrierName, shipDate, shipDateEstimated = false, shipMethod, trackingNumber,
+      carrier, carrierCode, carrierName, shipDate, previewDate, shipDateEstimated = false, shipMethod, trackingNumber,
       trackingFallbackApplied, trackingCarrierMismatch, carrierMethodMismatch, trackingMethodMismatch,
     } = await shipmentPublic.normalizeTrackingForAmazon(firstSeen ? { ...shipment, firstSeen } : shipment, { allowBacklogTrackingFallback });
     const isWrongShop = Boolean(shopId && String(shipment.shopId) !== String(shopId));
@@ -156,7 +157,17 @@ async function resolveShipmentRows(shipments, {
     if (trackingCarrierMismatch) issues.push('tracking_carrier_mismatch');
     if (carrierMethodMismatch) issues.push('carrier_method_mismatch');
     if (trackingMethodMismatch) issues.push('tracking_method_mismatch');
-    if (!shipDate) issues.push('missing_shipped_at');
+    // An operator may confirm the exact selected tracking and Pacific date even if the vendor omitted a dispatch time.
+    const handoff = confirmations.get(String(shipment._id));
+    const canConfirm = !shipDate && Boolean(previewDate && trackingNumber)
+      && ['PENDING', 'FAILED'].includes(confirmationStatus);
+    if (handoff && (handoff.trackingNumber !== trackingNumber || handoff.shipDate !== (shipDate || previewDate))) {
+      throw conflict('Shipment tracking or ship date changed. Refresh the selection and confirm again.');
+    }
+    const operatorConfirmed = canConfirm && Boolean(handoff);
+    // Scheduled uploads use the Pacific-capped estimate without asserting an operator handoff.
+    const useEstimate = operatorConfirmed || (scheduled && canConfirm);
+    if (!shipDate && !useEstimate) issues.push('missing_shipped_at');
     if (strict && allowBacklogTrackingFallback && !['PENDING', 'FAILED'].includes(confirmationStatus)) {
       issues.push('tracking_already_submitted');
     }
@@ -178,7 +189,10 @@ async function resolveShipmentRows(shipments, {
       issues.push('missing_marketplace_item_id');
     }
 
+    const canConfirmShipDate = canConfirm && issues.length === 1 && issues[0] === 'missing_shipped_at';
     const row = {
+      ...(canConfirmShipDate && { canConfirmShipDate }),
+      ...(operatorConfirmed && { operatorConfirmed: true }),
       shipmentId: shipment._id,
       orderId: shipment.orderId || null,
       orderItemId: shipment.orderItemId || null,
@@ -186,12 +200,12 @@ async function resolveShipmentRows(shipments, {
       externalItemId: item?.replacementOfOrderItemId ? item.marketplaceExternalItemId || null : item?.externalItemId || null,
       isReplacement: Boolean(item?.replacementOfOrderItemId),
       quantity: marketplaceQuantity || null,
-      shipDate,
+      shipDate: shipDate || previewDate || '',
       shipDateEstimated,
       carrier,
       carrierCode,
       carrierName,
-      trackingNumber: issues.length ? shipment.trackingNumber || '' : trackingNumber,
+      trackingNumber: issues.length && !canConfirmShipDate ? shipment.trackingNumber || '' : trackingNumber,
       shipMethod,
       trackingFallbackApplied,
       marketplaceConfirmationStatus: confirmationStatus,
@@ -299,9 +313,9 @@ async function prepareFeedRows(shipments, options = {}) {
 async function planScheduledBatch(shopId) {
   const shipments = await shipmentPublic.findShippedByShop(shopId, { limit: 0, pendingMarketplaceOnly: true });
   const { validShipmentIds, skippedRows } = await prepareFeedRows(shipments, {
-    shopId, allowBacklogTrackingFallback: true, keepSelectedItems: true, validateOnly: true,
+    shopId, allowBacklogTrackingFallback: true, keepSelectedItems: true, validateOnly: true, scheduled: true,
   });
-  const unmatched = skippedRows[0];
+  const [unmatched] = skippedRows;
   if (!unmatched) return { shipmentIds: validShipmentIds.slice(0, 100), warning: null };
 
   const order = String(unmatched.externalOrderId || unmatched.shipmentId).slice(0, 100);
@@ -357,7 +371,7 @@ async function createManualDraft(payload = {}, authContext) {
   }));
 }
 
-async function createSubmission(payload, authContext) {
+async function createSubmission(payload, authContext, { scheduled = false } = {}) {
   assertUserShopAccess(authContext, payload.shopId, 'ORDERS:WRITE');
 
   const agent = await extensionCommandRepository.findAgentById(payload.agentId);
@@ -375,6 +389,8 @@ async function createSubmission(payload, authContext) {
     strict: true,
     keepSelectedItems: true,
     allowBacklogTrackingFallback: payload.allowBacklogTrackingFallback,
+    confirmedHandoffs: payload.confirmedHandoffs,
+    scheduled,
   });
 
   const { tsv, checksum, filename } = buildTsvFeed(feedRows);
@@ -558,6 +574,7 @@ async function previewSubmission(payload, authContext) {
   let prepared;
   let mongoTotals;
   if (keepSelectedItems) {
+    options.confirmedHandoffs = payload.confirmedHandoffs;
     shipments = await shipmentPublic.findByIds(payload.shipmentIds);
     if (shipments.length !== payload.shipmentIds.length || shipments.some(row => String(row.shopId) !== String(payload.shopId))) {
       throw badRequest('Select existing shipments from the same shop');
@@ -751,23 +768,27 @@ async function markTerminal(commandId, submissionId, body, authContext) {
 
   if (!terminalStatuses.includes(submission.status)) {
     const statuses = amazonTrackingSubmissionStatuses;
-    const diagnostics = body.result?.diagnostics || [];
+    const rawEvidence = !body.status;
+    if (rawEvidence && !submission.amazonBatchId) throw conflict('Record the Amazon batch ID before sending its report');
+    let diagnostics = body.result?.diagnostics || [];
     const processingReport = body.result?.processingReport
       || diagnostics.find(message => /Number of records (?:processed|successful)\t|original-record-number\t/i.test(message))
       || null;
-    const history = diagnostics.join('\n');
+    const history = body.result?.feedHistory || diagnostics.join('\n');
+    if (rawEvidence) diagnostics = processingReport ? [processingReport.slice(0, 2000)] : [history.slice(0, 500)];
     const activated = history.match(/records that were activated:\s*(\d+)/i)?.[1];
     const errors = history.match(/records with errors:\s*(\d+)/i)?.[1];
+    const historyDone = /\b(?:DONE|COMPLETE|COMPLETED|SUCCESS|SUCCEEDED)\b/i.test(history);
     const rejectedStatus = /\bstatus\s*:\s*(?:FAILED|CANCELLED|ERROR)\b/i.test(history)
       || history.split(/[\r\n\t]+/).some(field => /^(?:\d{6,} +)?(?:FAILED|CANCELLED|ERROR)$/i.test(field.trim()));
     const failedBeforeUpload = submission.status === statuses.PENDING && !submission.submittedAt && !submission.amazonBatchId
       && activated == null && errors == null;
-    const batchRejected = body.status === statuses.FAILED && !processingReport && (
-      failedBeforeUpload || (rejectedStatus && Number(activated ?? 0) === 0)
-    );
+    const batchRejected = !processingReport && ((body.status === statuses.FAILED && failedBeforeUpload)
+      || ((rawEvidence || body.status === statuses.FAILED) && rejectedStatus && Number(activated ?? 0) === 0));
     const { importedCount, failedCount, rows, outcomes, hasCompleteReportCounts } = getAmazonTrackingOutcomes({
       ...submission,
-      status: body.status,
+      // Evaluate reported rows as a terminal result candidate before persisting the outcome.
+      status: body.status || statuses.SUCCEEDED,
       result: {
         importedCount: batchRejected ? 0 : Number(activated ?? 0),
         failedCount: batchRejected ? submission.rowCount : Number(errors ?? 0),
@@ -777,11 +798,12 @@ async function markTerminal(commandId, submissionId, body, authContext) {
     });
     const allConfirmed = importedCount === submission.rowCount && failedCount === 0;
     const allFailed = importedCount === 0 && failedCount === submission.rowCount;
-    const completeReport = hasCompleteReportCounts && rows.length === submission.rowCount
+    const completeReport = hasCompleteReportCounts && !/^\s*</.test(processingReport || '') && rows.length === submission.rowCount
       && outcomes.filter(outcome => outcome.status === 'CONFIRMED').length === importedCount
       && outcomes.filter(outcome => outcome.status === 'FAILED').length === failedCount;
-    const completeHistory = batchRejected || (allConfirmed && body.status === statuses.SUCCEEDED)
-      || (allFailed && activated != null && errors != null);
+    const completeHistory = batchRejected || (rawEvidence
+      ? historyDone && !rejectedStatus && activated != null && errors != null && (allConfirmed || allFailed)
+      : (allConfirmed && body.status === statuses.SUCCEEDED) || (allFailed && activated != null && errors != null));
     if (!(processingReport ? completeReport : completeHistory)) {
       if (command.status !== extensionCommandStatuses.WAITING_AMAZON) {
         const parked = await extensionCommandRepository.updateClaimed({
@@ -793,6 +815,7 @@ async function markTerminal(commandId, submissionId, body, authContext) {
         });
         if (!parked) throw conflict('Tracking command changed; retry the result callback');
       }
+      if (rawEvidence) return toSubmissionDto(submission);
       throw conflict('Amazon tracking results are incomplete; retry the result callback');
     }
     const status = allConfirmed ? statuses.SUCCEEDED : allFailed ? statuses.FAILED : statuses.PARTIAL_FAILED;

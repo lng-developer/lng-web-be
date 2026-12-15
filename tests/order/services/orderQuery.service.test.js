@@ -58,6 +58,10 @@ jest.mock('../../../src/modules/shipment/public', () => ({
   listSummariesByOrderItemIds: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/finance/public', () => ({
+  listActualFulfillmentTotals: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/catalog/public', () => ({
   getListingById: jest.fn(),
   getListingsByIds: jest.fn(),
@@ -91,6 +95,7 @@ const customizationPublic = require('../../../src/modules/customization/public')
 const mappingPublic = require('../../../src/modules/mapping/public');
 const productionPublic = require('../../../src/modules/production/public');
 const shipmentPublic = require('../../../src/modules/shipment/public');
+const financePublic = require('../../../src/modules/finance/public');
 const catalogPublic = require('../../../src/modules/catalog/public');
 const shopPublic = require('../../../src/modules/shop/public');
 const logger = require('../../../src/shared/utils/logger');
@@ -955,14 +960,18 @@ describe('orderQuery.service summary and expanded reads', () => {
       fullName: 'Nguyễn Văn Dũng',
     }]);
 
+    const auth = { permissions: ['ORDERS:READ', 'FINANCE:READ'] };
+    financePublic.listActualFulfillmentTotals.mockResolvedValueOnce([{ orderItemId: itemId, totalAmount: 2379, currency: 'USD' }]);
     try {
-      const result = await service.listOrderWorkbench({ page: 1, limit: 20 }, { permissions: ['ORDERS:READ'] });
+      const result = await service.listOrderWorkbench({ page: 1, limit: 20 }, auth, { includeActualCosts: true });
 
       expect(projectionRepository.findPage).toHaveBeenCalledWith({ page: 1, limit: 20 });
+      expect(financePublic.listActualFulfillmentTotals).toHaveBeenCalledWith([itemId], auth);
       expect(hrPublic.listEmployeeProfilesByAccountIds).toHaveBeenCalledWith([designerId]);
       expect(result.items[0].order).toEqual({ _id: orderId });
       expect(result.items[0].items[0]).toMatchObject({
         item: { _id: itemId },
+        actualFulfillmentCost: { totalAmount: 2379, currency: 'USD' },
         production: {
           scaleBy: { employeeCode: 'J2520', name: 'Nguyễn Văn Dũng' },
         },

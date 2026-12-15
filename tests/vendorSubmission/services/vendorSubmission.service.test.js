@@ -13,6 +13,7 @@ jest.mock('../../../src/modules/auth/public', () => ({
 }));
 
 jest.mock('../../../src/modules/order/public', () => ({
+  ensureOpenOrderCase: jest.fn(),
   personalSellerItemIds: jest.fn(),
   assertMarketplaceAllowsFulfillment: jest.fn(),
   findById: jest.fn(),
@@ -65,6 +66,7 @@ jest.mock('../../../src/modules/vendorSubmission/repositories/vendorSubmission.r
   listCostBundle: jest.fn(),
   claimTwinklprintPlace: jest.fn(),
   finishTwinklprintPlace: jest.fn(),
+  recordTwinklprintReadback: jest.fn(),
   findClaimedBundleOwner: jest.fn(),
   findQcDispatchState: jest.fn(),
   quarantineStaleClaim: jest.fn(),
@@ -863,13 +865,14 @@ describe('vendorSubmission.service', () => {
       submitRegistry.getAdapter.mockReturnValue({ provider: 'TWINKLPRINT', submitPayload: jest.fn() });
     });
 
-    test('pays the existing order once and starts actual cost sync', async () => {
+    test('pays the existing order once and makes it due for the cost job', async () => {
       const result = await run();
       expect(result.status).toBe('SUBMITTED');
       expect(result.awaitingPaymentAmount).toBeUndefined();
       expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledWith(expect.any(Object), 'TEST-1');
       expect(vendorPublic.assertTwinklprintStock).toHaveBeenCalledTimes(1);
-      expect(repository.recordVendorCostCheck).toHaveBeenCalled();
+      expect(repository.finishTwinklprintPlace).toHaveBeenCalledWith([waiting], 'Confirmed');
+      expect(repository.recordVendorCostCheck).not.toHaveBeenCalled();
       expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
     });
     test('checks the full bundle when payment starts from a sibling submission', async () => {
@@ -887,6 +890,20 @@ describe('vendorSubmission.service', () => {
       expect(vendorPublic.assertTwinklprintStock.mock.calls[0][1].map(line => line.sku)).toEqual(['BLUE', 'RED']);
       expect(repository.claimTwinklprintPlace).toHaveBeenCalledWith(owner, expect.any(Date));
       expect(vendorPublic.placeTwinklprintOrder).toHaveBeenCalledTimes(1);
+    });
+    test('only recovers a missing sibling SKU from a matching bundle, center and quantity', () => {
+      const { matchesVendorItems } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+      const blue = waiting.payloadSnapshot;
+      const red = { fulfillQty: 2, vendorCostCenter: { id: 'red', sku: 'RED' } };
+      const sibling = { _id: 'other', payloadSnapshot: { fulfillQty: 2, vendorCostCenter: { id: 'red' } } };
+      const matches = (line, ids = [submissionId, 'other']) => matchesVendorItems([sibling, {
+        _id: submissionId, payloadSnapshot: { ...blue, bundledSubmissionIds: ids, bundledItems: [blue, line] },
+      }], [...order.items, { sku: 'RED', quantity: 2 }]);
+      expect(matches(red)).toBe(true);
+      expect(matches({ ...red, vendorCostCenter: { id: 'red', sku: 'BLUE' } })).toBe(false);
+      expect(() => matches(red, [submissionId, 'unrelated'])).toThrow('Incomplete vendor item identity');
+      expect(() => matches({ ...red, fulfillQty: 1 })).toThrow('Incomplete vendor item identity');
+      expect(() => matches({ ...red, vendorCostCenter: { id: 'wrong', sku: 'RED' } })).toThrow('Incomplete vendor item identity');
     });
     test('keeps the order payable on another insufficient balance response', async () => {
       vendorPublic.placeTwinklprintOrder.mockRejectedValueOnce(Object.assign(new Error(), { insufficientBalance: true }));
@@ -1222,11 +1239,13 @@ describe('vendorSubmission.service', () => {
 
     const result = await service.submitToVendor(submissionId, { dryRun: false }, { system: true });
     expect(result.status).toBe('SUBMITTED');
+    expect(adapter.fetchOrderDetail).not.toHaveBeenCalled();
+    repository.listPendingVendorCosts.mockResolvedValue([current]);
+    const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await retryPendingCosts();
     expect(adapter.fetchOrderDetail).toHaveBeenCalledWith('BP-1', expect.any(Object));
     if (scenario !== 'available') {
       expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
-      repository.listPendingVendorCosts.mockResolvedValue([current]);
-      const { retryPendingCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
       await retryPendingCosts();
     }
     expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
@@ -1382,14 +1401,15 @@ describe('vendorSubmission.service', () => {
         shipping_cost: 5.49, import_tax: 0.2, currency: 'USD' },
     }) });
 
-    await service.syncVendorCosts(row);
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await trySyncSubmittedCosts(row);
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'MERCHIZE_ORDER_DETAIL', vendorBaseCostAmount: 250, shippingAmount: 549, taxAmount: 20,
       additionalFeesAmount: 40, totalAmount: 859, currency: 'USD',
     }), { persistSource: expect.any(Function) });
   });
 
-  test('syncs TwinklPrint charges only for matching SKU and quantity', async () => {
+  test('stores TwinklPrint quotes separately and syncs charges only for matching SKU and quantity', async () => {
     const row = { ...submission, provider: 'TWINKLPRINT', status: 'SUBMITTED', vendorExternalOrderId: 'TW-1',
       payloadSnapshot: { ...submission.payloadSnapshot, vendorClientOrderId: 'TW-1', fulfillQty: 1,
         vendorCostCenter: { sku: 'TEE', currency: 'USD' } } };
@@ -1397,12 +1417,18 @@ describe('vendorSubmission.service', () => {
     repository.listCostBundle.mockResolvedValue([row]);
     const detail = { order_id: 'TW-1', subtotal: 18.15, shipping_fee: 9, total: 28.15 };
     const fetchOrderDetail = jest.fn()
+      .mockResolvedValueOnce({ ...detail, status: 'New', pendingCost: true, awaitingPaymentAmount: 2815,
+        items: [{ sku: 'TEE', quantity: 1 }] })
       .mockResolvedValueOnce({ ...detail, items: [{ sku: 'WRONG', quantity: 1 }] })
       .mockResolvedValueOnce({ ...detail, items: [{ sku: 'TEE', quantity: 1 }] });
     submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
-    await service.syncVendorCosts(row);
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await trySyncSubmittedCosts(row);
+    expect(repository.recordTwinklprintReadback).toHaveBeenCalledWith([row], 'New', 2815);
     expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
-    await service.syncVendorCosts(row);
+    await trySyncSubmittedCosts(row);
+    expect(financePublic.updateActualVendorCost).not.toHaveBeenCalled();
+    await trySyncSubmittedCosts(row);
     expect(financePublic.updateActualVendorCost).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       source: 'TWINKLPRINT_ORDER_DETAIL', vendorBaseCostAmount: 1815, shippingAmount: 900, additionalFeesAmount: 100, totalAmount: 2815,
     }), { persistSource: expect.any(Function) });
@@ -1420,6 +1446,9 @@ describe('vendorSubmission.service', () => {
     submitRegistry.getAdapter.mockReturnValue({ fetchOrderDetail });
 
     await service.syncVendorCosts(row);
+    expect(fetchOrderDetail).not.toHaveBeenCalled();
+    const { trySyncSubmittedCosts } = require('../../../src/modules/vendorSubmission/services/vendorOrderCost.service');
+    await trySyncSubmittedCosts(row);
     expect(fetchOrderDetail).toHaveBeenCalledWith('MT-1', expect.any(Object));
     const [checkedId, check] = repository.recordVendorCostCheck.mock.calls.at(-1);
     expect(checkedId).toBe(submissionId);
@@ -1538,6 +1567,27 @@ describe('vendorSubmission.service', () => {
       productionPublic.getTasksByOrderId.mockResolvedValue([{ ...readyTask, vendorCostCenter: { id: 'new-center' } }]);
       await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
         .rejects.toMatchObject({ statusCode: 409, message: expect.stringMatching(/selection/i) });
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+    });
+
+    test('parks a stale selection after QC without retrying a stale submission or posting', async () => {
+      productionPublic.getTasksByOrderId.mockResolvedValue([{ ...readyTask, vendorCostCenter: { id: 'new-center' } }]);
+      repository.findActiveByProductionTask.mockResolvedValue(submission);
+      await expect(service.dispatchAfterQc(productionTaskId, { system: true, source: 'PRODUCTION_QC_DISPATCH' }))
+        .resolves.toMatchObject({ deferred: true, reason: 'VENDOR_SELECTION_CHANGED' });
+      expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith(expect.objectContaining({
+        orderId, orderItemId, caseType: 'VENDOR_SUBMISSION', title: expect.stringMatching(/selection/i),
+      }), expect.objectContaining({ system: true }));
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('keeps a pending mapping retryable without opening a case', async () => {
+      mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
+      repository.findActiveByProductionTask.mockResolvedValue(submission);
+      await expect(service.dispatchAfterQc(productionTaskId, { system: true, source: 'PRODUCTION_QC_DISPATCH' }))
+        .rejects.toThrow(/synchronized/);
+      expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
       expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
     });
 
@@ -2067,6 +2117,18 @@ describe('vendorSubmission.service', () => {
       changes: expect.objectContaining({ reasonCode: 'VENDOR_SUBMIT_REJECTED' }),
     }), {});
     expect(JSON.stringify(auditPublic.record.mock.calls[0][0])).not.toContain('Invalid Merchize SKU');
+    expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith(expect.objectContaining({
+      orderId, orderItemId, caseType: 'VENDOR_SUBMISSION', severity: 'HIGH',
+      title: expect.stringContaining('MERCHIZE'),
+    }), expect.objectContaining({ system: true }));
+    expect(JSON.stringify(orderPublic.ensureOpenOrderCase.mock.calls)).not.toContain('Invalid Merchize SKU');
+  });
+
+  test('keeps the failed submission intact until CS resolves the case', async () => {
+    repository.findById.mockResolvedValue({ ...submission, status: 'FAILED' });
+    orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ caseStatus: 'OPEN' });
+    await expect(service.retry(submissionId, {}, { system: true })).rejects.toThrow(/case/i);
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
   });
 
   test('quarantines an ambiguous provider transport failure for review', async () => {
@@ -2091,6 +2153,7 @@ describe('vendorSubmission.service', () => {
       status: 'NEEDS_REVIEW',
     }));
     expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
   });
 
   test('does not repost a submission that is already submitted', async () => {

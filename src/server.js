@@ -137,6 +137,10 @@ function run() {
   process.once('SIGTERM', onSignal);
   started.then(({ role }) => {
     if (stopping) return;
+    // PM2 may report online on listen_timeout even if bootstrap never finished.
+    if (process.env.LNG_RELEASE_SLOT) {
+      require('node:fs').writeFileSync(`.ready-${role}`, String(process.pid));
+    }
     logger.info('runtime_ready', { role });
     process.send?.('ready');
   }).catch((error) => {

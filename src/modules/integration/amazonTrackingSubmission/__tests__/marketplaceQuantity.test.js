@@ -27,7 +27,7 @@ beforeEach(() => {
   shipment.normalizeTrackingForAmazon.mockImplementation(jest.requireActual('../../../shipment/public').normalizeTrackingForAmazon);
   authPort.canAccessScope.mockReturnValue(true);
   items = itemIds.map((_id, index) => ({ _id, orderId, externalItemId: `17576883483024${index}`, quantity: 2, quantityOverride: 2, marketplaceQuantity: 1 }));
-  shipments = shipmentIds.map((_id, index) => ({ _id, shopId, orderId, orderItemId: itemIds[index], externalOrderId: '111-5476345-6321833', status: 'SHIPPED', carrier: 'USPS Ground Advantage', trackingNumber: `TRACK${index}`, reportedShippedAt: new Date('2026-11-26'), marketplaceConfirmationStatus: 'PENDING' }));
+  shipments = shipmentIds.map((_id, index) => ({ _id, shopId, orderId, orderItemId: itemIds[index], externalOrderId: '111-5476345-6321833', status: 'SHIPPED', carrier: 'USPS Ground Advantage', trackingNumber: `TRACK00${index}`, reportedShippedAt: new Date('2026-11-26'), marketplaceConfirmationStatus: 'PENDING' }));
   order.findItemsByIds.mockImplementation(async () => items);
   order.findItemsForMarketplaceConfirmation.mockImplementation(async () => items);
   order.listItemsByOrderIds.mockImplementation(async () => items);
@@ -106,8 +106,8 @@ test.each([
 });
 
 test.each([
-  ['FedEx', null, 'TRACK1', 'missing_ship_method'],
-  ['USPS', 'UPS Ground', 'TRACK1', 'carrier_method_mismatch'],
+  ['FedEx', null, 'TRACK001', 'missing_ship_method'],
+  ['USPS', 'UPS Ground', 'TRACK001', 'carrier_method_mismatch'],
   ['UPS', 'UPS Ground', '9214490123456700000018', 'tracking_carrier_mismatch'],
   ['USPS', 'USPS Priority Mail', '9214490123456700000018', 'tracking_method_mismatch'],
 ])('keeps %s visible but blocks an incomplete or conflicting shipment (%s)', async (carrier, vendorShipMethod, trackingNumber, issue) => {

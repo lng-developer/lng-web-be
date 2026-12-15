@@ -1,0 +1,15 @@
+[Unit]
+Description=Forward queued LNG connections after the API is healthy
+Requires=lng-web-restart.socket
+After=lng-web-restart.socket
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+TimeoutStartSec=22s
+# After a prolonged outage let the proxy fail the connection instead of leaving it queued.
+ExecStartPre=-/usr/bin/curl -fs --retry-connrefused --retry 17 --retry-delay 1 --retry-max-time 17 --max-time 2 -o /dev/null http://127.0.0.1:3000/health
+ExecStart=/usr/lib/systemd/systemd-socket-proxyd --exit-idle-time=1s 127.0.0.1:3000

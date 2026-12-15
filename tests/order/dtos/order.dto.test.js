@@ -20,6 +20,23 @@ describe('order.dto', () => {
     expect(row.items).toEqual([{ item: { id: '2', sku: 'SKU', status: 'SHIPPED' },
       mapping: { status: 'READY' }, production: null, workflow: { stage: detail.items[0].workflow.stage } }]);
   });
+  test('Workbench sums actual costs with estimated costs and preserves a confirmed zero', () => {
+    const fulfillmentPlan = { costEstimate: { totalAmount: 1169, currency: 'USD' } };
+    const page = { items: [{
+      order: { currency: 'USD' },
+      items: [
+        { item: {}, fulfillmentPlan, actualFulfillmentCost: { totalAmount: 2379, currency: 'USD' } },
+        { item: {}, fulfillmentPlan, actualFulfillmentCost: { totalAmount: 0, currency: 'USD' } },
+        { item: {}, fulfillmentPlan, actualFulfillmentCost: { totalAmount: 100, currency: 'EUR' } },
+      ],
+    }] };
+    const [table] = toOrderWorkbenchDto(page, 'table').items;
+    const [detail] = toOrderWorkbenchDto(page).items;
+    expect(table.order.pricing).toMatchObject({ totalCostAmount: 3548, costSource: 'ESTIMATED' });
+    expect(detail.order.pricing.totalCostAmount).toBe(table.order.pricing.totalCostAmount);
+    expect(detail.items.map(({ pricing }) => [pricing.totalCostAmount, pricing.costSource]))
+      .toEqual([[2379, 'ACTUAL'], [0, 'ACTUAL'], [1169, 'ESTIMATED']]);
+  });
   test('exposes safe validation details without raw provider data', () => {
     const dto = toOrderDto({ externalData: { addressValidation: {
       provider: 'smarty', reason: 'postal-match,unknown-secondary', cached: true,

@@ -32,8 +32,33 @@ test('latest shipment determines poll eligibility and submissions without a ship
   for (const [i, statuses] of [[0, ['CANCELLED', 'TRACKING_PENDING']], [1, ['TRACKING_PENDING', 'CANCELLED']]]) {
     await shipments.insertMany(statuses.map((status, j) => ({ vendorSubmissionId: ids[i], status, updatedAt: new Date(j) })));
   }
-  const rows = await repository.listSubmittedForTracking({ provider: 'MERCHIZE' });
+  const rows = await repository.listSubmittedForTracking({ provider: 'MERCHIZE' }, 'orders');
   expect(rows.map(row => String(row._id)).sort()).toEqual([ids[0], ids[2]].map(String).sort());
+});
+
+test('tracking discovery excludes cancelled orders before the batch limit and keeps incomplete shipped orders', async () => {
+  const provider = 'TWINKLPRINT';
+  const orders = ['CANCELLED', 'CANCELLED', 'SHIPPED', 'SHIPPED'].map(status => ({
+    _id: new mongoose.Types.ObjectId(), status,
+  }));
+  await mongoose.connection.collection('orders').insertMany(orders);
+  const submissions = orders.map(({ _id: orderId }, i) => ({
+    _id: new mongoose.Types.ObjectId(), provider, orderId, status: 'SUBMITTED',
+    vendorExternalOrderId: String(orderId), updatedAt: new Date(i),
+  }));
+  await VendorSubmission.collection.insertMany(submissions);
+  await mongoose.connection.collection('shipments').insertMany([
+    { vendorSubmissionId: submissions[1]._id, status: 'TRACKING_PENDING' },
+    { vendorSubmissionId: submissions[2]._id, status: 'SHIPPED', trackingNumber: 'TRACK', carrier: 'USPS' },
+    { vendorSubmissionId: submissions[3]._id, status: 'SHIPPED', trackingNumber: 'TRACK', carrier: 'USPS',
+      marketplaceConfirmationStatus: 'CONFIRMED' },
+  ]);
+
+  const tracking = require('../../../src/modules/vendorSubmission/public');
+  const rows = await tracking.listSubmittedForTracking({ provider, limit: 1 }, { system: true });
+  expect(rows.map(row => row.id)).toEqual([String(submissions[2]._id)]);
+  const page = await tracking.listTrackingDiscoveryPage({ provider, limit: 10 }, { system: true });
+  expect(page.ids).toEqual([String(submissions[2]._id)]);
 });
 
 test('a late importer result cannot change the order after a manual Merchize link', async () => {

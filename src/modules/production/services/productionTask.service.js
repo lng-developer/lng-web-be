@@ -1003,8 +1003,9 @@ async function filterDesignDepartmentProfiles(profiles = []) {
   return profiles.filter((profile) => designDepartmentAccountIds.has(toId(profile.accountId)));
 }
 
-async function transitionOrderItemStatus(orderItemId, targetStatus, session) {
+async function transitionOrderItemStatus(orderItemId, targetStatus, session, openCase = false) {
   const context = { source: 'PRODUCTION' };
+  if (openCase) context.openCase = true;
   if (session) context.session = session;
   const item = await orderPublic.findItemById(orderItemId, session ? { session } : undefined);
   if (item?.status === 'IN_PRODUCTION' && targetStatus === 'NEED_PRODUCTION') return item;
@@ -1768,7 +1769,8 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
       && item.status === 'IN_PRODUCTION'
       && nextOrderItemStatus === 'NEED_PRODUCTION';
     if ((result.created || !RECHECK_TERMINAL_STATUSES.has(task.status)) && !wouldRegressInProductionItem) {
-      await transitionOrderItemStatus(orderItemId, nextOrderItemStatus, session);
+      await transitionOrderItemStatus(orderItemId, nextOrderItemStatus, session,
+        task.blockers?.includes(productionBlockers.OPEN_CASE));
     }
     if (result.created) {
       await appendProductionTimeline({
@@ -1805,6 +1807,14 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
   });
   if (!operation) return null;
   const task = operation.task;
+  if (plan.selectionMode === 'MANUAL') {
+    try {
+      await require('../../integration/public').externalOrderImport.resolveManualMapping(plan, toProductionTaskSummaryDto(task));
+    } catch (error) {
+      // The task is committed. Import recovery retries this separately.
+      logger.warn('Manual mapping import history update failed', { orderItemId, code: error.code });
+    }
+  }
   if (
     !operation.created
     && operation.previousStatus !== productionTaskStatuses.BLOCKED
@@ -2451,7 +2461,14 @@ async function removeFileCheck(taskId, fileCheckId, authContext) {
   const updated = await withProductionOperation(async (session) => {
     const pulled = await repository.removeFileCheckIfMutable(taskId, fileCheckId, { session });
     if (!pulled) throw conflict('Production file check changed concurrently or task is locked');
-    const aggregate = aggregateStatus(pulled.fileChecks || []);
+    let aggregate = aggregateStatus(pulled.fileChecks || []);
+    if (aggregate.status === productionTaskStatuses.READY_TO_SEND_VENDOR) {
+      // Removing a slot changes the print set. Keep the files but require a fresh QC submission.
+      const fileChecks = pulled.fileChecks.map((file) => isScoredScaleOutput(file)
+        ? { ...file, qcStatus: productionQcStatuses.NOT_READY }
+        : file);
+      aggregate = { ...aggregateStatus(fileChecks), fileChecks, qcBy: null, qcAt: null, readyAt: null };
+    }
     await repository.updateById(taskId, aggregate, { session });
     const result = { ...pulled, ...aggregate };
     await transitionOrderItemStatus(task.orderItemId, orderItemStatusForProductionAggregate(aggregate, 'manual'), session);

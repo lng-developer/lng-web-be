@@ -1,4 +1,4 @@
-const { matchesVendorItems, persistSubmittedVendorCost, trySyncSubmittedCosts } = require('./vendorOrderCost.service');
+const { matchesVendorItems, persistSubmittedVendorCost } = require('./vendorOrderCost.service');
 const { allocateSubmittedOrderCost } = require('./vendorCostAllocation.service');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
@@ -43,10 +43,12 @@ async function assertCurrentVendorSelection(submission) {
   const snapshot = submission.payloadSnapshot || {};
   const matches = (taskId, productId, centerId, sku) => {
     const task = byTask.get(String(taskId || ''));
+    if (!task || task.status !== 'READY_TO_SEND_VENDOR') {
+      throw conflict('Production task is no longer ready for dispatch');
+    }
     const product = task?.vendorProductSnapshot || task?.vendorProduct;
     const center = task?.vendorCostCenterSnapshot || task?.vendorCostCenter;
-    return task?.status === 'READY_TO_SEND_VENDOR'
-      && productId && snapshotId(product) === productId
+    return productId && snapshotId(product) === productId
       && (centerId ? snapshotId(center) === centerId : sku && center?.sku === sku);
   };
   const primaryMatches = matches(
@@ -62,7 +64,9 @@ async function assertCurrentVendorSelection(submission) {
     null, item.costCenterSnapshot?.vendorProductSKU,
   ));
   if (!primaryMatches || !bundleMatches || !fulfillmentGroupMatches) {
-    throw conflict('Vendor selection changed before dispatch. Refresh the production task and rebuild the submission.');
+    throw conflict('Vendor selection changed before dispatch. Refresh the production task and rebuild the submission.', {
+      reason: 'VENDOR_SELECTION_CHANGED', submissionId: String(submission._id || submission.id),
+    });
   }
 }
 
@@ -386,6 +390,21 @@ async function recordSubmissionOperation({ action, submission, authContext = {},
   }
 }
 
+async function openVendorFailureCase(submission, selectionChanged = false) {
+  const provider = submission.provider || 'Vendor';
+  const outOfStock = Array.isArray(submission.submittedResponse?.errors)
+    && submission.submittedResponse.errors.some((item) => item?.error === 'Out of stock');
+  const reason = outOfStock ? 'Out of stock. Check availability or remap the item.' : 'Review the vendor response and item mapping before retrying.';
+  await orderPublic.ensureOpenOrderCase({
+    orderId: String(submission.orderId),
+    orderItemId: String(submission.orderItemId),
+    caseType: 'VENDOR_SUBMISSION',
+    severity: 'HIGH',
+    title: selectionChanged ? 'Vendor selection changed before dispatch' : `Vendor submission failed - ${provider}`,
+    description: `${selectionChanged ? 'Check the current mapping and rebuild the submission.' : reason} Submission ${submission._id || submission.id}.`,
+  }, { system: true, source: 'VENDOR_SUBMISSION' });
+}
+
 async function notifyOrderOwnerOfFailure(submission) {
   const submissionId = String(submission._id || submission.id);
   try {
@@ -484,7 +503,7 @@ async function listSubmittedForTracking(query = {}, authContext) {
     listQuery.shopIds = shopIds;
   }
 
-  const rows = await repository.listSubmittedForTracking(listQuery);
+  const rows = await repository.listSubmittedForTracking(listQuery, orderPublic.fulfillmentOrderIdentity.orderCollection);
   return rows.map((row) => ({
     id: String(row._id || row.id),
     shopId: String(row.shopId),
@@ -497,7 +516,9 @@ async function listSubmittedForTracking(query = {}, authContext) {
 function listTrackingDiscoveryPage(query, authContext) {
   if (!authContext?.system) throw forbidden();
   const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 100);
-  return repository.listTrackingDiscoveryPage({ provider: query.provider, afterId: query.afterId, limit });
+  return repository.listTrackingDiscoveryPage({
+    provider: query.provider, afterId: query.afterId, limit,
+  }, orderPublic.fulfillmentOrderIdentity.orderCollection);
 }
 
 async function assertCanReadSubmission(submission, authContext) {
@@ -830,10 +851,21 @@ async function dispatchAfterQc(productionTaskId, authContext) {
     return submitToVendor(String(existing._id), { dryRun: false }, authContext);
   }
   if (existing && existing.status !== vendorSubmissionStatuses.READY) {
+    if (existing.status === vendorSubmissionStatuses.FAILED) {
+      const failed = await repository.findById(existing._id);
+      if (failed?.status === vendorSubmissionStatuses.FAILED) await openVendorFailureCase(failed);
+    }
     logger.warn('qc_vendor_dispatch_requires_review', { productionTaskId, submissionId: existing._id, status: existing.status });
     return;
   }
-  return createAndSubmitFromProductionTask(productionTaskId, authContext);
+  try {
+    return await createAndSubmitFromProductionTask(productionTaskId, authContext);
+  } catch (error) {
+    if (error.details?.reason !== 'VENDOR_SELECTION_CHANGED') throw error;
+    const stale = await repository.findById(error.details.submissionId);
+    if (stale?.status === vendorSubmissionStatuses.READY) await openVendorFailureCase(stale, true);
+    return { deferred: true, reason: error.details.reason };
+  }
 }
 
 async function createAndSubmitFromProductionTask(productionTaskId, authContext) {
@@ -1172,7 +1204,8 @@ async function cancelAfterExternalCancellation(submissionId, payload = {}, authC
 async function retry(submissionId, payload = {}, authContext) {
   const submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
-  await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  const order = await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  if (order?.caseStatus === 'OPEN') throw conflict('Resolve the open order case before retrying');
   if (submission.status !== vendorSubmissionStatuses.FAILED) {
     throw conflict('Only failed vendor submissions can be retried', { status: submission.status });
   }
@@ -1253,10 +1286,7 @@ async function previewCostForOrderItem(orderItemId) {
 }
 
 async function syncVendorCosts(primary) {
-  if (primary.provider !== 'MANGOTEE') {
-    await trySyncSubmittedCosts(primary);
-    return;
-  }
+  if (primary.provider !== 'MANGOTEE') return;
 
   try {
     const rows = await previewVendorCosts(primary);
@@ -1274,8 +1304,6 @@ async function syncVendorCosts(primary) {
     logger.warn('vendor_order_response_cost_sync_failed', { provider: primary.provider, submissionId: primary._id || primary.id,
       error: error.message });
   }
-
-  await trySyncSubmittedCosts(primary);
 }
 
 async function syncBundledSiblingSubmissionsOnSuccess(primarySubmission, submitResult, adapter, authContext, retryHandoff = false) {
@@ -1562,7 +1590,6 @@ async function placeTwinklprintOrder(submissionId, { vendorExternalOrderId, expe
     submission, authContext, metadata: { provider: 'TWINKLPRINT', vendorExternalOrderId, expectedTotalAmount },
   });
   if (!paidStatus) return toVendorSubmissionDto(submission);
-  await syncVendorCosts(owner);
   const response = { ...submission.submittedResponse, placed: true, status: paidStatus };
   delete response.awaitingPaymentAmount;
   return toVendorSubmissionDto({ ...submission, submittedResponse: response });
@@ -1572,7 +1599,10 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   const dryRun = payload.dryRun !== false;
   let submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
-  await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  const currentOrder = await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  if (!dryRun && submission.status === vendorSubmissionStatuses.READY && currentOrder?.caseStatus === 'OPEN') {
+    throw conflict('Resolve the open order case before submitting');
+  }
 
   if (submission.status === vendorSubmissionStatuses.SUBMITTED) {
     if (dryRun) return toVendorSubmissionDto(submission, { detail: true });
@@ -1723,6 +1753,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
           metadata: { provider: adapter.provider },
         });
         if (!knownUnsent) await syncBundledSiblingSubmissionsOnFailure(claimed, error, adapter, authContext);
+        await openVendorFailureCase(failed);
       }
     } else {
       const needsReview = await repository.transitionStatus(submissionId, [vendorSubmissionStatuses.SUBMITTING], {
@@ -1834,8 +1865,10 @@ async function reconcileMerchizeImports(limit) {
         changes: { status: { from: row.status, to: status } },
         metadata: { provider: 'MERCHIZE' },
       });
-      if (failed) counts.failed += 1;
-      else {
+      if (failed) {
+        counts.failed += 1;
+        await openVendorFailureCase(active);
+      } else {
         await finalizeMerchizeHandoff(active, { ...authContext, accountId: active.submittedBy });
         counts.submitted += 1;
       }

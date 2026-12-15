@@ -1,3 +1,7 @@
+jest.mock('../../../src/modules/integration/public', () => ({
+  externalOrderImport: { resolveManualMapping: jest.fn() },
+}));
+
 jest.mock('../../../src/modules/vendor/public', () => ({
   listVendorCostCenterFacilitiesByIds: jest.fn().mockResolvedValue([]),
 }));
@@ -484,6 +488,19 @@ describe('productionTask.service', () => {
     expect(result.designType).toBe(expected);
     expect(repository.upsertByOrderItemWithResult).toHaveBeenCalledWith(orderItemId,
       expect.objectContaining({ designType: expected, designTypeSource: 'AUTO' }), expect.anything());
+  });
+
+  test('hands off the committed manual task without failing production on an import outage', async () => {
+    const { resolveManualMapping } = require('../../../src/modules/integration/public').externalOrderImport;
+    resolveManualMapping.mockRejectedValueOnce(new Error('unavailable'));
+    const manual = { ...plan, selectionMode: 'MANUAL', resolvedAt: new Date() };
+    mappingPublic.getFulfillmentPlanForOrderItem.mockResolvedValueOnce(manual);
+    const task = await service.createOrRecheckTaskForOrderItem(orderItemId, { permissions: ['PRODUCTION:WRITE'] });
+    expect(resolveManualMapping).toHaveBeenCalledWith(manual, expect.objectContaining({
+      id: task.id, orderItemId, fulfillmentPlanId: plan.id,
+      vendorProduct: expect.objectContaining({ id: plan.vendorProduct.id }),
+      vendorCostCenter: expect.objectContaining({ id: plan.vendorCostCenter.id }),
+    }));
   });
 
   test.each(['NORMAL', 'CUSTOM_IMAGE'])('uses listing design type %s for new tasks', async (designType) => {
@@ -1215,7 +1232,7 @@ describe('productionTask.service', () => {
     expect(orderPublic.transitionItemStatus).toHaveBeenCalledWith(
       orderItemId,
       'NEED_PRODUCTION',
-      expect.objectContaining({ source: 'PRODUCTION' }),
+      expect.objectContaining({ source: 'PRODUCTION', openCase: true }),
     );
   });
 
@@ -1712,7 +1729,7 @@ describe('productionTask.service', () => {
   test.each(['PASSED', 'REJECTED', 'NOT_READY'])('removing rejected slot derives readiness from remaining %s output', async (qcStatus) => {
     const rejected = { _id: fileCheckId, slotKey: 'RIGHT_SLEEVE', sourceType: 'CUSTOMER_IMAGE', required: false, outputAssetId: '660000000000000000000902', qcStatus: 'REJECTED', blockers: ['QC_REJECTED'] };
     const remaining = { ...rejected, _id: '660000000000000000009999', slotKey: 'FRONT', qcStatus, blockers: qcStatus === 'REJECTED' ? ['QC_REJECTED'] : [] };
-    const task = { _id: taskId, shopId, orderItemId, status: 'QC_REJECTED', fileChecks: [remaining, rejected] };
+    const task = { _id: taskId, shopId, orderItemId, assignedDesignUserId: designerId, status: 'QC_REJECTED', qcStatus: 'REJECTED', fileChecks: [remaining, rejected] };
     repository.findById.mockResolvedValue(task);
     repository.removeFileCheckIfMutable.mockResolvedValue({ ...task, fileChecks: [remaining] });
     orderPublic.findItemById.mockResolvedValue({ _id: orderItemId, status: 'QC_REJECTED' });
@@ -1724,10 +1741,26 @@ describe('productionTask.service', () => {
       return { _id: id, status };
     });
     const result = await service.removeFileCheck(taskId, fileCheckId, { permissions: ['PRODUCTION:WRITE'] });
-    expect(result.status).toBe(qcStatus === 'PASSED' ? 'READY_TO_SEND_VENDOR' : qcStatus === 'REJECTED' ? 'QC_REJECTED' : 'NEED_SCALE');
+    expect(result.status).toBe(qcStatus === 'REJECTED' ? 'QC_REJECTED' : 'NEED_SCALE');
     if (qcStatus === 'PASSED') {
-      expect(orderPublic.transitionItemStatus.mock.calls.map(call => call[1])).toEqual(['IN_PRODUCTION', 'READY_TO_SEND_VENDOR']);
-      expect(orderPublic.transitionItemStatus.mock.calls.every(call => call[2].session === mockSession)).toBe(true);
+      expect(orderPublic.transitionItemStatus.mock.calls.map(call => call[1])).toEqual(['NEED_PRODUCTION']);
+      const patch = repository.updateById.mock.calls[0][1];
+      expect(patch).toMatchObject({
+        status: 'NEED_SCALE', scaleStatus: 'SCALED', qcStatus: 'NOT_READY', readyAt: null, qcBy: null, qcAt: null,
+        fileChecks: [{ ...remaining, qcStatus: 'NOT_READY' }],
+      });
+      expect(patch).not.toHaveProperty('qcDispatch');
+      expect(orderPublic.transitionItemStatus).toHaveBeenCalledWith(orderItemId, 'NEED_PRODUCTION', expect.objectContaining({ session: mockSession }));
+      expect(vendorSubmissionPublic.createAndSubmitFromProductionTask).not.toHaveBeenCalled();
+
+      const reopened = { ...task, ...patch };
+      expect(reopened.assignedDesignUserId).toBe(designerId);
+      repository.findById.mockResolvedValue(reopened);
+      orderPublic.findItemById.mockResolvedValue({ _id: orderItemId, status });
+      repository.updateByIdIf.mockImplementationOnce(async (id, filter, update) => ({ ...reopened, ...update }));
+      const submitted = await service.submitScaleForQc(taskId, { permissions: ['PRODUCTION:WRITE'] });
+      expect(submitted).toMatchObject({ status: 'QC_PENDING', fileChecks: [{ slotKey: 'FRONT', qcStatus: 'PENDING' }] });
+      expect(status).toBe('IN_PRODUCTION');
     }
   });
 

@@ -1,6 +1,18 @@
 const normalizer = require('../../../src/modules/shipment/services/vendorTrackingNormalizer.service');
 
 describe('vendorTrackingNormalizer.service', () => {
+  test.each(['Confirmed', 'Producing', 'Processing', 'accepted', 'TRACKING_PENDING', 'Label Created', 'completed'])(
+    'does not mistake %s for dispatch', rawStatus => {
+      expect(normalizer.dispatchObservation({ rawStatus, shipmentStatus: 'SHIPPED' })).toBeNull();
+    });
+
+  test('distinguishes a date-only dispatch from a label', () => {
+    expect(normalizer.trackingDates({ shipped_at: '2025-12-10' })).toMatchObject({
+      vendorShipDate: '2025-12-10', reportedShippedAt: '2025-12-10T00:00:00.000Z',
+    });
+    expect(normalizer.trackingDates({ create_tracking_date: '2025-12-10' })).toEqual({ vendorShipDate: '2025-12-10' });
+  });
+
   test('normalizes provider aliases to current provider keys', () => {
     expect(normalizer.normalizeProviderKey('print way')).toBe('PRINTWAY');
     expect(normalizer.normalizeProviderKey('mango tee')).toBe('MANGOTEE');

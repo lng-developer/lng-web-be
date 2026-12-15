@@ -54,6 +54,7 @@ jest.mock('../../../src/modules/shop/public', () => ({
 }));
 
 jest.mock('../../../src/modules/design/repositories/designTask.repository', () => ({
+  findApprovedPsdTaskByAsset: jest.fn(),
   listAsinGroups: jest.fn(),
   listListingGroups: jest.fn(),
   create: jest.fn(),
@@ -101,6 +102,33 @@ const { text } = require('node:stream/consumers');
 const { fromBufferPromise } = require('yauzl');
 
 describe('designTask.service', () => {
+  test('approved PSD downloads require both queue scope and permission to read the task', async () => {
+    const auth = { accountId: 'designer-a', permissions: ['DESIGN:WORK'] };
+    const task = { taskType: 'PSD_TEMPLATE', assignedDesignerId: 'designer-a' };
+    repository.findApprovedPsdTaskByAsset.mockResolvedValueOnce(task)
+      .mockResolvedValueOnce({ ...task, assignedDesignerId: 'designer-b' });
+    await expect(service.canReadApprovedPsdAsset('asset', auth)).resolves.toBe(true);
+    expect(repository.findApprovedPsdTaskByAsset).toHaveBeenCalledWith('asset', {
+      taskType: 'PSD_TEMPLATE', assignedDesignerId: 'designer-a',
+    });
+    await expect(service.canReadApprovedPsdAsset('asset', auth)).resolves.toBe(false);
+    await expect(service.canReadApprovedPsdAsset('asset', { accountId: 'unrelated' })).resolves.toBe(false);
+    expect(repository.findApprovedPsdTaskByAsset).toHaveBeenCalledTimes(2);
+  });
+
+  test('keeps shop filters for approved PSD reads and propagates storage failures', async () => {
+    const auth = { accountId: 'reader', scopes: [
+      { scopeType: 'shop', scopeId: 'shop-a', permissions: ['DESIGN:READ'] },
+    ] };
+    repository.findApprovedPsdTaskByAsset.mockResolvedValueOnce(null)
+      .mockRejectedValueOnce(new Error('DB unavailable'));
+    await expect(service.canReadApprovedPsdAsset('asset', auth)).resolves.toBe(false);
+    expect(repository.findApprovedPsdTaskByAsset).toHaveBeenCalledWith('asset', {
+      taskType: 'PSD_TEMPLATE', shopIds: ['shop-a'],
+    });
+    await expect(service.canReadApprovedPsdAsset('asset', auth)).rejects.toThrow('DB unavailable');
+  });
+
   test.each(['Csv', 'Xlsx'])('exports matching PSD rows across pages and totals each priority (%s)', async (format) => {
     const auth = { accountId: 'manager', permissions: ['DESIGN:READ'] };
     const task = (_id, asin, listingId, priority) => ({ _id, listingId, priority, shopId: 'shop-1',

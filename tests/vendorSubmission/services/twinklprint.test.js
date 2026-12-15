@@ -25,15 +25,23 @@ beforeEach(() => {
 });
 afterEach(() => { global.fetch = originalFetch; });
 
-test('creates one v3 order with artwork pairs and does not charge by default', async () => {
-  fetch.mockResolvedValueOnce(created);
+test('creates one v3 order with artwork pairs and records the pending quote without charging', async () => {
+  fetch.mockResolvedValueOnce(created).mockResolvedValueOnce(ok({ OrderId: 'ABC#1', Status: 'New', total: 12.45 }));
   expect(payload).toMatchObject({ OrderId: 'ABC#1', FirstName: 'Test', LastName: 'Buyer', Phone: '1234567890',
     items: [{ sku: 'SKU1', quantity: 2, print_tech: 'DTF Print', print_size_front: '14x16',
       front_url: 'https://example.com/front.png', mockup_front_url: 'https://example.com/mock.png' }] });
-  await expect(adapter.submitPayload(payload, { credential })).resolves.toMatchObject({ externalId: 'ABC#1' });
-  expect(fetch).toHaveBeenCalledTimes(1);
+  await expect(adapter.submitPayload(payload, { credential })).resolves.toMatchObject({ externalId: 'ABC#1',
+    response: { status: 'New', placed: false, awaitingPaymentAmount: 1245 } });
+  expect(fetch).toHaveBeenCalledTimes(2);
   expect(fetch).toHaveBeenCalledWith('https://pubapi.twinklprint.com/api/v3/orders/create',
     expect.objectContaining({ body: JSON.stringify([payload]), headers: expect.objectContaining({ Authorization: 'Bearer test-only' }) }));
+});
+
+test('retains a successful manual create if quote readback is temporarily unavailable', async () => {
+  fetch.mockResolvedValueOnce(created).mockRejectedValueOnce(new Error('timeout'));
+  await expect(adapter.submitPayload(payload, { credential })).resolves.toMatchObject({ externalId: 'ABC#1',
+    response: { placed: false } });
+  expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 test('keeps the phone extension in the item note when TwinklPrint requires a numeric phone', () => {
@@ -140,6 +148,30 @@ test('tracking uses the business order ID and rejects another order', async () =
   await expect(poll()).resolves.toMatchObject({ trackingNumber: 'T123', carrier: 'USPS', vendorStatus: 'SHIPPED' });
   expect(fetch.mock.calls[0][0]).toMatch(/orders\/ABC%231$/);
   await expect(poll()).rejects.toThrow();
+});
+
+test.each(['Confirmed', 'Producing', 'Label Created', 'Shipped', 'In Transit'])(
+  'TwinklPrint tracking date requires dispatch status (%s)', async status => {
+    const data = { OrderId: 'ABC#1', tracking_number: 'T123', Status: status, tracking_date: '2025-12-12' };
+    fetch.mockResolvedValueOnce(ok(data)).mockResolvedValueOnce(ok({ ...data, tracking_date: null }));
+    const poll = () => tracking.fetchTrackingByExternalOrderId('TWINKLPRINT', 'ABC#1', { credential });
+    const result = await poll();
+    if (['Shipped', 'In Transit'].includes(status)) {
+      expect(result.reportedShippedAt).toBe('2025-12-12T00:00:00.000Z');
+    } else expect(result.reportedShippedAt).toBeUndefined();
+    expect((await poll()).reportedShippedAt).toBeUndefined();
+  },
+);
+
+test('TwinklPrint uses tracking status first and rejects invalid dispatch dates', async () => {
+  const row = { OrderId: 'ABC#1', tracking_number: 'T123', Status: 'Shipped', tracking_date: '2025-12-12T22:57:00Z' };
+  fetch.mockResolvedValueOnce(ok({ ...row, tracking_status: 'Label Created' }))
+    .mockResolvedValueOnce(ok({ ...row, tracking_date: '2099-12-12' }))
+    .mockResolvedValueOnce(ok({ ...row, tracking_status: 'In Transit' }));
+  const poll = () => tracking.fetchTrackingByExternalOrderId('TWINKLPRINT', 'ABC#1', { credential });
+  expect((await poll()).reportedShippedAt).toBeUndefined();
+  expect((await poll()).reportedShippedAt).toBeUndefined();
+  expect((await poll()).reportedShippedAt).toBe('2025-12-12T22:57:00.000Z');
 });
 
 test('uses SKU pagination.total, print tech pricing, and vendor stock', async () => {

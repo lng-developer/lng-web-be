@@ -159,6 +159,8 @@ function nullableNumber(value) {
 
 function toFinanceSellerDailyDto(row = {}) {
   return {
+    salesProfit: row.salesProfit,
+    ...(row.salesProfitOnEmptyDates && { salesProfitOnEmptyDates: row.salesProfitOnEmptyDates }),
     date: row.date || null,
     sellerEmployeeCode: row.sellerEmployeeCode || null,
     sellerAccountId: toId(row.sellerAccountId),
@@ -349,8 +351,8 @@ function toOperationsOverviewDto({
   return { orderItemsByStatus, productionByStatus, productionBlockers, vendorSubmissionsByStatus, shipmentsByStatus };
 }
 
-function toProductSalesRowDto({ _id: { type, size, color }, units, unknownQuantityLines }) {
-  return { type, size, color, units, unknownQuantityLines };
+function toProductSalesRowDto({ _id: { type, size, color }, units, unknownQuantityLines, vendorBreakdown }) {
+  return { type, size, color, units, unknownQuantityLines, ...(vendorBreakdown && { vendorBreakdown }) };
 }
 
 module.exports = {

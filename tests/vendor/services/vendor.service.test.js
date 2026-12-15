@@ -158,24 +158,29 @@ describe('vendor.service', () => {
         additionalCosts: { twoPositionPrintAmount: 250, twoSidedPrintAmount: 0 } };
       const services = [0, 3.6, 3.6].map(service_price => ({ name: 'Second Side', print_tech: 'DTF Print', service_price }));
       services.push({ name: 'Second Side', print_tech: 'DTG Print', service_price: 7 });
+      services.push(...[0, 3.6].map(service_price => ({ name: 'Sleeve Area', print_tech: 'DTF Print', service_price })));
       const product = { _id: productId, externalProductId: 'T1', code: 'T1', status: 'ACTIVE',
         vendorId: { _id: vendorId, status: 'ACTIVE', code: 'TWINKLPRINT' } };
-      for (const usePaidSecondSide of [false, true]) {
+      for (const [usePaidSecondSide, usePaidSleeveArea] of [[false, false], [true, false], [false, true]]) {
         productRepository.findById.mockResolvedValueOnce(product);
         costCenterRepository.listByProduct.mockResolvedValueOnce([prior, { sku: 'MISSING' }]);
         costCenterRepository.bulkUpsertTwinklprint.mockResolvedValueOnce({ upsertedCount: 0, modifiedCount: 1, matchedCount: 1 });
         global.fetch.mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', print_services: [{ print_tech: 'DTF Print' }] }]))
           .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 12, print_services: services }]));
-        await expect(service.syncVendorProductFromIntegration(productId, {}, { usePaidSecondSide }))
+        await expect(service.syncVendorProductFromIntegration(productId, {}, { usePaidSecondSide, usePaidSleeveArea }))
           .resolves.toMatchObject({ matched: 1, updated: 1, missing: ['MISSING'] });
         const [saved] = costCenterRepository.bulkUpsertTwinklprint.mock.calls.at(-1)[2];
-        if (!usePaidSecondSide) {
+        if (!usePaidSecondSide && !usePaidSleeveArea) {
           expect(saved.additionalCosts).toBeUndefined();
           expect(saved.costRateHistory).toBeUndefined();
         } else {
-          expect(saved.additionalCosts).toEqual({ twoPositionPrintAmount: 250, twoSidedPrintAmount: 360 });
+          expect(saved.additionalCosts).toEqual({
+            twoPositionPrintAmount: usePaidSleeveArea ? 360 : 250,
+            twoSidedPrintAmount: usePaidSecondSide ? 360 : 0,
+          });
           expect(saved.costRateHistory).toHaveLength(2);
           expect(saved.costRateHistory[0].additionalCosts.twoSidedPrintAmount).toBe(0);
+          expect(saved.costRateHistory[0].additionalCosts.twoPositionPrintAmount).toBe(250);
           expect(saved.costRateHistory[1].domesticShipping.economyAmount).toBe(500);
         }
       }
@@ -184,7 +189,7 @@ describe('vendor.service', () => {
       global.fetch.mockResolvedValueOnce(ok([{ product_code: 'T1', name: 'Tee', print_services: [{ print_tech: 'DTG Print' }] }]))
         .mockResolvedValueOnce(ok([{ sku: 'TEE-L', price: 15 }]));
       await expect(service.syncVendorProductFromIntegration(productId, {})).rejects.toThrow('print technology changed');
-      expect(costCenterRepository.bulkUpsertTwinklprint).toHaveBeenCalledTimes(3);
+      expect(costCenterRepository.bulkUpsertTwinklprint).toHaveBeenCalledTimes(4);
     } finally {
       global.fetch = originalFetch;
       integrationRepository.findByVendorId.mockReset();

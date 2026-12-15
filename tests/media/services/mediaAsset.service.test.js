@@ -38,7 +38,10 @@ jest.mock('../../../src/modules/production/public', () => ({
   canReadAssignedTaskInputAsset: jest.fn(),
 }));
 
-jest.mock('../../../src/modules/design/public', () => ({ canReadSellerAsset: jest.fn() }));
+jest.mock('../../../src/modules/design/public', () => ({
+  canReadSellerAsset: jest.fn(),
+  canReadApprovedPsdAsset: jest.fn(),
+}));
 jest.mock('../../../src/modules/catalog/public', () => ({ canReadSellerAsset: jest.fn() }));
 
 const EventEmitter = require('events');
@@ -510,6 +513,26 @@ describe('mediaAsset.service', () => {
       https.get.mockReset();
       environment.restore();
     }
+  });
+
+  test('only delegates ready ownerless PSD templates to the approved design task check', async () => {
+    const design = require('../../../src/modules/design/public');
+    const asset = { _id: '660000000000000000000901', assetPurpose: 'PSD_TEMPLATE', uploadStatus: 'READY' };
+    const auth = { accountId: 'designer' };
+    authPublic.canAccessScope.mockReturnValue(false);
+    repository.findById.mockResolvedValue(asset);
+    design.canReadApprovedPsdAsset.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(service.getAuthorizedAsset(asset._id, auth)).resolves.toEqual(asset);
+    expect(design.canReadApprovedPsdAsset).toHaveBeenCalledWith(asset._id, auth);
+    await expect(service.getAuthorizedAsset(asset._id, auth)).rejects.toMatchObject({ statusCode: 403 });
+    for (const overrides of [
+      { ownerType: 'CATALOG' }, { ownerId: 'other' }, { shopId: 'shop' },
+      { assetPurpose: 'OTHER' }, { uploadStatus: 'PENDING' }, { discardedAt: new Date() },
+    ]) {
+      repository.findById.mockResolvedValueOnce({ ...asset, ...overrides });
+      await expect(service.getAuthorizedAsset(asset._id, auth)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(design.canReadApprovedPsdAsset).toHaveBeenCalledTimes(2);
   });
 
   test('getAuthorizedAsset permits matching shop scope and global media reads', async () => {

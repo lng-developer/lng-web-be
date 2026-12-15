@@ -91,6 +91,21 @@ describe('Amazon tracking normalization', () => {
     },
   );
 
+  const twinkl = { provider: 'TWINKLPRINT', carrier: 'TWINKLPRINT', vendorShipMethod: 'Standard',
+    trackingNumber: '9214490123456700000018', firstSeen: '2026-11-17T01:00:00Z' };
+  const fallbackOptions = { ...options, allowBacklogTrackingFallback: true };
+  it.each(['9214490123456700000018', '9235990374015300614928'])(
+    'maps TwinklPrint Standard %s without treating a label as dispatch', trackingNumber => {
+      const row = { ...twinkl, trackingNumber, vendorShipDate: '2026-11-17' };
+      expect(normalizeForAmazon(row, fallbackOptions)).toMatchObject({
+        carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', trackingFallbackApplied: true, shipDate: '',
+      });
+      expect(normalizeForAmazon({ ...row, reportedShippedAt: input.reportedShippedAt }, fallbackOptions))
+        .toMatchObject({ shipDate: '2026-11-18' });
+      expect(normalizeForAmazon(row, options)).toMatchObject({ carrierCode: '', shipMethod: '' });
+    },
+  );
+
   it.each(['UniUni', 'USPS', 'UPS', 'FedEx'])('preserves the carrier %s without a service', carrier => {
     expect(normalizeForAmazon({ carrier }, options)).toMatchObject({ carrierCode: carrier, shipMethod: '' });
   });
@@ -147,62 +162,63 @@ describe('Amazon tracking normalization', () => {
     },
   );
 
-  it.each([
-    ['MANGOTEE', 'FASTUS', '9212490123456700000010'],
-    ['MANGOTEE', 'FASTUS', '9214490123456700000019'],
-    ['MANGOTEE', 'supplier', '4201234567899212490123456700000010'],
-    ['MANGOTEE', 'supplier', '4201234567899214490123456700000019'],
-    ['MANGOTEE', 'supplier', '9991234567899214490123456700000018'],
-    ['MANGOTEE', 'Unrecognized carrier', '9214490123456700000018'],
-    ['MERCHIZE', 'FASTUS', '9214490123456700000018'],
-    ['MERCHIZE', 'supplier', '4201234567899214490123456700000018'],
-  ])('keeps %s / %s / %s outside the Mangotee mapping', (provider, carrier, trackingNumber) => {
-    expect(normalizeForAmazon({ ...input, provider, carrier, trackingNumber }, {
-      ...options, allowBacklogTrackingFallback: true,
-    })).toMatchObject({ carrierCode: '', shipMethod: '', trackingNumber, trackingFallbackApplied: false });
+  it.each([...SUPPORTED_TRACKING_PROVIDERS, 'FUTURE_VENDOR'])('resolves each field independently for %s', provider => {
+    const row = { provider, carrier: 'supplier', vendorShipMethod: 'Standard', trackingNumber: '9214490123456700000018' };
+    for (const vendorShipMethod of ['', 'Standard', 'N/A', 'unknown']) {
+      expect(normalizeForAmazon({ ...row, vendorShipMethod }, fallbackOptions)).toMatchObject({
+        carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage', trackingFallbackApplied: true,
+      });
+    }
+    expect(normalizeForAmazon({ ...row, trackingNumber: '4201234567899212490123456700000010' }, fallbackOptions))
+      .toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Priority Mail', trackingNumber: '9212490123456700000010' });
+    expect(normalizeForAmazon({ ...row, trackingNumber: '9299990000000000000009' }, fallbackOptions))
+      .toMatchObject({ carrierCode: 'USPS', shipMethod: '' });
+    expect(normalizeForAmazon({ ...row, vendorShipMethod: 'Priority Mail' }, fallbackOptions))
+      .toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Priority Mail', trackingMethodMismatch: true });
+    expect(normalizeForAmazon({ ...row, carrier: 'UPS' }, fallbackOptions))
+      .toMatchObject({ carrierCode: 'UPS', shipMethod: '', trackingCarrierMismatch: true });
+    expect(normalizeForAmazon({ ...row, vendorShipMethod: 'Express' }, fallbackOptions))
+      .toMatchObject({ shipMethod: '', trackingMethodMismatch: true });
+    expect(normalizeForAmazon({ ...row, carrier: 'USPS', vendorShipMethod: 'UPS Ground' }, fallbackOptions))
+      .toMatchObject({ carrierCode: 'USPS', shipMethod: 'UPS Ground', carrierMethodMismatch: true });
+    expect(normalizeForAmazon(row, options)).toMatchObject({ carrierCode: '', shipMethod: '' });
   });
 
-  it.each([
-    ['MANGOTEE', 'supplier', 'standard', '9214490123456700000018', false],
-    ['MANGOTEE', 'supplier', 'standard', '4201234567899214490123456700000019', true],
-    ['MANGOTEE', 'supplier', 'standard', '9212490123456700000010', true],
-    ['MANGOTEE', 'supplier', 'express', '9214490123456700000018', true],
-    ['MANGOTEE', 'FASTUS', 'standard', '9214490123456700000018', false],
-    ['MANGOTEE', 'FASTUS', 'standard', '9214490123456700000019', true],
-    ['MANGOTEE', 'FASTUS', 'standard', '9212490123456700000010', true],
-    ['MANGOTEE', 'FASTUS', 'express', '9214490123456700000018', true],
-    ['MERCHIZE', 'FASTUS', 'standard', '9214490123456700000018', true],
-    ['LNG_GROUP', 'VIETTEL_POST', 'standard', '9214490123456700000018', true],
-  ])('leaves %s / %s / %s / %s unresolved without verified standard service evidence',
-    (provider, carrier, vendorShipMethod, trackingNumber, allowBacklogTrackingFallback) => {
-      expect(normalizeForAmazon({ provider, carrier, vendorShipMethod, trackingNumber }, {
-        ...options, allowBacklogTrackingFallback,
-      })).toMatchObject({ carrierCode: '', shipMethod: '', trackingNumber, trackingFallbackApplied: false });
-    },
-  );
+  it.each(['9214490123456700000019', '4201234567899214490123456700000019', '0000000000', 'pending'])(
+    'blocks invalid tracking %s even with a vendor method', trackingNumber => {
+      expect(normalizeForAmazon({ trackingNumber, carrier: 'USPS Ground Advantage' }, fallbackOptions))
+        .toMatchObject({ trackingNumber: '', shipMethod: 'USPS Ground Advantage' });
+    });
 
-  it.each(['MERCHIZE', 'MANGOTEE', 'LENFUL', 'PRINTWAY', 'MERCHFOX'])('uses tracking evidence for %s', provider => {
-    const row = { provider, firstSeen: '2026-11-17T01:00:00Z', vendorShipDate: '2026-11-17' };
-    const backlog = { ...options, allowBacklogTrackingFallback: true };
-    expect(normalizeForAmazon(row, backlog).shipDate).toBe('2026-11-17');
-    expect(normalizeForAmazon({ ...row, reportedShippedAt: input.reportedShippedAt }, backlog).shipDate).toBe('2026-11-18');
-    expect(normalizeForAmazon({ ...row, vendorShipDate: null }, options).shipDate).toBe('');
+  it.each(SUPPORTED_TRACKING_PROVIDERS)('requires dispatch evidence for %s', provider => {
+    const row = { provider, status: 'SHIPPED', firstSeen: '2026-11-17T01:00:00Z',
+      vendorShipDate: '2026-11-17', shippedAt: input.reportedShippedAt };
+    expect(normalizeForAmazon(row, fallbackOptions).shipDate).toBe('');
+    row.observedDispatchedAt = '2026-11-18T01:00:00Z';
+    expect(normalizeForAmazon(row, fallbackOptions)).toMatchObject({ shipDate: '2026-11-17', shipDateEstimated: true });
+    expect(normalizeForAmazon({ ...row, reportedShippedAt: input.reportedShippedAt }, fallbackOptions).shipDate).toBe('2026-11-18');
+    expect(normalizeForAmazon({ ...row, reportedShippedAt: 'invalid' }, fallbackOptions).shipDate).toBe('2026-11-17');
+    expect(normalizeForAmazon({ ...row, observedDispatchedAt: '2099-01-01' }, fallbackOptions).shipDate).toBe('');
   });
 
-  it('prefers the actual BurgerPrints handoff and falls back to the Pacific label date', () => {
-    const row = { provider: 'BURGERPRINTS', carrier: 'usps', trackingNumber: '9235990374015300614928',
-      vendorShipDate: '2026-11-18T01:00:00Z' };
-    const backlog = { ...options, allowBacklogTrackingFallback: true };
-    expect(normalizeForAmazon(row, backlog).shipDate).toBe('2026-11-17');
-    expect(normalizeForAmazon({ ...row, reportedShippedAt: input.reportedShippedAt }, backlog).shipDate).toBe('2026-11-18');
-  });
-
-  it('never exports a legacy BurgerPrints SLA as the ship date, even after it passes', () => {
-    const row = { carrier: 'usps', trackingNumber: '9234690384072901271339', shippedAt: input.reportedShippedAt };
-    const backlog = { ...options, allowBacklogTrackingFallback: true };
-    expect(normalizeForAmazon({ ...row, provider: 'BURGERPRINTS' }, backlog).shipDate).toBe('');
-    expect(normalizeForAmazon({ ...row, provider: 'MERCHIZE' }, backlog).shipDate).toBe('2026-11-18');
-  });
+  it.each([...SUPPORTED_TRACKING_PROVIDERS, 'FUTURE_VENDOR'])(
+    'caps estimates to today in Pacific time and never releases label-only %s tracking', provider => {
+      const opts = { now: new Date('2026-12-15T03:00:00Z'), allowBacklogTrackingFallback: true };
+      const row = { provider, trackingNumber: '9214490123456700000018', firstSeen: '2026-12-15T02:00:00Z' };
+      for (const vendorShipDate of [undefined, 'invalid', '2026-12-15', '2026-12-16T11:00:00Z']) {
+        expect(normalizeForAmazon({ ...row, vendorShipDate }, opts)).toMatchObject({
+          previewDate: '2026-12-14', shipDateEstimated: true, shipDate: '',
+        });
+      }
+      expect(normalizeForAmazon({ ...row, vendorShipDate: '2026-12-13' }, opts))
+        .toMatchObject({ previewDate: '2026-12-13', shipDate: '' });
+      expect(normalizeForAmazon({ ...row, firstSeen: '2026-12-17T02:00:00Z' }, opts))
+        .toMatchObject({ previewDate: '2026-12-14', shipDate: '' });
+      expect(normalizeForAmazon({ ...row, reportedShippedAt: '2026-12-15T03:01:00Z' }, opts).shipDate).toBe('');
+      expect(normalizeForAmazon({ ...row, firstSeen: null, shippedAt: '2026-12-10' }, opts).previewDate).toBeUndefined();
+      expect(normalizeForAmazon({ ...row, vendorShipDate: '2026-12-13', reportedShippedAt: '2026-12-15T02:30:00Z' }, opts))
+        .toMatchObject({ shipDate: '2026-12-14' });
+    });
 
   it('does not infer a ship date or override an explicit service in backlog mode', () => {
     const backlog = { ...options, allowBacklogTrackingFallback: true };
@@ -218,34 +234,24 @@ describe('Amazon tracking normalization', () => {
     expect(normalizeForAmazon({ ...input, shippedAt: input.reportedShippedAt, reportedShippedAt }, options).shipDate).toBe('');
   });
 
-  it('uses the LNG Group vendor date and formats it in Pacific time', () => {
+  it('checks a confirmed date-only dispatch against the current Pacific calendar day', () => {
     const shipment = {
       ...input, provider: 'LNG_GROUP', carrier: 'GKE_LOGISTICS', reportedShippedAt: null,
-      vendorShipDate: '2026-11-18T01:36:47.065Z',
-    };
-    expect(normalizeForAmazon(shipment, options).shipDate).toBe('2026-11-17');
-    expect(normalizeForAmazon(shipment, { ...options, allowBacklogTrackingFallback: true }))
-      .toMatchObject({ shipDate: '2026-11-17', carrierCode: 'UniUni', shipMethod: 'UniUni Standard' });
-  });
-
-  it('checks a date-only label date against the current Pacific calendar day', () => {
-    const shipment = {
-      ...input, provider: 'LNG_GROUP', carrier: 'GKE_LOGISTICS', reportedShippedAt: null,
-      vendorShipDate: '2026-12-04',
+      vendorShipDate: '2026-12-04', reportedShippedAt: new Date('2026-12-04T00:00:00Z'),
     };
     const opts = { now: new Date('2026-12-04T01:00:00Z'), allowBacklogTrackingFallback: true };
     expect(normalizeForAmazon(shipment, opts).shipDate).toBe('');
     opts.now = new Date('2026-12-05T01:00:00Z');
     expect(normalizeForAmazon(shipment, opts).shipDate).toBe('2026-12-04');
-    expect(normalizeForAmazon({ ...shipment, vendorShipDate: '2026-12-05' }, opts).shipDate).toBe('');
+    expect(normalizeForAmazon({ ...shipment, vendorShipDate: '2026-12-05', reportedShippedAt: new Date('2026-12-05T00:00:00Z') }, opts).shipDate).toBe('');
   });
 
-  it('uses the LNG Group label date even with an explicit shipping service, without guessing a missing date', () => {
+  it('prioritizes actual dispatch over the LNG Group label date', () => {
     const shipment = {
       ...input, provider: 'LNG_GROUP', carrier: 'USPS Ground Advantage',
       vendorShipDate: '2026-11-17', shippedAt: '2026-11-18T01:00:00Z',
     };
-    expect(normalizeForAmazon(shipment, options).shipDate).toBe('2026-11-17');
+    expect(normalizeForAmazon(shipment, options).shipDate).toBe('2026-11-18');
     expect(normalizeForAmazon({ ...shipment, vendorShipDate: null, reportedShippedAt: null }, {
       ...options, allowBacklogTrackingFallback: true,
     }).shipDate).toBe('');

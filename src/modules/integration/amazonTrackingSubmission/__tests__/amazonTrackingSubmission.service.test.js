@@ -5,6 +5,7 @@ const extensionCommandRepository = require('../../extensionCommand/repositories/
 const shipmentPublic = require('../../../shipment/public');
 const authPublic = require('../../../auth/public');
 const auditPublic = require('../../../audit/public');
+const { createSubmissionSchema, previewSubmissionSchema, terminalBodySchema } = require('../validators/amazonTrackingSubmission.validator');
 
 jest.mock('../repositories/amazonTrackingSubmission.repository');
 jest.mock('../../extensionCommand/repositories/extensionCommand.repository');
@@ -69,7 +70,7 @@ describe('AmazonTrackingSubmission Service', () => {
           status: 'SHIPPED',
           externalOrderId: '111-2222222-3333331',
           carrier: 'USPS Ground Advantage',
-          trackingNumber: '9400100000000000000001',
+          trackingNumber: '9214490123456700000018',
           reportedShippedAt: new Date('2026-09-28T10:00:00Z'),
         },
         {
@@ -131,7 +132,7 @@ describe('AmazonTrackingSubmission Service', () => {
           agentId,
           rowCount: 2,
           status: 'PENDING',
-          tsv: expect.stringContaining('111-2222222-3333331\t\t\t2026-09-28\tUSPS\t\t9400100000000000000001\tUSPS Ground Advantage'),
+          tsv: expect.stringContaining('111-2222222-3333331\t\t\t2026-09-28\tUSPS\t\t9214490123456700000018\tUSPS Ground Advantage'),
         })
       );
       expect(extensionCommandRepository.createCommand).toHaveBeenCalledWith(
@@ -248,7 +249,7 @@ describe('AmazonTrackingSubmission Service', () => {
           externalOrderId: '111-9999999-8888888',
           provider: 'LNG_GROUP',
           carrier: 'USPS Ground Advantage',
-          trackingNumber: '9400100000000000000000',
+          trackingNumber: '9235990374015300614928',
           reportedShippedAt: new Date('2026-11-14T08:00:00Z'),
         },
       ]);
@@ -278,7 +279,7 @@ describe('AmazonTrackingSubmission Service', () => {
         expect.objectContaining({
           rowCount: 1,
           shipmentIds: [shipmentId1],
-          tsv: expect.stringMatching(/111-9999999-8888888\t\t\t2026-11-14\tUSPS\t\t9400100000000000000000\tUSPS Ground Advantage/),
+          tsv: expect.stringMatching(/111-9999999-8888888\t\t\t2026-11-14\tUSPS\t\t9235990374015300614928\tUSPS Ground Advantage/),
         }),
       );
       expect(shipmentPublic.normalizeTrackingForAmazon).toHaveBeenCalledWith(expect.objectContaining({
@@ -292,13 +293,13 @@ describe('AmazonTrackingSubmission Service', () => {
       _id: shipmentId1, shopId, status: 'SHIPPED', provider: 'LNG_GROUP',
       externalOrderId: '114-9835087-5870624', marketplaceConfirmationStatus: 'PENDING',
       trackingNumber: 'UUS6C41260683407764', carrier: 'GKE_LOGISTICS',
-      vendorShipDate: '2026-12-04T09:41:40Z',
+      reportedShippedAt: '2026-12-04T09:41:40Z',
     };
 
-    it.each(['BURGERPRINTS', 'PRINTWAY', 'MERCHIZE', 'MERCHFOX', 'MANGOTEE', 'LNG_GROUP', 'LENFUL'])(
-      'uses the first matching tracking date for %s preview and scheduled upload', async provider => {
+    it.each(['BURGERPRINTS', 'PRINTWAY', 'MERCHIZE', 'MERCHFOX', 'MANGOTEE', 'LNG_GROUP', 'LENFUL', 'TWINKLPRINT', 'BEEFUL'])(
+      'schedules %s from first tracking while manual preview still requires confirmation', async provider => {
       const row = { ...shipment, provider, carrier: 'USPS Ground Advantage', trackingNumber: '9234690384072901271339',
-        vendorShipDate: null, orderId: '507f1f77bcf86cd799439099' };
+        reportedShippedAt: null, observedDispatchedAt: new Date('2025-12-07T02:00:00Z'), orderId: '507f1f77bcf86cd799439099' };
       const order = require('../../../order/public');
       const spy = jest.spyOn(order, 'firstTrackingDates').mockResolvedValue(new Map([[shipmentId1, new Date('2025-12-07T02:00:00Z')]]));
       try {
@@ -310,9 +311,129 @@ describe('AmazonTrackingSubmission Service', () => {
         expect(preview.items[0]).toMatchObject({ isReady: true, shipDate: '2025-12-06', shipDateEstimated: true, issues: [] });
         expect(preview.tsv).toContain('2025-12-06');
         expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1]);
-        spy.mockResolvedValue(new Map());
-        expect((await service.previewSubmission(input, authUser)).items[0]).toMatchObject({ isReady: false, shipDate: '' });
+        expect(spy).not.toHaveBeenCalled();
+        row.observedDispatchedAt = null;
+        const held = await service.previewSubmission(input, authUser);
+        expect(held.items[0]).toMatchObject({
+          isReady: false, shipDate: '2025-12-06', shipDateEstimated: true, issues: ['missing_shipped_at'],
+        });
+        expect(held.tsv).not.toContain('2025-12-06');
+        expect(held.rowCount).toBe(0);
+        expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1]);
+        await expect(service.createSubmission(input, authUser)).rejects.toThrow(/missing_shipped_at/);
+        expect(repository.create).not.toHaveBeenCalled();
       } finally { spy.mockRestore(); }
+    });
+
+    it('validates an entire batch and rejects duplicate or malformed handoff confirmations', () => {
+      const shipmentIds = Array.from({ length: 103 }, (_, i) => i.toString(16).padStart(24, '0'));
+      const confirmedHandoffs = shipmentIds.map(shipmentId => ({
+        shipmentId, trackingNumber: '9235990374015300614928', shipDate: '2026-12-14',
+      }));
+      const payload = { shopId, shipmentIds, allowBacklogTrackingFallback: true, confirmedHandoffs };
+      for (const [schema, body] of [[createSubmissionSchema, { ...payload, agentId }], [previewSubmissionSchema, payload]]) {
+        const result = schema.validate(body, { stripUnknown: true, abortEarly: false });
+        expect(result.error).toBeUndefined();
+        expect(result.value.confirmedHandoffs).toEqual(confirmedHandoffs);
+        const [first] = confirmedHandoffs;
+        expect(schema.validate({ ...body, confirmedHandoffs: [first, first] }).error).toBeDefined();
+        expect(schema.validate({ ...body, confirmedHandoffs: [{ ...first, shipDate: 'yesterday' }] }).error).toBeDefined();
+      }
+    });
+
+    it.each(['TWINKLPRINT', 'LNG_GROUP', 'BURGERPRINTS', 'NEW_VENDOR'])(
+      'accepts a batch operator confirmation only for the selected %s tracking and date', async provider => {
+        const row = { ...shipment, provider, carrier: 'USPS', vendorShipMethod: 'Standard',
+          trackingNumber: '9235990374015300614928', reportedShippedAt: null, vendorShipDate: '2025-12-12' };
+        shipmentPublic.findShippedByShop.mockResolvedValue([row, { ...shipment, _id: shipmentId2 }]);
+        shipmentPublic.findByIds.mockResolvedValue([row]);
+        extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+        const input = { shopId, agentId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true };
+        const handoff = { shipmentId: shipmentId1, trackingNumber: row.trackingNumber, shipDate: '2025-12-12' };
+        const confirmed = { ...input, confirmedHandoffs: [handoff] };
+        expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1, shipmentId2]);
+        await expect(service.createSubmission(input, authUser)).rejects.toThrow('missing_shipped_at');
+        for (const change of [{ shipDate: '2099-01-01' }, { shipDate: '2025-12-11' }, { trackingNumber: 'TRACK1234' }]) {
+          await expect(service.createSubmission({ ...input, confirmedHandoffs: [{ ...handoff, ...change }] }, authUser))
+            .rejects.toThrow('changed');
+        }
+        expect(repository.create).not.toHaveBeenCalled();
+        const preview = await service.previewSubmission(confirmed, authUser);
+        expect(preview.items[0]).toMatchObject({ isReady: true, shipDate: handoff.shipDate });
+        expect(preview.tsv).toContain(handoff.shipDate);
+        repository.create.mockResolvedValue({ _id: submissionId });
+        extensionCommandRepository.createCommand.mockResolvedValue({ _id: commandId });
+        repository.updateById.mockResolvedValue({ _id: submissionId });
+        await service.createSubmission(confirmed, authUser);
+        expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({
+          tsv: preview.tsv, rows: [expect.objectContaining({ operatorConfirmed: true })],
+        }));
+      },
+    );
+
+    it('confirms a capped first tracking date without accepting a future or unrelated date', async () => {
+      const order = require('../../../order/public');
+      const spy = jest.spyOn(order, 'firstTrackingDates').mockResolvedValue(new Map([[shipmentId1, new Date('2099-01-01')]]));
+      const row = { ...shipment, orderId: '507f1f77bcf86cd799439099', reportedShippedAt: null };
+      shipmentPublic.findByIds.mockResolvedValue([row]);
+      const input = { shopId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true };
+      try {
+        const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(new Date());
+        const handoff = { shipmentId: shipmentId1, trackingNumber: row.trackingNumber, shipDate: today };
+        expect((await service.previewSubmission({ ...input, confirmedHandoffs: [handoff] }, authUser)).items[0])
+          .toMatchObject({ isReady: true, shipDate: today });
+        expect((await service.previewSubmission({ ...input, confirmedHandoffs: [{ ...handoff, shipmentId: shipmentId2 }] }, authUser)).rowCount).toBe(0);
+      } finally { spy.mockRestore(); }
+    });
+
+    it('schedules a TwinklPrint label while retaining the manual confirmation prompt', async () => {
+      const row = { ...shipment, provider: 'TWINKLPRINT', carrier: 'TWINKLPRINT', vendorShipMethod: 'Standard',
+        trackingNumber: '9235990374015300614928', reportedShippedAt: null, vendorShipDate: '2025-12-12' };
+      shipmentPublic.findShippedByShop.mockResolvedValue([row]);
+      shipmentPublic.findByIds.mockResolvedValue([row]);
+      const input = { shopId, shipmentIds: [shipmentId1], allowBacklogTrackingFallback: true };
+      const preview = await service.previewSubmission(input, authUser);
+      expect(preview.items[0]).toMatchObject({ carrierCode: 'USPS', shipMethod: 'USPS Ground Advantage',
+        shipDate: '2025-12-12', shipDateEstimated: true, isReady: false, issues: ['missing_shipped_at'] });
+      expect(preview.rowCount).toBe(0);
+      expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1]);
+      row.reportedShippedAt = new Date('2025-12-12T00:00:00Z');
+      expect((await service.previewSubmission(input, authUser)).items[0])
+        .toMatchObject({ shipDate: '2025-12-12', isReady: true, shipDateEstimated: false });
+      expect((await service.planScheduledBatch(shopId)).shipmentIds).toEqual([shipmentId1]);
+    });
+
+    it.each([
+      ['TWINKLPRINT', '2026-12-15', null, '2026-12-14'],
+      ['NEW_VENDOR', null, '2026-12-14T02:00:00Z', '2026-12-13'],
+      ['MERCHIZE', null, '2026-12-15T10:00:00Z', '2026-12-14'],
+    ])('queues the Pacific estimate for %s without recording a manual confirmation', async (provider, vendorShipDate, firstSeen, expected) => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-12-15T05:00:00Z'));
+      const dates = firstSeen ? new Map([[shipmentId1, new Date(firstSeen)]]) : new Map();
+      const spy = jest.spyOn(require('../../../order/public'), 'firstTrackingDates').mockResolvedValue(dates);
+      try {
+        const row = { ...shipment, provider, orderId: '507f1f77bcf86cd799439099', reportedShippedAt: null, vendorShipDate };
+        shipmentPublic.findShippedByShop.mockResolvedValue([row]);
+        shipmentPublic.findByIds.mockResolvedValue([row]);
+        extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+        repository.create.mockResolvedValue({ _id: submissionId });
+        extensionCommandRepository.createCommand.mockResolvedValue({ _id: commandId });
+        repository.updateById.mockResolvedValue({ _id: submissionId });
+        const { shipmentIds } = await service.planScheduledBatch(shopId);
+        expect(shipmentIds).toEqual([shipmentId1]);
+        const input = { shopId, agentId, shipmentIds, allowBacklogTrackingFallback: true };
+        await expect(service.createSubmission({ ...input, scheduled: true }, authUser)).rejects.toThrow('missing_shipped_at');
+        await service.createSubmission(input, authUser, { scheduled: true });
+        const [batch] = repository.create.mock.calls[0];
+        expect(batch.tsv.split('\r\n')[1].split('\t')[3]).toBe(expected);
+        const Submission = require('../models/amazonTrackingSubmission.model');
+        expect(new Submission(batch).rows[0]).toMatchObject({
+          shipDate: expected, shipDateEstimated: true, operatorConfirmed: false,
+        });
+      } finally {
+        spy.mockRestore();
+        jest.useRealTimers();
+      }
     });
 
     it('selects the same eligible LNG Group row that preview maps to UniUni', async () => {
@@ -338,7 +459,7 @@ describe('AmazonTrackingSubmission Service', () => {
 
     it.each([
       [{ trackingNumber: 'UNKNOWN123' }, 'missing_ship_method'],
-      [{ vendorShipDate: '2099-01-01' }, 'missing_shipped_at'],
+      [{ reportedShippedAt: '2099-01-01' }, 'missing_shipped_at'],
       [{ carrier: 'USPS Ground Advantage' }, 'tracking_carrier_mismatch'],
     ])('blocks the entire shop batch for an invalid shipment even after 100 valid shipments', async (patch, issue) => {
       const valid = Array.from({ length: 100 }, (_, i) => ({ ...shipment, _id: String(i) }));
@@ -351,14 +472,20 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(repository.create).not.toHaveBeenCalled();
     });
 
-    it('rechecks the selected tracking before creating the batch', async () => {
+    it.each([
+      [{ carrier: 'USPS First Class' }, 'tracking_carrier_mismatch'],
+      [{ trackingNumber: 'notavailable' }, 'missing_tracking_number'],
+      [{ vendorShipDate: null }, 'missing_shipped_at'],
+      [{ marketplaceConfirmationStatus: 'SUBMITTED' }, 'tracking_already_submitted'],
+    ])('rechecks the scheduled estimate before creating the batch for %s', async (patch, issue) => {
+      const row = { ...shipment, reportedShippedAt: null, vendorShipDate: '2025-12-12' };
       extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
-      shipmentPublic.findShippedByShop.mockResolvedValue([shipment]);
-      shipmentPublic.findByIds.mockResolvedValue([{ ...shipment, carrier: 'USPS First Class' }]);
+      shipmentPublic.findShippedByShop.mockResolvedValue([row]);
+      shipmentPublic.findByIds.mockResolvedValue([{ ...row, ...patch }]);
       const plan = await service.planScheduledBatch(shopId);
       await expect(service.createSubmission({
         shopId, agentId, shipmentIds: plan.shipmentIds, allowBacklogTrackingFallback: true,
-      }, authUser)).rejects.toThrow('tracking_carrier_mismatch');
+      }, authUser, { scheduled: true })).rejects.toThrow(issue);
       expect(repository.create).not.toHaveBeenCalled();
       expect(extensionCommandRepository.createCommand).not.toHaveBeenCalled();
     });
@@ -595,7 +722,7 @@ describe('AmazonTrackingSubmission Service', () => {
           status: 'SHIPPED',
           externalOrderId: '111-2222222-3333331',
           carrier: 'USPS Ground Advantage',
-          trackingNumber: '9400100000000000000001',
+          trackingNumber: '9214490123456700000018',
           reportedShippedAt: new Date('2026-11-14T08:00:00Z'),
           marketplaceConfirmationStatus: 'PENDING',
         },
@@ -626,7 +753,7 @@ describe('AmazonTrackingSubmission Service', () => {
         shipDate: '2026-11-14',
         carrierCode: 'USPS',
         carrierName: '',
-        trackingNumber: '9400100000000000000001',
+        trackingNumber: '9214490123456700000018',
         shipMethod: 'USPS Ground Advantage',
         isReady: true,
       }));
@@ -641,7 +768,7 @@ describe('AmazonTrackingSubmission Service', () => {
         marketplaceConfirmationStatus: 'CONFIRMED',
       }));
 
-      expect(preview.tsv).toContain('111-2222222-3333331\t\t\t2026-11-14\tUSPS\t\t9400100000000000000001\tUSPS Ground Advantage');
+      expect(preview.tsv).toContain('111-2222222-3333331\t\t\t2026-11-14\tUSPS\t\t9214490123456700000018\tUSPS Ground Advantage');
       // Confirmed row should not be in ready TSV feed
       expect(preview.tsv).not.toContain('111-2222222-3333332');
       expect(preview.summary).toEqual({
@@ -751,20 +878,22 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(res.amazonBatchId).toBe('9876543210');
     });
 
-    it('marks terminal SUCCEEDED and confirms shipments', async () => {
+    it.each(['legacy', 'raw history', 'raw report'])('marks terminal SUCCEEDED from %s and confirms shipments', async (source) => {
+      const feedHistory = 'Status: Done Number of records processed from this upload: 1 Number of records that were activated: 1 Number of records with errors: 0';
+      const processingReport = '\ufeffNumber of records processed\t1\r\nNumber of records successful\t1\r\n';
       repository.findById.mockResolvedValue({
-        _id: submissionId, commandId, status: 'SUBMITTED',
+        _id: submissionId, commandId, status: 'SUBMITTED', amazonBatchId: '123',
         shipmentIds: [shipmentId1],
         rowCount: 1,
+        rows: [{ shipmentId: shipmentId1, externalOrderId: 'order-a', trackingNumber: 'track-a' }],
       });
 
-      repository.updateById.mockResolvedValue({
-        _id: submissionId,
-        status: 'SUCCEEDED',
-        rowCount: 1,
+      repository.updateById.mockImplementationOnce(async (_id, patch) => ({
+        _id: submissionId, rowCount: 1,
         shipmentIds: [shipmentId1],
-        result: { importedCount: 1, failedCount: 0, diagnostics: [] },
-      });
+        rows: [{ shipmentId: shipmentId1, externalOrderId: 'order-a', trackingNumber: 'track-a' }],
+        ...patch,
+      }));
 
       extensionCommandRepository.updateClaimed.mockResolvedValue({
         _id: commandId,
@@ -780,11 +909,9 @@ describe('AmazonTrackingSubmission Service', () => {
           clientId: 'client-1',
           label: 'label-1',
           leaseToken,
-          status: 'SUCCEEDED',
-          result: {
-            importedCount: 1, failedCount: 0,
-            diagnostics: ['Status: Done Number of records processed from this upload: 1 Number of records that were activated: 1 Number of records with errors: 0'],
-          },
+          ...(source === 'raw report' ? { result: { processingReport } }
+            : source === 'raw history' ? { result: { feedHistory } }
+              : { status: 'SUCCEEDED', result: { importedCount: 1, failedCount: 0, diagnostics: [feedHistory] } }),
         },
         authExtension
       );
@@ -808,7 +935,7 @@ describe('AmazonTrackingSubmission Service', () => {
       expect(res.status).toBe('SUCCEEDED');
     });
 
-    it('stores a long report and applies mixed results only to matching shipments', async () => {
+    it.each(['legacy diagnostics', 'raw report'])('stores a long report from %s and applies mixed results only to matching shipments', async (source) => {
       const report = [
         '\tNumber of records processed\t\t2',
         '\tNumber of records successful\t\t1',
@@ -829,9 +956,14 @@ describe('AmazonTrackingSubmission Service', () => {
       repository.updateById.mockImplementationOnce(async (_id, patch) => ({ ...snapshot, ...patch }));
       extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId });
 
-      const result = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'FAILED', result: { diagnostics: [report] },
-      }, authExtension);
+      const { error, value: callback } = terminalBodySchema.validate({
+        clientId: 'client-1', label: 'label-1', leaseToken,
+        ...(source === 'raw report'
+          ? { result: { processingReport: report } }
+          : { status: 'FAILED', result: { diagnostics: [report] } }),
+      });
+      expect(error).toBeUndefined();
+      const result = await service.markTerminal(commandId, submissionId, callback, authExtension);
 
       expect(result).toMatchObject({ status: 'PARTIAL_FAILED', result: { importedCount: 1, failedCount: 1 } });
       const patch = repository.updateById.mock.calls[0][1];
@@ -848,12 +980,30 @@ describe('AmazonTrackingSubmission Service', () => {
       );
       repository.findById.mockResolvedValueOnce({ ...snapshot, ...patch });
       extensionCommandRepository.findCommandById.mockResolvedValueOnce({ agentId, leaseTokenHash, status: 'PARTIAL_FAILED' });
-      const replay = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'FAILED', result: { diagnostics: [report] },
-      }, authExtension);
+      const replay = await service.markTerminal(commandId, submissionId, callback, authExtension);
       expect(replay.status).toBe('PARTIAL_FAILED');
       expect(repository.updateById).toHaveBeenCalledTimes(1);
       expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      { feedHistory: '123 DONE', processingReport: '<html>Sign in</html>' },
+      { feedHistory: '123 PROCESSING Number of records that were activated: 1 Number of records with errors: 0' },
+      { feedHistory: '123 DONE Number of records with errors: 1' },
+      { processingReport: 'Number of records processed\t2\nNumber of records successful\t1' },
+    ])('keeps a batch waiting when the extension sends incomplete raw evidence %#', async (evidence) => {
+      extensionCommandRepository.findCommandById.mockResolvedValue({ agentId, leaseTokenHash, status: 'WAITING_AMAZON' });
+      repository.findById.mockResolvedValue({
+        _id: submissionId, commandId, status: 'WAITING_AMAZON', amazonBatchId: '123',
+        rowCount: 1, shipmentIds: [shipmentId1],
+        rows: [{ shipmentId: shipmentId1, externalOrderId: 'order-a' }],
+      });
+
+      await expect(service.markTerminal(commandId, submissionId, {
+        clientId: 'client-1', leaseToken, result: evidence,
+      }, authExtension)).resolves.toMatchObject({ status: 'WAITING_AMAZON' });
+      expect(repository.updateById).not.toHaveBeenCalled();
+      expect(shipmentPublic.updateMarketplaceConfirmation).not.toHaveBeenCalled();
     });
 
     it('waits for complete processing results before finalizing shipments', async () => {
@@ -951,9 +1101,9 @@ describe('AmazonTrackingSubmission Service', () => {
     });
 
     it.each([
-      '123456789 CANCELLED',
-      '123456789\tDec 11, 2026\tCANCELLED',
-    ])('fails every shipment when Amazon explicitly rejects the full feed (%s)', async (statusRow) => {
+      { status: 'FAILED', result: { diagnostics: ['123456789 CANCELLED'] } },
+      { result: { feedHistory: '123456789\tDec 11, 2026\tCANCELLED' } },
+    ])('fails every shipment when Amazon explicitly rejects the full feed (%#)', async (evidence) => {
       const snapshot = {
         _id: submissionId, commandId, status: 'SUBMITTED', submittedAt: new Date(), amazonBatchId: '123456789',
         rowCount: 2, shipmentIds: [shipmentId1, shipmentId2],
@@ -963,8 +1113,7 @@ describe('AmazonTrackingSubmission Service', () => {
       extensionCommandRepository.updateClaimed.mockResolvedValueOnce({ _id: commandId, status: 'FAILED' });
 
       const result = await service.markTerminal(commandId, submissionId, {
-        clientId: 'client-1', leaseToken, status: 'FAILED',
-        result: { importedCount: 0, failedCount: 1, diagnostics: [statusRow] },
+        clientId: 'client-1', leaseToken, ...evidence,
       }, authExtension);
 
       expect(result).toMatchObject({ status: 'FAILED', result: { importedCount: 0, failedCount: 2 } });

@@ -50,6 +50,7 @@ describe('extension tracking schedules', () => {
     expect(amazonTrackingSubmissionPublic.createSubmission).toHaveBeenCalledWith(
       { shopId: 'shop-1', agentId: 'agent-1', shipmentIds: ['ship-1', 'ship-2'], allowBacklogTrackingFallback: true },
       { accountId: 'acc-1' },
+      { scheduled: true },
     );
     expect(result).toEqual({
       message: 'Queued 2 shipments for upload to Amazon',
@@ -102,6 +103,7 @@ describe('extension tracking schedules', () => {
     expect(amazonTrackingSubmissionPublic.createSubmission).toHaveBeenCalledWith(
       { shopId: 'shop-1', agentId: 'agent-1', shipmentIds: ['ship-1'], allowBacklogTrackingFallback: true },
       { system: true, permissions: ['ORDERS:WRITE'] },
+      { scheduled: true },
     );
     expect(repository.markTrackingScheduleQueued).toHaveBeenCalledWith('sched-1', now, { batchCount: 1 });
   });

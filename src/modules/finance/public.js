@@ -9,6 +9,7 @@ const publicPort = {
   getSnapshotByOrderItem: service.getSnapshotByOrderItem,
   listFilterOptions: service.listFilterOptionsByQuery,
   listSnapshotsByOrderItemIds: service.listSnapshotsByOrderItemIds,
+  listActualFulfillmentTotals: service.listActualFulfillmentTotals,
   recalculateOrder: service.recalculateOrder,
   recalculateOrders: service.recalculateOrders,
   recalculateOrderItem: service.recalculateOrderItem,

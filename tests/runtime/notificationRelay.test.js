@@ -38,7 +38,7 @@ test('API republishes only notifications on its Redis channel into local events'
   subscriber.emit('message', channel, JSON.stringify({ id: 'missing-recipient' }));
   subscriber.emit('message', channel, JSON.stringify(notification));
   expect(listener).toHaveBeenCalledTimes(1);
-  expect(listener).toHaveBeenCalledWith(notification);
+  expect(listener).toHaveBeenCalledWith(notification, { relayed: true });
   expect(subscriber.disconnect).not.toHaveBeenCalled();
   close();
   expect(subscriber.disconnect).toHaveBeenCalledTimes(1);

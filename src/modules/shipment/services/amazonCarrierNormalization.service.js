@@ -1,4 +1,5 @@
-const { SUPPORTED_TRACKING_PROVIDERS, AMAZON_SHIPPING_SERVICES, AMAZON_CARRIER_CODES, AMAZON_TRACKING_NUMBER_PATTERN } = require('../constants/shipment.constants');
+const { AMAZON_SHIPPING_SERVICES, AMAZON_CARRIER_CODES, AMAZON_TRACKING_NUMBER_PATTERN } = require('../constants/shipment.constants');
+const { isValidTrackingNumber } = require('./vendorTrackingNormalizer.service');
 const pacificDate = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
 });
@@ -45,69 +46,86 @@ const uspsServiceCodes = {
 const uspsMethods = new Map(Object.entries(uspsServiceCodes)
   .flatMap(([method, codes]) => codes.map(code => [code, method])));
 
+const uspsPattern = /^(?:420\d{5}(?:\d{4})?)?(9[234]\d{20})$/;
 function uspsBarcode(barcode) {
-  const trackingNumber = barcode.match(/^(?:420\d{5}(?:\d{4})?)?(9[234]\d{20})$/)?.[1];
+  const trackingNumber = barcode.match(uspsPattern)?.[1];
   if (!trackingNumber) return null;
   const checksum = [...trackingNumber].reduce((sum, digit, index) => (
     sum + Number(digit) * (index % 2 === 0 ? 3 : 1)
   ), 0);
   if (checksum % 10 !== 0) return null;
   const method = uspsMethods.get(trackingNumber.slice(2, 5));
-  return method ? { trackingNumber, method } : null;
+  return { trackingNumber, method };
 }
 
-function backlogShipMethod(provider, carrier, trackingNumber, usps) {
-  const forwarder = provider === 'LNG_GROUP' && ['', 'viettel post', 'gke logistics'].includes(carrier);
-  const mangotee = provider === 'MANGOTEE' && ['fastus', 'supplier'].includes(carrier)
-    && usps?.trackingNumber.startsWith('921449');
-  if (usps && (carrier === 'usps' || forwarder || mangotee)) return usps.method;
-  if ((forwarder || carrier === 'uniuni') && uniuniTracking.test(trackingNumber)) return 'UniUni Standard';
-  return '';
+function validTrackingNumber(number) {
+  const value = String(number || '');
+  if (!isValidTrackingNumber(value) || !AMAZON_TRACKING_NUMBER_PATTERN.test(value)
+    || /^(?:undefined|notavailable|notfound|unassigned)$/i.test(value)) return '';
+  if (uspsPattern.test(value) && !uspsBarcode(value)) return '';
+  return value;
+}
+
+function resolveVendorTrackingNumber(incoming, stored) {
+  const number = String(incoming || '').trim();
+  return validTrackingNumber(number) || validTrackingNumber(stored) || number;
+}
+
+function amazonShipDate(value, now = new Date(), { previewOnly = false } = {}) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime()) || (!previewOnly && date > now)) return '';
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  if (typeof value === 'string') {
+    const day = value.slice(0, 10);
+    const parsedDay = new Date(day);
+    if (!/^\d{4}-\d{2}-\d{2}(?:T|$)/.test(value) || !Number.isFinite(parsedDay.getTime())
+      || parsedDay.toISOString().slice(0, 10) !== day) return '';
+  }
+  const day = dateOnly ? value : pacificDate.format(date);
+  const today = pacificDate.format(now);
+  if (day > today) return previewOnly ? today : '';
+  return day;
 }
 
 function normalizeForAmazon(
-  { carrier, vendorShipMethod, trackingNumber, reportedShippedAt, vendorShipDate, shippedAt, firstSeen, provider } = {},
+  { carrier, vendorShipMethod, trackingNumber, reportedShippedAt, vendorShipDate, observedDispatchedAt, firstSeen } = {},
   { now = new Date(), allowBacklogTrackingFallback = false } = {},
 ) {
-  const reported = shippingKey(carrier);
-  const reportedCode = carriers.get(reported);
-  // Older shipments can have a full service name in the carrier field.
-  const legacyMethod = methods.get(reported);
-  const service = shippingKey(vendorShipMethod);
-  const directCode = reportedCode || AMAZON_SHIPPING_SERVICES[legacyMethod];
-  const explicitMethod = service
-    ? methods.get(service) || (directCode && methods.get(shippingKey(directCode + ' ' + service)))
-    : legacyMethod;
-  const validTracking = AMAZON_TRACKING_NUMBER_PATTERN.test(String(trackingNumber || '')) ? String(trackingNumber) : '';
+  const validTracking = validTrackingNumber(trackingNumber);
   const usps = uspsBarcode(validTracking);
-  const supported = SUPPORTED_TRACKING_PROVIDERS.includes(provider);
-  const mangoteeStandard = provider === 'MANGOTEE' && ['fastus', 'supplier'].includes(reported) && service === 'standard';
-  const fallback = (!service || mangoteeStandard) && !explicitMethod && supported && allowBacklogTrackingFallback
-    ? backlogShipMethod(provider, reported, validTracking, usps) : '';
+  const barcodeCarrier = usps ? 'USPS' : uniuniTracking.test(validTracking) ? 'UniUni' : '';
+  const inferredCarrier = allowBacklogTrackingFallback ? barcodeCarrier : '';
+  const reported = shippingKey(carrier);
+  // Legacy rows may carry a complete shipping service in the carrier field.
+  const legacyMethod = methods.get(reported);
+  const directCode = carriers.get(reported) || AMAZON_SHIPPING_SERVICES[legacyMethod];
+  const service = shippingKey(vendorShipMethod);
+  const code = directCode || inferredCarrier;
+  const explicitMethod = methods.get(service) || (service && code && methods.get(shippingKey(code + ' ' + service))) || legacyMethod;
+  const carrierCode = directCode || AMAZON_SHIPPING_SERVICES[explicitMethod] || inferredCarrier;
+  const trackingCarrierMismatch = Boolean(carrierCode && barcodeCarrier && carrierCode !== barcodeCarrier);
+  const barcodeMethod = usps?.method || (barcodeCarrier === 'UniUni' ? 'UniUni Standard' : '');
+  const conflictingService = /\b(express|expedited|priority|overnight)\b/.test(service) && !explicitMethod;
+  const fallback = inferredCarrier && !trackingCarrierMismatch && !conflictingService && !explicitMethod ? barcodeMethod : '';
   const shipMethod = explicitMethod || fallback;
   const methodCarrier = AMAZON_SHIPPING_SERVICES[shipMethod];
-  const carrierCode = directCode || methodCarrier || '';
   const carrierMethodMismatch = Boolean(methodCarrier && carrierCode !== methodCarrier);
-  const trackingCarrierMismatch = Boolean(carrierCode && (
-    (uniuniTracking.test(validTracking) && carrierCode !== 'UniUni')
-    || (usps && carrierCode !== 'USPS')
-    || (carrierCode === 'UniUni' && /^92\d{20}$/.test(validTracking))
-  ));
-  // LNG Group's package date is authoritative for existing shipments.
-  const label = supported && vendorShipDate;
-  const vendorDate = (provider === 'LNG_GROUP' && label) || reportedShippedAt || label;
-  const estimated = !vendorDate && allowBacklogTrackingFallback && supported && firstSeen;
-  const sourceDate = vendorDate || estimated || (fallback && provider === 'MERCHIZE' ? shippedAt : null);
-  const date = sourceDate ? new Date(sourceDate) : null;
-  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(sourceDate);
-  const shipDate = date && Number.isFinite(date.getTime()) && date <= now
-    && (!dateOnly || date.toISOString().slice(0, 10) === sourceDate)
-    ? (dateOnly ? sourceDate : pacificDate.format(date))
-    : '';
 
-  const validShipDate = shipDate <= pacificDate.format(now) ? shipDate : '';
+  // A label or TRACKING_AVAILABLE event alone does not establish dispatch.
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(vendorShipDate)
+    && reportedShippedAt && new Date(reportedShippedAt).getTime() === Date.parse(vendorShipDate);
+  const actual = amazonShipDate(dateOnly ? vendorShipDate : reportedShippedAt, now);
+  const observed = !actual && allowBacklogTrackingFallback && amazonShipDate(observedDispatchedAt, now);
+  const shipDate = actual || observed || '';
+  // Keep capped estimates separate so the upload flow can apply its own confirmation rules.
+  const previewDate = !shipDate && allowBacklogTrackingFallback && validTracking && (
+    amazonShipDate(vendorShipDate, now, { previewOnly: true })
+    || amazonShipDate(firstSeen, now, { previewOnly: true })
+  );
   return {
-    ...(estimated && validShipDate && { shipDateEstimated: true }),
+    ...(previewDate && { previewDate }),
+    ...((observed || previewDate) && { shipDateEstimated: true }),
     carrier: carrierCode,
     carrierCode,
     carrierName: '',
@@ -115,10 +133,11 @@ function normalizeForAmazon(
     trackingNumber: carrierCode === 'USPS' && usps ? usps.trackingNumber : validTracking,
     trackingCarrierMismatch,
     carrierMethodMismatch,
-    trackingMethodMismatch: Boolean(usps && methodCarrier === 'USPS' && shipMethod !== usps.method),
-    trackingFallbackApplied: Boolean(fallback),
-    shipDate: validShipDate,
+    trackingMethodMismatch: Boolean((usps?.method && methodCarrier === 'USPS' && shipMethod !== usps.method)
+      || (barcodeMethod && conflictingService)),
+    trackingFallbackApplied: Boolean(fallback || (!directCode && !methodCarrier && inferredCarrier)),
+    shipDate,
   };
 }
 
-module.exports = { normalizeForAmazon };
+module.exports = { normalizeForAmazon, validTrackingNumber, resolveVendorTrackingNumber, amazonShipDate };

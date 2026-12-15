@@ -160,15 +160,17 @@ describe('shipment.service', () => {
     expect(repository.touchLastCheckedAtByVendorSubmission).toHaveBeenCalled();
   });
 
-  test('a repeated LNG shipped signal with the same undated label does not rewrite pending tracking', async () => {
+  test('LNG Group dispatch without a label date still records a trusted observation', async () => {
     const existing = { ...shipment, provider: 'LNG_GROUP', carrier: 'USPS', trackingNumber: '9214490374008505426733' };
     repository.findActiveByVendorSubmission.mockResolvedValue(existing);
+    repository.findById.mockResolvedValue(existing);
+    repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => ({ ...existing, ...patch }));
     const result = await service.applyTrackingUpdate(vendorSubmissionId, {
       provider: existing.provider, carrier: existing.carrier, trackingNumber: existing.trackingNumber, shipmentStatus: 'SHIPPED',
     }, { system: true });
-    expect(result).toMatchObject({ applied: false, reason: 'TRACKING_UNCHANGED', shipment: { status: 'TRACKING_PENDING' } });
-    expect(repository.updatePendingTracking).not.toHaveBeenCalled();
-    expect(orderPublic.updateOrderWorkbenchItem).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ applied: true, shipment: { status: 'SHIPPED' } });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId,
+      expect.objectContaining({ observedDispatchedAt: expect.any(Date), reportedShippedAt: null }));
   });
 
   test('reports an actual label-date-only write as applied', async () => {
@@ -652,6 +654,46 @@ describe('shipment.service', () => {
     expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
   });
 
+  test.each(['batch', 'worker', 'manual'])('the %s skips an order cancelled after tracking discovery', async mode => {
+    vendorSubmissionPublic.listSubmittedForTracking.mockResolvedValue([submittedSubmission]);
+    orderPublic.findById.mockResolvedValue({ _id: orderId, status: 'CANCELLED' });
+    const poll = { renew: async () => true, remember: async () => true, write: mutate => mutate(null) };
+    const result = mode === 'batch'
+      ? (await service.recheckSubmittedVendorTracking({}, { system: true })).items[0]
+      : await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, mode === 'worker' ? poll : null);
+
+    expect(result.reason).toBe('NO_LONGER_ELIGIBLE');
+    expect(getTrackingAdapter().fetchTrackingByExternalOrderId).not.toHaveBeenCalled();
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+  });
+
+  test('discards tracking if only the order was cancelled while the vendor request was in flight', async () => {
+    orderPublic.findById.mockResolvedValueOnce({ _id: orderId, status: 'PROCESSING' })
+      .mockResolvedValue({ _id: orderId, status: 'CANCELLED' });
+    const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true });
+    expect(getTrackingAdapter().fetchTrackingByExternalOrderId).toHaveBeenCalledTimes(1);
+    expect(result.reason).toBe('NO_LONGER_ELIGIBLE');
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+  });
+
+  test('worker still checks a SHIPPED order with missing dispatch data until marketplace confirmation', async () => {
+    orderPublic.findById.mockResolvedValue({ _id: orderId, status: 'SHIPPED' });
+    const row = { ...shipment, status: 'SHIPPED', trackingNumber: 'TRACK', carrier: 'USPS' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(row);
+    const fetch = getTrackingAdapter().fetchTrackingByExternalOrderId;
+    fetch.mockResolvedValue({ trackingNumber: '', vendorStatus: 'PENDING' });
+    const poll = { renew: async () => true, remember: async () => true, write: mutate => mutate(null) };
+    await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    row.marketplaceConfirmationStatus = 'CONFIRMED';
+    const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+    expect(result.reason).toBe('NO_LONGER_ELIGIBLE');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   test('worker skips a completed shipment before an outbound request', async () => {
     repository.findActiveByVendorSubmission.mockResolvedValue({ status: 'DELIVERED' });
     const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, {});
@@ -884,6 +926,22 @@ describe('shipment.service', () => {
     expect(result.status).toBe('SHIPPED');
   });
 
+  test.each(['', 'pending', '000000000', 'invalid-number', '9214490123456700000019'])(
+    'retains the saved tracking when the vendor returns %j and records the first observed dispatch', async trackingNumber => {
+      let row = { ...shipment, status: 'SHIPPED', provider: 'MERCHIZE', carrier: 'USPS',
+        trackingNumber: '9214490123456700000018', trackingUrl: 'https://tracking.test/same' };
+      repository.findActiveByVendorSubmission.mockImplementation(async () => row);
+      repository.findById.mockImplementation(async () => row);
+      repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => (row = { ...row, ...patch }));
+      const update = { provider: row.provider, vendorShipMethod: 'USPS Ground Advantage', trackingNumber,
+        rawStatus: 'In Transit', shipmentStatus: 'SHIPPED' };
+      await service.applyTrackingUpdate(vendorSubmissionId, update, { system: true });
+      expect(row).toMatchObject({ trackingNumber: '9214490123456700000018', carrier: 'USPS',
+        vendorShipMethod: 'USPS Ground Advantage', observedDispatchedAt: expect.any(Date), reportedShippedAt: null });
+      await service.applyTrackingUpdate(vendorSubmissionId, update, { system: true });
+      expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledTimes(1);
+    });
+
   test('a date recheck cannot replace the existing BurgerPrints tracking number', async () => {
     const existing = { ...shipment, provider: 'BURGERPRINTS', status: 'SHIPPED',
       trackingNumber: '9234690384072901271339', carrier: 'usps', shippedAt: new Date('2025-02-10') };
@@ -910,6 +968,28 @@ describe('shipment.service', () => {
     await service.updateTracking(shipmentId, { carrier: 'FedEx', trackingNumber: 'TRACK5678' }, { system: true });
     expect(repository.updateTrackingIfNotDelivered).toHaveBeenLastCalledWith(shipmentId,
       expect.objectContaining({ vendorShipMethod: null }));
+  });
+
+  test('keeps TwinklPrint labels pending and rechecks previously auto-dated shipments', async () => {
+    const pending = { ...shipment, provider: 'TWINKLPRINT' };
+    const label = { provider: pending.provider, trackingNumber: '9214490123456700000018', vendorShipMethod: 'Standard' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(pending);
+    repository.findById.mockResolvedValue(pending);
+    await service.applyTrackingUpdate(vendorSubmissionId, label, { system: true });
+    expect(repository.updatePendingTracking).toHaveBeenCalledWith(shipmentId,
+      expect.objectContaining({ status: 'TRACKING_PENDING', shippedAt: null, reportedShippedAt: null }));
+
+    const legacy = { ...pending, ...label, carrier: pending.provider, status: 'SHIPPED', shippedAt: new Date('2025-12-09') };
+    expect(service.shouldSkipShipment(legacy)).toBe(false);
+    expect(service.shouldSkipShipment({ ...legacy, marketplaceConfirmationStatus: 'CONFIRMED' })).toBe(true);
+    repository.findActiveByVendorSubmission.mockResolvedValue(legacy);
+    repository.findById.mockResolvedValue(legacy);
+    const reportedShippedAt = new Date('2025-12-10T10:00:00Z');
+    const result = await service.applyTrackingUpdate(vendorSubmissionId, {
+      ...label, shipmentStatus: 'SHIPPED', reportedShippedAt,
+    }, { system: true });
+    expect(result.shipment).toMatchObject({ shippedAt: reportedShippedAt, reportedShippedAt });
+    expect(service.shouldSkipShipment(result.shipment)).toBe(true);
   });
 
   test('backfills a matching BurgerPrints label without recording an actual handoff', async () => {
@@ -1775,6 +1855,7 @@ describe('shipment.service', () => {
       carrier: 'USPS',
       trackingNumber: '9400111899223850000001',
       trackingUrl: 'https://tracking.test/same',
+      observedDispatchedAt: new Date('2026-10-01'),
     };
     repository.findActiveByVendorSubmission.mockResolvedValueOnce(shippedShipment);
 
@@ -2049,7 +2130,7 @@ describe('shipment.service', () => {
       status: 'SHIPPED',
       carrier: 'USPS',
       trackingNumber: '9400111899223850000001',
-      shippedAt: new Date(),
+      reportedShippedAt: new Date(),
     });
     getTrackingAdapter.mockReturnValueOnce({ fetchTrackingByExternalOrderId });
 

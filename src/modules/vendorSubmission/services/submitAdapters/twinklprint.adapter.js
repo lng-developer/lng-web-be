@@ -1,6 +1,7 @@
 const Joi = require('joi');
 const AppError = require('../../../../shared/errors/appError');
 const errorCodes = require('../../../../shared/constants/errorCodes');
+const { twinklprintTerminalCostStatus } = require('../../constants/vendorSubmission.constants');
 
 const provider = 'TWINKLPRINT';
 const invalid = message => new AppError(message, 400, true, errorCodes.VALIDATION_ERROR);
@@ -102,14 +103,15 @@ async function submitPayload(payload, { credential }) {
     throw new AppError('Verify TwinklPrint order ' + externalId + ' before resending', 409, true, errorCodes.CONFLICT_ERROR);
   }
   const response = { order_id: externalId, cost: created[0].cost, placed: false };
-  if (credential.metadata?.autoPlace === true) {
-    try {
-      const order = await vendor.getTwinklprintOrder(externalId, { credential });
-      response.status = order.Status;
-      if (order.Status === 'New') {
+  const autoPlace = credential.metadata?.autoPlace === true;
+  try {
+    const order = await vendor.getTwinklprintOrder(externalId, { credential });
+    response.status = order.Status;
+    if (order.Status === 'New' && !order.payment_id && !order.charge) {
+      const amount = pendingPaymentAmount(order);
+      if (autoPlace) {
         const receipt = await vendor.placeTwinklprintOrder(credential, externalId).catch(error => {
-          const amount = Math.round(Number(order.total) * 100);
-          if (!error.insufficientBalance || !Number.isSafeInteger(amount) || amount <= 0) throw error;
+          if (!error.insufficientBalance || amount == null) throw error;
           response.awaitingPaymentAmount = amount;
           return null;
         });
@@ -117,18 +119,37 @@ async function submitPayload(payload, { credential }) {
         if (receipt?.order_id !== externalId || receipt.status !== 'Confirmed') throw new Error();
         response.status = receipt.status;
         response.placed = true;
-      } else if (order.Status !== 'Test') throw new Error();
-    } catch {
-      // Creation succeeded. Never turn an uncertain charge into a fresh create.
+      } else if (amount != null) {
+        response.awaitingPaymentAmount = amount;
+      }
+    } else if (autoPlace && order.Status !== 'Test') throw new Error();
+  } catch {
+    // A confirmed create can be recovered by readback when payment is manual.
+    if (autoPlace) {
       throw new AppError('Verify TwinklPrint order and payment for ' + externalId, 409, true, errorCodes.CONFLICT_ERROR);
     }
   }
   return { provider, externalId, response };
 }
 
+function pendingPaymentAmount(order) {
+  const price = String(order.total ?? '');
+  const amount = /^\d+(?:\.\d{1,2})?$/.test(price) ? Math.round(Number(price) * 100) : null;
+  return Number.isSafeInteger(amount) && amount > 0 ? amount : null;
+}
+
 async function fetchOrderDetail(externalId, options) {
   const order = await require('../../../vendor/public').getTwinklprintOrder(externalId, options);
-  if (externalId !== options.reference || !order.Status || /^(New|Test|Cancelled|Canceled|Refunded)$/i.test(order.Status)
+  if (options.allowPendingCost && externalId === options.reference) {
+    if (/^new$/i.test(order.Status)) return {
+      order_id: externalId, status: 'New', items: order.items, pendingCost: true,
+      awaitingPaymentAmount: !order.payment_id && !order.charge ? pendingPaymentAmount(order) : null,
+    };
+    if (twinklprintTerminalCostStatus.test(order.Status)) return {
+      order_id: externalId, status: order.Status, pendingCost: true,
+    };
+  }
+  if (externalId !== options.reference || !order.Status || /^new$/i.test(order.Status) || twinklprintTerminalCostStatus.test(order.Status)
     || (!order.payment_id && !/^(Confirmed|Producing|Shipped|Delivered)$/i.test(order.Status))) {
     throw new Error('TwinklPrint charge is not confirmed');
   }

@@ -1,11 +1,13 @@
 const mockAggregate = jest.fn();
 const mockFind = jest.fn();
+const mockFindOne = jest.fn();
 const mockCountDocuments = jest.fn();
 const mockFindOneAndUpdate = jest.fn();
 
 jest.mock('../../../src/modules/design/models/designTask.model', () => ({
   aggregate: mockAggregate,
   find: mockFind,
+  findOne: mockFindOne,
   countDocuments: mockCountDocuments,
   findOneAndUpdate: mockFindOneAndUpdate,
 }));
@@ -14,6 +16,15 @@ const mongoose = require('mongoose');
 const repository = require('../../../src/modules/design/repositories/designTask.repository');
 
 describe('designTask.repository', () => {
+  test('requires the exact approved PSD output within the design query scope', async () => {
+    mockFindOne.mockReturnValueOnce({ select: () => ({ lean: async () => null }) });
+    await repository.findApprovedPsdTaskByAsset('asset-a', { shopIds: ['shop-a'] });
+    expect(mockFindOne).toHaveBeenCalledWith({
+      taskType: 'PSD_TEMPLATE', status: 'APPROVED', approvedAssetId: 'asset-a',
+      shopId: { $in: ['shop-a'] },
+    });
+  });
+
   test('PSD ownership remains an AND constraint when search targets another listing', () => {
     const filter = repository.buildFilter({ search: 'OTHER', sellerRequestedByAccountId: 'seller-a', sellerListingIds: ['listing-a'] });
     expect(filter.$and).toEqual([{ $or: [{ requestedByAccountId: 'seller-a' }, { listingId: { $in: ['listing-a'] } }] }]);

@@ -5,9 +5,8 @@ const mongoose = require('mongoose');
 const { isDeepStrictEqual } = require('node:util');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
+const { reportDateKey, resolveReportTimeZone } = require('../../../shared/utils/reportTimeZone');
 const { BSON } = mongoose.mongo;
-
-const REPORT_TIMEZONE = 'Asia/Ho_Chi_Minh';
 
 function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
@@ -81,6 +80,12 @@ function listCalculationTimes(orderItemIds) {
 
 async function listByOrderItemIds(orderItemIds = []) {
   return (await FinanceSnapshot.find({ orderItemId: { $in: orderItemIds } }).lean()).map(unpackBsonFields);
+}
+
+function listFulfillmentCostFields(query) {
+  return FinanceSnapshot.find(buildFilter(query))
+    .select('orderItemId currency actualVendorCurrency actualVendorTotalAmount calculationVersion costSource effectiveFulfillmentCostAmount')
+    .lean();
 }
 
 async function listByOrder(orderId, query = {}) {
@@ -282,13 +287,14 @@ async function summarizeQuality(query = {}) {
 async function summarizeDaily(query = {}) {
   const filter = buildFilter(query);
   const dateField = `$${profitabilityDateField(query)}`;
+  const timeZone = resolveReportTimeZone(query.timeZone);
   return FinanceSnapshot.aggregate([
     { $match: filter },
     ...canonicalStages(),
     {
       $group: {
         _id: {
-          date: { $dateToString: { format: '%Y-%m-%d', date: dateField, timezone: REPORT_TIMEZONE } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: dateField, timezone: timeZone } },
           shopId: '$shopId',
           salesChannelCode: '$salesChannelCode',
           marketplaceCode: '$marketplaceCode',
@@ -381,8 +387,13 @@ function buildAdsFilter(query = {}) {
   }
   if (query.dateFrom || query.dateTo) {
     filter.reportDate = {};
-    if (query.dateFrom) filter.reportDate.$gte = toDate(query.dateFrom);
-    if (query.dateTo) filter.reportDate.$lte = toDate(query.dateTo);
+    // Ads are stored as marketplace calendar dates encoded in UTC.
+    if (query.dateFrom) filter.reportDate.$gte = query.timeZone
+      ? new Date(`${reportDateKey(query.dateFrom, query.timeZone)}T00:00:00.000Z`)
+      : toDate(query.dateFrom);
+    if (query.dateTo) filter.reportDate.$lte = query.timeZone
+      ? new Date(`${reportDateKey(query.dateTo, query.timeZone)}T23:59:59.999Z`)
+      : toDate(query.dateTo);
   }
   return filter;
 }
@@ -904,13 +915,14 @@ async function summarizeBySeller(query = {}) {
 async function summarizeSellerDaily(query = {}) {
   const filter = buildFilter(query);
   const dateField = `$${profitabilityDateField(query)}`;
+  const timeZone = resolveReportTimeZone(query.timeZone);
   return FinanceSnapshot.aggregate([
     { $match: filter },
     ...canonicalStages(),
     {
       $group: {
         _id: {
-          date: { $dateToString: { format: '%Y-%m-%d', date: dateField, timezone: REPORT_TIMEZONE } },
+          date: { $dateToString: { format: '%Y-%m-%d', date: dateField, timezone: timeZone } },
           sellerEmployeeCode: '$sellerEmployeeCode',
           sellerAccountId: '$sellerAccountId',
           sellerName: '$sellerName',
@@ -1162,6 +1174,7 @@ module.exports = {
   listFilterOptions,
   listByOrder,
   listByOrderItemIds,
+  listFulfillmentCostFields,
   listCalculationTimes,
   summarizeOrderPnl,
   summarizeQuality,
