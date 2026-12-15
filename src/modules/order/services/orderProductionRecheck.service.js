@@ -5,7 +5,7 @@ function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
 }
 
-async function recheckProductionForOrder(orderId, authContext = {}, source = 'ORDER_UNBLOCKED', { existingOnly = false } = {}) {
+async function recheckProductionForOrder(orderId, authContext = {}, source = 'ORDER_UNBLOCKED', { existingOnly = false, onlyItemId } = {}) {
   const productionPublic = require('../../production/public');
   const orderItemIds = existingOnly
     ? (await productionPublic.getTasksByOrderId(orderId, { system: true }))
@@ -15,6 +15,7 @@ async function recheckProductionForOrder(orderId, authContext = {}, source = 'OR
   const result = { checked: orderItemIds.length, rechecked: 0, failed: 0, failures: [] };
 
   for (const orderItemId of orderItemIds) {
+    if (onlyItemId && String(onlyItemId) !== String(orderItemId)) { result.checked -= 1; continue; }
     try {
       const context = { ...authContext, system: true, source };
       if (existingOnly) {

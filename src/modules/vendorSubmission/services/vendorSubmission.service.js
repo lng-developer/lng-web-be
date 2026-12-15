@@ -1205,7 +1205,7 @@ async function retry(submissionId, payload = {}, authContext) {
   const submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
   const order = await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
-  if (order?.caseStatus === 'OPEN') throw conflict('Resolve the open order case before retrying');
+  if ((orderPublic.blocksItem ? orderPublic.blocksItem(order, submission.orderItemId) : order?.caseStatus === 'OPEN')) throw conflict('Resolve the open order case before retrying');
   if (submission.status !== vendorSubmissionStatuses.FAILED) {
     throw conflict('Only failed vendor submissions can be retried', { status: submission.status });
   }
@@ -1600,7 +1600,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   let submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
   const currentOrder = await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
-  if (!dryRun && submission.status === vendorSubmissionStatuses.READY && currentOrder?.caseStatus === 'OPEN') {
+  if (!dryRun && submission.status === vendorSubmissionStatuses.READY && (orderPublic.blocksItem ? orderPublic.blocksItem(currentOrder, submission.orderItemId) : currentOrder?.caseStatus === 'OPEN')) {
     throw conflict('Resolve the open order case before submitting');
   }
 

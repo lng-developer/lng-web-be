@@ -1089,8 +1089,8 @@ function toListingSnapshot(listing, fallbackEtsyListingId = null) {
   };
 }
 
-function orderCaseBlockers(order = {}) {
-  return String(order?.caseStatus || '').toUpperCase() === 'OPEN'
+function orderCaseBlockers(order = {}, orderItemId) {
+  return (orderPublic.blocksItem ? orderPublic.blocksItem(order, orderItemId) : String(order?.caseStatus || '').toUpperCase() === 'OPEN')
     ? [productionBlockers.OPEN_CASE]
     : [];
 }
@@ -1668,7 +1668,7 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
         && !check.inputAssetId && !check.outputAssetId))
       : current?.fileChecks;
     const fileChecks = preserveExistingScaledOutputs(derivedFileChecks, existingFileChecks);
-    const aggregate = aggregateStatus(fileChecks, orderCaseBlockers(order));
+    const aggregate = aggregateStatus(fileChecks, orderCaseBlockers(order, orderItemId));
     const {
       fileChecks: initialFileChecks,
       status: initialStatus,

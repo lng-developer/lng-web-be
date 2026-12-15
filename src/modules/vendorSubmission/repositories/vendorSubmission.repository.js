@@ -99,6 +99,30 @@ async function create(payload) {
   return readSubmissionSnapshot(submission.toObject());
 }
 
+const caseFields = 'replacesSubmissionId rematchRequested vendorProductId vendorCostCenterId _id orderId orderItemId shopId productionTaskId status submittedAt failedAt updatedAt selectionChangedAt '
+  + 'payloadSnapshot.vendorClientOrderId payloadSnapshot.orderItem.externalOrderId payloadSnapshot.orderItemSnapshot.externalOrderId payloadSnapshot.externalOrderId '
+  + 'provider vendorExternalOrderId submitAttemptCount payloadSnapshot.vendorProduct.vendor submittedResponse.errors.error submittedResponse.errors.code';
+
+async function listCaseDetails(submissionIds) {
+  if (!submissionIds.length) return [];
+  const rows = await VendorSubmission.find({ _id: { $in: submissionIds } })
+    .select('_id orderId orderItemId shopId status payloadSnapshot.vendorProduct.code payloadSnapshot.vendorProduct.vendor').lean();
+  return rows.map(({ payloadSnapshot, ...row }) => {
+    const product = payloadSnapshot?.vendorProduct;
+    const vendor = product?.vendor;
+    return {
+      ...row, vendorId: vendor?._id || vendor?.id || null, vendorName: vendor?.name || null,
+      productCode: product?.code || null,
+    };
+  });
+}
+
+async function findCaseSubmission(id, { session } = {}) {
+  const row = await VendorSubmission.findById(id).select(caseFields).session(session || null).lean();
+  const vendor = row?.payloadSnapshot?.vendorProduct?.vendor;
+  return row && { ...row, vendorId: vendor?._id || vendor?.id || null };
+}
+
 async function findById(submissionId) {
   return readSubmissionSnapshot(await VendorSubmission.findById(submissionId).lean());
 }
@@ -773,6 +797,8 @@ function rewritePayloadStorage({ mode, ...options }) {
 }
 
 module.exports = {
+  listCaseDetails,
+  findCaseSubmission,
   fulfillmentTableSnapshotFields,
   rewritePayloadStorage,
   fulfillmentCollection: VendorSubmission.collection.name,

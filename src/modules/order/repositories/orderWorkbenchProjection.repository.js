@@ -534,6 +534,8 @@ async function setListingVariantPsdById(variantId, psdTemplateAssetId, psdReadin
 
 // Packed legacy groups must be decoded to reproduce the workflow stage and cost.
 const tableFields = Object.fromEntries([
+  'case.firstDetectedAt','case.createdAt','case.reasonCode','case.blocking',
+  'order.openCaseCount','order.blockingCaseCount','order.hasBlockingCase','order.hasOrderLevelBlock','order.blockingOrderItemIds',
   'shop', 'case.title', 'order._id', 'order.id', 'order.externalOrderId', 'order.createdAt', 'order.orderedAt',
   'order.shipByDate', 'order.status', 'order.buyer.name', 'order.currency', 'order.shopId',
   'order.addressValidationStatus', 'order.shippingService.name', 'order.shippingService.level', 'order.caseStatus',
@@ -685,6 +687,10 @@ module.exports = {
   countByTabs,
   findPage,
   findByOrderId,
+  caseDetails(orderIds) {
+    return OrderWorkbenchProjection.find({orderId:{$in:orderIds}},
+      'orderId shopId items.orderItemId items.item.sku items.fulfillmentPlan').lean();
+  },
   createBase,
   upsertBase,
   setOrderFields,
