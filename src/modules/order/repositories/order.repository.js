@@ -635,10 +635,10 @@ async function updateShippingService(orderId, shippingService, { session, expect
   ).lean();
 }
 
-async function updateCaseStatus(orderId, caseStatus, { session } = {}) {
+async function updateCaseStatus(orderId, caseStatus, { session, summary } = {}) {
   return Order.findByIdAndUpdate(
     orderId,
-    { $set: { caseStatus } },
+    { $set: { ...summary, caseStatus } },
     { returnDocument: 'after', runValidators: true, session },
   ).lean();
 }
@@ -1227,7 +1227,7 @@ async function findTrackingDeadlineCandidates({ cutoffDate }) {
     status: { $nin: [orderStatuses.SHIPPED, orderStatuses.CANCELLED] },
     shipByDate: { $lte: cutoffDate, $ne: null },
     'assignedStaffIds.0': { $exists: true },
-  }).select('_id externalOrderId shipByDate assignedStaffIds').lean();
+  }).select('_id shopId externalOrderId shipByDate assignedStaffIds').lean();
 }
 
 module.exports = {

@@ -4,6 +4,8 @@ const { toFulfillmentSubmissionDto, toFulfillmentSubmissionTableDto } = require(
 const { vendorSubmissionPermissions, vendorSubmissionStatuses } = require('./constants/vendorSubmission.constants');
 
 const publicPort = {
+  listCaseDetails: repository.listCaseDetails,
+  findCaseSubmission: repository.findCaseSubmission,
   fulfillmentReadSource: {
     permission: vendorSubmissionPermissions.READ,
     collection: repository.fulfillmentCollection,

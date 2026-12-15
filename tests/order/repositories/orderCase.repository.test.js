@@ -25,8 +25,9 @@ describe('orderCase repository', () => {
 
     await expect(repository.listLatestOpenByOrderIds(orderIds)).resolves.toEqual(rows);
     expect(OrderCase.aggregate).toHaveBeenCalledWith([
-      { $match: { orderId: { $in: orderIds }, status: 'OPEN' } },
-      { $sort: { orderId: 1, createdAt: -1, _id: -1 } },
+      { $match: { orderId: { $in: orderIds.map(id=>new (require('mongoose').Types.ObjectId)(id)) }, status: 'OPEN' } },
+      { $set: { blocking: { $ifNull: ['$blocking',true] } } },
+      { $sort: { orderId: 1, blocking:-1, createdAt: -1, _id: -1 } },
       { $group: { _id: '$orderId', case: { $first: '$$ROOT' } } },
       { $replaceRoot: { newRoot: '$case' } },
     ]);

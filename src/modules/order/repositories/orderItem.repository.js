@@ -643,6 +643,9 @@ module.exports = {
   relinkItemsForCatalogMerge,
   updateCsNote,
   listAllByOrder,
+  caseItems(orderIds) {
+    return OrderItem.find({orderId:{$in:orderIds}}, 'orderId shopId sku status').lean();
+  },
   listOrderIdsByListingId,
   listByOrder,
   listByOrderIds,

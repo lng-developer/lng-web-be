@@ -54,6 +54,19 @@ async function create(payload, session) {
   return shipment.toObject();
 }
 
+function findCaseShipment(id, { session } = {}) {
+  return Shipment.findById(id).session(session || null).lean();
+}
+
+function listTrackingForCaseOrders(orderIds) {
+  return Shipment.find({ orderId: { $in: orderIds } })
+    .select('_id shopId orderId orderItemId vendorSubmissionId trackingNumber status').lean();
+}
+
+function listCaseShipments(orderId, session) {
+  return Shipment.find({ orderId }).session(session || null).lean();
+}
+
 async function findById(shipmentId) {
   return Shipment.findById(shipmentId).lean();
 }
@@ -543,6 +556,9 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  findCaseShipment,
+  listCaseShipments,
+  listTrackingForCaseOrders,
   fulfillmentTableSnapshotFields,
   withTrackingWrite,
   fulfillmentCollection: Shipment.collection.name,

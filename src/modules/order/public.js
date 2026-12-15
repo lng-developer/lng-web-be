@@ -90,6 +90,7 @@ const publicPort = {
   listTimelineByOrder: orderTimelineService.listByOrder,
   listTimelineByOrderItem: orderTimelineService.listByOrderItem,
   deriveOrderItemWorkflow: orderWorkflowService.deriveOrderItemWorkflow,
+  ...require('./services/autoCase.service'),
   ensureOpenOrderCase: orderCaseService.ensureOpenOrderCase,
   upsertOrderWorkbenchBase: orderWorkbenchProjectionService.upsertOrderWorkbenchBase,
   updateOrderWorkbenchOrder: orderWorkbenchProjectionService.updateOrderWorkbenchOrder,
