@@ -110,6 +110,7 @@ function toTrackingOrdersDto({ items, total, counts }, previewById) {
             carrierCode: preview.carrierCode,
             shipDate: preview.shipDate,
             ...(preview.shipDateEstimated && { shipDateEstimated: true }),
+            ...(preview.canConfirmShipDate && { canConfirmShipDate: true }),
             shipMethod: preview.shipMethod,
             isReady: preview.isReady,
             issues: preview.issues,
