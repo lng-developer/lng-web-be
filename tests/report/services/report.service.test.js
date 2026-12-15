@@ -458,6 +458,7 @@ describe('report.service', () => {
         salesChannelCode: 'AMAZON',
         marketplaceCode: 'AMAZON_US',
         itemCount: 2,
+        orderCount: 1,
         revenueAmount: 10000,
         baseCostAmount: 4000,
         grossProfitAmount: 5000,
@@ -571,7 +572,10 @@ describe('report.service', () => {
         marketplaceCode: 'AMAZON_US',
         currency: 'USD',
         itemCount: 2,
+        orderCount: 1,
         revenueAmount: 10000,
+        recognizedNetRevenueAmount: 9500,
+        shippingCostAmount: 500,
         baseCostAmount: 4000,
         grossProfitAmount: 5000,
         adSpendAmount: 1250,
@@ -603,7 +607,8 @@ describe('report.service', () => {
       expect.objectContaining({ system: true, source: 'REPORT' }),
     );
     expect(result).toEqual([
-      expect.objectContaining({ currency: 'USD', adSpendAmount: 1250, netProfitAmount: 3750, netMarginBps: 3750 }),
+      expect.objectContaining({ currency: 'USD', recognizedNetRevenueAmount: 9500, shippingCostAmount: 500,
+        adSpendAmount: 1250, netProfitAmount: 3750, netMarginBps: 3750 }),
       expect.objectContaining({ currency: 'CAD', adSpendAmount: 0, netProfitAmount: 3500, netMarginBps: 4375 }),
     ]);
   });
@@ -738,8 +743,10 @@ describe('report.service', () => {
         marketplaceCode: 'AMAZON_US',
         currency: 'USD',
         itemCount: 2,
+        orderCount: 1,
         revenueAmount: 10000,
         baseCostAmount: 4000,
+        knownCostAmount: 4750,
         grossProfitAmount: null,
         adSpendAmount: 1250,
         netProfitAmount: null,
@@ -752,6 +759,9 @@ describe('report.service', () => {
 
     await expect(service.getFinanceDailyProfit({}, scopedAuth)).resolves.toEqual([
       expect.objectContaining({
+        orderCount: 1,
+        knownCostAmount: 4750,
+        totalCostAmount: null,
         grossProfitAmount: null,
         netProfitAmount: null,
         missingCostCount: 1,
