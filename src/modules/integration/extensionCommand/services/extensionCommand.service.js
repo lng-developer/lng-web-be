@@ -493,7 +493,7 @@ async function requestTrackingScheduleNow(agentId, auth) {
     agentId,
     shipmentIds,
     allowBacklogTrackingFallback: true,
-  }, auth);
+  }, auth, { scheduled: true });
   return {
     message: `Queued ${shipmentIds.length} shipments for upload to Amazon`,
     batchCount: shipmentIds.length,
@@ -539,7 +539,7 @@ async function dispatchDueTrackingSchedules(now = new Date()) {
         agentId,
         shipmentIds,
         allowBacklogTrackingFallback: true,
-      }, { system: true, permissions: ['ORDERS:WRITE'] });
+      }, { system: true, permissions: ['ORDERS:WRITE'] }, { scheduled: true });
       await repository.markTrackingScheduleQueued(schedule._id, now, { batchCount: shipmentIds.length });
     } catch (err) {
       logger.error('dispatch_due_tracking_submission_failed', { scheduleId: schedule._id, error: err.message });
