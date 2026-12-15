@@ -503,7 +503,7 @@ async function listSubmittedForTracking(query = {}, authContext) {
     listQuery.shopIds = shopIds;
   }
 
-  const rows = await repository.listSubmittedForTracking(listQuery);
+  const rows = await repository.listSubmittedForTracking(listQuery, orderPublic.fulfillmentOrderIdentity.orderCollection);
   return rows.map((row) => ({
     id: String(row._id || row.id),
     shopId: String(row.shopId),
@@ -516,7 +516,9 @@ async function listSubmittedForTracking(query = {}, authContext) {
 function listTrackingDiscoveryPage(query, authContext) {
   if (!authContext?.system) throw forbidden();
   const limit = Math.min(Math.max(Number(query.limit) || 50, 1), 100);
-  return repository.listTrackingDiscoveryPage({ provider: query.provider, afterId: query.afterId, limit });
+  return repository.listTrackingDiscoveryPage({
+    provider: query.provider, afterId: query.afterId, limit,
+  }, orderPublic.fulfillmentOrderIdentity.orderCollection);
 }
 
 async function assertCanReadSubmission(submission, authContext) {
