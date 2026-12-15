@@ -283,11 +283,19 @@ describe('shipmentWebhook.service', () => {
     }
   });
 
-  test('updates changed tracking when webhook status is already shipped', async () => {
+  test('holds a conflicting replacement tracking number on a shipped package for review', async () => {
     shipments.push({ _id: shipmentId, vendorSubmissionId, orderId, orderItemId, shopId: submission.shopId, status: 'SHIPPED', carrier: 'USPS', trackingNumber: 'OLDTRACK123456' });
     const result = await service.receiveVendorWebhook('printway', req({ body: { vendorSubmissionId, trackingNumber: 'NEWTRACK123456', carrier: 'USPS', status: 'shipped' } }));
+    expect(result).toMatchObject({ statusCode: 202, data: { reason: 'MANUAL_TRACKING_ALLOCATION_REQUIRED' } });
+    expect(shipments[0].trackingNumber).toBe('OLDTRACK123456');
+  });
+
+  test('stores dispatch evidence for an existing shipment even when the webhook only supplies status', async () => {
+    shipments.push({ _id: shipmentId, vendorSubmissionId, orderId, orderItemId, shopId: submission.shopId,
+      status: 'SHIPPED', carrier: 'USPS', trackingNumber: '9214490123456700000018' });
+    const result = await service.receiveVendorWebhook('printway', req({ body: { vendorSubmissionId, status: 'shipped' } }));
     expect(result.statusCode).toBe(200);
-    expect(shipments[0].trackingNumber).toBe('NEWTRACK123456');
+    expect(shipments[0]).toMatchObject({ trackingNumber: '9214490123456700000018', observedDispatchedAt: expect.any(Date) });
   });
 
   test('rejects different tracking on an already delivered shipment', async () => {
