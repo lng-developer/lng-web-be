@@ -32,10 +32,7 @@ jest.mock('../../../src/modules/notification/repositories/notification.repositor
     const filtered = mockState.items
       .filter((item) => item.recipientAccountId === recipientAccountId)
       .filter((item) => !unreadOnly || item.readAt === null)
-      .sort((left, right) => {
-        if ((left.readAt === null) !== (right.readAt === null)) return left.readAt === null ? -1 : 1;
-        return right.createdAt - left.createdAt;
-      });
+      .sort((left, right) => right.createdAt - left.createdAt || right._id.localeCompare(left._id));
     const offset = (page - 1) * limit;
     return {
       items: filtered.slice(offset, offset + limit),
@@ -110,11 +107,11 @@ describe('notification service', () => {
       deduplicationKey: 'payroll:p1:finalized:a1',
     });
 
-    await service.markRead(first.id, 'a1');
+    await service.markRead(second.id, 'a1');
 
     await expect(service.getUnreadCount('a1')).resolves.toEqual({ unreadCount: 1 });
     await expect(service.listInbox('a1', { unreadOnly: true })).resolves.toMatchObject({
-      items: [{ id: second.id, readAt: null }],
+      items: [{ id: first.id, readAt: null }],
       pagination: { page: 1, limit: 20, total: 1 },
     });
     await expect(service.listInbox('a1', {})).resolves.toMatchObject({
