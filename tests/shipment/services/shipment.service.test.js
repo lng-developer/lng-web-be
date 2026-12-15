@@ -654,6 +654,46 @@ describe('shipment.service', () => {
     expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
   });
 
+  test.each(['batch', 'worker', 'manual'])('the %s skips an order cancelled after tracking discovery', async mode => {
+    vendorSubmissionPublic.listSubmittedForTracking.mockResolvedValue([submittedSubmission]);
+    orderPublic.findById.mockResolvedValue({ _id: orderId, status: 'CANCELLED' });
+    const poll = { renew: async () => true, remember: async () => true, write: mutate => mutate(null) };
+    const result = mode === 'batch'
+      ? (await service.recheckSubmittedVendorTracking({}, { system: true })).items[0]
+      : await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, mode === 'worker' ? poll : null);
+
+    expect(result.reason).toBe('NO_LONGER_ELIGIBLE');
+    expect(getTrackingAdapter().fetchTrackingByExternalOrderId).not.toHaveBeenCalled();
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+  });
+
+  test('discards tracking if only the order was cancelled while the vendor request was in flight', async () => {
+    orderPublic.findById.mockResolvedValueOnce({ _id: orderId, status: 'PROCESSING' })
+      .mockResolvedValue({ _id: orderId, status: 'CANCELLED' });
+    const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true });
+    expect(getTrackingAdapter().fetchTrackingByExternalOrderId).toHaveBeenCalledTimes(1);
+    expect(result.reason).toBe('NO_LONGER_ELIGIBLE');
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+  });
+
+  test('worker still checks a SHIPPED order with missing dispatch data until marketplace confirmation', async () => {
+    orderPublic.findById.mockResolvedValue({ _id: orderId, status: 'SHIPPED' });
+    const row = { ...shipment, status: 'SHIPPED', trackingNumber: 'TRACK', carrier: 'USPS' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(row);
+    const fetch = getTrackingAdapter().fetchTrackingByExternalOrderId;
+    fetch.mockResolvedValue({ trackingNumber: '', vendorStatus: 'PENDING' });
+    const poll = { renew: async () => true, remember: async () => true, write: mutate => mutate(null) };
+    await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    row.marketplaceConfirmationStatus = 'CONFIRMED';
+    const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+    expect(result.reason).toBe('NO_LONGER_ELIGIBLE');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
   test('worker skips a completed shipment before an outbound request', async () => {
     repository.findActiveByVendorSubmission.mockResolvedValue({ status: 'DELIVERED' });
     const result = await service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, {});
