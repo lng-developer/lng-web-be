@@ -2,6 +2,7 @@ const { createScheduledRunTracker } = require('../../../../shared/utils/schedule
 const logger = require('../../../../shared/utils/logger');
 const rawRecordRepository = require('../repositories/externalOrderRawRecord.repository');
 const { processPostImportMapping } = require('./postImportMappingProcessor.service');
+const { reconcileMappingReviews } = require('./manualMappingResolution.service');
 const { withDistributedLock } = require('../../../../shared/utils/distributedLock');
 
 const RECOVERY_INTERVAL_MS = 5 * 60 * 1000;
@@ -10,6 +11,7 @@ const BATCH_LIMIT = 50;
 
 let timer = null;
 let running = false;
+let reviewCursor = null;
 const runs = createScheduledRunTracker();
 
 function toPayload(rawRecord) {
@@ -51,6 +53,9 @@ async function runOnce({ staleAfterMs = STALE_AFTER_MS, limit = BATCH_LIMIT } = 
           });
         }
       }
+      // Rotate past unresolved rows so an old blocked item cannot starve newer reviews.
+      const reviews = await reconcileMappingReviews({ afterId: reviewCursor, limit });
+      reviewCursor = reviews.nextId;
       return result;
     } finally {
       running = false;

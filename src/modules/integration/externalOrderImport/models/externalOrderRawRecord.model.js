@@ -114,6 +114,15 @@ const externalOrderRawRecordSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    manualMappingResolution: {
+      previousErrorCode: String,
+      previousErrorMessage: String,
+      failedAt: Date,
+      fulfillmentPlanId: mongoose.Schema.Types.ObjectId,
+      productionTaskId: mongoose.Schema.Types.ObjectId,
+      mappedAt: Date,
+      reconciledAt: Date,
+    },
     postImportLeaseToken: {
       type: String,
       trim: true,
