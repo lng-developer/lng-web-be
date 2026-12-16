@@ -25,6 +25,7 @@ function toOrderCaseDto(orderCase, { includeComments = true } = {}) {
     scopeId:toId(orderCase.scopeId || orderCase.orderItemId || orderCase.orderId),
     firstDetectedAt:orderCase.firstDetectedAt || orderCase.createdAt || null,
     lastDetectedAt:orderCase.lastDetectedAt || orderCase.createdAt || null,
+    evidenceAt: orderCase.evidenceAt || null,
     shipmentId:toId(orderCase.shipmentId),vendorSubmissionId:toId(orderCase.vendorSubmissionId),
     vendorId:toId(orderCase.vendorId),vendorName:orderCase.vendorName || null,
     errorCode:orderCase.errorCode || null, resolvedSource:orderCase.resolvedSource || null,

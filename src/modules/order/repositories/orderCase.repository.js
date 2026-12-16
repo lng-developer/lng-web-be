@@ -12,6 +12,7 @@ function buildFilter({
   orderItemId,
   shopId,
   shopIds,
+  visibleOrderIds, sellerItemIds, inferredVendorCaseIds,
   status,
   caseType,
   severity, source, reasonCode, blocking, vendorId, minAgeHours, overdueIds, shipByOverdue,
@@ -28,11 +29,18 @@ function buildFilter({
   if (source) filter.source = source === 'LEGACY' ? {$in:['LEGACY',null]} : source;
   if (reasonCode) filter.reasonCode=reasonCode;
   if (blocking !== undefined) filter.blocking = blocking ? {$ne:false} : false;
-  if (vendorId) filter.vendorId=vendorId;
   if (minAgeHours != null) {
     const cutoff = new Date(Date.now() - minAgeHours * 3600000);
     filter.$and=[{$or:[{firstDetectedAt:{$lte:cutoff}},{firstDetectedAt:null,createdAt:{$lte:cutoff}}]}];
   }
+  if (visibleOrderIds) (filter.$and ||= []).push({ orderId: { $in: visibleOrderIds } });
+  if (sellerItemIds) (filter.$and ||= []).push({ orderItemId: { $in: [null, ...sellerItemIds] } });
+  if (vendorId && inferredVendorCaseIds?.length) {
+    (filter.$and ||= []).push({ $or: [
+      { vendorId },
+      { vendorId: null, _id: { $in: inferredVendorCaseIds } },
+    ] });
+  } else if (vendorId) filter.vendorId = vendorId;
   if (overdueIds) (filter.$and ||= []).push({ orderId: shipByOverdue ? {$in:overdueIds} : {$nin:overdueIds} });
   const qRegex = toRegex(q);
   if (qRegex) filter.$or = [{ title: qRegex }, { description: qRegex }, { caseType: qRegex }];
@@ -52,8 +60,12 @@ async function findById(caseId) {
   return OrderCase.findById(caseId).lean();
 }
 
-async function findOpenByOrderAndType(orderId, caseType) {
-  return OrderCase.findOne({ orderId, caseType, status: 'OPEN' }).lean();
+async function findOpenByOrderAndType(orderId, caseType, orderItemId) {
+  // Compatibility writers can reuse an unclassified blocker, never a warning or a staff case.
+  return OrderCase.findOne({
+    orderId, caseType, orderItemId: orderItemId || null, status: 'OPEN',
+    source: { $in: ['SYSTEM', 'LEGACY', null] }, reasonCode: null, blocking: { $ne: false },
+  }).sort({ source: -1 }).lean();
 }
 
 async function listOpenByOrder(orderId, { session } = {}) {
@@ -108,6 +120,10 @@ async function listLatestOpenByOrderIds(orderIds = [], { session } = {}) {
 }
 
 module.exports = {
+  missingVendorCases(filters, after, limit) {
+    return OrderCase.find({ ...buildFilter(filters), vendorId: null, ...(after && { _id: { $gt: after } }) })
+      .select('orderId orderItemId shopId vendorSubmissionId').sort({ _id: 1 }).limit(limit).lean();
+  },
   candidateOrders: filters => OrderCase.distinct('orderId',buildFilter(filters)),
   async latestSystemCase(deduplicationKey, session) {
     return OrderCase.findOne({deduplicationKey,source:'SYSTEM'}).sort({evidenceAt:-1,_id:-1}).session(session || null).lean();

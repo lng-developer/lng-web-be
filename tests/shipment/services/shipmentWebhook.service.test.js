@@ -9,6 +9,7 @@ jest.mock('../../../src/modules/audit/public', () => ({
 
 jest.mock('../../../src/modules/order/public', () => ({
   getAutoCaseMode: jest.fn(),
+  findById: jest.fn(),
   getTrackingCaseContext: jest.fn(),
   reconcileOrderCases: jest.fn(),
   appendTimeline: jest.fn(),
@@ -187,6 +188,22 @@ describe('shipmentWebhook.service', () => {
       await service.receiveVendorWebhook('printway', req({ body: { vendorSubmissionId, trackingNumber: 'ABC123456', carrier: 'USPS', status: 'shipped' } }));
       expect(deadlines).not.toHaveBeenCalled();
     } finally { deadlines.mockRestore(); }
+  });
+
+  test('a dated exception with the first tracking number opens R14 on its new shipment', async () => {
+    orderPublic.getAutoCaseMode.mockImplementation(code => code === 'SHIPMENT_EXCEPTION' ? 'live' : 'off');
+    orderPublic.getTrackingCaseContext.mockResolvedValue({ order: { _id: orderId, shopId: submission.shopId }, items: [item] });
+    const polls = require('../../../src/modules/shipment/repositories/vendorTrackingPoll.repository');
+    polls.saveCaseEvidence.mockResolvedValue(true);
+    const { normalizeVendorTrackingPayload } = require('../../../src/modules/shipment/services/vendorTrackingNormalizer.service');
+    getTrackingAdapter.mockReturnValue({ normalizeTracking: normalizeVendorTrackingPayload });
+    const body = { vendorSubmissionId, status: 'DELIVERY_EXCEPTION', updated_at: '2026-01-01T00:00:00Z',
+      trackingNumber: '9214490411375403131206', carrier: 'USPS' };
+    await service.receiveVendorWebhook('printway', req({ body }));
+    expect(shipments[0]).toMatchObject({ status: 'EXCEPTION', trackingNumber: body.trackingNumber });
+    expect(orderPublic.reconcileOrderCases).toHaveBeenCalledWith([
+      expect.objectContaining({ scopeId: shipmentId, reasonCode: 'SHIPMENT_EXCEPTION', state: 'ACTIVE', evidenceAt: new Date(body.updated_at) }),
+    ], expect.any(Object));
   });
 
   test('verified hold without tracking reaches Auto Case and conflicting external IDs do not', async () => {

@@ -411,9 +411,9 @@ test('rejects stale vendor callbacks and pages only submitted deadlines with equ
     expect(await repository.transitionClaim({ ...pending, submitAttemptCount: 1 }, { status: 'SUBMITTED' })).toBeNull();
     expect(await repository.findCaseSubmission(pending._id)).toMatchObject({ status: 'SUBMITTING', vendorId: String(vendorId) });
     expect((await repository.listCaseSubmissions(orderId))).toHaveLength(3);
-    const details = await repository.listCaseDetails([pending._id]);
+    const details = await require('../../../src/modules/vendorSubmission/public').listCaseDetails([pending._id]);
     expect(details).toEqual([{ _id: pending._id, orderId, shopId, orderItemId: pending.orderItemId,
-      vendorId: String(vendorId), vendorName: 'V', productCode: 'P', status: 'SUBMITTING' }]);
+      vendorId: String(vendorId), vendorName: 'V', productCode: 'P', status: 'SUBMITTING', canRetry: false, canRemap: false }]);
     expect(await repository.ensureCaseDeadlineIndex()).toMatchObject({ applied: false });
     const rows = await repository.findTrackingDeadlineCandidates({ cutoff: date, limit: 1 });
     expect(rows.map(row => row._id)).toEqual([first._id]);

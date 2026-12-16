@@ -212,7 +212,7 @@ async function copyOpenCases(originalOrder, originalItems, replacementOrder, rep
   await Promise.all(openCases
     .filter((orderCase) => orderCase.source !== 'SYSTEM')
     .filter((orderCase) => !orderCase.orderItemId || replacementItemIds.has(toId(orderCase.orderItemId)))
-    .map((orderCase) => orderCaseService.createOrderCase({
+    .map((orderCase) => orderCaseService.createCopiedCase({
       orderId: toId(replacementOrder),
       orderItemId: orderCase.orderItemId ? replacementItemIds.get(toId(orderCase.orderItemId)) : null,
       caseType: orderCase.caseType,

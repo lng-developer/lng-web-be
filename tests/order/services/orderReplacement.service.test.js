@@ -37,7 +37,7 @@ jest.mock('../../../src/modules/order/repositories/orderCase.repository', () => 
 }));
 
 jest.mock('../../../src/modules/order/services/orderCase.service', () => ({
-  createOrderCase: jest.fn(),
+  createCopiedCase: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
@@ -293,8 +293,8 @@ describe('orderReplacement.service', () => {
     expect(orderItemRepository.create).toHaveBeenCalledWith(expect.objectContaining({
       csNote: 'Use the corrected spelling from CS.',
     }));
-    expect(orderCaseService.createOrderCase).toHaveBeenCalledTimes(1);
-    expect(orderCaseService.createOrderCase).toHaveBeenCalledWith({
+    expect(orderCaseService.createCopiedCase).toHaveBeenCalledTimes(1);
+    expect(orderCaseService.createCopiedCase).toHaveBeenCalledWith({
       orderId: replacementOrderId,
       orderItemId: '660000000000000000000402',
       caseType: 'CUSTOMIZATION',

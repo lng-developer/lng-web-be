@@ -4,6 +4,7 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const { normalizePagination } = require('../../../shared/utils/pagination');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const logger = require('../../../shared/utils/logger');
+const auth = require('../../auth/public');
 const orderAccess = require('./orderAccess.service');
 const { addressValidationStatuses, caseStatuses, orderCaseStatuses } = require('../constants/orderStatuses');
 const { orderTimelineEventTypes } = require('../constants/orderTimelineEventTypes');
@@ -20,6 +21,21 @@ const { recordOrderOperation, withOrderOperation } = require('./orderOperationAu
 
 const ORDER_READ_PERMISSION = 'ORDERS:READ';
 const ORDER_WRITE_PERMISSION = 'ORDERS:WRITE';
+const CASE_MANAGE_PERMISSION = 'ORDERS:CASE_MANAGE';
+
+function activeAccess(context) {
+  if (!context.scopes?.length) return context;
+  return { ...context, scopes: context.scopes.filter(auth.isScopeActive) };
+}
+
+function assertCaseManagement(shopId, authContext) {
+  if (authContext.system) return;
+  const scope = { scopeType: 'shop', scopeId: shopId };
+  if (!auth.canAccessScope(authContext, CASE_MANAGE_PERMISSION, scope)
+    || !auth.canAccessScope(authContext, ORDER_WRITE_PERMISSION, scope)) {
+    throw appError('Forbidden', httpStatus.FORBIDDEN, errorCodes.AUTHORIZATION_ERROR);
+  }
+}
 
 function appError(message, statusCode, code, details) {
   return new AppError(message, statusCode, true, code, details);
@@ -79,13 +95,17 @@ async function assertOrderItemBelongsToOrder(orderItemId, orderId) {
 }
 
 async function loadCase(caseId, permission, authContext) {
+  const active = activeAccess(authContext);
   assertValidObjectId(caseId, 'caseId');
   const orderCase = await repository.findById(caseId);
   if (!orderCase) throw notFound('Order case not found');
   const order = await loadOrder(orderCase.orderId);
   if (String(order.shopId) !== String(orderCase.shopId)) throw notFound('Order case not found');
-  if (permission === ORDER_READ_PERMISSION) await orderAccess.assertCanReadOrder(order, authContext);
-  else await orderAccess.assertCanWriteOrder(order, authContext);
+  if (permission === ORDER_READ_PERMISSION) await orderAccess.assertCanReadOrder(order, active, orderCase.orderItemId);
+  else {
+    if (permission === CASE_MANAGE_PERMISSION) assertCaseManagement(order.shopId, active);
+    await orderAccess.assertCanWriteOrder(order, active, orderCase.orderItemId);
+  }
   return orderCase;
 }
 
@@ -133,11 +153,11 @@ function appendCaseTimeline(orderCase, eventType, authContext = {}, session) {
 const caseRead = require('./caseRead.service');
 
 async function listOrderCases(query = {}, authContext = {}) {
-  const scopedShopIds = orderAccess.getReadableShopIds(authContext);
-  if (scopedShopIds && (!scopedShopIds.length || (query.shopId && !scopedShopIds.includes(String(query.shopId))))) return emptyCases(query);
-  const filters = scopedShopIds ? {...query,shopIds:query.shopId ? [query.shopId] : scopedShopIds} : query;
+  const active = activeAccess(authContext);
+  const filters = await caseRead.scopedFilters(query, active);
+  if (!filters) return emptyCases(query);
   const page = await repository.list(await caseRead.withDeadlineFilter(filters));
-  const data = toPaginatedOrderCaseDto({...page,items:await caseRead.decorate(page.items,authContext)});
+  const data = toPaginatedOrderCaseDto({...page,items:await caseRead.decorate(page.items,active)});
   return {...data,caseFiltersSupported:true};
 }
 
@@ -149,7 +169,18 @@ async function getOrderCase(caseId, authContext = {}) {
 
 async function createOrderCase(payload = {}, authContext = {}) {
   const order = await loadOrder(payload.orderId);
-  await orderAccess.assertCanWriteOrder(order, authContext);
+  assertCaseManagement(order.shopId, authContext);
+  return persistCase(order, payload, authContext);
+}
+
+async function createCopiedCase(payload, authContext) {
+  const order = await loadOrder(payload.orderId);
+  if (!order.replacementOfOrderId) throw conflict('Copied cases require a replacement order');
+  return persistCase(order, payload, authContext);
+}
+
+async function persistCase(order, payload, authContext) {
+  await orderAccess.assertCanWriteOrder(order, activeAccess(authContext), payload.orderItemId);
   await assertOrderItemBelongsToOrder(payload.orderItemId, payload.orderId);
 
   const result = await withOrderOperation(async (session) => {
@@ -196,7 +227,7 @@ async function createOrderCase(payload = {}, authContext = {}) {
 }
 
 async function ensureOpenOrderCase(payload = {}, authContext = {}) {
-  const existing = await repository.findOpenByOrderAndType(payload.orderId, payload.caseType || 'OTHER');
+  const existing = await repository.findOpenByOrderAndType(payload.orderId, payload.caseType || 'OTHER', payload.orderItemId || null);
   if (existing) return toOrderCaseDto(existing);
   return createOrderCase({
     orderId: payload.orderId,
@@ -209,7 +240,7 @@ async function ensureOpenOrderCase(payload = {}, authContext = {}) {
 }
 
 async function resolveOpenOrderCaseByType(payload = {}, authContext = {}) {
-  const existing = await repository.findOpenByOrderAndType(payload.orderId, payload.caseType || 'OTHER');
+  const existing = await repository.findOpenByOrderAndType(payload.orderId, payload.caseType || 'OTHER', payload.orderItemId || null);
   if (!existing || existing.source !== 'SYSTEM' || existing.reasonCode) return null;
   return resolveOrderCase(existing._id || existing.id, {
     resolutionNote: payload.resolutionNote || null,
@@ -217,7 +248,7 @@ async function resolveOpenOrderCaseByType(payload = {}, authContext = {}) {
 }
 
 async function updateOrderCase(caseId, patch = {}, authContext = {}) {
-  const orderCase = await loadCase(caseId, ORDER_WRITE_PERMISSION, authContext);
+  const orderCase = await loadCase(caseId, CASE_MANAGE_PERMISSION, authContext);
   if (orderCase.status !== 'OPEN') throw conflict('Order case is not open');
   if (orderCase.source === 'SYSTEM') throw conflict('System case fields are managed automatically');
   const normalizedPatch = normalizeCasePatch(patch);
@@ -242,7 +273,7 @@ async function updateOrderCase(caseId, patch = {}, authContext = {}) {
 }
 
 async function resolveOrderCase(caseId, payload = {}, authContext = {}) {
-  const orderCase = await loadCase(caseId, ORDER_WRITE_PERMISSION, authContext);
+  const orderCase = await loadCase(caseId, CASE_MANAGE_PERMISSION, authContext);
   if (orderCase.status !== orderCaseStatuses.OPEN) throw conflict('Order case is not open');
   if (orderCase.caseType === 'ADDRESS') {
     const order = await loadOrder(orderCase.orderId);
@@ -288,7 +319,7 @@ async function resolveOrderCase(caseId, payload = {}, authContext = {}) {
 }
 
 async function cancelOrderCase(caseId, payload = {}, authContext = {}) {
-  const orderCase = await loadCase(caseId, ORDER_WRITE_PERMISSION, authContext);
+  const orderCase = await loadCase(caseId, CASE_MANAGE_PERMISSION, authContext);
   if (orderCase.status !== orderCaseStatuses.OPEN) throw conflict('Order case is not open');
   const result = await withOrderOperation(async (session) => {
     const updated = await repository.update(caseId, {
@@ -356,6 +387,7 @@ module.exports = {
   listOrderCases,
   getOrderCase,
   createOrderCase,
+  createCopiedCase,
   ensureOpenOrderCase,
   resolveOpenOrderCaseByType,
   updateOrderCase,

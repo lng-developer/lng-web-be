@@ -181,10 +181,11 @@ async function findIds(query = {}) {
   return OrderItem.distinct('_id', buildFilter(query));
 }
 
-async function hasSellerSku(orderId, employeeCode) {
+async function hasSellerSku(orderId, employeeCode, orderItemId) {
   if (!employeeCode) return false;
   return Boolean(await OrderItem.findOne({ orderId: toObjectId(orderId),
-    sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' },
+    ...(orderItemId && { _id: orderItemId }),
+    ...sellerSkuFilter(employeeCode),
   }).select('_id').lean());
 }
 
@@ -649,8 +650,9 @@ module.exports = {
   relinkItemsForCatalogMerge,
   updateCsNote,
   listAllByOrder,
-  caseItems(orderIds) {
-    return OrderItem.find({orderId:{$in:orderIds}}, 'orderId shopId sku status').lean();
+  caseItems(orderIds, sellerCode) {
+    return OrderItem.find({ orderId: { $in: orderIds }, ...(sellerCode && sellerSkuFilter(sellerCode)) },
+      'orderId shopId sku status').lean();
   },
   listOrderIdsByListingId,
   listByOrder,

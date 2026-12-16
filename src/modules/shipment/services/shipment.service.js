@@ -1057,13 +1057,17 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
         throw conflict('Shipment vendor order identity changed; recheck required');
       }
     }
-    if (evidence) await observeTracking(submission, { ...tracking, caseEvidence: evidence }, guardedWrite);
+    // The first exception must match the newly persisted carrier and tracking number.
+    const deferException = shipmentStatus === shipmentStatuses.EXCEPTION && tracking.trackingNumber;
+    const observe = () => observeTracking(submission, { ...tracking, caseEvidence: evidence }, guardedWrite);
+    if (evidence && !deferException) await observe();
     const application = await applyTrackingUpdate(payload.vendorSubmissionId, {
       ...normalizedTracking,
       provider,
       note: `Vendor tracking recheck: ${provider}`,
       source: 'POLL',
     }, authContext, guardedWrite);
+    if (evidence && deferException) await observe();
 
     if (!poll && application.reason === 'SHIPMENT_CANCELLED') {
       throw conflict('Shipment is cancelled; tracking was not updated. Restore the shipment before rechecking.', {

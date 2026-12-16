@@ -32,6 +32,8 @@ jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => 
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
+  isScopeActive: () => true,
+  isSuperAdmin: () => false,
 }));
 
 jest.mock('../../../src/modules/order/services/orderTimeline.service', () => ({
@@ -175,7 +177,7 @@ describe('orderCase.service', () => {
       title: 'Address validation failed',
     }, { system: true });
 
-    expect(repository.findOpenByOrderAndType).toHaveBeenCalledWith(orderId, 'ADDRESS');
+    expect(repository.findOpenByOrderAndType).toHaveBeenCalledWith(orderId, 'ADDRESS', null);
     expect(repository.create).not.toHaveBeenCalled();
     expect(result).toMatchObject({ id: caseId, caseType: 'ADDRESS', status: 'OPEN' });
   });
@@ -244,7 +246,7 @@ describe('orderCase.service', () => {
 
     expect(first.status).toBe('RESOLVED');
     expect(repeated).toBeNull();
-    expect(repository.findOpenByOrderAndType).toHaveBeenCalledWith(orderId, 'ADDRESS');
+    expect(repository.findOpenByOrderAndType).toHaveBeenCalledWith(orderId, 'ADDRESS', null);
     expect(repository.update).toHaveBeenCalledTimes(1);
     expect(repository.update).toHaveBeenCalledWith(caseId, expect.objectContaining({
       status: 'RESOLVED',

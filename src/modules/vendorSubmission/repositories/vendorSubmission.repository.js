@@ -110,16 +110,10 @@ function latestForRematch(productionTaskId, session) {
 
 async function listCaseDetails(submissionIds) {
   if (!submissionIds.length) return [];
-  const rows = await VendorSubmission.find({ _id: { $in: submissionIds } })
-    .select('_id orderId orderItemId shopId status payloadSnapshot.vendorProduct.code payloadSnapshot.vendorProduct.vendor').lean();
-  return rows.map(({ payloadSnapshot, ...row }) => {
-    const product = payloadSnapshot?.vendorProduct;
-    const vendor = product?.vendor;
-    return {
-      ...row, vendorId: vendor?._id || vendor?.id || null, vendorName: vendor?.name || null,
-      productCode: product?.code || null,
-    };
-  });
+  return VendorSubmission.find({ _id: { $in: submissionIds } })
+    .select('_id orderId orderItemId shopId status provider vendorExternalOrderId vendorOrderCode submittedAt '
+      + 'payloadSnapshot.bundledSubmissionIds payloadSnapshot.bundledItems.orderItemId '
+      + 'payloadSnapshot.vendorProduct.code payloadSnapshot.vendorProduct.vendor').lean();
 }
 
 async function findCaseSubmission(id, { session } = {}) {

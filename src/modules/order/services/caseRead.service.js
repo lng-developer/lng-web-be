@@ -3,17 +3,12 @@ const items = require('../repositories/orderItem.repository');
 const projections = require('../repositories/orderWorkbenchProjection.repository');
 const cases = require('../repositories/orderCase.repository');
 const { unpackWorkbenchItem } = require('../utils/workbenchItemStorage');
+const authPublic = require('../../auth/public');
+const access = require('./orderAccess.service');
 
 const matches = (left, right) => left != null && right != null && String(left) === String(right);
-function allowedActions(row, order, auth, submissionStatus) {
-  const can = (permission) =>
-    auth.permissions?.includes(permission) ||
-    auth.scopes?.some(
-      (scope) =>
-        scope.scopeType === 'shop' &&
-        matches(scope.scopeId, row.shopId) &&
-        scope.permissions?.includes(permission),
-    );
+function allowedActions(row, order, auth, submission) {
+  const can = permission => authPublic.canAccessScope(auth, permission, { scopeType: 'shop', scopeId: row.shopId });
   const actions = [];
   const open = row.status === 'OPEN';
   const write = can('ORDERS:WRITE');
@@ -30,7 +25,10 @@ function allowedActions(row, order, auth, submissionStatus) {
   if (row.caseType === 'ADDRESS' && write) actions.push('VALIDATE_ADDRESS');
   if (
     row.orderItemId &&
-    ['VENDOR_OUT_OF_STOCK', 'VENDOR_SELECTION_CHANGED'].includes(row.reasonCode) &&
+    row.vendorSubmissionId &&
+    submission?.canRemap &&
+    ((row.reasonCode === 'VENDOR_OUT_OF_STOCK' && submission.status === 'FAILED') ||
+      (row.reasonCode === 'VENDOR_SELECTION_CHANGED' && submission.status === 'READY')) &&
     can('MAPPING:WRITE')
   )
     actions.push('REMAP');
@@ -39,7 +37,7 @@ function allowedActions(row, order, auth, submissionStatus) {
   if (
     row.orderItemId &&
     row.vendorSubmissionId &&
-    submissionStatus === 'FAILED' &&
+    submission?.canRetry &&
     ['VENDOR_SUBMIT_FAILED', 'VENDOR_OUT_OF_STOCK'].includes(row.reasonCode) &&
     can('VENDOR_SUBMISSIONS:WRITE')
   )
@@ -96,7 +94,7 @@ async function withDeadlineFilter(filters) {
       .map((row) => row._id);
     if (!due.length) continue;
     const [lines, shipments] = await Promise.all([
-      items.caseItems(due),
+      items.caseItems(due, filters.sellerCode),
       shipment.listTrackingForCaseOrders(due),
     ]);
     for (const order of batch) {
@@ -114,12 +112,46 @@ async function withDeadlineFilter(filters) {
   return { ...filters, overdueIds };
 }
 
+async function scopedFilters(query, auth) {
+  const { vendorId, ...filters } = query;
+  const { shopIds, sellerEmployeeCode, assignedStaffIds } = authPublic.isSuperAdmin(auth)
+    ? { shopIds: null }
+    : await access.getOrderReadConstraint(auth);
+  if (shopIds?.length) {
+    if (query.shopId && !shopIds.includes(String(query.shopId))) return null;
+    filters.shopIds = query.shopId ? [query.shopId] : shopIds;
+  } else if (shopIds && !sellerEmployeeCode && !assignedStaffIds?.length) return null;
+  if (sellerEmployeeCode) {
+    const ids = await cases.candidateOrders(filters);
+    const owned = await items.caseItems(ids, sellerEmployeeCode);
+    if (!owned.length) return null;
+    filters.sellerCode = sellerEmployeeCode;
+    filters.visibleOrderIds = [...new Set(owned.map(item => String(item.orderId)))];
+    filters.sellerItemIds = owned.map(item => item._id);
+  } else if (assignedStaffIds?.length) {
+    filters.visibleOrderIds = await orders.findIdsByAssignedStaff(assignedStaffIds);
+  }
+  if (!vendorId) return filters;
+  // Older cases can derive the vendor from their submission or current fulfillment plan.
+  const inferredVendorCaseIds = [];
+  let after;
+  for (;;) {
+    const rows = await cases.missingVendorCases(filters, after, 250);
+    for (const row of await decorate(rows, auth)) {
+      if (matches(row.vendorId, vendorId)) inferredVendorCaseIds.push(row._id);
+    }
+    if (rows.length < 250) break;
+    after = rows.at(-1)._id;
+  }
+  return { ...filters, vendorId, inferredVendorCaseIds };
+}
+
 async function decorate(rows, auth) {
   if (!rows.length) return [];
   const ids = [...new Set(rows.map((row) => String(row.orderId)))];
   const submissionIds = rows.map((row) => row.vendorSubmissionId).filter(Boolean);
   const [documents, views, lines, submissions] = await Promise.all([
-    orders.findByIds(ids, { select: 'externalOrderId shopId status shipByDate addressValidationStatus' }),
+    orders.findByIds(ids, { select: 'externalOrderId shopId status shipByDate addressValidationStatus shippingAddress.countryCode' }),
     projections.caseDetails(ids),
     items.caseItems(ids),
     submissionIds.length ? require('../../vendorSubmission/public').listCaseDetails(submissionIds) : [],
@@ -138,12 +170,17 @@ async function decorate(rows, auth) {
     const view = views.find(related);
     const entry = item && view?.items?.find((i) => matches(i.orderItemId, item._id));
     const plan = entry && unpackWorkbenchItem(entry).fulfillmentPlan;
+    const active = candidates.filter(line => !['CANCELLED', 'REFUNDED'].includes(line.status));
     const submission =
       item &&
       submissions.find(
         (sub) =>
-          related(sub) && matches(sub._id, row.vendorSubmissionId) && matches(sub.orderItemId, item._id),
+          related(sub) && matches(sub.shopId, row.shopId) && matches(sub._id, row.vendorSubmissionId) &&
+          matches(sub.orderItemId, item._id) && (!row.vendorId || !sub.vendorId || matches(row.vendorId, sub.vendorId)),
       );
+    const canRetry = submission?.canRetry && active.length === 1 && active[0] === item &&
+      (order.shippingAddress?.countryCode !== 'US' || ['VALID', 'OVERRIDDEN'].includes(order.addressValidationStatus));
+    const actionSubmission = submission && active.includes(item) ? { ...submission, canRetry } : null;
     const vendor = plan?.vendor || plan?.vendorProduct?.vendor;
     const current = !row.vendorId || matches(vendor?.id || vendor?._id, row.vendorId);
     return {
@@ -151,11 +188,11 @@ async function decorate(rows, auth) {
       orderExternalId: order.externalOrderId,
       shipByDate: order.shipByDate,
       sku: item?.sku,
-      vendorId: row.vendorId || submission?.vendorId || vendor?.id,
+      vendorId: row.vendorId || submission?.vendorId || vendor?.id || vendor?._id,
       vendorName: submission?.vendorName || (current ? vendor?.name : null),
       productCode: submission?.productCode || (current ? plan?.vendorProduct?.code : null),
-      allowedActions: row.orderItemId && !item ? [] : allowedActions(row, order, auth, submission?.status),
+      allowedActions: row.orderItemId && !item ? [] : allowedActions(row, order, auth, actionSubmission),
     };
   });
 }
-module.exports = { allowedActions, overdue, withDeadlineFilter, decorate };
+module.exports = { allowedActions, overdue, scopedFilters, withDeadlineFilter, decorate };

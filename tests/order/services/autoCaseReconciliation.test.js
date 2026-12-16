@@ -63,12 +63,21 @@ test('disabled shops and disabled groups are never elevated by a live request', 
   expect(page.counts.wouldOpen).toBe(2);
   expect(withOrderOperation).not.toHaveBeenCalled();
 });
-test('a missing hold observation yields review and a failed page preserves the last good cursor', async () => {
+test('a failing order cannot starve later orders and is retried on the next sweep', async () => {
   cases.listOpenByOrder.mockResolvedValue([{ source: 'SYSTEM', scopeType: 'SUBMISSION', scopeId: 's', reasonCode: 'VENDOR_ON_HOLD' }]);
-  shipment.getTrackingCaseSignals.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('timeout'));
+  shipment.getTrackingCaseSignals.mockRejectedValueOnce(new Error('bad order'));
   const page = await scan.runAutoCaseScan({ mode: 'live', shopId: 'h', limit: 2, now });
-  expect(page.nextCursor).toBe('a');
+  expect(page.nextCursor).toBe('b');
   expect(page.counts).toMatchObject({ review: 1, errors: 1, opened: 1 });
+  const next = await scan.runAutoCaseScan({ mode: 'live', shopId: 'h', now });
+  expect(next.counts.opened).toBe(3);
+  expect(next.nextCursor).toBeNull();
+});
+test('losing the lock during an order leaves its cursor uncommitted', async () => {
+  const isOwned = jest.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
+  const page = await scan.runAutoCaseScan({ mode: 'live', shopId: 'h', cursor: '0', isOwned, now });
+  expect(page).toMatchObject({ stopped: true, nextCursor: '0' });
+  expect(core.getTrackingCaseContext).toHaveBeenCalledTimes(1);
 });
 test('empty clears do not produce millions of recovery records', async () => {
   shipment.getTrackingCaseSignals.mockResolvedValue([{ reasonCode: 'TRACKING_DELAYED', shopId: 'h', scopeType: 'SHIPMENT', scopeId: 's', state: 'CLEARED' }]);

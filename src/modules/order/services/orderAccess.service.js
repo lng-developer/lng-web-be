@@ -50,9 +50,16 @@ function scopeIncludesPermission(scope = {}, permission) {
     || (permission === ORDER_READ_PERMISSION && permissions.includes(ORDER_WRITE_PERMISSION));
 }
 
-function hasSellerPermission(authContext, permission) {
-  return hasGlobal(authContext, permission)
-    || (authContext.scopes || []).some((scope) => scopeIncludesPermission(scope, permission));
+function sellerShopIds(authContext, permission) {
+  if (hasGlobal(authContext, permission)) return null;
+  const scopes = (authContext.scopes || []).filter(scope => scopeIncludesPermission(scope, permission));
+  if (scopes.some(scope => scope.scopeType !== SHOP_SCOPE_TYPE)) return null;
+  return scopes.filter(scope => scope.scopeId).map(scope => String(scope.scopeId));
+}
+
+function hasSellerPermission(authContext, permission, shopId) {
+  const allowed = sellerShopIds(authContext, permission);
+  return allowed === null || allowed.includes(String(shopId));
 }
 
 function getTeamScopeIds(authContext = {}, permission) {
@@ -101,18 +108,18 @@ async function canAccessAssignedOrder(order = {}, authContext = {}, permission) 
     && (order.assignedStaffIds || []).some((id) => String(id) === String(authContext.accountId));
 }
 
-async function canReadOrder(order = {}, authContext = {}) {
+async function canReadOrder(order = {}, authContext = {}, orderItemId) {
   const sellerCode = await personalSellerCode(authContext);
-  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_READ_PERMISSION)
-    && orderItemRepository.hasSellerSku(order._id || order.id, sellerCode);
+  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_READ_PERMISSION, order.shopId)
+    && orderItemRepository.hasSellerSku(order._id || order.id, sellerCode, orderItemId);
   if (canReadShop(order.shopId, authContext)) return true;
   return canAccessAssignedOrder(order, authContext, ORDER_READ_PERMISSION);
 }
 
-async function canWriteOrder(order = {}, authContext = {}) {
+async function canWriteOrder(order = {}, authContext = {}, orderItemId) {
   const sellerCode = await personalSellerCode(authContext);
-  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_WRITE_PERMISSION)
-    && orderItemRepository.hasSellerSku(order._id || order.id, sellerCode);
+  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_WRITE_PERMISSION, order.shopId)
+    && orderItemRepository.hasSellerSku(order._id || order.id, sellerCode, orderItemId);
   if (canWriteShop(order.shopId, authContext)) return true;
   return canAccessAssignedOrder(order, authContext, ORDER_WRITE_PERMISSION);
 }
@@ -125,12 +132,12 @@ function assertCanReadShop(shopId, authContext = {}) {
   if (!canReadShop(shopId, authContext)) throw forbidden();
 }
 
-async function assertCanReadOrder(order, authContext = {}) {
-  if (!(await canReadOrder(order, authContext))) throw forbidden();
+async function assertCanReadOrder(order, authContext = {}, orderItemId) {
+  if (!(await canReadOrder(order, authContext, orderItemId))) throw forbidden();
 }
 
-async function assertCanWriteOrder(order, authContext = {}) {
-  if (!(await canWriteOrder(order, authContext))) throw forbidden();
+async function assertCanWriteOrder(order, authContext = {}, orderItemId) {
+  if (!(await canWriteOrder(order, authContext, orderItemId))) throw forbidden();
 }
 
 function assertCanWriteShop(shopId, authContext = {}) {
@@ -156,10 +163,13 @@ function hasOwnOrderPermission(authContext = {}, permission) {
 
 async function getOrderReadConstraint(authContext = {}) {
   const sellerCode = await personalSellerCode(authContext);
-  if (sellerCode !== undefined) return {
-    shopIds: [], assignedStaffIds: [],
-    sellerEmployeeCode: hasSellerPermission(authContext, ORDER_READ_PERMISSION) ? sellerCode : null,
-  };
+  if (sellerCode !== undefined) {
+    const allowed = sellerShopIds(authContext, ORDER_READ_PERMISSION);
+    return {
+      shopIds: sellerCode && allowed ? allowed : [], assignedStaffIds: [],
+      sellerEmployeeCode: allowed === null || allowed.length ? sellerCode : null,
+    };
+  }
   const shopIds = getReadableShopIds(authContext);
   if (shopIds === null || shopIds.length) return { shopIds, assignedStaffIds: null };
 

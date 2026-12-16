@@ -1300,6 +1300,33 @@ async function cancelAfterExternalCancellation(submissionId, payload = {}, authC
   return toVendorSubmissionDto(updated, { detail: true });
 }
 
+function hasVendorReceipt(submission) {
+  return Boolean(submission.vendorExternalOrderId || submission.vendorOrderCode || submission.submittedAt);
+}
+
+function canResend(submission) {
+  return ['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT', 'BEEFUL'].includes(submission.provider)
+    && !hasVendorReceipt(submission);
+}
+
+function isBundle(submission) {
+  return submission.payloadSnapshot?.bundledSubmissionIds?.length > 1 || submission.payloadSnapshot?.bundledItems?.length > 1;
+}
+
+async function listCaseDetails(submissionIds) {
+  const rows = await repository.listCaseDetails(submissionIds);
+  return rows.map(row => {
+    const product = row.payloadSnapshot?.vendorProduct;
+    const { _id, orderId, orderItemId, shopId, status } = row;
+    return {
+      _id, orderId, orderItemId, shopId, status,
+      vendorId: vendorIdOf(row), vendorName: product?.vendor?.name || null, productCode: product?.code || null,
+      canRetry: status === vendorSubmissionStatuses.FAILED && canResend(row) && !isBundle(row),
+      canRemap: [vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.READY].includes(status) && !hasVendorReceipt(row),
+    };
+  });
+}
+
 async function retry(submissionId, payload = {}, authContext) {
   const submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
@@ -1312,13 +1339,12 @@ async function retry(submissionId, payload = {}, authContext) {
   if (payload.resend === true) {
     assertCurrentAddress(order);
     if (submission.provider === 'BEEFUL') assertOutboundAllowed();
-    if (!['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT', 'BEEFUL'].includes(submission.provider)
-      || submission.vendorExternalOrderId || submission.vendorOrderCode || submission.submittedAt) {
+    if (!canResend(submission)) {
       throw conflict('This vendor submission must be reviewed before it can be resent');
     }
     const activeItems = (await orderPublic.listItemsByOrder(submission.orderId) || []).filter(isActiveOrderItem);
     if (activeItems.length !== 1 || String(activeItems[0]._id || activeItems[0].id) !== String(submission.orderItemId)
-      || submission.payloadSnapshot?.bundledSubmissionIds?.length > 1 || submission.payloadSnapshot?.bundledItems?.length > 1) {
+      || isBundle(submission)) {
       throw conflict('Review this order in Vendor Handoff before resending');
     }
     const shipment = await require('../../shipment/public').getShipmentByOrderItem(String(submission.orderItemId), { system: true });
@@ -2139,6 +2165,7 @@ async function recordVendorOrderCode(submissionId, shopId, externalId, code, ses
 }
 
 module.exports = {
+  listCaseDetails,
   getRematchPredecessor,
   buildCostCenterSnapshot,
   previewVendorCosts,

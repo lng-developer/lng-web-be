@@ -49,13 +49,14 @@ test('case actions are gated by scope, permission, blocking and reason', () => {
   };
   expect(allowedActions(row, {}, {})).toEqual([]);
   const auth = { permissions: ['VENDOR_SUBMISSIONS:WRITE', 'ORDERS:WRITE', 'ORDERS:CASE_MANAGE'] };
-  const actions = allowedActions(row, { status: 'PROCESSING' }, auth, 'FAILED');
+  const failed = { status: 'FAILED', canRetry: true };
+  const actions = allowedActions(row, { status: 'PROCESSING' }, auth, failed);
   expect(actions).toContain('RETRY_VENDOR');
   expect(actions).not.toContain('EDIT');
-  expect(allowedActions({ ...row, reasonCode: 'VENDOR_NEEDS_REVIEW' }, {}, auth, 'FAILED')).not.toContain(
+  expect(allowedActions({ ...row, reasonCode: 'VENDOR_NEEDS_REVIEW' }, {}, auth, failed)).not.toContain(
     'RETRY_VENDOR',
   );
-  expect(allowedActions(row, { status: 'CANCELLED' }, auth, 'FAILED')).not.toContain('RETRY_VENDOR');
+  expect(allowedActions(row, { status: 'CANCELLED' }, auth, failed)).not.toContain('RETRY_VENDOR');
 });
 test('overdue counts outstanding items even if another has shipped', () => {
   const order = { shipByDate: new Date(1), status: 'PROCESSING' };

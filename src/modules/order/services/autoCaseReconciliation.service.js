@@ -91,12 +91,13 @@ async function runAutoCaseScan({ mode = 'off', shopId, limit = 100, cursor = nul
         });
       }
       counts.scanned++;
-      nextCursor = String(row._id);
     } catch (error) {
+      if (isOwned && !await isOwned()) return { counts, nextCursor, stopped: true };
       counts.errors++;
       logger.warn('auto_case_scan_order_failed', { orderId: row._id, code: error.code });
-      return { counts, nextCursor, stopped: true };
     }
+    // Retry a failed order on the next sweep without starving the rest of this one.
+    nextCursor = String(row._id);
   }
   return { counts, nextCursor: rows.length > limit ? nextCursor : null };
 }

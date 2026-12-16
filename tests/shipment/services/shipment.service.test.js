@@ -611,6 +611,28 @@ describe('shipment.service', () => {
     }
   });
 
+  test('vendor recheck retains the first exception after persisting its tracking identity', async () => {
+    let row = { ...shipment };
+    repository.findById.mockImplementation(async () => row);
+    repository.findActiveByVendorSubmission.mockImplementation(async () => row);
+    repository.updateTrackingIfNotDelivered.mockImplementation(async (_id, patch) => (row = { ...row, ...patch }));
+    repository.updateStatusIfCurrent.mockImplementation(async (_id, _status, patch) => (row = { ...row, ...patch }));
+    orderPublic.getAutoCaseMode.mockImplementation(code => code === 'SHIPMENT_EXCEPTION' ? 'live' : 'off');
+    orderPublic.getTrackingCaseContext.mockResolvedValue({ order: { _id: orderId, shopId }, items: [item] });
+    getTrackingAdapter().fetchTrackingByExternalOrderId.mockResolvedValue({
+      vendorStatus: 'EXCEPTION', trackingNumber: '9214490411375403131206', carrier: 'USPS',
+    });
+    const polls = require('../../../src/modules/shipment/repositories/vendorTrackingPoll.repository');
+    const save = jest.spyOn(polls, 'saveCaseEvidence').mockResolvedValue(true);
+    try {
+      await service.recheckVendorTracking({ vendorSubmissionId }, { system: true });
+      expect(row.status).toBe('EXCEPTION');
+      expect(orderPublic.reconcileOrderCases).toHaveBeenCalledWith([
+        expect.objectContaining({ scopeId: shipmentId, reasonCode: 'SHIPMENT_EXCEPTION', state: 'ACTIVE' }),
+      ], expect.any(Object));
+    } finally { save.mockRestore(); }
+  });
+
   test('a worker retains sanitized production failure and observation time in pending updates', async () => {
     getTrackingAdapter.mockReturnValue({ fetchTrackingByExternalOrderId: async () => ({
       vendorStatus: 'ON_HOLD', productionStatus: 'FAILED', reasonCode: 'private', raw: 'hidden',

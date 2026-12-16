@@ -8,7 +8,7 @@ const { getVendorCaseSignals } = require('./services/submissionCaseSignals');
 const publicPort = {
   getVendorCaseSignals,
   getRematchPredecessor: service.getRematchPredecessor,
-  listCaseDetails: repository.listCaseDetails,
+  listCaseDetails: service.listCaseDetails,
   ensureCaseDeadlineIndex: repository.ensureCaseDeadlineIndex,
   findCaseSubmission: repository.findCaseSubmission,
   listCaseSubmissions: repository.listCaseSubmissions,

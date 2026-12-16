@@ -221,7 +221,6 @@ async function receiveVendorWebhook(provider, req) {
       });
       return { statusCode: httpStatus.OK, data: result };
     }
-    await observeTracking(submission, normalized, guardedWrite, { webhook: true });
     const isLateCancellation = shipmentStatus === shipmentStatuses.CANCELLED
       && [shipmentStatuses.DELIVERED, shipmentStatuses.RETURNED].includes(existing?.status);
     const observedDispatchedAt = dispatchObservation(normalized);
@@ -233,6 +232,8 @@ async function receiveVendorWebhook(provider, req) {
         (normalized.vendorShipMethod && normalized.vendorShipMethod !== existing.vendorShipMethod)
         || (normalized.carrier && normalized.carrier !== existing.carrier)
       )));
+    const deferException = shipmentStatus === shipmentStatuses.EXCEPTION && trackingChanged;
+    if (!deferException) await observeTracking(submission, normalized, guardedWrite, { webhook: true });
     const statusOnlyTransition = [shipmentStatuses.CANCELLED, shipmentStatuses.RETURNED].includes(shipmentStatus);
     const canApplyStatus = existing && (!trackingChanged || statusOnlyTransition) && (
       (existing.status === shipmentStatus && !(shipmentStatus === shipmentStatuses.SHIPPED && newEvidence))
@@ -357,6 +358,7 @@ async function receiveVendorWebhook(provider, req) {
     const finalShipment = shipmentStatus && shipmentStatus !== shipmentStatuses.SHIPPED
       ? await shipmentService.updateStatus(updated.id, { status: shipmentStatus }, webhookAuthContext(), guardedWrite)
       : updated;
+    if (deferException) await observeTracking(submission, normalized, guardedWrite, { webhook: true });
 
     const result = {
       shipmentId: finalShipment.id,

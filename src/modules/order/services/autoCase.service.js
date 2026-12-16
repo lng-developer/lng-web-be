@@ -62,6 +62,7 @@ async function validateScope(order, s, session) {
       return null;
   }
   if (s.reasonCode.startsWith('VENDOR_') && s.scopeType !== 'SUBMISSION') return null;
+  let vendorId = s.vendorId;
   if (s.vendorSubmissionId && s.state !== 'OBSOLETE') {
     const sub = await require('../../vendorSubmission/public').findCaseSubmission(s.vendorSubmissionId, {
       session,
@@ -74,6 +75,7 @@ async function validateScope(order, s, session) {
       (sub.vendorId && s.vendorId && !same(sub.vendorId, s.vendorId))
     )
       return null;
+    vendorId = sub.vendorId || vendorId;
     if (s.successorSubmissionId) {
       const successor = await require('../../vendorSubmission/public').findCaseSubmission(
         s.successorSubmissionId,
@@ -125,10 +127,10 @@ async function validateScope(order, s, session) {
     )
       return null;
   }
-  if (!s.orderItemId) return { order };
+  if (!s.orderItemId) return { order, vendorId };
   const item = await items.findById(s.orderItemId, { session });
   if (!item || !same(item.orderId, s.orderId) || (item.shopId && !same(item.shopId, s.shopId))) return null;
-  return { order, item };
+  return { order, item, vendorId };
 }
 
 async function reconcileOne(order, input, session, options, changes) {
@@ -141,7 +143,6 @@ async function reconcileOne(order, input, session, options, changes) {
     orderItemId,
     vendorSubmissionId,
     shipmentId,
-    vendorId,
   } = input;
   const mode = options.mode ?? getAutoCaseMode(reasonCode, shopId);
   const rule = rules[reasonCode];
@@ -216,7 +217,7 @@ async function reconcileOne(order, input, session, options, changes) {
         orderItemId,
         vendorSubmissionId,
         shipmentId,
-        vendorId,
+        vendorId: scope.vendorId,
         source: 'SYSTEM',
         reasonCode,
         deduplicationKey: key,
@@ -303,7 +304,7 @@ async function reconcileOrderCases(signals, options = {}) {
         try {
           await recheckProductionForOrder(orderId, { system: true }, 'AUTO_CASE', {
             existingOnly,
-            onlyItemId: ids.size === 1 ? [...ids][0] : null,
+            onlyItemIds: ids.has('') ? null : ids,
           });
         } catch (err) {
           logger.warn('Auto Case production recheck failed', { orderId, code: err.code });
