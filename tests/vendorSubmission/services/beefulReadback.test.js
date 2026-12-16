@@ -77,6 +77,8 @@ const tracking = () => getTrackingAdapter('BEEFUL').fetchTrackingByExternalOrder
 });
 test('BeeFul tracks labels, pickup, delivery and cancellation using the retry reference', async () => {
   expect(await tracking()).toMatchObject({ carrier: 'USPS', shipmentStatus: 'TRACKING_PENDING', vendorShipMethod: 'priority' });
+  order.shippingProvider = null;
+  expect(await tracking()).toMatchObject({ trackingNumber: order.trackingId });
   order.tracking = { trackingNumber: order.trackingId, pickedUpAt: '2025-06-17T17:00:00Z' };
   expect(await tracking()).toMatchObject({ shipmentStatus: 'SHIPPED', reportedShippedAt: '2025-06-17T17:00:00.000Z' });
   order.tracking.deliveredAt = '2025-06-20T17:00:00Z';

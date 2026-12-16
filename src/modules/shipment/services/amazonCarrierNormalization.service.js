@@ -68,7 +68,7 @@ function validTrackingNumber(number) {
 
 function resolveVendorTrackingNumber(incoming, stored) {
   const number = String(incoming || '').trim();
-  return validTrackingNumber(number) || validTrackingNumber(stored) || number;
+  return validTrackingNumber(number) || validTrackingNumber(stored);
 }
 
 function amazonShipDate(value, now = new Date(), { previewOnly = false } = {}) {
