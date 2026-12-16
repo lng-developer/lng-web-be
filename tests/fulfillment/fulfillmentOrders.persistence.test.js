@@ -480,9 +480,11 @@ test('manual handoff eligibility and tracking details use scoped live and snapsh
     vendor(vendorId), vendor(native), vendor(invalid), vendor(implicit), vendor(generic),
     vendor(lng, { code: 'LNG_GROUP' }), vendor(bound, { providerKey: 'MERCHIZE' }), vendor(inactive, { status: 'INACTIVE' }),
   ]);
+  const vendors = require('../../src/modules/vendor/services/vendor.service');
+  await expect(vendors.updateVendorIntegrationConfig(String(vendorId), { mode: 'MANUAL' }, { system: true }))
+    .resolves.toMatchObject({ mode: 'MANUAL', providerKey: null });
   await mongoose.connection.collection('vendorintegrationconfigs').insertMany([
-    { vendorId, mode: 'MANUAL', apiKeyEncrypted: 'private' },
-    { vendorId: native, mode: 'NATIVE', adapterKey: 'MERCHIZE', status: 'DISCONNECTED' },
+    { vendorId: native, mode: 'NATIVE', adapterKey: 'MERCHIZE', status: 'DISCONNECTED', apiKeyEncrypted: 'private' },
     { vendorId: generic, mode: 'GENERIC_API', providerKey: 'CUSTOM', status: 'DISCONNECTED' },
     { vendorId: orphan, mode: 'MANUAL' },
     { vendorId: invalid, mode: 'MANUAL', providerKey: 'MERCHIZE' },
@@ -516,6 +518,10 @@ test('manual handoff eligibility and tracking details use scoped live and snapsh
     }]);
     await expect(port.listTrackingDiscoveryPage({ provider: 'MANUAL' }, { system: true }))
       .resolves.toMatchObject({ ids: [] });
+    await vendors.updateVendorIntegrationConfig(String(native), { mode: 'MANUAL' }, { system: true });
+    expect(await mongoose.connection.collection('vendorintegrationconfigs').findOne({ vendorId: native }))
+      .toMatchObject({ mode: 'MANUAL', providerKey: null, adapterKey: null, apiKeyEncrypted: null });
+    expect(await vendors.listManualVendorIds([String(native)])).toEqual([String(native)]);
   } finally {
     if (previous === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
     else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
