@@ -107,12 +107,12 @@ describe('financeSnapshot.service', () => {
     repository.summarizeBySeller.mockResolvedValueOnce([{ sellerAccountId: 'seller', currency: 'USD', revenueAmount: 10000, grossProfitAmount: 6000 }]);
     authPublic.listOperatingCostAccounts.mockResolvedValueOnce([{ _id: 'seller', operatingCostAmount: 100,
       operatingCostStartedAt: '2026-11-21T00:00:00+07:00', deactivatedAt: '2026-11-27T23:59:59+07:00' }]);
-    const [row] = await service.summarizeBySeller({ dateFrom: '2026-11-21T00:00:00+07:00', dateTo: '2026-11-27T23:59:59+07:00' });
+    const [row] = await service.summarizeBySeller({ timeZone: 'Asia/Ho_Chi_Minh', dateFrom: '2026-11-21T00:00:00+07:00', dateTo: '2026-11-27T23:59:59+07:00' });
     expect(row).toMatchObject({ operatingCostAmount: 700, operatingCostDays: 7 });
   });
 
   test('resolves zero cost during account lifetime without inventing costs outside it', async () => {
-    authPublic.listOperatingCostAccounts.mockResolvedValueOnce([{ _id: 'seller', operatingCostAmount: 0, createdAt: '2026-11-02T00:00:00+07:00', deactivatedAt: '2026-11-03T23:59:59+07:00' }]);
+    authPublic.listOperatingCostAccounts.mockResolvedValueOnce([{ _id: 'seller', operatingCostAmount: 0, createdAt: '2026-11-02T00:00:00-08:00', deactivatedAt: '2026-11-03T23:59:59-08:00' }]);
     const costs = await service.resolveOperatingCosts(['2026-11-01', '2026-11-02', '2026-11-03', '2026-11-04'].map(date => ({ sellerAccountId: 'seller', date })));
     expect([...costs.entries()]).toEqual([['seller|2026-11-02', 0], ['seller|2026-11-03', 0]]);
   });
@@ -1300,8 +1300,8 @@ describe('financeSnapshot.service', () => {
     ]);
     const result = await service.summarizeBySeller({
       shopId,
-      dateFrom: '2026-07-01T00:00:00.000Z',
-      dateTo: '2026-07-03T00:00:00.000Z',
+      dateFrom: '2026-07-01T07:00:00.000Z',
+      dateTo: '2026-07-03T06:59:59.999Z',
     });
 
     expect(result).toEqual(

@@ -1,10 +1,23 @@
 const {
   baseReportQuerySchema,
+  dashboardQuerySchema,
   financeOrderProfitabilityQuerySchema,
   financeReportQuerySchema,
   productSalesQuerySchema,
   validate,
 } = require('../../../src/modules/report/validators/report.validator');
+
+test.each([dashboardQuerySchema, financeReportQuerySchema, productSalesQuerySchema])(
+  'defaults calendar filters to the full Amazon day %#', schema => {
+    const result = validate(schema, { dateFrom: '2026-03-08', dateTo: '2026-03-08' });
+    expect(result.details).toBeUndefined();
+    expect(result.value).toMatchObject({
+      timeZone: 'America/Los_Angeles',
+      dateFrom: new Date('2026-03-08T08:00:00.000Z'),
+      dateTo: new Date('2026-03-09T06:59:59.999Z'),
+    });
+  },
+);
 
 test.each([
   ['finance', financeReportQuerySchema, {}],
@@ -24,6 +37,7 @@ test('base report query preserves seller and team filters', () => {
   });
 
   expect(result.value).toEqual({
+    timeZone: 'America/Los_Angeles',
     sellerEmployeeCode: 'J2508',
     teamId: '660000000000000000000201',
   });

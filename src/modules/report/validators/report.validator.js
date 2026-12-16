@@ -1,8 +1,8 @@
 const Joi = require('joi');
-const { ALLOWED_REPORT_TIMEZONES, reportDayStart, reportDayEnd } = require('../../../shared/utils/reportTimeZone');
+const { ALLOWED_REPORT_TIMEZONES, DEFAULT_REPORT_TIMEZONE, reportDayStart, reportDayEnd } = require('../../../shared/utils/reportTimeZone');
 
 const objectId = Joi.string().hex().length(24);
-const reportTimeZone = Joi.string().trim().valid(...ALLOWED_REPORT_TIMEZONES);
+const reportTimeZone = Joi.string().trim().valid(...ALLOWED_REPORT_TIMEZONES).default(DEFAULT_REPORT_TIMEZONE);
 
 function reportBound(boundary) {
   return Joi.date().iso().custom((date, helpers) => {
@@ -10,7 +10,7 @@ function reportBound(boundary) {
     if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return date;
     if (date.toISOString().slice(0, 10) !== day) return helpers.error('date.base');
     const { timeZone } = helpers.state.ancestors[0];
-    return typeof timeZone === 'string' ? boundary(day, timeZone.trim()) : date;
+    return boundary(day, typeof timeZone === 'string' ? timeZone.trim() : undefined);
   });
 }
 
@@ -75,7 +75,7 @@ module.exports = {
     includeVendorBreakdown: Joi.boolean(),
   }).xor('month', 'dateFrom').and('dateFrom', 'dateTo'),
   dashboardQuerySchema: Joi.object({
-    timeZone: reportTimeZone.default('Asia/Ho_Chi_Minh'),
+    timeZone: reportTimeZone,
     dateFrom: rangeStart,
     dateTo: rangeEnd.min(Joi.ref('dateFrom')),
     salesChannelCode: Joi.string().trim().uppercase().max(100),

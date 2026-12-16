@@ -1,4 +1,4 @@
-const DEFAULT_REPORT_TIMEZONE = 'Asia/Ho_Chi_Minh';
+const DEFAULT_REPORT_TIMEZONE = 'America/Los_Angeles';
 const ALLOWED_REPORT_TIMEZONES = Object.freeze(['Asia/Ho_Chi_Minh', 'America/Los_Angeles']);
 const dateFormatters = new Map(ALLOWED_REPORT_TIMEZONES.map(timeZone => [
   timeZone, new Intl.DateTimeFormat('en-CA', { timeZone }),
