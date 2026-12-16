@@ -122,7 +122,7 @@ async function readSnapshot(query, sources) {
       || sources.some(({ scope }) => scope.sellerFilter)) return null;
   let page;
   try {
-    page = await snapshot.list(query, snapshotScopes(sources));
+    page = await snapshot.list(query, snapshotScopes(sources), statuses);
   } catch (error) {
     logger.warn('fulfillment_order_snapshot_read_failed', { code: error.code || error.name });
     return null;
@@ -166,12 +166,12 @@ async function listOrders(query, authContext = {}, timing = {}) {
   }
   timing.path = 'source';
   if (filterManualReady) query = { ...query, manualVendorIds: await vendor.listManualVendorIds() };
-  const { rows, total } = await repository.list(query, sources, order.fulfillmentOrderIdentity, statuses);
+  const { rows, total } = await repository.list(query, sources, order.fulfillmentOrderIdentity, statuses, submissions.collection);
   for (const row of rows) row.children = { submissions: [], shipments: [] };
   const shopIds = [...new Set(rows.map((row) => String(row._id.shopId)))];
   const [shops] = await Promise.all([
     shopIds.length ? shop.findByIds(shopIds) : [],
-    !query.externalOrderId && loadOrderIdentity(rows),
+    !query.externalOrderId && !query.externalOrderIds && loadOrderIdentity(rows),
     ...sources.map(async (source) => {
       await loadChildren(source, rows, query);
       if (source.kind === 'shipments') await markCurrentShipments(rows);
