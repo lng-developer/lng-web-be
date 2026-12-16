@@ -3,6 +3,7 @@ const { readFile } = require('node:fs/promises');
 const { BSON } = require('mongoose').mongo;
 const mediaPublic = require('../../media/public');
 const { parseSettlementTxt, parseTransactionCsv } = require('./financeImport.parser');
+const { isPostedDateOnly } = require('../importDates');
 const REPORT_READ_TIMEOUT_MS = 15_000;
 
 const ledgerSources = {
@@ -43,8 +44,9 @@ function referenceLedgerRaw(reference, verifiedSource) {
   // The historical adjustment repair script still reads this source field.
   if (!verifiedSource || !(keys.sourceRowKey ?? keys.importKey) || !raw || String(raw['adjustment-id'] ?? '').trim()) return reference;
   const sourceRowHash = hashRawLedgerRow(raw);
-  if (BSON.calculateObjectSize({ sourceRowHash }) >= BSON.calculateObjectSize({ raw })) return reference;
-  return { ...keys, sourceRowHash };
+  const evidence = { sourceRowHash, ...(isPostedDateOnly(reference) && { postedDateOnly: true }) };
+  if (BSON.calculateObjectSize(evidence) >= BSON.calculateObjectSize({ raw })) return reference;
+  return { ...keys, ...evidence };
 }
 
 module.exports = { isDurableReportAsset, ledgerSources, readVerifiedLedgerSource, hashRawLedgerRow, referenceLedgerRaw };

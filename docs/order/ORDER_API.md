@@ -125,7 +125,7 @@ Response:
 
 ### GET `/api/orders/summary`
 
-Returns tab counts for the current filter set without returning table rows. It accepts the same filter query fields as `GET /api/orders`; `page`, `limit`, and `sort` are ignored by the count logic.
+Returns tab counts for the current workbench filters, including `stage`. Each count is the number of authorized orders matching that tab before pagination. A single order can appear in multiple tabs. For example, `NEW_ORDER` covers the last 24 hours within the selected date range and excludes cancelled orders. The count ignores `page`, `limit` and `sort`.
 
 Response:
 
@@ -152,6 +152,12 @@ Response:
 ### GET `/api/orders/workbench`
 
 Returns the order list plus compact joined item context for the fulfillment workbench. It accepts the same query fields as `GET /api/orders`.
+
+The `stage` filter matches `order.displayStatus`, the current status shown in the workbench. The original `order.status` remains available for order operations. For example, an order awaiting tracking no longer matches `stage=SENT_TO_VENDOR` even if its production task still records vendor submission.
+
+The tab and stage filters intersect. A shipped order with a delivery timestamp displays `DELIVERED` and is excluded from the `SHIPPED` tab. Selecting `stage=DELIVERED&tab=SHIPPED` returns an empty page.
+
+The portal sends inclusive `orderedAt` bounds for the selected calendar days. Changing the SLA sort or selecting Tracking pending preserves the default seven days, a custom range or an explicitly cleared range.
 
 Each item may include:
 

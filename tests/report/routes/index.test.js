@@ -184,8 +184,8 @@ describe('report routes', () => {
 
     expect(vendor.statusCode).toBe(200);
     expect(overview.statusCode).toBe(200);
-    expect(service.getVendorPerformance).toHaveBeenCalledWith({ page: 2, limit: 50 }, auth);
-    expect(service.getOperationsOverview).toHaveBeenCalledWith({}, auth);
+    expect(service.getVendorPerformance).toHaveBeenCalledWith({ page: 2, limit: 50, timeZone: 'America/Los_Angeles' }, auth);
+    expect(service.getOperationsOverview).toHaveBeenCalledWith({ timeZone: 'America/Los_Angeles' }, auth);
   });
 
   test('seller ranking requires a distinct earlier comparison period', async () => {
@@ -194,7 +194,7 @@ describe('report routes', () => {
     expect((await request(createServer(), { path: path + '2026-12-01', headers })).statusCode).toBe(400);
     expect((await request(createServer(), { path: path + '2026-11-16', headers })).statusCode).toBe(200);
     expect(service.getFinanceBySeller).toHaveBeenCalledWith(
-      expect.objectContaining({ rankingCompareFrom: new Date('2026-11-16') }), auditedAuth(),
+      expect.objectContaining({ rankingCompareFrom: new Date('2026-11-16T08:00:00Z') }), auditedAuth(),
     );
   });
 

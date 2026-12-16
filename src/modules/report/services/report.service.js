@@ -516,7 +516,7 @@ async function getFinanceSellerDaily(query = {}, authContext) {
 
   const adsOnlyCosts = await financePublic.resolveOperatingCosts((adsRows || [])
     .filter(row => !rows.has(sellerDailyKey(row)))
-    .map(row => ({ sellerAccountId: sellerAccountIdByCode.get(row.sellerEmployeeCode), date: row.date })));
+    .map(row => ({ sellerAccountId: sellerAccountIdByCode.get(row.sellerEmployeeCode), date: row.date })), query.timeZone);
 
   (adsRows || []).forEach((adsRow) => {
     const key = sellerDailyKey(adsRow);
@@ -630,7 +630,7 @@ async function getFinanceSellerDaily(query = {}, authContext) {
     const firstDay = new Date(reportDateKey(query.dateFrom, query.timeZone));
     const dates = Array.from({ length: days }, (_, index) => new Date(firstDay.getTime() + index * 86400000).toISOString().slice(0, 10));
     const accounts = [...new Set([...rows.values()].map(row => row.sellerAccountId).filter(Boolean).map(String))];
-    const calendarCosts = await financePublic.resolveOperatingCosts(accounts.flatMap(sellerAccountId => dates.map(date => ({ sellerAccountId, date }))));
+    const calendarCosts = await financePublic.resolveOperatingCosts(accounts.flatMap(sellerAccountId => dates.map(date => ({ sellerAccountId, date }))), query.timeZone);
     for (const [key, row] of rows) {
       if (!row.sellerAccountId) continue;
       const costs = Object.fromEntries(dates.flatMap(date => {

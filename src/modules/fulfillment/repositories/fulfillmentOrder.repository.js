@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const { escapeRegex } = require('../../../shared/utils/search');
 const { getPaginationOffset } = require('../../../shared/utils/pagination');
+const { reportDayStart, reportDayEnd } = require('../../../shared/utils/reportTimeZone');
 
 function objectId(input) {
   return { $convert: { input, to: 'objectId', onError: null, onNull: null } };
@@ -186,6 +187,14 @@ function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provide
   } };
 }
 
+function updatedAtRange({ dateFrom, dateTo, timeZone }) {
+  // Requests predating the zone selector use UTC calendar days.
+  const range = {};
+  if (dateFrom) range.$gte = timeZone ? reportDayStart(dateFrom, timeZone) : new Date(dateFrom);
+  if (dateTo) range.$lte = timeZone ? reportDayEnd(dateTo, timeZone) : new Date(`${dateTo}T23:59:59.999Z`);
+  return range;
+}
+
 function matchingOrders(query, sources, identity, statuses, selection = false) {
   const [first, ...others] = sources;
   const { provider, trackingNumber, dateFrom, dateTo } = query;
@@ -195,10 +204,7 @@ function matchingOrders(query, sources, identity, statuses, selection = false) {
     ...progressMatch(query.progress),
     ...(provider && { providerMatches: 1 }),
     ...(trackingNumberRegex && { trackingNumberMatches: 1 }),
-    ...((dateFrom || dateTo) && { updatedAt: {
-      ...(dateFrom && { $gte: new Date(`${dateFrom}T00:00:00.000Z`) }),
-      ...(dateTo && { $lte: new Date(`${dateTo}T23:59:59.999Z`) }),
-    } }),
+    ...((dateFrom || dateTo) && { updatedAt: updatedAtRange(query) }),
   };
   return [
     ...sourceStages(first, identity, query, { selection }),
@@ -330,4 +336,4 @@ async function listPendingShipmentIds(query, sources, identity, statuses, cancel
 }
 
 module.exports = { list, listPendingShipmentIds, snapshotSourceStages, searchRegex, objectId, nonemptyString,
-  cancelledLookup, lastTrackingCheck };
+  cancelledLookup, lastTrackingCheck, updatedAtRange };

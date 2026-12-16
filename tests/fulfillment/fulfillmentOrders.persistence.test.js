@@ -265,6 +265,31 @@ test('rejects an invalid progress value and nonbounded pagination', async () => 
   await list({ limit: 101 }).expect(400);
 });
 
+test('filters local days by the selected zone and rejects unsupported zones', async () => {
+  const day = { dateFrom: '2025-06-04', dateTo: '2025-06-04' };
+  const vn = await list({ ...day, timeZone: 'Asia/Ho_Chi_Minh' }).expect(200);
+  expect(vn.body.data.items.map(row => row.orderId)).toEqual([String(mixedOrder)]);
+  const amz = await list({ ...day, timeZone: 'America/Los_Angeles' }).expect(200);
+  expect(amz.body.data.items).toEqual([]);
+  await list({ ...day, timeZone: 'Europe/London' }).expect(400);
+});
+
+test.each([
+  ['2026-03-08', '2026-03-08T08:00:00Z', '2026-03-09T07:00:00Z'],
+  ['2026-11-01', '2026-11-01T07:00:00Z', '2026-11-02T08:00:00Z'],
+])('uses the next local midnight on DST transition %s', async (day, start, end) => {
+  const collection = mongoose.connection.collection('vendorsubmissions');
+  const rows = [new Date(Date.parse(start) - 1), new Date(start), new Date(Date.parse(end) - 1), new Date(end)]
+    .map(updatedAt => submission({ orderId: id(), orderItemId: id(), updatedAt }));
+  await collection.insertMany(rows);
+  try {
+    const response = await list({ dateFrom: day, dateTo: day, timeZone: 'America/Los_Angeles' }).expect(200);
+    expect(response.body.data.items.map(row => row.orderId)).toEqual([String(rows[2].orderId), String(rows[1].orderId)]);
+  } finally {
+    await collection.deleteMany({ _id: { $in: rows.map(row => row._id) } });
+  }
+});
+
 test('returns visible order timestamps and preserves all children when filtering by shop, provider, tracking and date', async () => {
   const { body } = await list({ shopId: String(shopA), provider: 'burgerprints', trackingNumber: '12.3',
     dateFrom: '2025-06-03', dateTo: '2025-06-03', limit: 1 }).expect(200);
@@ -443,6 +468,8 @@ test('lists only writable current pending shipment IDs and applies order-level f
       shipmentIds: [String(eligible._id)],
       pagination: { total: 1, page: 1, limit: 20 },
     });
+    const localDay = { dateFrom: '2025-06-04', dateTo: '2025-06-04', timeZone: 'Asia/Ho_Chi_Minh' };
+    expect((await ids().query(localDay).expect(200)).body.data.shipmentIds).toEqual([String(eligible._id)]);
     const scoped = await ids().query({ trackingNumber: '12.3', dateFrom: '2025-06-03', externalOrderId: '9012345',
       page: 2, limit: 1 }).expect(200);
     expect(scoped.body.data).toEqual({
@@ -478,10 +505,11 @@ test('queues a filtered background recheck and exposes progress only through the
   const progress = jest.spyOn(jobs, 'getJob').mockResolvedValue({ ...job, status: 'RUNNING', processed: 3 });
   const path = '/api/fulfillment/tracking-recheck-jobs';
   try {
+    const range = { dateFrom: '2026-03-08', dateTo: '2026-03-08', timeZone: 'America/Los_Angeles' };
     const { body } = await request(app).post(path).set('x-test-account', 'trackingSyncOnly')
-      .send({ provider: 'mangotee', shopId: String(shopA), page: 3, limit: 10 }).expect(202);
+      .send({ provider: 'mangotee', shopId: String(shopA), ...range, page: 3, limit: 10 }).expect(202);
     expect(body.data).toEqual(job);
-    expect(enqueue).toHaveBeenCalledWith({ provider: 'MANGOTEE', shopId: String(shopA) }, contexts.trackingSyncOnly);
+    expect(enqueue).toHaveBeenCalledWith({ provider: 'MANGOTEE', shopId: String(shopA), ...range }, contexts.trackingSyncOnly);
     await request(app).post(path).set('x-test-account', 'trackingSyncOnly')
       .send({ provider: 'mangotee', externalOrderIds: 'A, B,A' }).expect(202);
     expect(enqueue).toHaveBeenLastCalledWith({ provider: 'MANGOTEE', externalOrderIds: ['A', 'B'] }, contexts.trackingSyncOnly);
@@ -509,6 +537,7 @@ test('materialized table matches source counts, tracking, filters and source-spe
     [{ externalOrderIds: '111-2345678-9012345', provider: 'LNG_GROUP', progress: 'TRACKING_PENDING' }, 'full'],
     [{ externalOrderIds: '111-2345678-9012345', progress: 'TRACKING_PENDING' }, 'split'],
     [{ provider: 'BURGERPRINTS', trackingNumber: '12.3', dateFrom: '2025-06-03', dateTo: '2025-06-03' }, 'full'],
+    [{ dateFrom: '2025-06-04', dateTo: '2025-06-04', timeZone: 'Asia/Ho_Chi_Minh' }, 'full'],
     [{ trackingNumber: 'VOID-REPLACED' }, 'full'],
     ...['SUBMISSION_FAILED', 'TRACKING_PENDING', 'READY', 'DELIVERED'].map((progress) => [{ progress }, 'full']),
     ...['updatedAt', '-lastSubmittedAt', 'lastShippedAt'].map((sort) => [{ sort, limit: 1 }, 'full']),

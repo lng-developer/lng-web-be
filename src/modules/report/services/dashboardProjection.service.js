@@ -1,4 +1,4 @@
-const { reportDayStart, reportDateKey } = require('../../../shared/utils/reportTimeZone');
+const { reportDayStart, reportDayEnd, reportDateKey } = require('../../../shared/utils/reportTimeZone');
 const finance = require('../../finance/public');
 const repository = require('../repositories/dashboardDaily.repository');
 const { toFinanceDailyProfitDto, toSellerRankingDto } = require('../dtos/report.dto');
@@ -7,14 +7,13 @@ const { withSellerAvatars } = require('./report.service');
 const nextDate = date => new Date(Date.parse(date) + 86400000).toISOString().slice(0, 10);
 const key = (zone, date) => 'v1:' + zone + ':' + date;
 const startOf = (value, zone) => reportDayStart(reportDateKey(value, zone), zone);
-const endOf = (date, zone) => new Date(reportDayStart(nextDate(date), zone).getTime() - 1);
 
 function canProject({ dateFrom, dateTo, previousDateFrom, financeDateFrom, timeZone }) {
   if (!previousDateFrom || !dateTo || !dateFrom) return false;
   const first = financeDateFrom || previousDateFrom;
   return first <= previousDateFrom && dateTo - first <= 370 * 86400000 &&
     [first, dateFrom, previousDateFrom].every(value => +startOf(value, timeZone) === +value) &&
-    +endOf(reportDateKey(dateTo, timeZone), timeZone) === +dateTo;
+    +reportDayEnd(reportDateKey(dateTo, timeZone), timeZone) === +dateTo;
 }
 
 function rank(sellers, start, previous) {
@@ -63,7 +62,7 @@ async function refreshDays({ dateFrom, dateTo, timeZone }, { persist = true, for
     while (batch.length < 31 && dirty[i] === nextDate(batch.at(-1))) batch.push(dirty[i++]);
     const builtAt = new Date();
     const { daily, sellers } = await finance.dashboardDays({
-      ...query, dateFrom: reportDayStart(batch[0], timeZone), dateTo: endOf(batch.at(-1), timeZone),
+      ...query, dateFrom: reportDayStart(batch[0], timeZone), dateTo: reportDayEnd(batch.at(-1), timeZone),
     });
     const days = batch.map(date => ({
       _id: key(timeZone, date), date, builtAt, revision: revision(date),

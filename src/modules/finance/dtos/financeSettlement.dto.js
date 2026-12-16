@@ -1,11 +1,7 @@
+const { toImportedDataDto } = require('./financeImport.dto');
+
 function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
-}
-
-function toSettlementLedgerDto(row) {
-  if (!row) return null;
-  const { _id, __v, rawReference, ...data } = row;
-  return { id: toId(_id || row.id), ...data };
 }
 
 function settlementLedgerSummary(settlement = {}, ledgerSummary = {}) {
@@ -24,9 +20,8 @@ function settlementLedgerSummary(settlement = {}, ledgerSummary = {}) {
 
 function toSettlementDto(row) {
   if (!row) return null;
-  const { _id, __v, rawReference, ledgerSummary, ...data } = row;
+  const { ledgerSummary, ...data } = toImportedDataDto(row);
   return {
-    id: toId(_id || row.id),
     ...data,
     reconciliation: {
       status: data.reconciliationStatus || 'OPEN',
@@ -60,7 +55,7 @@ function toSettlementDetailDto(result = {}) {
   return {
     settlement: toSettlementDto(result.settlement),
     ledger: {
-      items: (ledger.items || []).map(toSettlementLedgerDto),
+      items: (ledger.items || []).map(toImportedDataDto),
       pagination: ledger.pagination || {
         total: ledger.total || 0,
         page: ledger.page || 1,
@@ -83,5 +78,5 @@ module.exports = {
   toSettlementDetailDto,
   toSettlementListDto,
   toSettlementDto,
-  toSettlementLedgerDto,
+  toSettlementLedgerDto: toImportedDataDto,
 };

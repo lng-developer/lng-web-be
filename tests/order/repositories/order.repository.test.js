@@ -283,6 +283,7 @@ describe('order.repository list', () => {
     Order.aggregate.mockResolvedValueOnce([{
       items: [{ _id: 'order-1', items: [] }],
       total: [{ count: 7 }],
+      totalItems: [{ count: 12 }],
     }]);
 
     const result = await repository.listWorkbench({ page: 2, limit: 3, recordId: 'order-1' });
@@ -292,7 +293,7 @@ describe('order.repository list', () => {
       total: 7,
       page: 2,
       limit: 3,
-      totalItems: 7,
+      totalItems: 12,
     });
     expect(Order.aggregate).toHaveBeenCalledTimes(1);
     expect(Order.countDocuments).not.toHaveBeenCalled();

@@ -1,6 +1,9 @@
 const { hydrateVersionedPage, versionedPageKeyFields } = require('../../../shared/utils/readLargePage');
 const mongoose = require('mongoose');
 const OrderWorkbenchProjection = require('../models/orderWorkbenchProjection.model');
+const { stageCandidates, displayStageFilter, applyTabCondition } = require('./orderListFilters');
+const { deriveWorkbenchDisplayStatus, isDisplayStage } = require('../services/orderWorkflow.service');
+const { parseEmployeeCodeFromSku } = require('../services/orderImport.helpers');
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
 const { trackingSlaPageStages } = require('./orderSortStages');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
@@ -116,7 +119,7 @@ function tabCountGroupStage() {
         $cond: [
           {
             $and: [
-              { $in: ['$costCenterStatus', [costCenterStatuses.MISSING, null]] },
+              { $in: [{ $ifNull: ['$costCenterStatus', null] }, [costCenterStatuses.MISSING, null]] },
               notCancelled,
             ],
           },
@@ -164,7 +167,7 @@ function tabCountGroupStage() {
       $sum: { $cond: [{ $in: ['$status', [orderStatuses.PROCESSING, orderStatuses.ON_HOLD, orderStatuses.PARTIALLY_SHIPPED]] }, 1, 0] },
     },
     [orderListTabs.SHIPPED]: {
-      $sum: { $cond: [{ $and: [{ $eq: ['$status', orderStatuses.SHIPPED] }, { $eq: ['$deliveredAt', null] }] }, 1, 0] },
+      $sum: { $cond: [{ $and: [{ $eq: ['$status', orderStatuses.SHIPPED] }, { $eq: [{ $ifNull: ['$deliveredAt', null] }, null] }] }, 1, 0] },
     },
     [orderListTabs.DELIVERED]: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$deliveredAt', null] }, null] }, 1, 0] } },
     [orderListTabs.CANCELLED]: { $sum: { $cond: [{ $eq: ['$status', orderStatuses.CANCELLED] }, 1, 0] } },
@@ -179,7 +182,7 @@ function applyTabFilter(filter, tab = orderListTabs.ALL) {
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.NO_COST_CENTER) {
-    next.costCenterStatus = { $in: [costCenterStatuses.MISSING, null] };
+    applyTabCondition(next, 'costCenterStatus', { $in: [costCenterStatuses.MISSING, null] });
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.NO_PSD) {
@@ -187,7 +190,7 @@ function applyTabFilter(filter, tab = orderListTabs.ALL) {
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.ADDRESS_ISSUE) {
-    next.addressValidationStatus = { $nin: [addressValidationStatuses.VALID, addressValidationStatuses.OVERRIDDEN] };
+    applyTabCondition(next, 'addressValidationStatus', { $nin: [addressValidationStatuses.VALID, addressValidationStatuses.OVERRIDDEN] });
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.PAYMENT_PENDING) {
@@ -198,7 +201,7 @@ function applyTabFilter(filter, tab = orderListTabs.ALL) {
   if (tab === orderListTabs.SHIPPED) { mergeStatusFilter(next, orderStatuses.SHIPPED); next.deliveredAt = null; }
   if (tab === orderListTabs.DELIVERED) next.deliveredAt = { $exists: true, $ne: null };
   if (tab === orderListTabs.CANCELLED) mergeStatusFilter(next, orderStatuses.CANCELLED);
-  if (tab === orderListTabs.OPEN_CASE) next.caseStatus = caseStatuses.OPEN;
+  if (tab === orderListTabs.OPEN_CASE) applyTabCondition(next, 'caseStatus', caseStatuses.OPEN);
   const itemStatus = ITEM_STATUS_BY_TAB[tab];
   if (itemStatus) {
     next['items.item.status'] = itemStatus;
@@ -212,88 +215,27 @@ function addAndClause(filter, clause) {
   filter.$and.push(clause);
 }
 
-function applyStageFilter(filter, stage) {
-  if (!stage) return filter;
-  const s = String(stage).toUpperCase();
+async function applyStageFilter(filter, { stage, itemStatus, sellerEmployeeCode }) {
+  const derived = isDisplayStage(stage);
+  const raw = derived ? itemStatus : stage || itemStatus;
+  if (raw) applyTabCondition(filter, 'items.item.status', raw);
+  if (!derived) return;
 
-  switch (s) {
-    case 'TRACKING_PENDING':
-      filter['items.item.status'] = 'TRACKING_PENDING';
-      break;
-    case 'READY_FOR_SCALE':
-      addAndClause(filter, {
-        $or: [
-          { 'items.production.scaleStatus': 'NEED_SCALE' },
-          { 'items.item.status': 'NEED_PRODUCTION' },
-        ],
-      });
-      break;
-    case 'IN_SCALE':
-      filter['items.production.scaleStatus'] = 'NEED_SCALE';
-      filter['items.production.assignedDesignUserId'] = { $ne: null };
-      break;
-    case 'QC_PENDING':
-      filter['items.production.qcStatus'] = 'PENDING';
-      break;
-    case 'QC_REJECTED':
-      addAndClause(filter, {
-        $or: [
-          { 'items.production.qcStatus': 'REJECTED' },
-          { 'items.production.productionStatus': 'QC_REJECTED' },
-        ],
-      });
-      break;
-    case 'READY_TO_SEND_VENDOR':
-      addAndClause(filter, {
-        $or: [
-          { 'items.item.status': 'READY_TO_SEND_VENDOR' },
-          { 'items.production.productionStatus': 'READY_TO_SEND_VENDOR' },
-        ],
-      });
-      break;
-    case 'SENT_TO_VENDOR':
-      addAndClause(filter, {
-        $or: [
-          { 'items.item.status': 'SENT_TO_VENDOR' },
-          { 'items.production.productionStatus': 'SENT_TO_VENDOR' },
-        ],
-      });
-      break;
-    case 'SHIPPED':
-      addAndClause(filter, {
-        $or: [
-          { status: 'SHIPPED' },
-          { 'items.item.status': 'SHIPPED' },
-        ],
-      });
-      break;
-    case 'DELIVERED':
-      filter.deliveredAt = { $exists: true, $ne: null };
-      break;
-    case 'CANCELLED':
-      addAndClause(filter, {
-        $or: [
-          { status: 'CANCELLED' },
-          { 'items.item.status': 'CANCELLED' },
-        ],
-      });
-      break;
-    case 'OPEN_CASE':
-      filter.caseStatus = 'OPEN';
-      break;
-    case 'NEED_ADDRESS':
-      filter.addressValidationStatus = { $nin: [addressValidationStatuses.VALID, addressValidationStatuses.OVERRIDDEN] };
-      mergeStatusFilter(filter, activeOrderStatuses);
-      break;
-    case 'NEED_PSD':
-      filter.hasCurrentPsd = false;
-      mergeStatusFilter(filter, activeOrderStatuses);
-      break;
-    default:
-      filter['items.item.status'] = s;
-      break;
+  // Workflow facts can be stored as packed BSON. Decode scoped, active rows in
+  // batches and intersect with the original tab/search before sorting or paging.
+  const ids = [];
+  const cursor = OrderWorkbenchProjection.find({
+    ...filter, $and: [...(filter.$and || []), stageCandidates()],
+  }, stageFields).lean().cursor({ batchSize: 100 });
+  for await (const row of cursor) {
+    const visible = sellerEmployeeCode
+      ? (row.items || []).filter(entry => parseEmployeeCodeFromSku(entry.item?.sku) === sellerEmployeeCode)
+      : row.items;
+    if (deriveWorkbenchDisplayStatus(row.order, (visible || []).map(unpackWorkbenchItem)) === stage) {
+      ids.push(row._id);
+    }
   }
-  return filter;
+  addAndClause(filter, displayStageFilter(stage, ids));
 }
 
 function appendSearchFilters(filter, { search, employeeCode, vendorId } = {}) {
@@ -533,22 +475,26 @@ async function setListingVariantPsdById(variantId, psdTemplateAssetId, psdReadin
 }
 
 // Packed legacy groups must be decoded to reproduce the workflow stage and cost.
-const tableFields = Object.fromEntries([
-  'shop', 'case.title', 'order._id', 'order.id', 'order.externalOrderId', 'order.createdAt', 'order.orderedAt',
-  'order.shipByDate', 'order.status', 'order.buyer.name', 'order.currency', 'order.shopId',
-  'order.addressValidationStatus', 'order.shippingService.name', 'order.shippingService.level', 'order.caseStatus',
-  'items.item._id', 'items.item.id', 'items.item.status', 'items.item.sku', 'items.item.price',
+const workflowFields = [
+  'order.status', 'order.addressValidationStatus', 'order.caseStatus', 'items.item.status', 'items.item.sku',
   'items.item.customizationRawSummary.hasCustomization', 'items.customization.required',
   'items.customization.status', 'items.customization._packedBson', 'items.fulfillmentPlan.status',
   'items.fulfillmentPlan.vendorProduct.id', 'items.fulfillmentPlan.vendorProduct._id',
   'items.fulfillmentPlan.vendorCostCenter.id', 'items.fulfillmentPlan.vendorCostCenter._id',
-  'items.fulfillmentPlan.costEstimate', 'items.fulfillmentPlan.checks.internalTemplate.ok',
+  'items.fulfillmentPlan.checks.internalTemplate.ok',
   'items.fulfillmentPlan._packedBson', 'items.listing.psdReadiness.effectivePsdAssetId',
   'items.listing.psdTemplateAssetId', 'items.listing.defaultPsdTemplateAssetId',
   'items.production.status', 'items.production.productionStatus', 'items.production.qcStatus',
   'items.production.assignedDesignUserId', 'items.production.scaleStatus', 'items.production.blockers',
   'items.production.fileChecks.slotKey', 'items.production.fileChecks.inputAssetId', 'items.production._packedBson',
-  'items.tracking.status', 'items.tracking._packedBson', 'updatedAt',
+  'items.tracking.status', 'items.tracking._packedBson',
+];
+const stageFields = Object.fromEntries(workflowFields.map(path => [path, 1]));
+const tableFields = Object.fromEntries([
+  ...workflowFields, 'shop', 'case.title', 'order._id', 'order.id', 'order.externalOrderId',
+  'order.createdAt', 'order.orderedAt', 'order.shipByDate', 'order.deliveredAt', 'deliveredAt',
+  'order.buyer.name', 'order.currency', 'order.shopId', 'order.shippingService.name', 'order.shippingService.level',
+  'items.item._id', 'items.item.id', 'items.item.price', 'items.fulfillmentPlan.costEstimate', 'updatedAt',
 ].map(path => [path, 1]));
 
 async function readTrackingSlaPage(filter, direction, offset, limit, projection) {
@@ -604,10 +550,10 @@ function removeCachedPage(key) {
   pageCache.delete(key);
 }
 
-async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
+async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, sellerEmployeeCode, ...query } = {}) {
   const filter = applyTabFilter(buildSummaryFilter(query), tab);
-  applyStageFilter(filter, stage || itemStatus);
   appendSearchFilters(filter, { search, employeeCode, vendorId });
+  await applyStageFilter(filter, { stage, itemStatus, sellerEmployeeCode });
   const sortFields = parseSort(sort);
   const offset = getPaginationOffset({ page, limit });
   const projection = view === 'table' ? tableFields : undefined;
@@ -624,7 +570,16 @@ async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, s
               $map: {
                 input: { $ifNull: ['$items', []] },
                 as: 'entry',
-                in: { $ifNull: ['$$entry.item.quantity', 1] },
+                in: sellerEmployeeCode ? {
+                  $cond: [
+                    { $regexMatch: {
+                      input: { $ifNull: ['$$entry.item.sku', ''] },
+                      regex: `^${escapeRegex(sellerEmployeeCode)}-`, options: 'i',
+                    } },
+                    { $ifNull: ['$$entry.item.quantity', 1] },
+                    0,
+                  ],
+                } : { $ifNull: ['$$entry.item.quantity', 1] },
               },
             },
           },
@@ -645,10 +600,10 @@ async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, s
   };
 }
 
-async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, ...query } = {}) {
+async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, sellerEmployeeCode, ...query } = {}) {
   const filter = buildSummaryFilter(query);
-  applyStageFilter(filter, stage || itemStatus);
   appendSearchFilters(filter, { search, employeeCode, vendorId });
+  await applyStageFilter(filter, { stage, itemStatus, sellerEmployeeCode });
   const [result = {}] = await OrderWorkbenchProjection.aggregate([
     { $match: filter },
     { $group: tabCountGroupStage() },
