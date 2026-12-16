@@ -154,7 +154,8 @@ function toFulfillmentSubmissionTableDto(submission, manualVendorIds) {
   return {
     id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason,
     ...((manual || (status === vendorSubmissionStatuses.SUBMITTED && vendorId)) && { vendorId }),
-    ...(manual && { manual, sku, orderItemId }),
+    ...((manual || status === vendorSubmissionStatuses.SUBMITTED) && { sku }),
+    ...(manual && { manual, orderItemId }),
     ...(failureDetails && { failureDetails }),
     ...(awaitingPaymentAmount && { awaitingPaymentAmount }),
   };

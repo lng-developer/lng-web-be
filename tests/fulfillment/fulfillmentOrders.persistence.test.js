@@ -174,10 +174,11 @@ test('the table view keeps the information required for tracking, handoff and ro
   });
   expect(table.items[0].submissions[0]).not.toHaveProperty('vendorCost');
   const api = table.items[0].submissions.find(row => row.status === 'SUBMITTED');
-  expect(api).toMatchObject({ vendorId: String(apiVendor), vendorName: 'Print' });
-  for (const key of ['manual', 'sku', 'orderItemId', 'payloadSnapshot']) expect(api).not.toHaveProperty(key);
+  expect(api).toMatchObject({ vendorId: String(apiVendor), vendorName: 'Print', sku: 'S1-Red' });
+  for (const key of ['manual', 'orderItemId', 'payloadSnapshot']) expect(api).not.toHaveProperty(key);
   const pending = table.items[0].shipments.find(row => row.status === 'TRACKING_PENDING');
   expect(pending.marketplaceConfirmationStatus).toBe('SUBMITTED');
+  expect(pending).not.toHaveProperty('updatedAt');
   expect(pending).not.toHaveProperty('vendorShipMethod');
   expect(table.items[0].shipments.find(row => row.status === 'DELIVERED')).not.toHaveProperty('marketplaceConfirmationStatus');
 });
@@ -353,7 +354,8 @@ test('shows normalized tracking and Pacific dispatch dates in both fulfillment t
     reportedShippedAt: new Date('2025-05-30T01:30:00Z') });
   const label = shipment({ provider: 'MANUAL', trackingNumber: '9400111899223856922069',
     carrier: 'USPS', vendorShipMethod: 'USPS Ground Advantage' });
-  await shipments.insertMany([api, label]);
+  const pending = shipment({ vendorSubmissionId: id(), vendorExternalOrderId: '111-2345678-9012345' });
+  await shipments.insertMany([api, label, pending]);
   try {
     await service.rebuildSnapshot();
     process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = 'true';
@@ -361,6 +363,10 @@ test('shows normalized tracking and Pacific dispatch dates in both fulfillment t
       const result = await list({ view: 'table', fresh }, 'shipmentOnly').expect(200);
       expect(result.headers['server-timing']).toContain(fresh ? 'fulfillment-source' : 'fulfillment-snapshot');
       const records = result.body.data.items.flatMap(row => row.shipments);
+      expect(records.find(row => row.id === String(pending._id))).toMatchObject({
+        updatedAt: pending.updatedAt.toISOString(), provider: 'LNG_GROUP', status: 'TRACKING_PENDING',
+      });
+      expect(records.find(row => row.id === String(api._id))).not.toHaveProperty('updatedAt');
       expect(records.find(row => row.id === String(api._id))).toMatchObject({
         trackingNumber: api.trackingNumber,
         amazonPreview: { trackingNumber: '9400111899223856922069', carrierCode: 'USPS',
@@ -371,7 +377,7 @@ test('shows normalized tracking and Pacific dispatch dates in both fulfillment t
       });
     }
   } finally {
-    await shipments.deleteMany({ _id: { $in: [api._id, label._id] } });
+    await shipments.deleteMany({ _id: { $in: [api._id, label._id, pending._id] } });
     if (previous === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
     else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
   }

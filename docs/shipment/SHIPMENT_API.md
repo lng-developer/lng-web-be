@@ -72,7 +72,7 @@ For exact batch matching, pass `externalOrderIds=111-2222222-3333331,111-2222222
 
 ### Import before API vendor tracking arrives
 
-Preview candidates include `provider`. An API shipment must belong to a matching, submitted vendor order with a supported tracking identity. The initial import requires an empty tracking number and `TRACKING_PENDING`. It retains the API provider and sets `awaitingVendorTracking`. A ship date is a dispatch confirmation. Enter it only after the shipment actually left.
+Preview candidates include `provider`. An API shipment must belong to a matching, submitted vendor order with a supported tracking identity. Both direct entry and import require an empty tracking number and `TRACKING_PENDING` for the initial label. The fulfillment table supplies the submitted SKU and the pending shipment's `updatedAt` for guarded direct entry. Saving retains the API provider and sets `awaitingVendorTracking`. A ship date is a dispatch confirmation. Enter it only after the shipment actually left.
 
 Both scheduled vendor checks and operator rechecks include these shipments, even after Amazon confirmation. A missing or invalid vendor number leaves the import in place. Matching numbers clear the flag without reopening the Amazon confirmation. A different valid number replaces the provisional one and records both codes in the order timeline and audit. A shipped record returns to `PENDING` with `trackingChanged` for operator review. Scheduled Amazon uploads exclude these changed records. A successful confirmation clears the badge.
 
