@@ -73,7 +73,7 @@ const publicPort = {
   updateItemStatus: orderItemStatusTransitionService.transitionItemStatus,
   markOrderDelivered: orderItemStatusTransitionService.markOrderDelivered,
   updateItemExternalItemId: orderItemRepository.updateExternalItemId,
-  updateItemAsin: orderItemStatusTransitionService.updateItemAsin,
+  updateItemAsin: orderImportService.updateItemAsin,
   updateItemListingId: orderItemStatusTransitionService.updateItemListingId,
   relinkItemsForCatalogMerge: orderItemRepository.relinkItemsForCatalogMerge,
   firstTrackingDates: orderTimelineRepository.firstTrackingDates,

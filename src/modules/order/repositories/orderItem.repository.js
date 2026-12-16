@@ -321,11 +321,17 @@ async function updateExternalItemId(orderItemId, externalItemId) {
   ).lean();
 }
 
-async function updateAsin(orderItemId, asin) {
-  return OrderItem.findByIdAndUpdate(
-    orderItemId,
-    { $set: { asin } },
-    { returnDocument: 'after', runValidators: true },
+async function updateAsin(orderItemId, asin, { expectedSku, expectedAsin, normalization, session } = {}) {
+  const set = { asin };
+  if (normalization) {
+    set.sku = normalization.canonicalSku;
+    set['externalData.originalSku'] = normalization.originalSku;
+    set['externalData.skuNormalization'] = normalization;
+  }
+  return OrderItem.findOneAndUpdate(
+    { _id: orderItemId, ...(normalization && { sku: expectedSku, asin: expectedAsin ?? null }) },
+    { $set: set },
+    { returnDocument: 'after', runValidators: true, session },
   ).lean();
 }
 
