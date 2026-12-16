@@ -1,4 +1,6 @@
 const mongoose = require('mongoose');
+const config = require('../../../config');
+const { withOrderOperation } = require('./orderOperationAudit.service');
 const { isDuplicateKeyError } = require('../../../shared/utils/mongo');
 const shopPublic = require('../../shop/public');
 const hrPublic = require('../../hr/public');
@@ -9,6 +11,7 @@ const { orderTimelineSources } = require('../constants/orderTimelineSources');
 const { externalOrderSources } = require('../constants/externalOrderSources');
 const orderRepository = require('../repositories/order.repository');
 const orderItemRepository = require('../repositories/orderItem.repository');
+const { toOriginalSku } = require('../dtos/orderItem.dto');
 const orderReadinessService = require('./orderCostCenterStatus.service');
 const orderTimelineService = require('./orderTimeline.service');
 const orderWorkbenchProjectionService = require('./orderWorkbenchProjection.service');
@@ -28,17 +31,16 @@ const {
   validateDto,
 } = require('./orderImport.helpers');
 
-async function updateSkuAssignments(orderId, items) {
+async function resolveSkuAssignments(items) {
   const employeeCodes = listEmployeeCodesFromItems(items);
   const profiles = employeeCodes.length
     ? await hrPublic.listEmployeeProfilesByEmployeeCodes(employeeCodes)
     : [];
   const assignedStaffIds = [...new Set((profiles || []).map((profile) => profile.accountId).filter(Boolean).map(String))];
-  await orderRepository.updateAssignedStaffIds(orderId, assignedStaffIds);
-  return profiles || [];
+  return { profiles: profiles || [], assignedStaffIds };
 }
 
-async function syncWorkbenchSellers(orderId, items, profiles = []) {
+async function syncWorkbenchSellers(orderId, items, profiles = [], patch = {}, options = { source: 'ORDER_IMPORT' }) {
   const profilesByCode = new Map((profiles || [])
     .filter((profile) => profile?.employeeCode)
     .map((profile) => [String(profile.employeeCode).toUpperCase(), profile]));
@@ -50,8 +52,8 @@ async function syncWorkbenchSellers(orderId, items, profiles = []) {
     return orderWorkbenchProjectionService.updateOrderWorkbenchItem(
       orderId,
       getEntityId(item),
-      { seller: { employeeCode, name: profile?.fullName || null } },
-      { source: 'ORDER_IMPORT' },
+      { ...patch, seller: { employeeCode, name: profile?.fullName || null } },
+      options,
     );
   }).filter(Boolean));
 }
@@ -258,9 +260,72 @@ async function upsertOrder(dto, identity, now) {
   throw conflictError('Order changed during import. Retry the import.', { identity });
 }
 
-async function upsertItem({ item, dto, identity, orderId, importSources, now }) {
+async function normalizeAsinSeller(item, order, asin) {
+  if (item.salesChannelCode !== 'AMAZON' || !item.sku || !asin) return null;
+  return require('../../mapping/public').normalizeSkuForContext(toOriginalSku(item) || item.sku, {
+    shopId: item.shopId, salesChannelCode: item.salesChannelCode, marketplaceCode: item.marketplaceCode,
+    orderedAt: order.orderedAt, asin, requireAsinSellerRule: true,
+  });
+}
+
+async function applyAsinSeller(item, asin, normalization) {
+  const finance = require('../../finance/public');
+  const orderItemId = String(getEntityId(item));
+  const durable = config.finance?.durableRecalculationEnabled && config.redis.enabled;
+  const auth = { system: true, source: 'MAPPING' };
+  if (item.asin === asin && item.sku === normalization.canonicalSku) {
+    // A synchronous Finance write can fail after the order transaction commits.
+    if (!durable) {
+      const [snapshot] = await finance.listSnapshotsByOrderItemIds([orderItemId]);
+      if (snapshot?.seller?.employeeCode !== parseEmployeeCodeFromSku(item.sku)) {
+        await finance.recalculateOrderItem(orderItemId, auth);
+      }
+    }
+    return item;
+  }
+  const updated = await withOrderOperation(async (session) => {
+    const saved = await orderItemRepository.updateAsin(orderItemId, asin, {
+      expectedSku: item.sku, expectedAsin: item.asin, normalization, session,
+    });
+    if (!saved) throw conflictError('Order item changed during ASIN mapping', { orderItemId });
+    const items = await orderItemRepository.listAllByOrder(item.orderId, { select: 'sku', session });
+    const { profiles, assignedStaffIds } = await resolveSkuAssignments(items);
+    await orderRepository.updateAssignedStaffIds(item.orderId, assignedStaffIds, { session });
+    const options = { source: 'ORDER_ITEM_ASIN', session };
+    await orderWorkbenchProjectionService.updateOrderWorkbenchOrder(
+      item.orderId, { assignedStaffIds, 'order.assignedStaffIds': assignedStaffIds }, options,
+    );
+    await syncWorkbenchSellers(item.orderId, [saved], profiles, {
+      'item.asin': asin, 'item.sku': saved.sku, 'item.originalSku': normalization.originalSku,
+    }, options);
+    if (durable) {
+      await finance.requestSnapshotRecalculation({ orderItemId, reason: 'ASIN_SELLER_UPDATED' }, { session });
+    }
+    return saved;
+  });
+  if (!durable) await finance.recalculateOrderItem(orderItemId, auth);
+  return updated;
+}
+
+async function updateItemAsin(orderItemId, asin) {
+  const row = await orderItemRepository.findByIdWithOrder(orderItemId);
+  if (!row) return null;
+  const { item, order } = row;
+  const normalizedAsin = normalizeAmazonAsin(asin);
+  const normalization = await normalizeAsinSeller(item, order, normalizedAsin);
+  if (normalization) return applyAsinSeller(item, normalizedAsin, normalization);
+  const updated = await orderItemRepository.updateAsin(orderItemId, normalizedAsin || asin);
+  if (updated) {
+    await orderWorkbenchProjectionService.updateOrderWorkbenchItem(
+      updated.orderId, orderItemId, { 'item.asin': updated.asin }, { source: 'ORDER_ITEM_ASIN' },
+    );
+  }
+  return updated;
+}
+
+async function upsertItem({ item, dto, identity, order, orderId, importSources, now }) {
   const externalItemId = normalizeTrimmed(item.externalItemId);
-  const existingItem = await orderItemRepository.findByExternalIdentity({ orderId, externalItemId });
+  let existingItem = await orderItemRepository.findByExternalIdentity({ orderId, externalItemId });
 
   if (!existingItem) {
     try {
@@ -274,27 +339,31 @@ async function upsertItem({ item, dto, identity, orderId, importSources, now }) 
         throw error;
       }
 
-      const recoveredItem = await orderItemRepository.findByExternalIdentity({ orderId, externalItemId });
+      existingItem = await orderItemRepository.findByExternalIdentity({ orderId, externalItemId });
 
-      if (!recoveredItem) {
+      if (!existingItem) {
         throw conflictError('Duplicate order item detected but existing item could not be loaded', {
           orderId,
           externalItemId,
         });
       }
-
-      const orderItem = await orderItemRepository.updateFromExternalImport(
-        getEntityId(recoveredItem),
-        buildItemUpdatePayload(item, dto, now, importSources),
-      );
-
-      return { orderItem, created: false, updated: true };
     }
   }
 
+  const payload = buildItemUpdatePayload(item, dto, now, importSources);
+  if (identity.salesChannelCode === 'AMAZON' && !normalizeAmazonAsin(item.asin) && existingItem.asin) {
+    const normalization = await normalizeAsinSeller({ ...item, ...identity, shopId: dto.shopId }, order, existingItem.asin);
+    if (normalization) {
+      payload.set.sku = normalization.canonicalSku;
+      payload.set.externalData = {
+        ...item.externalData, originalSku: normalization.originalSku, skuNormalization: normalization,
+      };
+      delete payload.set.asin;
+    }
+  }
   const orderItem = await orderItemRepository.updateFromExternalImport(
     getEntityId(existingItem),
-    buildItemUpdatePayload(item, dto, now, importSources),
+    payload,
   );
 
   return { orderItem, created: false, updated: true };
@@ -416,6 +485,7 @@ async function importExternalOrder(externalOrderDto = {}) {
       item,
       dto: externalOrderDto,
       identity,
+      order,
       orderId,
       importSources,
       now,
@@ -441,7 +511,7 @@ async function importExternalOrder(externalOrderDto = {}) {
     itemResults.push({
       orderItemId: getEntityId(result.orderItem),
       externalItemId: normalizeTrimmed(item.externalItemId),
-      sku: normalizeTrimmed(item.sku || result.orderItem.sku),
+      sku: normalizeTrimmed(result.orderItem.sku || item.sku),
       rawRecordId: item.rawRecordId,
       created: result.created,
       updated: result.updated,
@@ -451,7 +521,8 @@ async function importExternalOrder(externalOrderDto = {}) {
     persistedItems.push(result.orderItem);
   }
 
-  const sellerProfiles = await updateSkuAssignments(orderId, externalOrderDto.items);
+  const { profiles: sellerProfiles, assignedStaffIds } = await resolveSkuAssignments(itemResults);
+  await orderRepository.updateAssignedStaffIds(orderId, assignedStaffIds);
 
   await orderReadinessService.updateCostCenterStatusForOrder(orderId);
   await orderReadinessService.updatePsdStatusForOrder(orderId);
@@ -497,6 +568,7 @@ async function importExternalOrder(externalOrderDto = {}) {
 
 module.exports = {
   importExternalOrder,
+  updateItemAsin,
   listUnchangedAmazonImportOrders,
   relinkImportedOrderFinance,
 };

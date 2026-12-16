@@ -8,6 +8,8 @@ jest.mock('../../src/modules/hr/public', () => ({
   listEmployeeProfilesByEmployeeCodes: jest.fn(),
 }));
 
+jest.mock('../../src/modules/mapping/public', () => ({ normalizeSkuForContext: jest.fn() }));
+
 jest.mock('../../src/modules/catalog/public', () => ({
   findOrCreateDraftListingForOrderItem: jest.fn(),
   getListingSummariesByIds: jest.fn().mockResolvedValue([]),
@@ -499,6 +501,32 @@ describe('orderImportService', () => {
     expect(orderItemRepository.updateFromExternalImport).toHaveBeenCalledWith(
       'item-1', expect.objectContaining({ set: expect.objectContaining({ asin: 'B0H7QZQX6H' }) }),
     );
+  });
+
+  test('a status report without ASIN keeps the ASIN seller for assignments and finance', async () => {
+    const order = { _id: 'order-1', shopId: 'shop-1', externalStatus: 'UNSHIPPED', orderedAt: new Date() };
+    const originalSku = 'J2605-PMTS-123';
+    const sku = 'J2508-PMTS-123';
+    const item = { _id: 'item-1', orderId: order._id, asin: 'B0HBBN933R', sku };
+    orderRepository.findByExternalIdentity.mockResolvedValueOnce(order);
+    orderRepository.updateFromExternalImport.mockResolvedValueOnce(order);
+    orderItemRepository.findByExternalIdentity.mockResolvedValueOnce(item);
+    orderItemRepository.updateFromExternalImport.mockResolvedValueOnce(item);
+    const mapping = require('../../src/modules/mapping/public');
+    const normalized = { originalSku, canonicalSku: sku, appliedRuleIds: ['specific'] };
+    mapping.normalizeSkuForContext.mockResolvedValueOnce(normalized);
+    await orderImportService.importExternalOrder({
+      ...oneItemDto, externalStatus: 'SHIPPED',
+      items: [{ ...oneItemDto.items[0], asin: null, sku: 'J2504-PMTS-123', externalData: { originalSku } }],
+    });
+    expect(mapping.normalizeSkuForContext).toHaveBeenCalledWith(originalSku, expect.objectContaining({
+      asin: item.asin, orderedAt: order.orderedAt, shopId: order.shopId,
+    }));
+    expect(orderItemRepository.updateFromExternalImport.mock.calls[0][1].set).toMatchObject({
+      sku, externalData: { originalSku, skuNormalization: normalized },
+    });
+    expect(hrPublic.listEmployeeProfilesByEmployeeCodes).toHaveBeenCalledWith(['J2508']);
+    expect(financePublic.relinkFinanceRowsForOrderItem).toHaveBeenCalledWith(expect.objectContaining({ sku }));
   });
 
   test('preserves the saved ASIN when a status update has a blank Amazon report ASIN', async () => {

@@ -84,6 +84,7 @@ async function seedProfile() {
     accountId: ids.requester,
     employeeCode: 'T5-EMP',
     fullName: 'Task Five Employee',
+    startDate: new Date('2026-01-01T00:00:00.000Z'),
     departmentId: ids.department,
     teamId: ids.team,
     status: 'ACTIVE',

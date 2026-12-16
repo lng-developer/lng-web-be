@@ -841,9 +841,13 @@ async function listActiveSkuNormalizeRulesForContext(context = {}, { includeRule
 
 async function normalizeSkuForContext(sku, context = {}) {
   const rules = await listActiveSkuNormalizeRulesForContext(context);
-  return applySkuNormalizeRules(sku, rules.filter((rule) => isOrderRuleEffective(rule, context.orderedAt)), {
+  const result = applySkuNormalizeRules(sku, rules.filter((rule) => isOrderRuleEffective(rule, context.orderedAt)), {
     asin: context.asin,
   });
+  if (context.requireAsinSellerRule && !rules.some((rule) => (
+    rule.asin && isSellerRule(rule) && result.appliedRuleIds.includes(toId(rule))
+  ))) return null;
+  return result;
 }
 
 async function normalizeAmazonAdsSellerRows(rows, context) {

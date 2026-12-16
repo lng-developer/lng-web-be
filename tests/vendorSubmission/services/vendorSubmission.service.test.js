@@ -952,6 +952,74 @@ describe('vendorSubmission.service', () => {
   });
 
 
+  describe('TwinklPrint shipping', () => {
+    const center = { id: vendorCostCenterId, sku: 'BLUE', metadata: { twinklprint: { printTech: 'DTF Print' } },
+      domesticShipping: { economyAmount: 850 }, priorityShipping: { economyAmount: 1350 } };
+    const snapshot = { ...submission.payloadSnapshot, fulfillQty: 1, vendorCostCenter: center,
+      orderSnapshot: { shippingService: { level: 'Standard' }, shippingAddress: { name: 'Test Buyer',
+        addressLine1: '1 Main St', city: 'Austin', stateOrProvinceCode: 'TX', postalCode: '78701',
+        countryCode: 'US', phoneMasked: '1234567890' } },
+      listing: { previewVendorUrl: 'https://example.com/mock.png' },
+      fileChecks: [{ slotKey: 'FRONT', outputVendorUrl: 'https://example.com/front.png' }],
+    };
+    const row = { ...submission, payloadSnapshot: snapshot };
+    const adapter = { ...require('../../../src/modules/vendorSubmission/services/submitAdapters/twinklprint.adapter'),
+      submitPayload: jest.fn() };
+    const submit = dryRun => service.submitToVendor(submissionId, { dryRun }, { system: true });
+
+    beforeEach(() => {
+      repository.findById.mockResolvedValue(row);
+      repository.claimReadyForSubmit.mockResolvedValue({ ...row, status: 'SUBMITTING' });
+      vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([center]);
+      vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'TWINKLPRINT', status: 'CONNECTED',
+        metadata: { printSize: '14x16', shippingMethod: 'Ground' } });
+      submitRegistry.getAdapter.mockReturnValue(adapter);
+      adapter.submitPayload.mockResolvedValue({ provider: 'TWINKLPRINT', externalId: '113-TEST-ORDER' });
+    });
+
+    test.each([
+      ['AMAZON', ' Expedited ', 'Priority'],
+      ['AMAZON', 'Standard', 'Standard'],
+      ['ETSY', 'Expedited', 'Ground'],
+    ])('uses the current %s %s service in preview and dispatch', async (salesChannelCode, level, expected) => {
+      orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ salesChannelCode, shippingService: { level } });
+      await expect(submit(true)).resolves.toMatchObject({ payload: { shipping_method: expected } });
+      await submit(false);
+      expect(adapter.submitPayload).toHaveBeenCalledWith(expect.objectContaining({ shipping_method: expected }), expect.any(Object));
+    });
+
+    test.each(['', 'Overnight'])('rejects unsupported Amazon shipping "%s" before claiming', async level => {
+      orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level } });
+      await expect(submit(false)).rejects.toThrow(/shipping service/i);
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('rejects a missing cost center instead of using the configured default', async () => {
+      orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Expedited' } });
+      repository.findById.mockResolvedValue({ ...row, payloadSnapshot: { ...snapshot, vendorCostCenter: { ...center, id: null } } });
+      await expect(submit(false)).rejects.toThrow(/without a cost center/);
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    });
+
+    test('does not use a domestic Standard rate for an international destination', async () => {
+      orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Standard' } });
+      repository.findById.mockResolvedValue({ ...row, payloadSnapshot: { ...snapshot,
+        orderSnapshot: { shippingAddress: { ...snapshot.orderSnapshot.shippingAddress, countryCode: 'CA' } } } });
+      await expect(submit(true)).rejects.toThrow(/Standard shipping is unavailable/);
+    });
+
+    test.each([true, false])('blocks the bundle if one SKU lacks Priority shipping (dryRun %s)', async dryRun => {
+      const second = { ...center, id: 'center-2', sku: 'RED' };
+      repository.findById.mockResolvedValue({ ...row, payloadSnapshot: { ...snapshot,
+        bundledItems: [snapshot, { ...snapshot, vendorCostCenter: second }] } });
+      vendorPublic.listActiveVendorCostCentersByIds.mockResolvedValue([center, { ...second, priorityShipping: { economyAmount: 0 } }]);
+      orderPublic.assertMarketplaceAllowsFulfillment.mockResolvedValue({ salesChannelCode: 'AMAZON', shippingService: { level: 'Expedited' } });
+      await expect(submit(dryRun)).rejects.toThrow(/Priority shipping is unavailable/);
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(adapter.submitPayload).not.toHaveBeenCalled();
+    });
+  });
+
   test('insufficient balance completes the handoff and preserves the remote ID for payment', async () => {
     const provider = 'TWINKLPRINT';
     const metadata = { autoPlace: true, printSize: '14x16', shippingMethod: 'Standard' };

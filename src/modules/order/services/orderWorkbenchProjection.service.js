@@ -9,6 +9,7 @@ const { packWorkbenchItem, unpackWorkbenchItem, compactWorkbenchItem, compactWri
 
 const ITEM_PATCH_FIELDS = new Set([
   'item.quantity',
+  'item.sku', 'item.originalSku',
   'item.listingImageAssetId',
   'item.status', 'item.asin', 'item.listingId', 'item.csNote', 'seller', 'listing', 'customization', 'fulfillmentPlan', 'listingVariant', 'production', 'tracking',
 ]);

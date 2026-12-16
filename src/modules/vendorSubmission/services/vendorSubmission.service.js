@@ -268,14 +268,27 @@ async function refreshSubmissionOrderSnapshot(submission, currentOrder) {
   return updateReadySnapshot(submission._id || submission.id, nextSnapshot, submission.__v);
 }
 
-async function refreshSubmissionVendorCostCenter(submission, provider) {
+function twinklprintAmazonShipping(order, address) {
+  const level = String(order.shippingService?.level || '').trim().toLowerCase();
+  if (level === 'expedited') return { method: 'Priority', rate: 'priorityShipping' };
+  if (level === 'standard') {
+    const domestic = String(address?.countryCode || '').trim().toUpperCase() === 'US';
+    return { method: 'Standard', rate: domestic ? 'domesticShipping' : 'internationalShipping' };
+  }
+  throw validationError('Amazon shipping service is missing or unsupported for TwinklPrint');
+}
+
+async function refreshSubmissionVendorCostCenter(submission, provider, twinklprintShipping) {
   const snapshot = submission.payloadSnapshot || {};
   const snapshots = [snapshot, ...(snapshot.bundledItems || [])];
   const ids = [...new Set(snapshots
     .filter((item) => provider === 'TWINKLPRINT' || !item.vendorCostCenter?.sku)
     .map((item) => item.vendorCostCenter?.id || item.vendorCostCenter?._id)
     .filter(Boolean).map(String))];
-  if (!ids.length) return submission;
+  if (!ids.length) {
+    if (twinklprintShipping) throw validationError('Cannot verify TwinklPrint shipping without a cost center');
+    return submission;
+  }
   const rows = await vendorPublic.listActiveVendorCostCentersByIds(ids);
   const byId = new Map((rows || []).map((row) => [String(row.id || row._id), row]));
   const refresh = (item) => {
@@ -285,6 +298,9 @@ async function refreshSubmissionVendorCostCenter(submission, provider) {
     if (provider === 'TWINKLPRINT') {
       if (!row?.metadata?.twinklprint?.printTech || (current.sku && current.sku !== row.sku)) {
         throw validationError('Refresh the TwinklPrint catalog and verify SKU availability before submitting');
+      }
+      if (twinklprintShipping && !(row[twinklprintShipping.rate]?.economyAmount > 0)) {
+        throw validationError(`TwinklPrint ${twinklprintShipping.method} shipping is unavailable for SKU ${row.sku}`);
       }
       return { ...item, vendorCostCenter: { ...current, sku: row.sku, printMethod: row.printMethod,
         metadata: { twinklprint: { printTech: row.metadata.twinklprint.printTech } } } };
@@ -1754,7 +1770,10 @@ async function submitToVendor(submissionId, payload = {}, authContext, retry = n
     submission = await bundleReadySiblingSubmissions(submission, authContext, provider);
     if (retry) retry.__v = submission.__v;
   }
-  submission = await refreshSubmissionVendorCostCenter(submission, provider);
+  const twinklprintShipping = provider === 'TWINKLPRINT' && currentOrder?.salesChannelCode === 'AMAZON'
+    ? twinklprintAmazonShipping(currentOrder, submission.payloadSnapshot?.orderSnapshot?.shippingAddress)
+    : null;
+  submission = await refreshSubmissionVendorCostCenter(submission, provider, twinklprintShipping);
   if (retry) retry.__v = submission.__v;
   const fulfillmentOrder = await refreshLngFulfillmentOrder(submission, authContext);
   if (fulfillmentOrder) {
@@ -1774,7 +1793,10 @@ async function submitToVendor(submissionId, payload = {}, authContext, retry = n
     throw validationError('Vendor credentials are not configured');
   }
   const order = provider === 'BURGERPRINTS' ? await orderPublic.findById(submission.orderId) : undefined;
-  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order, metadata: integration.metadata };
+  const metadata = twinklprintShipping
+    ? { ...integration.metadata, shippingMethod: twinklprintShipping.method }
+    : integration.metadata;
+  const payloadOptions = { adapter, operationKey, sandbox, burgerprintsCredential, order, metadata };
   const reserveClientId = ['MANGOTEE', 'PRINTWAY', 'MERCHIZE', 'BURGERPRINTS', 'TWINKLPRINT', 'BEEFUL'].includes(provider);
   const beeCredential = provider === 'BEEFUL'
     ? await vendorPublic.getVendorIntegrationCredential(vendorId, provider, { refreshIfExpiring: false })
