@@ -60,6 +60,16 @@ Preview and PATCH share the following tracking fields. Only PATCH requires the v
 
 Leave `shipDate` blank for labels. A Pacific calendar date confirms dispatch. An existing code requires explicit `replace: true` when confirming or editing. A shipped item cannot revert to a label. Ordinary edits require a pending or failed marketplace confirmation. Manual shipment edits and marketplace command creation check the stored version before committing. Sending a command does not confirm marketplace acceptance.
 
+### Filter and export pending tracking
+
+For tracked shipments, `GET /api/fulfillment/orders?view=table` includes `amazonPreview` with normalized `trackingNumber`, `carrierCode`, `shipMethod` and Pacific `shipDate` (YYYY-MM-DD). Missing values are null. `shipDateEstimated: true` marks an estimated date. This read-only preview uses shipment data and does not confirm dispatch or change the stored tracking number.
+
+Use `GET /api/fulfillment/orders?view=table&fresh=true` with the active filters when exporting pending tracking. Submitted API and manual vendor rows include `vendorId` when available. Pending shipment rows include their stored `marketplaceConfirmationStatus` so the export can exclude submitted and confirmed uploads. The table keeps the existing shop and seller access rules.
+
+Use `sort=-lastTrackingCheckedAt` for newest tracking checks first, or `sort=lastTrackingCheckedAt` for oldest first. The order takes its latest check from visible, current shipments. Orders without a check come last in both directions. Ties use the most recent order update, then order and shop IDs. Sorting applies before pagination. Omitting `sort` keeps the API default of `-updatedAt`.
+
+For exact batch matching, pass `externalOrderIds=111-2222222-3333331,111-2222222-3333332`. Supply 1–100 comma-separated values, up to 160 characters per ID and 4,000 characters in total. The server trims values, removes duplicates and matches the displayed order ID case-sensitively before pagination. Other filters still apply. Empty entries and combining the batch with the partial search `externalOrderId` return HTTP 400. The same batch filter applies to `GET /api/fulfillment/pending-tracking/shipment-ids` and `POST /api/fulfillment/tracking-recheck-jobs`.
+
 ### Import before API vendor tracking arrives
 
 Preview candidates include `provider`. An API shipment must belong to a matching, submitted vendor order with a supported tracking identity. The initial import requires an empty tracking number and `TRACKING_PENDING`. It retains the API provider and sets `awaitingVendorTracking`. A ship date is a dispatch confirmation. Enter it only after the shipment actually left.

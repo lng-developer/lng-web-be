@@ -153,7 +153,8 @@ function toFulfillmentSubmissionTableDto(submission, manualVendorIds) {
     || (status === vendorSubmissionStatuses.READY && (!provider || provider === 'MANUAL') && manualVendorIds?.has(vendorId));
   return {
     id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason,
-    ...(manual && { manual, sku, vendorId, orderItemId }),
+    ...((manual || (status === vendorSubmissionStatuses.SUBMITTED && vendorId)) && { vendorId }),
+    ...(manual && { manual, sku, orderItemId }),
     ...(failureDetails && { failureDetails }),
     ...(awaitingPaymentAmount && { awaitingPaymentAmount }),
   };

@@ -1,7 +1,8 @@
 const mongoose = require('mongoose');
 const { escapeRegex } = require('../../../shared/utils/search');
 const { getPaginationOffset } = require('../../../shared/utils/pagination');
-const { snapshotSourceStages, searchRegex, objectId, nonemptyString } = require('./fulfillmentOrder.repository');
+const { snapshotSourceStages, searchRegex, objectId, nonemptyString, cancelledLookup, lastTrackingCheck } =
+  require('./fulfillmentOrder.repository');
 
 const COLLECTION = 'fulfillment_order_snapshots';
 const STATE = 'state';
@@ -68,16 +69,7 @@ async function rebuild(sources, identity, shopCollection, statuses) {
       pipeline: [{ $project: { _id: 0, name: 1 } }],
       as: 'shop',
     } },
-    { $lookup: {
-      from: first.collection,
-      localField: 'records.cancellationLookupId',
-      foreignField: '_id',
-      pipeline: [
-        { $match: { status: statuses.submissions.CANCELLED } },
-        { $project: { shopId: 1, orderItemId: 1 } },
-      ],
-      as: 'cancelled',
-    } },
+    cancelledLookup(first.collection, 'records.cancellationLookupId', statuses.submissions.CANCELLED),
     { $project: {
       externalOrderId: { $cond: [
         { $eq: [{ $first: '$order.shopId' }, '$_id.shopId'] }, { $first: '$order.externalOrderId' }, null,
@@ -114,13 +106,14 @@ const progressFields = {
   DELIVERED: 'delivered',
 };
 
-async function list(query, scopes) {
+async function list(query, scopes, statuses) {
   const readSubmissions = shopScope(scopes.submissions);
   const readShipments = shopScope(scopes.shipments);
   const shopIds = query.shopId ? [new mongoose.Types.ObjectId(query.shopId)]
     : scopes.submissions === null || scopes.shipments === null ? null
       : [...scopes.submissions, ...scopes.shipments];
   const orderRegex = searchRegex(query.externalOrderId);
+  const externalOrderId = { $ifNull: ['$externalOrderId', '$visible.externalOrderId', null] };
   const trackingRegex = query.trackingNumber && new RegExp(escapeRegex(query.trackingNumber), 'i');
   const progress = progressFields[query.progress];
   const match = {
@@ -129,6 +122,7 @@ async function list(query, scopes) {
     ...(query.provider && { 'visible.providers': query.provider }),
     ...(trackingRegex && { 'visible.trackingNumbers': trackingRegex }),
     ...(orderRegex && { $or: [{ externalOrderId: orderRegex }, { 'visible.sourceOrderIds': orderRegex }] }),
+    ...(query.externalOrderIds && { $expr: { $in: [externalOrderId, { $literal: query.externalOrderIds }] } }),
     ...((query.dateFrom || query.dateTo) && { 'visible.updatedAt': {
       ...(query.dateFrom && { $gte: new Date(`${query.dateFrom}T00:00:00.000Z`) }),
       ...(query.dateTo && { $lte: new Date(`${query.dateTo}T23:59:59.999Z`) }),
@@ -137,6 +131,7 @@ async function list(query, scopes) {
   const sort = query.sort || '-updatedAt';
   const descending = sort.startsWith('-');
   const sortField = `visible.${descending ? sort.slice(1) : sort}`;
+  const byCheck = sortField === 'visible.lastTrackingCheckedAt';
   const [result] = await snapshot().aggregate([
     ...(shopIds ? [{ $match: { $or: [{ _id: STATE }, { '_id.shopId': { $in: shopIds } }] } }] : []),
     { $set: {
@@ -152,12 +147,16 @@ async function list(query, scopes) {
       state: [{ $match: { _id: STATE } }, { $project: { builtAt: 1, version: 1 } }],
       rows: [
         { $match: match },
+        ...(byCheck ? [{ $set: { 'visible.lastTrackingCheckedAt': {
+          $cond: ['$showShipments', lastTrackingCheck(statuses.shipments.CANCELLED), null],
+        } } }] : []),
         { $set: { missingSortDate: { $eq: [{ $ifNull: [`$${sortField}`, null] }, null] } } },
-        { $sort: { missingSortDate: 1, [sortField]: descending ? -1 : 1, '_id.orderId': -1, '_id.shopId': -1 } },
+        { $sort: { missingSortDate: 1, [sortField]: descending ? -1 : 1, ...(byCheck && { 'visible.updatedAt': -1 }),
+          '_id.orderId': -1, '_id.shopId': -1 } },
         { $skip: getPaginationOffset(query) },
         { $limit: query.limit },
         { $project: {
-          externalOrderId: { $ifNull: ['$externalOrderId', '$visible.externalOrderId', null] },
+          externalOrderId,
           shopName: 1,
           itemCount: '$visible.itemCount',
           updatedAt: '$visible.updatedAt',

@@ -53,6 +53,10 @@ function sourceStages(source, identity, query, { selection = false, prefilter, s
       ...(source.kind === 'submissions' && { lastSubmittedAt: dateValue('$submittedAt') }),
       ...(source.kind === 'shipments' && {
         lastShippedAt: dateValue('$shippedAt'),
+        ...(query.sort?.endsWith('lastTrackingCheckedAt') && { trackingRecord: {
+          vendorSubmissionId: objectId('$vendorSubmissionId'), orderItemId: '$orderItemId', shopId: '$shopId',
+          lastCheckedAt: '$lastCheckedAt', status: '$status',
+        } }),
         ...(query.trackingNumber && { trackingNumber: nonemptyString('$trackingNumber') }),
         ...(snapshot && { cancellationLookupId: objectId('$vendorSubmissionId') }),
         ...(selection && {
@@ -140,7 +144,7 @@ function progressMatch(progress) {
   }
 }
 
-function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection }) {
+function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection, sort }) {
   const submission = { $eq: ['$kind', 'submissions'] };
   const shipment = { $eq: ['$kind', 'shipments'] };
   const activeShipment = { $and: [shipment, { $ne: ['$status', statuses.shipments.CANCELLED] }] };
@@ -150,6 +154,7 @@ function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provide
     updatedAt: { $max: '$updatedAt' },
     lastSubmittedAt: { $max: '$lastSubmittedAt' },
     lastShippedAt: { $max: '$lastShippedAt' },
+    ...(sort?.endsWith('lastTrackingCheckedAt') && { shipmentRecords: { $push: '$trackingRecord' } }),
     ...(selection
       ? { candidates: { $push: { $cond: [
         { $and: [shipment, { $eq: ['$rawProvider', { $literal: provider }] },
@@ -200,28 +205,62 @@ function matchingOrders(query, sources, identity, statuses, selection = false) {
     ...others.map((source) => ({ $unionWith: {
       coll: source.collection, pipeline: sourceStages(source, identity, query, { selection }),
     } })),
-    groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection }),
+    groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection, sort: query.sort }),
     ...(selection ? [{ $match: { ...filter, 'candidates.0': { $exists: true } } }]
       : Object.keys(filter).length ? [{ $match: filter }] : []),
-    ...(externalOrderRegex ? [
+    ...(externalOrderRegex || query.externalOrderIds ? [
       ...orderIdentityStages(identity),
-      { $match: { $or: [{ externalOrderId: externalOrderRegex }, { sourceMatchesSearch: 1 }] } },
+      { $match: query.externalOrderIds
+        ? { externalOrderId: { $in: query.externalOrderIds } }
+        : { $or: [{ externalOrderId: externalOrderRegex }, { sourceMatchesSearch: 1 }] } },
     ] : []),
   ];
 }
 
-async function list(query, sources, identity, statuses) {
+function cancelledLookup(collection, localField, status) {
+  return { $lookup: {
+    from: collection, localField, foreignField: '_id',
+    pipeline: [{ $match: { status } }, { $project: { shopId: 1, orderItemId: 1 } }],
+    as: 'cancelled',
+  } };
+}
+
+// Match applyCurrentShipments even when the operator cannot read submission details.
+function lastTrackingCheck(cancelledStatus) {
+  const superseded = { $anyElementTrue: [{ $map: {
+    input: '$cancelled', as: 'sub', in: { $and: [
+      { $eq: [objectId('$$ship.vendorSubmissionId'), '$$sub._id'] },
+      { $eq: [nonemptyString('$$ship.shopId'), nonemptyString('$$sub.shopId')] },
+      { $eq: [nonemptyString('$$ship.orderItemId'), nonemptyString('$$sub.orderItemId')] },
+    ] },
+  } }] };
+  return { $max: { $map: {
+    input: '$shipmentRecords', as: 'ship',
+    in: { $cond: [
+      { $or: [{ $eq: ['$$ship.status', cancelledStatus] }, superseded] }, null, dateValue('$$ship.lastCheckedAt'),
+    ] },
+  } } };
+}
+
+async function list(query, sources, identity, statuses, submissionCollection) {
   const [first] = sources;
   if (!first) return { rows: [], total: 0 };
   const sort = query.sort || '-updatedAt';
   const descending = sort.startsWith('-');
   const sortField = descending ? sort.slice(1) : sort;
+  const byCheck = sortField === 'lastTrackingCheckedAt';
   const pipeline = [
     ...matchingOrders(query, sources, identity, statuses),
     { $facet: {
       rows: [
+        ...(byCheck ? [
+          cancelledLookup(submissionCollection, 'shipmentRecords.vendorSubmissionId', statuses.submissions.CANCELLED),
+          { $set: { lastTrackingCheckedAt: lastTrackingCheck(statuses.shipments.CANCELLED) } },
+          { $unset: ['shipmentRecords', 'cancelled'] },
+        ] : []),
         { $set: { missingSortDate: { $eq: [`$${sortField}`, null] } } },
-        { $sort: { missingSortDate: 1, [sortField]: descending ? -1 : 1, '_id.orderId': -1, '_id.shopId': -1 } },
+        { $sort: { missingSortDate: 1, [sortField]: descending ? -1 : 1, ...(byCheck && { updatedAt: -1 }),
+          '_id.orderId': -1, '_id.shopId': -1 } },
         { $skip: getPaginationOffset(query) },
         { $limit: query.limit },
         { $project: {
@@ -241,7 +280,7 @@ async function listPendingShipmentIds(query, sources, identity, statuses, cancel
   if (!shipment || writeShops?.length === 0) return { rows: [], total: 0 };
   const { externalOrderId, dateFrom, dateTo, trackingNumber, provider } = query;
   // Date, order and tracking searches can match a sibling record in the same fulfillment order.
-  const groupByOrder = Boolean(externalOrderId || dateFrom || dateTo || trackingNumber);
+  const groupByOrder = Boolean(externalOrderId || query.externalOrderIds || dateFrom || dateTo || trackingNumber);
   const pipeline = groupByOrder ? [
     ...matchingOrders(query, sources, identity, statuses, true),
     { $unwind: '$candidates' },
@@ -290,4 +329,5 @@ async function listPendingShipmentIds(query, sources, identity, statuses, cancel
   return { rows: result?.rows || [], total: result?.total[0]?.count || 0 };
 }
 
-module.exports = { list, listPendingShipmentIds, snapshotSourceStages, searchRegex, objectId, nonemptyString };
+module.exports = { list, listPendingShipmentIds, snapshotSourceStages, searchRegex, objectId, nonemptyString,
+  cancelledLookup, lastTrackingCheck };
