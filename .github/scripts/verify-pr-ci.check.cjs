@@ -3,9 +3,9 @@ const { test } = require('node:test');
 const verify = require('./verify-pr-ci.cjs');
 
 function fixture() {
-  const pr = { number: 42, merged: true, merge_commit_sha: 'merged', base: { ref: 'develop' }, head: { sha: 'head', repo: { full_name: 'org/repo' } } };
-  const run = { id: 7, event: 'pull_request', status: 'completed', conclusion: 'success', head_sha: 'head', head_repository: { full_name: 'org/repo' }, path: '.github/workflows/ci.yml', run_attempt: 1 };
-  const artifact = { id: 8, name: 'build-tree123', expired: false, workflow_run: { id: 7, head_sha: 'head' } };
+  const pr = { number: 42, merged: true, merge_commit_sha: 'merged', base: { ref: 'develop' }, head: { ref: 'feature/test', sha: 'head', repo: { full_name: 'org/repo' } } };
+  const run = { id: 7, event: 'pull_request', status: 'completed', conclusion: 'success', head_branch: pr.head.ref, head_sha: 'head', head_repository: { full_name: 'org/repo' }, path: '.github/workflows/ci.yml', run_attempt: 1 };
+  const artifact = { id: 8, name: 'build-develop-tree123', expired: false, workflow_run: { id: 7, head_sha: 'head' } };
   const jobs = [{ name: 'test', conclusion: 'success' }, { name: 'build', conclusion: 'success' }];
   const state = { prs: [pr], runs: [run], artifacts: [artifact], jobs, tip: 'merged' };
   const github = { rest: { repos: { listPullRequestsAssociatedWithCommit: 'prs' },
@@ -23,6 +23,57 @@ test('merge commit with identical tested tree selects immutable PR artifact', as
   const { args } = fixture();
   assert.deepEqual(await verify(args), { runId: 7, artifactId: 8, tree: 'tree123', prNumber: 42 });
 });
+
+function release(source = 'hotfix/urgent') {
+  const f = fixture();
+  f.args.context.ref = 'refs/heads/main';
+  f.pr.base.ref = 'main';
+  f.run.head_branch = f.pr.head.ref = source;
+  f.artifact.name = 'build-main-tree123';
+  f.state.jobs.push({ name: 'release-source', conclusion: 'success' });
+  return f;
+}
+
+test('hotfix deploys using the exact main PR tree without develop', async () => {
+  const f = release();
+  assert.equal((await verify(f.args)).artifactId, 8);
+});
+
+test('manual main deployments still require the tested hotfix tree', async () => {
+  const f = release();
+  f.args.context.eventName = 'workflow_dispatch';
+  assert.equal((await verify(f.args)).artifactId, 8);
+  f.state.artifacts = [];
+  await assert.rejects(verify(f.args), /artifact/);
+});
+
+test('a develop promotion only requires the successful release-source check', async () => {
+  const f = release('develop');
+  f.state.jobs = f.state.jobs.slice(-1);
+  f.state.artifacts = [];
+  assert.equal((await verify(f.args)).prNumber, 42);
+  f.state.jobs = [];
+  await assert.rejects(verify(f.args), /release-source/);
+});
+
+for (const [name, change] of [
+  ['unapproved source', f => { f.run.head_branch = f.pr.head.ref = 'feature/urgent'; }],
+  ['empty hotfix name', f => { f.run.head_branch = f.pr.head.ref = 'hotfix/'; }],
+  ['nested hotfix branch', f => { f.run.head_branch = f.pr.head.ref = 'hotfix/one/two'; }],
+  ['fork', f => { f.pr.head.repo.full_name = 'other/repo'; }],
+  ['direct push', f => { f.state.prs = []; }],
+  ['stale main', f => { f.state.tip = 'newer'; }],
+  ['other branch with same SHA', f => { f.run.head_branch = 'develop'; }],
+  ['failed test', f => { f.state.jobs[0].conclusion = 'failure'; }],
+  ['skipped source check', f => { f.state.jobs.at(-1).conclusion = 'skipped'; }],
+  ['develop artifact', f => { f.artifact.name = 'build-develop-tree123'; }],
+  ['different merged tree', f => { f.artifact.name = 'build-main-other'; }],
+]) {
+  test(`main blocks ${name}`, async () => {
+    const f = release(); change(f);
+    await assert.rejects(verify(f.args));
+  });
+}
 for (const [name, change] of [
   ['direct push', f => { f.state.prs = []; }],
   ['unmerged PR', f => { f.pr.merged = false; }],
