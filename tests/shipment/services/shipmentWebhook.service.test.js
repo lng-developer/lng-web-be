@@ -249,7 +249,7 @@ describe('shipmentWebhook.service', () => {
     const result = await service.receiveVendorWebhook('printway', req({
       body: {
         vendorSubmissionId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
         carrier: 'USPS',
         shipMethod: 'USPS Priority Mail',
         status: 'shipped',
@@ -261,14 +261,14 @@ describe('shipmentWebhook.service', () => {
       _id: shipmentId,
       carrier: 'USPS',
       vendorShipMethod: 'USPS Priority Mail',
-      trackingNumber: '9400111899223850000001',
+      trackingNumber: '9400111899223850000008',
       status: 'SHIPPED',
     })]);
     expect(webhookLogRepository.create).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'PRINTWAY',
       outcome: 'SUCCESS',
       shopId: submission.shopId,
-      trackingNumber: '9400111899223850000001',
+      trackingNumber: '9400111899223850000008',
       carrier: 'USPS',
     }));
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
@@ -298,6 +298,19 @@ describe('shipmentWebhook.service', () => {
     expect(shipments[0]).toMatchObject({ trackingNumber: '9214490123456700000018', observedDispatchedAt: expect.any(Date) });
   });
 
+  test('a late label date replaces a Pacific estimate after automatic polling stops', async () => {
+    shipments.push({ _id: shipmentId, vendorSubmissionId, orderId, orderItemId, shopId: submission.shopId,
+      status: 'SHIPPED', carrier: 'USPS', trackingNumber: '9214490123456700000018',
+      shippedAt: new Date('2025-12-13'), observedDispatchedAt: new Date('2025-12-13') });
+    getTrackingAdapter.mockReturnValue({ normalizeTracking: () => ({
+      provider: 'PRINTWAY', vendorSubmissionId, vendorStatus: 'shipped', vendorShipDate: '2025-12-12',
+    }) });
+    await service.receiveVendorWebhook('printway', req());
+    expect(shipments[0]).toMatchObject({
+      vendorShipDate: '2025-12-12', shippedAt: new Date('2025-12-12'), reportedShippedAt: null,
+    });
+  });
+
   test('rejects different tracking on an already delivered shipment', async () => {
     shipments.push({ _id: shipmentId, vendorSubmissionId, orderId, orderItemId, shopId: submission.shopId, status: 'DELIVERED', carrier: 'USPS', trackingNumber: 'OLDTRACK123456' });
     await expect(service.receiveVendorWebhook('printway', req({ body: { vendorSubmissionId, trackingNumber: 'NEWTRACK123456', carrier: 'USPS', status: 'delivered' } }))).rejects.toMatchObject({ statusCode: 409 });
@@ -308,7 +321,7 @@ describe('shipmentWebhook.service', () => {
     const result = await service.receiveVendorWebhook('printway', req({
       body: {
         vendorSubmissionId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
         status: 'delivered',
       },
     }));
@@ -326,7 +339,7 @@ describe('shipmentWebhook.service', () => {
       shopId: submission.shopId,
       status: 'SHIPPED',
       carrier: 'USPS',
-      trackingNumber: '9400111899223850000001',
+      trackingNumber: '9400111899223850000008',
     });
 
     await expect(service.receiveVendorWebhook('printway', req({
@@ -338,7 +351,7 @@ describe('shipmentWebhook.service', () => {
     const result = await service.receiveVendorWebhook('printway', req({
       body: {
         vendorSubmissionId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
         status: 'return_to_sender',
       },
     }));
@@ -405,7 +418,7 @@ describe('shipmentWebhook.service', () => {
     await expect(service.receiveVendorWebhook('printway', req({
       body: {
         vendorSubmissionId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
         status: 'shipped',
       },
     }))).resolves.toMatchObject({
@@ -430,7 +443,7 @@ describe('shipmentWebhook.service', () => {
     await expect(service.receiveVendorWebhook('printway', req({
       body: {
         vendorSubmissionId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
         status: 'cancelled',
       },
     }))).resolves.toMatchObject({
@@ -445,7 +458,7 @@ describe('shipmentWebhook.service', () => {
     await expect(service.receiveVendorWebhook('printway', req({
       body: {
         vendorSubmissionId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
         status: 'cancelled',
       },
     }))).resolves.toMatchObject({
@@ -474,7 +487,7 @@ describe('shipmentWebhook.service', () => {
       shopId: submission.shopId,
       status: 'SHIPPED',
       carrier: 'USPS',
-      trackingNumber: '9400111899223850000001',
+      trackingNumber: '9400111899223850000008',
     });
 
     await expect(service.receiveVendorWebhook('printway', returnedWithoutTracking))
@@ -513,7 +526,7 @@ describe('shipmentWebhook.service', () => {
       secret: 'test-secret',
       body: {
         vendorSubmissionId,
-        tracking_number: '9400111899223850000001',
+        tracking_number: '9400111899223850000008',
         status: 'delivered',
       },
     });
@@ -524,8 +537,8 @@ describe('shipmentWebhook.service', () => {
     expect(shipments).toEqual([expect.objectContaining({
       _id: shipmentId,
       vendorSubmissionId,
-      carrier: 'MERCHIZE',
-      trackingNumber: '9400111899223850000001',
+      carrier: 'USPS',
+      trackingNumber: '9400111899223850000008',
       status: 'DELIVERED',
     })]);
   });
@@ -537,7 +550,7 @@ describe('shipmentWebhook.service', () => {
     ]);
 
     const result = await service.receiveVendorWebhook('printway', req({
-      body: { orderItemId, trackingNumber: '9400111899223850000001' },
+      body: { orderItemId, trackingNumber: '9400111899223850000008' },
     }));
 
     expect(result).toMatchObject({ statusCode: 202, data: { reason: 'AMBIGUOUS_SUBMISSION' } });
@@ -549,7 +562,7 @@ describe('shipmentWebhook.service', () => {
     vendorSubmissionPublic.getByProviderExternalOrderId.mockResolvedValue(null);
 
     const result = await service.receiveVendorWebhook('printway', req({
-      body: { orderItemId, order_id: 'PW-OLD', trackingNumber: '9400111899223850000001' },
+      body: { orderItemId, order_id: 'PW-OLD', trackingNumber: '9400111899223850000008' },
     }));
 
     expect(vendorSubmissionPublic.getByProviderExternalOrderId).toHaveBeenCalledWith({
@@ -563,7 +576,7 @@ describe('shipmentWebhook.service', () => {
     vendorSubmissionPublic.guardSubmittedTrackingWrite.mockResolvedValue(false);
 
     const result = await service.receiveVendorWebhook('printway', req({
-      body: { vendorSubmissionId, trackingNumber: '9400111899223850000001' },
+      body: { vendorSubmissionId, trackingNumber: '9400111899223850000008' },
     }));
 
     expect(result).toMatchObject({ statusCode: 202, data: { reason: 'NO_LONGER_ELIGIBLE' } });
@@ -577,7 +590,7 @@ describe('shipmentWebhook.service', () => {
     const result = await service.receiveVendorWebhook('printway', req({
       body: {
         orderItemId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
       },
     }));
 
@@ -681,7 +694,7 @@ describe('shipmentWebhook.service', () => {
     await expect(service.receiveVendorWebhook('printway', req({
       body: {
         vendorSubmissionId,
-        trackingNumber: '9400111899223850000001',
+        trackingNumber: '9400111899223850000008',
       },
     }))).rejects.toThrow('boom');
 

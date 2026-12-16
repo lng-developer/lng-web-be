@@ -273,9 +273,6 @@ describe('vendorSubmission.repository', () => {
             expect.objectContaining({
               $or: expect.arrayContaining([
                 { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
-                { 'trackingShipment.carrier': { $in: [null, ''] } },
-                { 'trackingShipment.observedDispatchedAt': null, 'trackingShipment.reportedShippedAt': null,
-                  'trackingShipment.marketplaceConfirmationStatus': { $ne: 'CONFIRMED' } },
                 { 'trackingShipment.status': 'TRACKING_PENDING' },
               ]),
               'trackingShipment.status': expect.objectContaining({

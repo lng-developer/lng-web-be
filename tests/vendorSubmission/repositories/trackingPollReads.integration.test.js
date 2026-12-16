@@ -36,9 +36,9 @@ test('latest shipment determines poll eligibility and submissions without a ship
   expect(rows.map(row => String(row._id)).sort()).toEqual([ids[0], ids[2]].map(String).sort());
 });
 
-test('tracking discovery excludes cancelled orders before the batch limit and keeps incomplete shipped orders', async () => {
+test('tracking discovery excludes cancelled orders and shipped labels before the limit even without carrier or dispatch', async () => {
   const provider = 'TWINKLPRINT';
-  const orders = ['CANCELLED', 'CANCELLED', 'SHIPPED', 'SHIPPED'].map(status => ({
+  const orders = ['CANCELLED', 'CANCELLED', 'SHIPPED', 'SHIPPED', 'PROCESSING'].map(status => ({
     _id: new mongoose.Types.ObjectId(), status,
   }));
   await mongoose.connection.collection('orders').insertMany(orders);
@@ -49,16 +49,16 @@ test('tracking discovery excludes cancelled orders before the batch limit and ke
   await VendorSubmission.collection.insertMany(submissions);
   await mongoose.connection.collection('shipments').insertMany([
     { vendorSubmissionId: submissions[1]._id, status: 'TRACKING_PENDING' },
-    { vendorSubmissionId: submissions[2]._id, status: 'SHIPPED', trackingNumber: 'TRACK', carrier: 'USPS' },
+    { vendorSubmissionId: submissions[2]._id, status: 'SHIPPED', trackingNumber: '9214490123456700000018' },
     { vendorSubmissionId: submissions[3]._id, status: 'SHIPPED', trackingNumber: 'TRACK', carrier: 'USPS',
       marketplaceConfirmationStatus: 'CONFIRMED' },
   ]);
 
   const tracking = require('../../../src/modules/vendorSubmission/public');
   const rows = await tracking.listSubmittedForTracking({ provider, limit: 1 }, { system: true });
-  expect(rows.map(row => row.id)).toEqual([String(submissions[2]._id)]);
+  expect(rows.map(row => row.id)).toEqual([String(submissions[4]._id)]);
   const page = await tracking.listTrackingDiscoveryPage({ provider, limit: 10 }, { system: true });
-  expect(page.ids).toEqual([String(submissions[2]._id)]);
+  expect(page.ids).toEqual([String(submissions[4]._id)]);
 });
 
 test('a late importer result cannot change the order after a manual Merchize link', async () => {
