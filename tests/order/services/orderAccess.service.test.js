@@ -35,7 +35,7 @@ describe('orderAccess.service', () => {
     items.hasSellerSku.mockResolvedValue(false);
     const auth = { accountId: 'seller-a', scopes: [{ roles: ['SALES'], scopeType: 'team', permissions: ['ORDERS:READ'] }] };
     expect(await access.canReadOrder({ _id: 'order-b', assignedStaffIds: ['seller-a'] }, auth)).toBe(false);
-    expect(items.hasSellerSku).toHaveBeenCalledWith('order-b', 'J2502');
+    expect(items.hasSellerSku).toHaveBeenCalledWith('order-b', 'J2502', undefined);
     items.hasSellerSku.mockResolvedValue(true);
     expect(await access.canReadOrder({ _id: 'order-a', assignedStaffIds: ['other'] }, auth)).toBe(true);
     expect(await access.canWriteOrder({ _id: 'order-a' }, auth)).toBe(false);

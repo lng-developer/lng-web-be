@@ -9,12 +9,13 @@ const { shipmentPermissions, shipmentStatuses, vendorWebhookOutcomes, MANUAL_TRA
 const { toWebhookLogPageDto } = require('../dtos/shipment.dto');
 const webhookLogRepository = require('../repositories/vendorWebhookLog.repository');
 const shipmentRepository = require('../repositories/shipment.repository');
+const { observeTracking } = require('./trackingCaseSignals');
 const shipmentService = require('./shipment.service');
 const { deriveTrackingIdentity } = require('./shipmentIdentity.service');
 const { getTrackingAdapter } = require('./vendorTrackingAdapterRegistry.service');
 const { verifyVendorWebhook: verifyWebhookRequest } = require('./vendorWebhookVerifierRegistry.service');
 const { validTrackingNumber, resolveVendorTrackingNumber } = require('./amazonCarrierNormalization.service');
-const { normalizeProviderKey, normalizeShipmentStatus, dispatchObservation } = require('./vendorTrackingNormalizer.service');
+const { normalizeProviderKey, normalizeShipmentStatus, dispatchObservation, parseVendorTime } = require('./vendorTrackingNormalizer.service');
 
 const SHOP_SCOPE_TYPE = 'shop';
 
@@ -198,6 +199,7 @@ async function receiveVendorWebhook(provider, req) {
     }
 
     const guardedWrite = shipmentService.guardedVendorTrackingWrite(submission);
+    guardedWrite.skipCaseReconciliation = !parseVendorTime(normalized.evidenceAt);
     const existing = await shipmentRepository.findActiveByVendorSubmission(submission.id);
     if (existing?.status === shipmentStatuses.CANCELLED) {
       const result = {
@@ -230,6 +232,8 @@ async function receiveVendorWebhook(provider, req) {
         (normalized.vendorShipMethod && normalized.vendorShipMethod !== existing.vendorShipMethod)
         || (normalized.carrier && normalized.carrier !== existing.carrier)
       )));
+    const deferException = shipmentStatus === shipmentStatuses.EXCEPTION && trackingChanged;
+    if (!deferException) await observeTracking(submission, normalized, guardedWrite, { webhook: true });
     const statusOnlyTransition = [shipmentStatuses.CANCELLED, shipmentStatuses.RETURNED].includes(shipmentStatus);
     const canApplyStatus = existing && (!trackingChanged || statusOnlyTransition) && (
       (existing.status === shipmentStatus && !(shipmentStatus === shipmentStatuses.SHIPPED && newEvidence))
@@ -354,6 +358,7 @@ async function receiveVendorWebhook(provider, req) {
     const finalShipment = shipmentStatus && shipmentStatus !== shipmentStatuses.SHIPPED
       ? await shipmentService.updateStatus(updated.id, { status: shipmentStatus }, webhookAuthContext(), guardedWrite)
       : updated;
+    if (deferException) await observeTracking(submission, normalized, guardedWrite, { webhook: true });
 
     const result = {
       shipmentId: finalShipment.id,

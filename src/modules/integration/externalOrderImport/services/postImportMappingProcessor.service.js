@@ -167,6 +167,7 @@ async function openAddressFailureCase(orderId, error) {
   const current = await orderPublic.findById(orderId);
   if (!current || isTerminalOrderOrItem(current) || current.shippingAddress?.countryCode !== "US") return;
   if (current.addressValidationStatus && current.addressValidationStatus !== "NOT_CHECKED") return;
+  if (await orderPublic.recordAddressFailure?.(orderId, error)) return;
   await orderPublic.ensureOpenOrderCase({
     orderId,
     caseType: "ADDRESS",

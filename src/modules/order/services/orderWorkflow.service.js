@@ -66,14 +66,15 @@ function deriveOrderItemWorkflow({
   if (productionStatus === 'SENT_TO_VENDOR' || itemStatus === 'SENT_TO_VENDOR') {
     return stage('SENT_TO_VENDOR', workflowOwners.SHIPPING, [], ['RECHECK_TRACKING']);
   }
+  if (require('./autoCasePolicy').blocksItem(order, item._id || item.id)
+    || (typeof order?.hasBlockingCase !== 'boolean' && blockers.includes('OPEN_CASE'))) {
+    return stage('OPEN_CASE', workflowOwners.CS, ['OPEN_CASE'], ['RESOLVE_CASE']);
+  }
   if (productionStatus === 'READY_TO_SEND_VENDOR' || itemStatus === 'READY_TO_SEND_VENDOR') {
     return stage('READY_TO_SEND_VENDOR', workflowOwners.VENDOR, [], ['SUBMIT_TO_VENDOR']);
   }
   if (qcStatus === 'REJECTED' || productionStatus === 'QC_REJECTED' || blockers.includes('QC_REJECTED')) {
     return stage('QC_REJECTED', workflowOwners.SCALE, ['QC_REJECTED'], ['RESCALE']);
-  }
-  if (String(order?.caseStatus || '').toUpperCase() === 'OPEN' || blockers.includes('OPEN_CASE')) {
-    return stage('OPEN_CASE', workflowOwners.CS, ['OPEN_CASE'], ['RESOLVE_CASE']);
   }
   if (order?.addressValidationStatus && order.addressValidationStatus !== 'VALID' && order.addressValidationStatus !== 'OVERRIDDEN') {
     return stage('NEED_ADDRESS', workflowOwners.CS, ['ADDRESS_NOT_VALID'], ['VALIDATE_ADDRESS']);

@@ -273,6 +273,21 @@ function pickBestTracking(payload) {
   };
 }
 
+function caseEvidence(input, observedAt = new Date()) {
+  const allowed = /^(ON_HOLD|HOLD|PRODUCTION_FAILED|IN_PRODUCTION|PRODUCTION_COMPLETED|SHIPPED|IN_TRANSIT|CARRIER_HANDOFF_CONFIRMED|DELIVERED|EXCEPTION|DELIVERY_EXCEPTION)$/;
+  const status = cleanString(input.rawStatus || input.vendorStatus || input.shipmentStatus).toUpperCase().replace(/[ -]/g, '_');
+  const production = cleanString(input.productionStatus || input.production_status).toUpperCase();
+  const mangoProcessing = input.provider === 'MANGOTEE' && (status === 'PROCESSING' || production === 'PROCESSING');
+  const reasonCode = input.reasonCode || input.error?.reason_code;
+  return {
+    vendorStatus: allowed.test(status) ? status : null,
+    productionStatus: mangoProcessing && production !== 'FAILED' ? 'IN_PRODUCTION'
+      : /^(FAILED|PENDING|IN_PRODUCTION|COMPLETED|SUCCESS)$/.test(production) ? production : null,
+    reasonCode: reasonCode === 'ORM1_FACTORY_CAPACITY_FULL' ? reasonCode : null,
+    evidenceAt: new Date(parseVendorTime(input.evidenceAt || input.updated_at || input.updatedAt) || observedAt),
+  };
+}
+
 function normalizeVendorTrackingPayload(provider, payload = {}) {
   const root = getPayloadRoot(payload);
   const picked = pickBestTracking(payload);
@@ -288,7 +303,10 @@ function normalizeVendorTrackingPayload(provider, payload = {}) {
     || root.shipment_status
     || root.fulfillment_status,
   );
-  const shipmentStatus = normalizeShipmentStatus(vendorStatus);
+  const evidence = caseEvidence({ ...root, provider: normalizeProviderKey(provider), vendorStatus: root.status || vendorStatus });
+  const evidenceAt = parseVendorTime(root.updated_at || root.updatedAt);
+  const shipmentStatus = evidence.productionStatus === 'FAILED' && vendorStatus === 'failed'
+    ? null : normalizeShipmentStatus(vendorStatus);
   return {
     provider: normalizeProviderKey(provider),
     vendorSubmissionId: firstValue(root.vendorSubmissionId, payload.vendorSubmissionId, root.vendor_submission_id, payload.vendor_submission_id),
@@ -318,6 +336,9 @@ function normalizeVendorTrackingPayload(provider, payload = {}) {
     ...picked.dates,
     shippedAt: picked.dates.reportedShippedAt || picked.updatedAt || null,
     vendorStatus,
+    ...(evidence.productionStatus && { productionStatus: evidence.productionStatus }),
+    ...(evidence.reasonCode && { reasonCode: evidence.reasonCode }),
+    ...(evidenceAt && { evidenceAt }),
     shipmentStatus,
     delivered: shipmentStatus === 'DELIVERED',
     shipped: ['SHIPPED', 'DELIVERED'].includes(shipmentStatus) || Boolean(picked.trackingNumber),
@@ -341,6 +362,8 @@ function selectTracking(rows, getNumber = row => row.trackingNumber || row.track
 }
 
 module.exports = {
+  caseEvidence,
+  parseVendorTime,
   trackingMethod,
   trackingDates,
   selectTracking,

@@ -58,6 +58,9 @@ const vendorSubmissionSchema = new Schema({
   dispatchTaskIds: { type: [String], default: undefined },
   submitOperationKey: { type: String, trim: true, default: null },
   submitClaimedAt: { type: Date, default: null },
+  replacesSubmissionId: { type: Schema.Types.ObjectId, ref: 'VendorSubmission' },
+  rematchRequested: { type: Boolean },
+  selectionChangedAt: { type: Date },
   submitAttemptCount: { type: Number, min: 0, default: 0 },
   vendorOrderCode: { type: String, trim: true, default: null },
   vendorExternalOrderId: {

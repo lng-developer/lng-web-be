@@ -393,3 +393,34 @@ test('cannot persist a late cost unless the same vendor submission is still subm
   );
   update.mockRestore();
 });
+
+test('rejects stale vendor callbacks and pages only submitted deadlines with equal timestamps', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri());
+    const id = () => new mongoose.Types.ObjectId();
+    const orderId = id();
+    const shopId = id();
+    const vendorId = id();
+    const date = new Date('2026-12-15T00:00:00Z');
+    const base = { orderId, shopId, payloadSnapshot: { vendorProduct: { code: 'P', vendor: { id: String(vendorId), name: 'V' } } },
+      submittedAt: date, provider: 'MERCHIZE' };
+    const first = await repository.create({ ...base, productionTaskId: id(), orderItemId: id(), status: 'SUBMITTED' });
+    const second = await repository.create({ ...base, productionTaskId: id(), orderItemId: id(), status: 'SUBMITTED' });
+    const pending = await repository.create({ ...base, productionTaskId: id(), orderItemId: id(), status: 'SUBMITTING', submitAttemptCount: 2 });
+    expect(await repository.transitionClaim({ ...pending, submitAttemptCount: 1 }, { status: 'SUBMITTED' })).toBeNull();
+    expect(await repository.findCaseSubmission(pending._id)).toMatchObject({ status: 'SUBMITTING', vendorId: String(vendorId) });
+    expect((await repository.listCaseSubmissions(orderId))).toHaveLength(3);
+    const details = await require('../../../src/modules/vendorSubmission/public').listCaseDetails([pending._id]);
+    expect(details).toEqual([{ _id: pending._id, orderId, shopId, orderItemId: pending.orderItemId,
+      vendorId: String(vendorId), vendorName: 'V', productCode: 'P', status: 'SUBMITTING', canRetry: false, canRemap: false }]);
+    expect(await repository.ensureCaseDeadlineIndex()).toMatchObject({ applied: false });
+    const rows = await repository.findTrackingDeadlineCandidates({ cutoff: date, limit: 1 });
+    expect(rows.map(row => row._id)).toEqual([first._id]);
+    const next = await repository.findTrackingDeadlineCandidates({ cutoff: date, limit: 5, cursor: rows[0] });
+    expect(next.map(row => row._id)).toEqual([second._id]);
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+}, 60000);

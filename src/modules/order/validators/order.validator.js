@@ -161,6 +161,10 @@ const orderCaseIdParamSchema = Joi.object({
 });
 
 const listOrderCasesQuerySchema = paginationQuerySchema.keys({
+  source: Joi.string().uppercase().valid('SYSTEM','MANUAL','LEGACY'),
+  reasonCode: Joi.string().uppercase().valid(...Object.keys(require('../constants/autoCaseRules'))),
+  blocking: Joi.boolean(), shipByOverdue: Joi.boolean(),
+  vendorId: objectIdSchema, minAgeHours: Joi.number().min(0).max(876000),
   orderId: objectIdSchema,
   orderItemId: objectIdSchema,
   shopId: objectIdSchema,
@@ -171,6 +175,7 @@ const listOrderCasesQuerySchema = paginationQuerySchema.keys({
 });
 
 const createOrderCaseSchema = Joi.object({
+  blocking: Joi.boolean(),
   orderId: objectIdSchema.required(),
   orderItemId: objectIdSchema.allow(null, ''),
   caseType: Joi.string().trim().uppercase().valid(...Object.values(orderCaseTypes)).default(orderCaseTypes.OTHER),
@@ -180,6 +185,7 @@ const createOrderCaseSchema = Joi.object({
 });
 
 const updateOrderCaseSchema = Joi.object({
+  blocking: Joi.boolean(),
   caseType: Joi.string().trim().uppercase().valid(...Object.values(orderCaseTypes)),
   severity: Joi.string().trim().uppercase().valid(...Object.values(orderCaseSeverities)),
   title: Joi.string().trim().max(240),

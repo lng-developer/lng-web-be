@@ -210,15 +210,19 @@ async function copyOpenCases(originalOrder, originalItems, replacementOrder, rep
   const replacementItemIds = new Map(originalItems.map((item, index) => [toId(item), toId(replacements[index])]));
   const openCases = await orderCaseRepository.listOpenByOrder(toId(originalOrder));
   await Promise.all(openCases
+    .filter((orderCase) => orderCase.source !== 'SYSTEM')
     .filter((orderCase) => !orderCase.orderItemId || replacementItemIds.has(toId(orderCase.orderItemId)))
-    .map((orderCase) => orderCaseService.createOrderCase({
+    .map((orderCase) => orderCaseService.createCopiedCase({
       orderId: toId(replacementOrder),
       orderItemId: orderCase.orderItemId ? replacementItemIds.get(toId(orderCase.orderItemId)) : null,
       caseType: orderCase.caseType,
+      ...(orderCase.blocking === false && { blocking: false }),
       severity: orderCase.severity,
       title: orderCase.title,
       description: orderCase.description || null,
     }, authContext)));
+  const signals = require('./otherCaseSignals').getOrderCaseSignals(replacementOrder, replacements);
+  if (signals.length) await require('./autoCase.service').reconcileOrderCases(signals);
 }
 
 async function createReplacementForItem(orderItemId, payload = {}, authContext = {}) {

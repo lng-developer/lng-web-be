@@ -16,6 +16,7 @@ const publicPort = {
   getCsAssignees: productionTaskService.getCsAssignees,
   getTaskById: productionTaskService.getTaskById,
   getTasksByOrderId: productionTaskService.getTasksByOrderId,
+  isReadyExceptCase: productionTaskService.isReadyExceptCase,
   getTaskByOrderItem: productionTaskService.getTaskByOrderItem,
   listPsdBlockedTasksByListing: productionTaskService.listPsdBlockedTasksByListing,
   listPsdBlockedTasksByListings: productionTaskService.listPsdBlockedTasksByListings,

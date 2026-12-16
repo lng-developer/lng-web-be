@@ -18,7 +18,8 @@ const {
 } = require('../constants/shipment.constants');
 const repository = require('../repositories/shipment.repository');
 const { getTrackingAdapter } = require('./vendorTrackingAdapterRegistry.service');
-const { normalizeShipmentStatus, dispatchObservation } = require('./vendorTrackingNormalizer.service');
+const { observeTracking } = require('./trackingCaseSignals');
+const { normalizeShipmentStatus, dispatchObservation, caseEvidence } = require('./vendorTrackingNormalizer.service');
 const { amazonShipDate, validTrackingNumber, resolveVendorTrackingNumber } = require('./amazonCarrierNormalization.service');
 const {
   assertMatchingTrackingIdentity,
@@ -197,6 +198,14 @@ async function syncWorkbenchShipment(shipment, poll) {
 async function recordShipmentOperation({ action, shipment, authContext = {}, changes = null, metadata = {}, poll }) {
   const entityId = String(shipment._id || shipment.id);
   await syncWorkbenchShipment(shipment, poll);
+  if (!poll?.rematchSession && !poll?.skipCaseReconciliation && action !== 'SHIPMENT_CREATED') {
+    try {
+      await require('./trackingCaseSnapshot').reconcileTrackingDeadlines(shipment.orderId, { guard: poll });
+    } catch (error) {
+      if (error.code === 'TRACKING_LEASE_LOST') throw error;
+      logger.warn('tracking_case_reconcile_failed', { shipmentId: entityId, code: error.code });
+    }
+  }
   try {
     await auditPublic.record({
       ...auditActor(authContext),
@@ -990,10 +999,12 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
     );
     const observedDispatchedAt = pending ? pending.observedDispatchedAt : dispatchObservation(tracking);
     const normalizedTracking = { ...tracking, shipmentStatus, observedDispatchedAt };
+    const evidence = pending ? pending.caseEvidence : caseEvidence(tracking);
     if (poll && !pending) {
       const shippedAt = asDateOrNull(tracking.shippedAt);
       const saved = await poll.remember({
         observedDispatchedAt,
+        caseEvidence: evidence,
         identity: identityKey, guardKey, observed: trackingFingerprint(observed || {}),
         provider, shipmentStatus, vendorOrderCode: tracking.vendorOrderCode, trackingNumber: tracking.trackingNumber,
         carrier: tracking.carrier, trackingUrl: tracking.trackingUrl, vendorShipMethod: tracking.vendorShipMethod,
@@ -1046,12 +1057,17 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
         throw conflict('Shipment vendor order identity changed; recheck required');
       }
     }
+    // The first exception must match the newly persisted carrier and tracking number.
+    const deferException = shipmentStatus === shipmentStatuses.EXCEPTION && tracking.trackingNumber;
+    const observe = () => observeTracking(submission, { ...tracking, caseEvidence: evidence }, guardedWrite);
+    if (evidence && !deferException) await observe();
     const application = await applyTrackingUpdate(payload.vendorSubmissionId, {
       ...normalizedTracking,
       provider,
       note: `Vendor tracking recheck: ${provider}`,
       source: 'POLL',
     }, authContext, guardedWrite);
+    if (evidence && deferException) await observe();
 
     if (!poll && application.reason === 'SHIPMENT_CANCELLED') {
       throw conflict('Shipment is cancelled; tracking was not updated. Restore the shipment before rechecking.', {

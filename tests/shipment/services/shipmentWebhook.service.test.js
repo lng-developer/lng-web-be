@@ -8,6 +8,10 @@ jest.mock('../../../src/modules/audit/public', () => ({
 }));
 
 jest.mock('../../../src/modules/order/public', () => ({
+  getAutoCaseMode: jest.fn(),
+  findById: jest.fn(),
+  getTrackingCaseContext: jest.fn(),
+  reconcileOrderCases: jest.fn(),
   appendTimeline: jest.fn(),
   appendTimelineOnce: jest.fn(),
   findItemById: jest.fn(),
@@ -45,6 +49,7 @@ jest.mock('../../../src/modules/shipment/services/vendorTrackingAdapterRegistry.
   getTrackingAdapter: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/shipment/repositories/vendorTrackingPoll.repository', () => ({ saveCaseEvidence: jest.fn() }));
 const orderPublic = require('../../../src/modules/order/public');
 const vendorSubmissionPublic = require('../../../src/modules/vendorSubmission/public');
 const auditPublic = require('../../../src/modules/audit/public');
@@ -174,6 +179,52 @@ describe('shipmentWebhook.service', () => {
     ));
     webhookLogRepository.create.mockResolvedValue({});
     getTrackingAdapter.mockReturnValue({ normalizeTracking });
+  });
+
+  test('an undated webhook cannot trigger deadline case changes as a tracking side effect', async () => {
+    const snapshot = require('../../../src/modules/shipment/services/trackingCaseSnapshot');
+    const deadlines = jest.spyOn(snapshot, 'reconcileTrackingDeadlines').mockResolvedValue([]);
+    try {
+      await service.receiveVendorWebhook('printway', req({ body: { vendorSubmissionId, trackingNumber: 'ABC123456', carrier: 'USPS', status: 'shipped' } }));
+      expect(deadlines).not.toHaveBeenCalled();
+    } finally { deadlines.mockRestore(); }
+  });
+
+  test('a dated exception with the first tracking number opens R14 on its new shipment', async () => {
+    orderPublic.getAutoCaseMode.mockImplementation(code => code === 'SHIPMENT_EXCEPTION' ? 'live' : 'off');
+    orderPublic.getTrackingCaseContext.mockResolvedValue({ order: { _id: orderId, shopId: submission.shopId }, items: [item] });
+    const polls = require('../../../src/modules/shipment/repositories/vendorTrackingPoll.repository');
+    polls.saveCaseEvidence.mockResolvedValue(true);
+    const { normalizeVendorTrackingPayload } = require('../../../src/modules/shipment/services/vendorTrackingNormalizer.service');
+    getTrackingAdapter.mockReturnValue({ normalizeTracking: normalizeVendorTrackingPayload });
+    const body = { vendorSubmissionId, status: 'DELIVERY_EXCEPTION', updated_at: '2026-01-01T00:00:00Z',
+      trackingNumber: '9214490411375403131206', carrier: 'USPS' };
+    await service.receiveVendorWebhook('printway', req({ body }));
+    expect(shipments[0]).toMatchObject({ status: 'EXCEPTION', trackingNumber: body.trackingNumber });
+    expect(orderPublic.reconcileOrderCases).toHaveBeenCalledWith([
+      expect.objectContaining({ scopeId: shipmentId, reasonCode: 'SHIPMENT_EXCEPTION', state: 'ACTIVE', evidenceAt: new Date(body.updated_at) }),
+    ], expect.any(Object));
+  });
+
+  test('verified hold without tracking reaches Auto Case and conflicting external IDs do not', async () => {
+    orderPublic.getAutoCaseMode.mockReturnValue('live');
+    orderPublic.getTrackingCaseContext.mockResolvedValue({ order: { _id: orderId, shopId: submission.shopId }, items: [item] });
+    const polls = require('../../../src/modules/shipment/repositories/vendorTrackingPoll.repository');
+    polls.saveCaseEvidence.mockResolvedValue(true);
+    const { normalizeVendorTrackingPayload } = require('../../../src/modules/shipment/services/vendorTrackingNormalizer.service');
+    getTrackingAdapter.mockReturnValue({ normalizeTracking: normalizeVendorTrackingPayload });
+    const body = { vendorSubmissionId, status: 'ON_HOLD', updated_at: '2026-01-01T00:00:00Z' };
+    for (const updated_at of [undefined, 'not a date', '2999-01-01T00:00:00Z']) {
+      await service.receiveVendorWebhook('printway', req({ body: { ...body, updated_at } }));
+    }
+    expect(polls.saveCaseEvidence).not.toHaveBeenCalled();
+    expect(orderPublic.reconcileOrderCases).not.toHaveBeenCalled();
+    await service.receiveVendorWebhook('printway', req({ body }));
+    expect(orderPublic.reconcileOrderCases).toHaveBeenCalledWith([
+      expect.objectContaining({ scopeId: vendorSubmissionId, reasonCode: 'VENDOR_ON_HOLD', state: 'ACTIVE', evidenceAt: new Date(body.updated_at) }),
+    ], expect.any(Object));
+    await service.receiveVendorWebhook('printway', req({ body: { ...body, order_id: 'other' } }));
+    expect(orderPublic.reconcileOrderCases).toHaveBeenCalledTimes(1);
   });
 
   afterAll(() => {

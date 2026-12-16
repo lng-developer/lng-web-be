@@ -39,7 +39,7 @@ jest.mock('../../src/modules/order/repositories/orderCase.repository', () => ({
 }));
 
 jest.mock('../../src/modules/order/services/orderCase.service', () => ({
-  createOrderCase: jest.fn(),
+  createCopiedCase: jest.fn(),
 }));
 
 jest.mock('../../src/modules/audit/public', () => ({ record: jest.fn() }));

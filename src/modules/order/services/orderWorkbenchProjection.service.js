@@ -13,13 +13,16 @@ const ITEM_PATCH_FIELDS = new Set([
   'item.listingImageAssetId',
   'item.status', 'item.asin', 'item.listingId', 'item.csNote', 'seller', 'listing', 'customization', 'fulfillmentPlan', 'listingVariant', 'production', 'tracking',
 ]);
+const caseFields = ['openCaseCount','blockingCaseCount','hasBlockingCase','hasOrderLevelBlock','blockingOrderItemIds'];
 const ORDER_PATCH_FIELDS = new Set([
+  ...caseFields.map(field => 'order.' + field),
   'order.status', 'order.caseStatus', 'order.psdStatus', 'order.costCenterStatus', 'order.addressValidationStatus', 'order.shippingAddress',
   'order.buyer', 'order.shippingService', 'order.assignedStaffIds', 'order.paymentStatus', 'order.deliveredAt',
   'shop', 'case', 'shopId', 'orderedAt', 'status', 'caseStatus', 'psdStatus', 'costCenterStatus', 'addressValidationStatus', 'hasCurrentPsd',
   'assignedStaffIds', 'paymentStatus', 'deliveredAt',
 ]);
 const ORDER_FIELDS = [
+  ...caseFields,
   '_id', 'id', 'externalOrderId', 'createdAt', 'orderedAt', 'shipByDate', 'deliveredAt', 'status', 'psdStatus', 'paymentStatus',
   'buyer', 'totalAmount', 'currency', 'costCenterStatus', 'shopId', 'replacementOfOrderId',
   'replacementOfOrderItemId', 'replacementSequence', 'replacementReason', 'salesChannelCode',

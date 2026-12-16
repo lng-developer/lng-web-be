@@ -99,6 +99,59 @@ async function create(payload) {
   return readSubmissionSnapshot(submission.toObject());
 }
 
+const caseFields = 'replacesSubmissionId rematchRequested vendorProductId vendorCostCenterId _id orderId orderItemId shopId productionTaskId status submittedAt failedAt updatedAt selectionChangedAt '
+  + 'payloadSnapshot.vendorClientOrderId payloadSnapshot.orderItem.externalOrderId payloadSnapshot.orderItemSnapshot.externalOrderId payloadSnapshot.externalOrderId '
+  + 'provider vendorExternalOrderId submitAttemptCount payloadSnapshot.vendorProduct.vendor submittedResponse.errors.error submittedResponse.errors.code';
+
+function latestForRematch(productionTaskId, session) {
+  return VendorSubmission.findOne({ productionTaskId }).sort({ createdAt: -1, _id: -1 })
+    .select(caseFields).session(session || null).lean();
+}
+
+async function listCaseDetails(submissionIds) {
+  if (!submissionIds.length) return [];
+  return VendorSubmission.find({ _id: { $in: submissionIds } })
+    .select('_id orderId orderItemId shopId status provider vendorExternalOrderId vendorOrderCode submittedAt '
+      + 'payloadSnapshot.bundledSubmissionIds payloadSnapshot.bundledItems.orderItemId '
+      + 'payloadSnapshot.vendorProduct.code payloadSnapshot.vendorProduct.vendor').lean();
+}
+
+async function findCaseSubmission(id, { session } = {}) {
+  const row = await VendorSubmission.findById(id).select(caseFields).session(session || null).lean();
+  const vendor = row?.payloadSnapshot?.vendorProduct?.vendor;
+  return row && { ...row, vendorId: vendor?._id || vendor?.id || null };
+}
+
+function listCaseSubmissions(orderId, { session } = {}) {
+  return VendorSubmission.find({ orderId }).select(caseFields).session(session || null).lean();
+}
+
+async function ensureCaseDeadlineIndex({ apply = false } = {}) {
+  const key = { status: 1, submittedAt: 1, _id: 1 };
+  const name = 'case_submission_deadlines';
+  if (apply === true) await VendorSubmission.collection.createIndex(key, { name });
+  return { name, key, applied: apply === true };
+}
+
+function findTrackingDeadlineCandidates({ cutoff, cursor, limit }) {
+  return VendorSubmission.find({
+    status: vendorSubmissionStatuses.SUBMITTED,
+    submittedAt: { $type: 'date', $lte: cutoff },
+    ...(cursor && { $or: [
+      { submittedAt: { $gt: cursor.submittedAt } },
+      { submittedAt: cursor.submittedAt, _id: { $gt: cursor._id } },
+    ] }),
+  }).select('_id orderId orderItemId shopId submittedAt').sort({ submittedAt: 1, _id: 1 }).limit(limit).lean();
+}
+
+function recordSelectionChange(submission) {
+  return VendorSubmission.findOneAndUpdate(
+    { _id: submission._id, status: 'READY', __v: submission.__v ?? { $exists: false } },
+    { $set: { selectionChangedAt: new Date() }, $inc: { __v: 1 } },
+    { returnDocument: 'after' },
+  ).select(caseFields).lean();
+}
+
 async function findById(submissionId) {
   return readSubmissionSnapshot(await VendorSubmission.findById(submissionId).lean());
 }
@@ -631,9 +684,15 @@ async function claimReadyForSubmit(submissionId, { provider, operationKey, claim
   }
 }
 
-async function transitionStatus(submissionId, fromStatuses, patch, session) {
+function transitionClaim(row, patch) {
+  return transitionStatus(row._id, [vendorSubmissionStatuses.SUBMITTING], patch, null, {
+    submitAttemptCount: row.submitAttemptCount, submitClaimedAt: row.submitClaimedAt, provider: row.provider,
+  });
+}
+
+async function transitionStatus(submissionId, fromStatuses, patch, session, expected = {}) {
   return readSubmissionSnapshot(await VendorSubmission.findOneAndUpdate(
-    { _id: submissionId, status: { $in: fromStatuses } },
+    { _id: submissionId, status: { $in: fromStatuses }, ...expected },
     { $set: packSubmissionSnapshot(patch), $inc: { __v: 1 } },
     { returnDocument: 'after', runValidators: true, ...(session && { session }) },
   ).lean());
@@ -773,6 +832,14 @@ function rewritePayloadStorage({ mode, ...options }) {
 }
 
 module.exports = {
+  latestForRematch,
+  listCaseDetails,
+  ensureCaseDeadlineIndex,
+  transitionClaim,
+  findCaseSubmission,
+  listCaseSubmissions,
+  findTrackingDeadlineCandidates,
+  recordSelectionChange,
   fulfillmentTableSnapshotFields,
   rewritePayloadStorage,
   fulfillmentCollection: VendorSubmission.collection.name,
