@@ -346,6 +346,13 @@ test('lists only writable current pending shipment IDs and applies order-level f
     });
     const byShop = await ids().query({ shopId: String(shopB) }).expect(200);
     expect(byShop.body.data.shipmentIds).toEqual([]);
+    await shipmentCollection.updateOne({ _id: eligible._id }, { $set: {
+      status: 'SHIPPED', awaitingVendorTracking: true, marketplaceConfirmationStatus: 'CONFIRMED',
+    } });
+    expect((await ids().expect(200)).body.data.shipmentIds).toEqual([String(eligible._id)]);
+    expect((await ids().query({ externalOrderId: '9012345' }).expect(200)).body.data.shipmentIds).toEqual([String(eligible._id)]);
+    await shipmentCollection.updateOne({ _id: eligible._id }, { $set: { awaitingVendorTracking: false } });
+    expect((await ids().expect(200)).body.data.shipmentIds).toEqual([]);
     await ids('shipmentOnly').expect(403);
     await request(app).get('/api/fulfillment/pending-tracking/shipment-ids')
       .set('x-test-account', 'writable').query({ provider: 'UNSUPPORTED' }).expect(400);

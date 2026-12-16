@@ -4,6 +4,9 @@ const submissions = require('../../vendorSubmission/public');
 const repository = require('../repositories/shipment.repository');
 const { toManualCandidateDto } = require('../dtos/shipment.dto');
 const { amazonShipDate, normalizeForAmazon } = require('./amazonCarrierNormalization.service');
+const { SUPPORTED_TRACKING_PROVIDERS } = require('../constants/shipment.constants');
+const { deriveTrackingIdentity } = require('./shipmentIdentity.service');
+const errorCodes = require('../../../shared/constants/errorCodes');
 
 function normalizeManualTracking(row, orderedAt) {
   const trackingNumber = (row.trackingNumber || '').trim();
@@ -32,6 +35,23 @@ function isLocked(shipment) {
     || !['PENDING', 'FAILED'].includes(shipment.marketplaceConfirmationStatus || 'PENDING');
 }
 
+function matchesSubmission(shipment, source) {
+  if (source?.status !== 'SUBMITTED' || source.provider !== shipment.provider
+    || source.id !== String(shipment.vendorSubmissionId) || source.shopId !== String(shipment.shopId)
+    || source.orderItemId !== String(shipment.orderItemId)) return false;
+  if (shipment.provider === 'MANUAL') return true;
+  if (!SUPPORTED_TRACKING_PROVIDERS.includes(source.provider) || !source.vendorExternalOrderId?.trim()
+    || source.orderId !== String(shipment.orderId)) return false;
+  const quantity = Number(source.payloadSnapshot?.fulfillQty);
+  if (source.provider === 'BURGERPRINTS' && (!Number.isSafeInteger(quantity) || quantity < 1)) return false;
+  try {
+    return deriveTrackingIdentity(source).vendorExternalOrderId === shipment.vendorExternalOrderId;
+  } catch (error) {
+    if (error.code === errorCodes.VALIDATION_ERROR) return false;
+    throw error;
+  }
+}
+
 function matches(row, shipment) {
   return (!row.shipmentId || row.shipmentId === String(shipment._id))
     && (!row.externalOrderId || row.externalOrderId === shipment.externalOrderId)
@@ -53,8 +73,7 @@ async function preview({ rows, shopIds, sellerOrderItemIds }, context) {
   const candidates = [];
   for (const shipment of shipments) {
     const source = byId.get(String(shipment.vendorSubmissionId));
-    if (source?.status !== 'SUBMITTED' || source.provider !== 'MANUAL'
-      || source.shopId !== String(shipment.shopId) || source.orderItemId !== String(shipment.orderItemId)) continue;
+    if (!matchesSubmission(shipment, source)) continue;
     const canRead = context.permissions?.includes('VENDOR_SUBMISSIONS:READ') || auth.canAccessScope(
       context, 'VENDOR_SUBMISSIONS:READ', { scopeType: 'shop', scopeId: source.shopId },
     );
@@ -84,4 +103,4 @@ async function preview({ rows, shopIds, sellerOrderItemIds }, context) {
   return { items };
 }
 
-module.exports = { normalizeManualTracking, isLocked, preview };
+module.exports = { normalizeManualTracking, isLocked, matchesSubmission, preview };

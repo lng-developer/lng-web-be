@@ -130,8 +130,18 @@ function toFulfillmentSubmissionDto(submission) {
 }
 
 function toManualTrackingDetailsDto(submission) {
-  const { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider } = toVendorSubmissionDto(submission);
-  return { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider };
+  const { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider, orderId, vendorExternalOrderId } = toVendorSubmissionDto(submission);
+  const details = { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider };
+  if (provider === 'MANUAL') return details;
+  const snapshot = submission.payloadSnapshot;
+  return {
+    ...details, orderId, vendorExternalOrderId,
+    payloadSnapshot: {
+      externalOrderId: snapshot?.orderItem?.externalOrderId || snapshot?.orderItemSnapshot?.externalOrderId || snapshot?.externalOrderId,
+      vendorClientOrderId: snapshot?.vendorClientOrderId,
+      fulfillQty: snapshot?.fulfillQty ?? snapshot?.orderItem?.quantity,
+    },
+  };
 }
 
 function toFulfillmentSubmissionTableDto(submission, manualVendorIds) {

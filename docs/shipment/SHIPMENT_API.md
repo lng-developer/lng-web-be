@@ -58,7 +58,36 @@ Preview and PATCH share the following tracking fields. Only PATCH requires the v
 }
 ```
 
-Leave `shipDate` blank for labels. A Pacific calendar date confirms dispatch. An existing code requires explicit `replace: true` when confirming or editing. A shipped item cannot revert to a label. Only pending or failed marketplace confirmations may be edited. Manual shipment edits and marketplace command creation check the stored version before committing. Sending a command does not confirm marketplace acceptance.
+Leave `shipDate` blank for labels. A Pacific calendar date confirms dispatch. An existing code requires explicit `replace: true` when confirming or editing. A shipped item cannot revert to a label. Ordinary edits require a pending or failed marketplace confirmation. Manual shipment edits and marketplace command creation check the stored version before committing. Sending a command does not confirm marketplace acceptance.
+
+### Import before API vendor tracking arrives
+
+Preview candidates include `provider`. An API shipment must belong to a matching, submitted vendor order with a supported tracking identity. The initial import requires an empty tracking number and `TRACKING_PENDING`. It retains the API provider and sets `awaitingVendorTracking`. A ship date is a dispatch confirmation. Enter it only after the shipment actually left.
+
+Both scheduled vendor checks and operator rechecks include these shipments, even after Amazon confirmation. A missing or invalid vendor number leaves the import in place. Matching numbers clear the flag without reopening the Amazon confirmation. A different valid number replaces the provisional one and records both codes in the order timeline and audit. A shipped record returns to `PENDING` with `trackingChanged` for operator review. Scheduled Amazon uploads exclude these changed records. A successful confirmation clears the badge.
+
+During `SUBMITTED`, edits and reconciliation are locked. A background worker retains the response in the poll record and retries on its next scheduled check after the result. An operator can also recheck once the result is available. Automatic reconciliation requires vendor polling to be enabled. Manual-only vendors never participate.
+
+### Correct a confirmed tracking number
+
+Use the single-shipment PATCH for a `SHIPPED` shipment with an existing tracking number and `CONFIRMED` marketplace status when the provider is `MANUAL` or the shipment is still awaiting vendor tracking. Send a different tracking number, a valid carrier and service, the dispatch date, both flags and a nonblank reason in `note` (up to 1,000 characters after trimming).
+
+```json
+{
+  "carrier": "UPS",
+  "vendorShipMethod": "UPS Ground",
+  "trackingNumber": "1Z1234567891",
+  "shipDate": "2025-10-02",
+  "expectedUpdatedAt": "2025-10-03T18:00:00.000Z",
+  "replace": true,
+  "reopenConfirmed": true,
+  "note": "Vendor replaced the original label"
+}
+```
+
+The shipment stays `SHIPPED`. Its marketplace status returns to `PENDING` with `trackingChanged` for operator review. Scheduled uploads skip the correction. An API shipment still awaiting the vendor retains that flag. The update clears `marketplaceConfirmedAt`, `marketplaceSubmissionId` and `trackingUrl` without submitting a command. The original shipment note stays intact. The order timeline records the reason and both tracking numbers. Audit records the actor, tracking and status changes, previous submission ID and reason presence.
+
+Invalid input returns 400. A stale version, ineligible state or in-flight `SUBMITTED` shipment returns 409. Corrections require audit logging and return 503 when disabled. Bulk preview keeps confirmed shipments locked.
 
 ## Endpoints
 

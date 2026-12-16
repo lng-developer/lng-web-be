@@ -75,7 +75,10 @@ const manualFields = {
 const manualTrackingSchema = Joi.object({
   ...manualFields,
   expectedUpdatedAt: Joi.date().iso().required(),
-  replace: Joi.boolean().strict().default(false),
+  reopenConfirmed: Joi.boolean().strict(),
+  replace: Joi.boolean().strict().default(false).when('reopenConfirmed', { is: true, then: Joi.valid(true).required() }),
+  shipDate: manualFields.shipDate.when('reopenConfirmed', { is: true, then: dateOnly.invalid('').required() }),
+  note: manualFields.note.when('reopenConfirmed', { is: true, then: Joi.invalid('', null).required() }),
 }).fork(['carrier', 'vendorShipMethod', 'trackingNumber'], field => field.required()).required();
 
 const previewManualTrackingSchema = Joi.object({

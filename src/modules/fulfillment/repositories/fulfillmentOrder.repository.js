@@ -56,6 +56,8 @@ function sourceStages(source, identity, query, { selection = false, prefilter, s
         ...(query.trackingNumber && { trackingNumber: nonemptyString('$trackingNumber') }),
         ...(snapshot && { cancellationLookupId: objectId('$vendorSubmissionId') }),
         ...(selection && {
+          awaitingVendorTracking: 1,
+          marketplaceConfirmationStatus: 1,
           submissionId: objectId('$vendorSubmissionId'),
           rawProvider: { $ifNull: ['$provider', null] },
         }),
@@ -151,7 +153,11 @@ function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provide
     ...(selection
       ? { candidates: { $push: { $cond: [
         { $and: [shipment, { $eq: ['$rawProvider', { $literal: provider }] },
-          { $eq: ['$status', statuses.shipments.TRACKING_PENDING] }, { $ne: ['$submissionId', null] }] },
+          { $or: [
+            { $eq: ['$status', statuses.shipments.TRACKING_PENDING] },
+            { $and: [{ $eq: ['$status', statuses.shipments.SHIPPED] }, '$awaitingVendorTracking',
+              { $ne: ['$marketplaceConfirmationStatus', 'SUBMITTED'] }] },
+          ] }, { $ne: ['$submissionId', null] }] },
         { shipmentId: '$_id', submissionId: '$submissionId', itemId: '$orderItemId' },
         '$$REMOVE',
       ] } } }
@@ -243,7 +249,10 @@ async function listPendingShipmentIds(query, sources, identity, statuses, cancel
       submissionId: '$candidates.submissionId', itemId: '$candidates.itemId' } },
   ] : [
     ...sourceStages(shipment, identity, query, {
-      selection: true, prefilter: { provider, status: statuses.shipments.TRACKING_PENDING },
+      selection: true, prefilter: { provider, $or: [
+        { status: statuses.shipments.TRACKING_PENDING },
+        { status: statuses.shipments.SHIPPED, awaitingVendorTracking: true, marketplaceConfirmationStatus: { $ne: 'SUBMITTED' } },
+      ] },
     }),
     { $project: { _id: 0, shopId: 1, orderId: 1, shipmentId: '$_id', submissionId: 1, itemId: '$orderItemId' } },
   ];

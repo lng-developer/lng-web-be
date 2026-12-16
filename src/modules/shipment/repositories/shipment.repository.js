@@ -3,7 +3,7 @@ const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { hydratePage } = require('../../../shared/utils/readLargePage');
 const { escapeRegex } = require('../../../shared/utils/search');
-const { shipmentStatuses, AMAZON_TRACKING_NUMBER_PATTERN, AMAZON_SHIPPING_SERVICES } = require('../constants/shipment.constants');
+const { shipmentStatuses, AMAZON_TRACKING_NUMBER_PATTERN, AMAZON_SHIPPING_SERVICES, SUPPORTED_TRACKING_PROVIDERS } = require('../constants/shipment.constants');
 
 function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
@@ -114,7 +114,7 @@ async function findReadyForMarketplaceUpload(shopId, { limit = 100 } = {}) {
 const amazonTrackingIdentityFields = ['orderItemId', 'externalOrderId'];
 const amazonTrackingDetailFields = [
   'orderId', 'shopId', 'status', 'carrier', 'trackingNumber', 'provider', 'reportedShippedAt', 'observedDispatchedAt',
-  'vendorShipMethod', 'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt',
+  'vendorShipMethod', 'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt', 'trackingChanged',
 ];
 const amazonTrackingFields = [...amazonTrackingIdentityFields, ...amazonTrackingDetailFields].join(' ');
 const amazonTrackingPendingProjection = Object.fromEntries([
@@ -338,7 +338,7 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
             { $sort: { shippedAt: -1, _id: -1 } },
             { $project: {
               trackingNumber: 1, carrier: 1, reportedShippedAt: 1, observedDispatchedAt: 1, vendorShipDate: 1, shippedAt: 1,
-              marketplaceConfirmationStatus: 1,
+              marketplaceConfirmationStatus: 1, trackingChanged: 1,
               ...(includeAmazonPreview && {
                 shopId: 1, status: 1, provider: 1, vendorShipMethod: 1, orderId: 1, orderItemId: 1, externalOrderId: 1,
               }),
@@ -446,20 +446,30 @@ async function findManualCandidates({ shopIds, sellerOrderItemIds, rows }) {
   }));
   if (!matches.length) return [];
   return Shipment.find({
-    provider: 'MANUAL',
+    provider: { $in: ['MANUAL', ...SUPPORTED_TRACKING_PROVIDERS] },
     status: { $ne: shipmentStatuses.CANCELLED },
     ...(shopIds && { shopId: { $in: shopIds } }),
     ...(sellerOrderItemIds && { orderItemId: { $in: sellerOrderItemIds } }),
     $or: matches,
-  }).select('vendorSubmissionId orderId orderItemId shopId externalOrderId vendorExternalOrderId status marketplaceConfirmationStatus trackingNumber updatedAt')
+  }).select('provider vendorSubmissionId orderId orderItemId shopId externalOrderId vendorExternalOrderId status marketplaceConfirmationStatus trackingNumber updatedAt')
     .limit(501).lean();
 }
 
 async function updateManualTracking(current, patch, session) {
   return Shipment.findOneAndUpdate({
-    _id: current._id, provider: 'MANUAL', updatedAt: current.updatedAt,
+    _id: current._id, provider: current.provider, updatedAt: current.updatedAt,
+    ...(current.provider !== 'MANUAL' && current.trackingNumber && { awaitingVendorTracking: true }),
     status: current.status, trackingNumber: current.trackingNumber || null,
-    marketplaceConfirmationStatus: { $in: [null, '', 'PENDING', 'FAILED'] },
+    marketplaceConfirmationStatus: patch.marketplaceConfirmationStatus === 'PENDING'
+      ? 'CONFIRMED' : { $in: [null, '', 'PENDING', 'FAILED'] },
+  }, { $set: patch, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true, session }).lean();
+}
+
+async function reconcileVendorTracking(current, patch, session) {
+  return Shipment.findOneAndUpdate({
+    _id: current._id, vendorSubmissionId: current.vendorSubmissionId, provider: current.provider,
+    awaitingVendorTracking: true, trackingNumber: current.trackingNumber, updatedAt: current.updatedAt,
+    status: current.status, marketplaceConfirmationStatus: current.marketplaceConfirmationStatus || null,
   }, { $set: patch, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true, session }).lean();
 }
 
@@ -467,6 +477,7 @@ async function updateTrackingIfNotDelivered(shipmentId, patch, session) {
   return Shipment.findOneAndUpdate(
     {
       _id: shipmentId,
+      awaitingVendorTracking: { $ne: true },
       status: {
         $in: [
           shipmentStatuses.TRACKING_PENDING,
@@ -481,7 +492,7 @@ async function updateTrackingIfNotDelivered(shipmentId, patch, session) {
 
 async function updatePendingTracking(shipmentId, patch, session) {
   return Shipment.findOneAndUpdate(
-    { _id: shipmentId, status: shipmentStatuses.TRACKING_PENDING },
+    { _id: shipmentId, status: shipmentStatuses.TRACKING_PENDING, awaitingVendorTracking: { $ne: true } },
     { $set: patch, $inc: { __v: 1 } },
     { returnDocument: 'after', runValidators: true, session },
   ).lean();
@@ -521,7 +532,7 @@ async function findByIds(shipmentIds = []) {
 }
 
 const fulfillmentTableFields = 'vendorSubmissionId orderId orderItemId shopId provider vendorExternalOrderId '
-  + 'carrier trackingNumber status lastCheckedAt updatedAt vendorShipMethod vendorShipDate marketplaceConfirmationStatus';
+  + 'carrier trackingNumber status lastCheckedAt updatedAt vendorShipMethod vendorShipDate marketplaceConfirmationStatus awaitingVendorTracking trackingChanged';
 const fulfillmentTableSnapshotFields = Object.fromEntries(
   ['_id', ...fulfillmentTableFields.split(' ')].map((field) => [field, `$${field}`]),
 );
@@ -549,7 +560,7 @@ async function updateMarketplaceConfirmation(shipmentIds = [], {
         $or: [
           { _id: { $nin: manualVersions.map(row => row.id) } },
           {
-            provider: 'MANUAL', status: 'SHIPPED', marketplaceConfirmationStatus: { $in: ['PENDING', 'FAILED', null, ''] },
+            status: 'SHIPPED', marketplaceConfirmationStatus: { $in: ['PENDING', 'FAILED', null, ''] },
             $or: manualVersions.map(({ id, updatedAt }) => ({ _id: id, updatedAt })),
           },
         ],
@@ -565,6 +576,7 @@ async function updateMarketplaceConfirmation(shipmentIds = [], {
         ...(confirmedAt !== undefined ? { marketplaceConfirmedAt: confirmedAt } : {}),
         ...(submissionId !== undefined ? { marketplaceSubmissionId: submissionId } : {}),
       },
+      ...(status === 'CONFIRMED' && { $unset: { trackingChanged: 1 } }),
     },
     ...(session ? [{ session }] : []),
   );
@@ -580,6 +592,7 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  reconcileVendorTracking,
   findManualCandidates,
   updateManualTracking,
   fulfillmentTableSnapshotFields,

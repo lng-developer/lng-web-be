@@ -312,7 +312,7 @@ async function prepareFeedRows(shipments, options = {}) {
 
 async function planScheduledBatch(shopId) {
   const shipments = await shipmentPublic.findShippedByShop(shopId, { limit: 0, pendingMarketplaceOnly: true });
-  const { validShipmentIds, skippedRows } = await prepareFeedRows(shipments, {
+  const { validShipmentIds, skippedRows } = await prepareFeedRows(shipments.filter(row => !row.trackingChanged), {
     shopId, allowBacklogTrackingFallback: true, keepSelectedItems: true, validateOnly: true, scheduled: true,
   });
   const [unmatched] = skippedRows;
@@ -380,6 +380,9 @@ async function createSubmission(payload, authContext, { scheduled = false } = {}
 
   const shipments = await shipmentPublic.findByIds(payload.shipmentIds);
   if (!shipments.length) throw notFound('No shipments found');
+  if (scheduled && shipments.some(row => row.trackingChanged)) {
+    throw conflict('Vendor tracking changed. Review before uploading.');
+  }
   if (payload.allowBacklogTrackingFallback && shipments.length !== payload.shipmentIds.length) {
     throw badRequest('Select existing, unique shipments for backlog upload');
   }
@@ -409,7 +412,7 @@ async function createSubmission(payload, authContext, { scheduled = false } = {}
     status: amazonTrackingSubmissionStatuses.PENDING,
   });
 
-  const manualVersions = shipments.filter(row => row.provider === 'MANUAL')
+  const manualVersions = shipments.filter(row => row.provider === 'MANUAL' || row.awaitingVendorTracking || row.trackingChanged)
     .map(row => ({ id: row._id, updatedAt: row.updatedAt }));
   const confirmation = { status: 'SUBMITTED', submissionId: submission._id };
   const commandPayload = {

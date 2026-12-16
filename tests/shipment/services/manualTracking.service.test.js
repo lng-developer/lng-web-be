@@ -17,6 +17,7 @@ const submission = require('../../../src/modules/vendorSubmission/public');
 const order = require('../../../src/modules/order/public');
 const audit = require('../../../src/modules/audit/public');
 const service = require('../../../src/modules/shipment/services/shipment.service');
+const config = require('../../../src/config');
 const { normalizeForAmazon } = require('../../../src/modules/shipment/services/amazonCarrierNormalization.service');
 
 const id = '618000000000000000000001';
@@ -30,9 +31,21 @@ const shipment = {
 const details = { id: 'sub1', orderItemId: 'item1', shopId: 'shop1', status: 'SUBMITTED', provider: 'MANUAL', sku: 'S1' };
 const label = { trackingNumber: '1Z1234567890', carrier: 'UPS', vendorShipMethod: 'UPS Ground' };
 const input = { ...label, expectedUpdatedAt: updatedAt };
+const confirmed = {
+  ...shipment, ...label, status: 'SHIPPED', marketplaceConfirmationStatus: 'CONFIRMED',
+  marketplaceConfirmedAt: updatedAt, marketplaceSubmissionId: 'upload-1', trackingUrl: 'https://old.example',
+  note: 'Original note', __v: 4,
+};
+const correction = {
+  replace: true, reopenConfirmed: true, shipDate: '2025-10-02', trackingNumber: '1Z1234567891', note: '  Wrong label  ',
+};
 const session = { type: 'session' };
 const save = (patch, context = auth) => service.updateManualTracking(id, { ...input, ...patch }, context);
 const preview = (rows, context = auth) => service.previewManualTracking({ rows }, context);
+const apiShipment = { ...shipment, provider: 'PRINTWAY' };
+const apiDetails = {
+  ...details, provider: 'PRINTWAY', orderId: 'order1', vendorId: 'printer', vendorExternalOrderId: 'PO-1',
+};
 
 beforeEach(() => {
   jest.resetAllMocks();
@@ -45,6 +58,56 @@ beforeEach(() => {
   repository.findManualCandidates.mockResolvedValue([shipment]);
   submission.listManualTrackingDetails.mockResolvedValue([details]);
   submission.guardSubmittedTrackingWrite.mockResolvedValue(true);
+});
+
+test('imports a provisional label on a submitted API order and keeps polling after dispatch', async () => {
+  repository.findManualCandidates.mockResolvedValue([apiShipment]);
+  repository.findById.mockResolvedValue(apiShipment);
+  submission.listManualTrackingDetails.mockResolvedValue([apiDetails]);
+  const row = { ...label, externalOrderId: 'US-1' };
+  expect((await preview([row])).items[0]).toMatchObject({ issue: null, candidates: [{ id, sku: 'S1' }] });
+  await save({});
+  expect(repository.updateManualTracking).toHaveBeenCalledWith(apiShipment, expect.objectContaining({
+    awaitingVendorTracking: true, status: 'TRACKING_PENDING', ...label,
+  }), session);
+  expect(submission.guardSubmittedTrackingWrite).toHaveBeenCalledWith('sub1', {
+    provider: 'PRINTWAY', vendorExternalOrderId: 'PO-1',
+  }, session);
+  repository.findById.mockResolvedValue({ ...apiShipment, ...label, awaitingVendorTracking: true });
+  const shipped = await save({ shipDate: '2025-10-02', replace: true });
+  expect(shipped).toMatchObject({ provider: 'PRINTWAY', status: 'SHIPPED' });
+  expect(audit.record).toHaveBeenLastCalledWith(expect.objectContaining({
+    metadata: expect.objectContaining({ provider: 'PRINTWAY' }),
+  }), { session });
+});
+
+test.each([
+  { status: 'CANCELLED' }, { shopId: 'other' }, { orderId: 'other' }, { orderItemId: 'other' },
+  { vendorId: null }, { vendorExternalOrderId: null }, { vendorExternalOrderId: 'PO-2' }, { provider: 'MANUAL' },
+])('rejects API imports without matching submitted vendor identity %j', async change => {
+  repository.findManualCandidates.mockResolvedValue([apiShipment]);
+  repository.findById.mockResolvedValue(apiShipment);
+  submission.listManualTrackingDetails.mockResolvedValue([{ ...apiDetails, ...change }]);
+  expect((await preview([{ ...label, externalOrderId: 'US-1' }])).items[0].issue).toBe('NOT_FOUND');
+  await expect(save({})).rejects.toMatchObject({ statusCode: 409 });
+  expect(repository.updateManualTracking).not.toHaveBeenCalled();
+});
+
+test('only a provisional API code may be edited, including confirmed corrections', async () => {
+  submission.listManualTrackingDetails.mockResolvedValue([apiDetails]);
+  const current = { ...confirmed, provider: 'PRINTWAY' };
+  repository.findById.mockResolvedValue({ ...apiShipment, ...label });
+  await expect(save({ ...label, replace: true })).rejects.toMatchObject({ statusCode: 409 });
+  repository.findById.mockResolvedValue(current);
+  await expect(save(correction)).rejects.toMatchObject({ statusCode: 409 });
+  repository.findById.mockResolvedValue({ ...current, awaitingVendorTracking: true, marketplaceConfirmationStatus: 'SUBMITTED' });
+  await expect(save(correction)).rejects.toMatchObject({ statusCode: 409 });
+  expect(repository.updateManualTracking).not.toHaveBeenCalled();
+  repository.findById.mockResolvedValue({ ...current, awaitingVendorTracking: true });
+  await save(correction);
+  expect(repository.updateManualTracking).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    awaitingVendorTracking: true, marketplaceConfirmationStatus: 'PENDING', trackingChanged: true,
+  }), session);
 });
 
 test('label is pending, and confirmed Pacific date survives marketplace normalization', async () => {
@@ -70,6 +133,74 @@ test.each([{ status: 'CANCELLED' }, { status: 'DELIVERED' }, { status: 'RETURNED
   repository.findById.mockResolvedValue({ ...shipment, ...change });
   await expect(save({})).rejects.toMatchObject({ statusCode: 409 });
   expect(repository.updateManualTracking).not.toHaveBeenCalled();
+});
+
+test('a confirmed correction resets upload identity and records the revision without repeating dispatch', async () => {
+  repository.findById.mockResolvedValue(confirmed);
+  const updated = await save(correction);
+  expect(updated).toMatchObject({
+    status: 'SHIPPED', trackingNumber: '1Z1234567891', trackingUrl: null, note: 'Original note',
+    marketplaceConfirmationStatus: 'PENDING', marketplaceConfirmedAt: null, marketplaceSubmissionId: null,
+  });
+  expect(order.transitionItemStatus).not.toHaveBeenCalled();
+  expect(order.updateOrderWorkbenchItem).toHaveBeenCalledWith('order1', 'item1', {
+    tracking: expect.objectContaining({ trackingNumber: '1Z1234567891', marketplaceConfirmationStatus: 'PENDING' }),
+  }, { source: 'SHIPMENT', session });
+  expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+    actorAccountId: 'account', action: 'SHIPMENT_TRACKING_UPDATED',
+    changes: expect.objectContaining({
+      trackingNumber: { from: '1Z1234567890', to: '1Z1234567891' },
+      marketplaceConfirmationStatus: { from: 'CONFIRMED', to: 'PENDING' },
+    }),
+    metadata: { provider: 'MANUAL', reasonProvided: true, previousMarketplaceSubmissionId: 'upload-1' },
+  }), { session });
+  expect(order.appendTimelineOnce).toHaveBeenCalledWith(expect.objectContaining({
+    eventType: 'TRACKING_AVAILABLE', actorId: 'account',
+    metadata: { carrier: 'UPS', previousTrackingNumber: '1Z1234567890', trackingNumber: '1Z1234567891', reason: 'Wrong label' },
+  }), { session });
+  repository.findById.mockResolvedValue({ ...confirmed, __v: 8 });
+  await save(correction);
+  const [first, repeated] = order.appendTimelineOnce.mock.calls;
+  expect(first[0].idempotencyKey).not.toEqual(repeated[0].idempotencyKey);
+});
+
+test.each([
+  { marketplaceConfirmationStatus: 'SUBMITTED' }, { marketplaceConfirmationStatus: 'PENDING' },
+  { marketplaceConfirmationStatus: 'FAILED' }, { status: 'TRACKING_PENDING' }, { status: 'DELIVERED' },
+  { provider: 'PRINTWAY' }, { trackingNumber: null }, { updatedAt: new Date('2025-10-03') },
+])('correction rejects mismatched shipment %j', async change => {
+  repository.findById.mockResolvedValue({ ...confirmed, ...change });
+  await expect(save(correction)).rejects.toMatchObject({ statusCode: 409 });
+  expect(repository.updateManualTracking).not.toHaveBeenCalled();
+});
+
+test('confirmed corrections require a different tracking number, replacement consent, date and reason', async () => {
+  repository.findById.mockResolvedValue(confirmed);
+  for (const change of [{ reopenConfirmed: false }, { replace: false }, { shipDate: '' }]) {
+    await expect(save({ ...correction, ...change })).rejects.toMatchObject({ statusCode: 409 });
+  }
+  for (const change of [{ note: ' ' }, { trackingNumber: ' 1z1234567890 ' }, { carrier: 'FedEx' }, { shipDate: '2099-01-01' }]) {
+    await expect(save({ ...correction, ...change })).rejects.toMatchObject({ statusCode: 400 });
+  }
+  repository.findManualCandidates.mockResolvedValue([confirmed]);
+  expect((await preview([{ ...label, ...correction, externalOrderId: 'US-1' }])).items[0].issue).toBe('LOCKED');
+  expect(repository.updateManualTracking).not.toHaveBeenCalled();
+});
+
+test('confirmed corrections require auditing and never log a racing write', async () => {
+  repository.findById.mockResolvedValue(confirmed);
+  const previous = config.auditEventsEnabled;
+  try {
+    config.auditEventsEnabled = false;
+    await expect(save(correction)).rejects.toMatchObject({ statusCode: 503 });
+    expect(repository.updateManualTracking).not.toHaveBeenCalled();
+  } finally {
+    config.auditEventsEnabled = previous;
+  }
+  repository.updateManualTracking.mockResolvedValueOnce(null);
+  await expect(save(correction)).rejects.toMatchObject({ statusCode: 409 });
+  expect(audit.record).not.toHaveBeenCalled();
+  expect(order.appendTimelineOnce).not.toHaveBeenCalled();
 });
 
 test('manual shipments cannot bypass dispatch confirmation through generic update or vendor recheck', async () => {

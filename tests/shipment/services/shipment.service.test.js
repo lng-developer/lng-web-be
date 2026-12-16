@@ -43,6 +43,7 @@ jest.mock('../../../src/shared/utils/logger', () => ({
 jest.mock('../../../src/modules/shipment/repositories/shipment.repository', () => ({
   create: jest.fn(),
   withTrackingWrite: jest.fn(),
+  reconcileVendorTracking: jest.fn(),
   recordVendorOrderIdentity: jest.fn(),
   findActiveByVendorSubmission: jest.fn(),
   findById: jest.fn(),
@@ -492,6 +493,33 @@ describe('shipment.service', () => {
       mock.mockRestore();
       config.shipment.trackingQueueEnabled = previous;
     }
+  });
+
+  test.each(['CONFIRMED', 'FAILED'])('replays provisional tracking only after Amazon returns %s', async status => {
+    let current = {
+      ...shipment, provider: 'MERCHIZE', status: 'SHIPPED', trackingNumber: '1Z1234567890', carrier: 'UPS',
+      awaitingVendorTracking: true, marketplaceConfirmationStatus: 'SUBMITTED', reportedShippedAt: new Date('2025-01-01'),
+    };
+    const poll = { renew: async () => true, write: mutate => mutate({}),
+      remember: async update => { poll.pending = update; return true; } };
+    const fetch = jest.fn().mockResolvedValue({ carrier: 'UPS', trackingNumber: '1Z1234567891', vendorShipMethod: 'UPS Ground' });
+    getTrackingAdapter.mockReturnValue({ fetchTrackingByExternalOrderId: fetch });
+    repository.findActiveByVendorSubmission.mockImplementation(async () => current);
+    repository.reconcileVendorTracking.mockImplementation(async (_, patch) => {
+      current = { ...current, ...patch };
+      return current;
+    });
+    const check = () => service.recheckVendorTracking({ vendorSubmissionId }, { system: true }, poll);
+    await expect(check()).resolves.toMatchObject({ reason: 'AWAITING_MARKETPLACE_RESULT' });
+    await expect(check()).resolves.toMatchObject({ reason: 'AWAITING_MARKETPLACE_RESULT' });
+    expect(repository.reconcileVendorTracking).not.toHaveBeenCalled();
+    current.marketplaceConfirmationStatus = status;
+    await expect(check()).resolves.toMatchObject({ applied: true, shipment: {
+      trackingNumber: '1Z1234567891', trackingChanged: true, marketplaceConfirmationStatus: 'PENDING',
+    } });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(repository.reconcileVendorTracking).toHaveBeenCalledTimes(1);
+    expect(orderPublic.appendTimelineOnce).toHaveBeenCalledTimes(1);
   });
 
   test.each(['SHIPPED', 'DELIVERED'])('replays committed %s shipment effects without another vendor request', async status => {

@@ -335,8 +335,14 @@ const manualTrackingFields = [
 ];
 
 function findManualTrackingDetails(ids) {
-  return VendorSubmission.find({ _id: { $in: ids }, provider: 'MANUAL' })
-    .select(['shopId', 'orderItemId', 'status', 'provider', ...manualTrackingFields]).lean();
+  return VendorSubmission.find({
+    _id: { $in: ids }, $or: [{ provider: 'MANUAL' }, buildTrackingFilter()],
+  }).select([
+    'shopId', 'orderId', 'orderItemId', 'status', 'provider', 'vendorExternalOrderId', ...manualTrackingFields,
+    'payloadSnapshot.orderItem.externalOrderId', 'payloadSnapshot.orderItemSnapshot.externalOrderId',
+    'payloadSnapshot.externalOrderId', 'payloadSnapshot.vendorClientOrderId',
+    'payloadSnapshot.fulfillQty', 'payloadSnapshot.orderItem.quantity',
+  ]).lean();
 }
 
 const fulfillmentTableFields = [
@@ -419,6 +425,7 @@ async function listSubmittedForTracking(query = {}, orderCollection) {
           { trackingShipment: { $exists: false } },
           {
             $or: [
+              { 'trackingShipment.awaitingVendorTracking': true },
               { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
               { 'trackingShipment.carrier': { $in: [null, ''] } },
               {
