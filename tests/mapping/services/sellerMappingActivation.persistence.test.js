@@ -5,6 +5,10 @@ const mapping = require('../../../src/modules/mapping/services/mappingRule.servi
 const { createSkuNormalizeRuleSchema } = require('../../../src/modules/mapping/validators/mappingRule.validator');
 const backfill = require('../../../src/modules/mapping/services/sellerMappingBackfill.service');
 const finance = require('../../../src/modules/finance/public');
+const order = require('../../../src/modules/order/public');
+const config = require('../../../src/config');
+const Projection = require('../../../src/modules/order/models/orderWorkbenchProjection.model');
+const Request = require('../../../src/modules/finance/models/financeRecalculationRequest.model');
 const report = require('../../../src/modules/report/services/report.service');
 const Order = require('../../../src/modules/order/models/order.model');
 const OrderItem = require('../../../src/modules/order/models/orderItem.model');
@@ -70,6 +74,78 @@ async function drain() {
   }
   throw new Error('Seller backfill did not settle');
 }
+
+test('an ASIN from customization overrides the generic seller once, using the purchase date and original SKU', async () => {
+  const asin = 'B0HBBN933R';
+  await Rule.create({ ...writeable, ordersEffectiveFrom: null });
+  const specific = await Rule.create({ ...writeable, asin, replacementValue: 'J2508' });
+  const fields = { sku: nextSku, externalData: { originalSku: sourceSku, payload: 'keep' } };
+  const itemId = await seedItem(ordersFrom, identity.marketplaceCode, fields);
+  const earlier = await seedItem(new Date(+ordersFrom - 1), identity.marketplaceCode, fields);
+  const recalculate = jest.spyOn(finance, 'recalculateOrderItem');
+  try {
+    await order.updateItemAsin(itemId, asin);
+    await order.updateItemAsin(itemId, asin);
+    await order.updateItemAsin(earlier, asin);
+    const sku = 'J2508-TS1S-123';
+    expect(await OrderItem.findById(itemId).lean()).toMatchObject({
+      asin, sku, externalData: {
+        originalSku: sourceSku, payload: 'keep',
+        skuNormalization: { canonicalSku: sku, appliedRuleIds: [String(specific._id)] },
+      },
+    });
+    expect(await Snapshot.findOne({ orderItemId: itemId }).lean()).toMatchObject({ sellerEmployeeCode: 'J2508' });
+    expect(await OrderItem.findById(earlier).lean()).toMatchObject({ asin, sku: nextSku });
+    expect(recalculate).toHaveBeenCalledTimes(1);
+  } finally {
+    recalculate.mockRestore();
+  }
+});
+
+test('a retry repairs Finance after a synchronous failure without changing the SKU again', async () => {
+  const asin = 'B0HBBN933R';
+  await Rule.create({ ...writeable, asin, replacementValue: 'J2508' });
+  const itemId = await seedItem(ordersFrom);
+  const recalculate = jest.spyOn(finance, 'recalculateOrderItem').mockRejectedValueOnce(new Error('Unavailable'));
+  try {
+    await expect(order.updateItemAsin(itemId, asin)).rejects.toThrow('Unavailable');
+    const saved = await OrderItem.findById(itemId).lean();
+    await order.updateItemAsin(itemId, asin);
+    expect(await OrderItem.findById(itemId).lean()).toEqual(saved);
+    expect(await Snapshot.findOne({ orderItemId: itemId }).lean()).toMatchObject({ sellerEmployeeCode: 'J2508' });
+  } finally {
+    recalculate.mockRestore();
+  }
+});
+
+test('late seller mapping commits the workbench and durable finance request together on retry', async () => {
+  const asin = 'B0HBBN933R';
+  await Rule.create({ ...writeable, asin, replacementValue: 'J2508' });
+  const itemId = await seedItem(ordersFrom);
+  const item = await OrderItem.findById(itemId).lean();
+  await Projection.create({
+    ...identity, orderId: item.orderId, externalOrderId: item.externalOrderId, order: { _id: item.orderId },
+    items: [{ orderItemId: itemId, item: { sku: sourceSku }, seller: { employeeCode: 'J2605' } }],
+  });
+  const durable = config.finance.durableRecalculationEnabled;
+  const redis = config.redis.enabled;
+  const request = jest.spyOn(finance, 'requestSnapshotRecalculation').mockRejectedValueOnce(new Error('Unavailable'));
+  try {
+    config.finance.durableRecalculationEnabled = true;
+    config.redis.enabled = true;
+    await expect(order.updateItemAsin(itemId, asin)).rejects.toThrow('Unavailable');
+    expect(await OrderItem.findById(itemId).lean()).toMatchObject({ sku: sourceSku });
+    await order.updateItemAsin(itemId, asin);
+    expect(await Request.findById(String(itemId)).lean()).toMatchObject({ pending: true });
+    expect(await Projection.findOne({ orderId: item.orderId }).lean()).toMatchObject({
+      items: [{ item: { asin, sku: 'J2508-TS1S-123', originalSku: sourceSku }, seller: { employeeCode: 'J2508' } }],
+    });
+  } finally {
+    config.finance.durableRecalculationEnabled = durable;
+    config.redis.enabled = redis;
+    request.mockRestore();
+  }
+});
 
 test('preview, activate and backfill real Orders, Finance and Ads with independent inclusive cutoffs', async () => {
   const beforeItem = await seedItem(new Date(+ordersFrom - 1));
