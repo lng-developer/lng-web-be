@@ -753,7 +753,10 @@ async function syncOrderItemAsin(orderItemId, customerInputs) {
   if (!asin) return;
 
   const item = await orderPublic.findItemById(orderItemId);
-  if (!item?.asin) await orderPublic.updateItemAsin(orderItemId, asin);
+  if (!item || item.asin) return;
+  if (customerInputs.orderId && item.externalOrderId && String(customerInputs.orderId) !== item.externalOrderId) return;
+  if (customerInputs.orderItemId && String(customerInputs.orderItemId) !== item.externalItemId) return;
+  await orderPublic.updateItemAsin(orderItemId, asin);
 }
 
 async function extractImagesForPayload(payload, options = {}, authContext) {

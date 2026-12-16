@@ -71,11 +71,11 @@ test('shows MangoTee validation fields without exposing submitted values', () =>
   expect(JSON.stringify(result)).not.toContain('private-input-value');
 });
 
-test('shows Printway rejection messages without exposing links or email addresses', () => {
+test.each(['PRINTWAY', 'TWINKLPRINT'])('shows %s rejection messages without exposing links or email addresses', provider => {
   const result = toFulfillmentSubmissionDto({
     status: 'FAILED',
-    provider: 'PRINTWAY',
-    failureReason: 'Printway rejected order',
+    provider,
+    failureReason: provider + ' rejected order',
     submittedResponse: {
       success: false,
       message: 'Sku or variant not found or not activated. Sku/Variant: PW-3DEHP-LARGE-PURPLE',
@@ -89,7 +89,7 @@ test('shows Printway rejection messages without exposing links or email addresse
 
   const redacted = toFulfillmentSubmissionDto({
     status: 'NEEDS_REVIEW',
-    provider: 'PRINTWAY',
+    provider,
     submittedResponse: { message: 'Cannot send to customer@example.com from https://vendor.example/design?token=private' },
   });
   expect(redacted.failureDetails).toEqual([{ sku: null, message: 'Cannot send to [email] from [URL]' }]);

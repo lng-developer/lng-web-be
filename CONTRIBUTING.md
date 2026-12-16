@@ -108,16 +108,7 @@ git pull origin main
 git checkout -b hotfix/EC-400-order-status-stuck
 ```
 
-After the fix, open a PR into `main`.
-
-After merge into `main`, merge back into `develop`:
-
-```bash
-git checkout develop
-git pull origin develop
-git merge hotfix/EC-400-order-status-stuck
-git push origin develop
-```
+Open a PR from the same repository into `main`. Follow the [independent hotfix checks](.github/CI.md#independent-production-hotfix) and use a merge commit after approval. Backport the hotfix changes into `develop` through a separate PR.
 
 ## Pull Requests
 

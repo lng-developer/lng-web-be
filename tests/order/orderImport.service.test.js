@@ -8,6 +8,8 @@ jest.mock('../../src/modules/hr/public', () => ({
   listEmployeeProfilesByEmployeeCodes: jest.fn(),
 }));
 
+jest.mock('../../src/modules/mapping/public', () => ({ normalizeSkuForContext: jest.fn() }));
+
 jest.mock('../../src/modules/catalog/public', () => ({
   findOrCreateDraftListingForOrderItem: jest.fn(),
   getListingSummariesByIds: jest.fn().mockResolvedValue([]),
@@ -131,6 +133,22 @@ describe('orderImportService', () => {
     }]);
     await expect(orderImportService.listUnchangedAmazonImportOrders([{
       ...oneItemDto, shippingAddress: { ...shippingAddress, addressLine2: 'Apt 2' },
+    }])).resolves.toEqual([]);
+  });
+
+  test('Amazon batch compares the source address even after the operator changed the street', async () => {
+    const { computeAddressKey } = require('../../src/modules/order/repositories/addressValidationCache.repository');
+    const dto = { ...oneItemDto, shippingAddress: { addressLine1: 'Source St' } };
+    const locked = {
+      _id: 'same', shopId: dto.shopId, externalOrderId: dto.externalOrderId, addressValidationStatus: 'OVERRIDDEN',
+      shippingAddress: { addressLine1: 'Manual St' }, lastImportedAddressKey: computeAddressKey(dto.shippingAddress),
+    };
+    orderRepository.listImportIdentities.mockResolvedValue([locked]);
+    await expect(orderImportService.listUnchangedAmazonImportOrders([dto])).resolves.toEqual([
+      { externalOrderId: dto.externalOrderId, orderId: 'same' },
+    ]);
+    await expect(orderImportService.listUnchangedAmazonImportOrders([{
+      ...dto, shippingAddress: { addressLine1: 'Changed St' },
     }])).resolves.toEqual([]);
   });
 
@@ -485,6 +503,32 @@ describe('orderImportService', () => {
     );
   });
 
+  test('a status report without ASIN keeps the ASIN seller for assignments and finance', async () => {
+    const order = { _id: 'order-1', shopId: 'shop-1', externalStatus: 'UNSHIPPED', orderedAt: new Date() };
+    const originalSku = 'J2605-PMTS-123';
+    const sku = 'J2508-PMTS-123';
+    const item = { _id: 'item-1', orderId: order._id, asin: 'B0HBBN933R', sku };
+    orderRepository.findByExternalIdentity.mockResolvedValueOnce(order);
+    orderRepository.updateFromExternalImport.mockResolvedValueOnce(order);
+    orderItemRepository.findByExternalIdentity.mockResolvedValueOnce(item);
+    orderItemRepository.updateFromExternalImport.mockResolvedValueOnce(item);
+    const mapping = require('../../src/modules/mapping/public');
+    const normalized = { originalSku, canonicalSku: sku, appliedRuleIds: ['specific'] };
+    mapping.normalizeSkuForContext.mockResolvedValueOnce(normalized);
+    await orderImportService.importExternalOrder({
+      ...oneItemDto, externalStatus: 'SHIPPED',
+      items: [{ ...oneItemDto.items[0], asin: null, sku: 'J2504-PMTS-123', externalData: { originalSku } }],
+    });
+    expect(mapping.normalizeSkuForContext).toHaveBeenCalledWith(originalSku, expect.objectContaining({
+      asin: item.asin, orderedAt: order.orderedAt, shopId: order.shopId,
+    }));
+    expect(orderItemRepository.updateFromExternalImport.mock.calls[0][1].set).toMatchObject({
+      sku, externalData: { originalSku, skuNormalization: normalized },
+    });
+    expect(hrPublic.listEmployeeProfilesByEmployeeCodes).toHaveBeenCalledWith(['J2508']);
+    expect(financePublic.relinkFinanceRowsForOrderItem).toHaveBeenCalledWith(expect.objectContaining({ sku }));
+  });
+
   test('preserves the saved ASIN when a status update has a blank Amazon report ASIN', async () => {
     const order = { _id: 'order-1', shopId: 'shop-1', externalStatus: 'UNSHIPPED' };
     const item = { _id: 'item-1', orderId: 'order-1', externalItemId: 'line-1', asin: 'B0H7QZQX6H' };
@@ -650,6 +694,30 @@ describe('orderImportService', () => {
     expect(result).toMatchObject({ created: false, updated: true });
     expect(orderRepository.updateFromExternalImport).toHaveBeenCalledWith('order-1', expect.any(Object));
     expect(orderItemRepository.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('rechecks a concurrent override and warns once when the report address differs', async () => {
+    const original = {
+      _id: 'order-1', shopId: 'shop-1', updatedAt: new Date(1), addressValidationStatus: 'WARNING',
+      shippingAddress: { addressLine1: 'Manual St' },
+    };
+    const locked = { ...original, updatedAt: new Date(2), addressValidationStatus: 'OVERRIDDEN' };
+    orderRepository.findByExternalIdentity.mockResolvedValueOnce(original).mockResolvedValue(locked);
+    orderRepository.updateFromExternalImport.mockResolvedValueOnce(null).mockResolvedValue(locked);
+    orderItemRepository.findByExternalIdentity.mockResolvedValue({ _id: 'item-1', orderId: 'order-1' });
+    orderItemRepository.updateFromExternalImport.mockResolvedValue({ _id: 'item-1', orderId: 'order-1' });
+    const dto = { ...oneItemDto, shippingAddress: { addressLine1: 'Imported St' } };
+    const result = await orderImportService.importExternalOrder(dto);
+    const [, retry] = orderRepository.updateFromExternalImport.mock.calls[1];
+    expect(retry.set).not.toHaveProperty('shippingAddress');
+    expect(retry.set).not.toHaveProperty('addressValidationStatus');
+    expect(result.warnings).toEqual([expect.stringMatching(/manual override/i)]);
+    expect(orderTimelineService.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
+      eventType: 'ORDER_REIMPORTED', message: result.warnings[0],
+    }));
+    orderRepository.findByExternalIdentity.mockResolvedValue({ ...locked, ...retry.set });
+    await expect(orderImportService.importExternalOrder(dto)).resolves.toMatchObject({ skipped: true, warnings: [] });
+    expect(orderRepository.updateFromExternalImport).toHaveBeenCalledTimes(2);
   });
 
   test('does not skip an existing Amazon extension order when externalStatus changes', async () => {

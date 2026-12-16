@@ -38,7 +38,8 @@ const financeReportQuerySchema = baseReportQuerySchema.keys({
 
 const financeBySellerQuerySchema = financeReportQuerySchema.keys({
   includeSellerAvatars: Joi.boolean(),
-});
+  rankingCompareFrom: Joi.date().iso().less(Joi.ref('dateFrom')),
+}).with('rankingCompareFrom', ['dateFrom', 'dateTo']);
 
 const financeOrderProfitabilityQuerySchema = financeReportQuerySchema.keys({
   costCoverage: Joi.string().trim().uppercase().valid('MISSING', 'COMPLETE'),
@@ -60,6 +61,21 @@ module.exports = {
     timeZone: reportTimeZone,
     includeVendorBreakdown: Joi.boolean(),
   }).xor('month', 'dateFrom').and('dateFrom', 'dateTo'),
+  dashboardQuerySchema: Joi.object({
+    dateFrom: Joi.date().iso(),
+    dateTo: Joi.date().iso().min(Joi.ref('dateFrom')),
+    timeZone: reportTimeZone.default('Asia/Ho_Chi_Minh'),
+    salesChannelCode: Joi.string().trim().uppercase().max(100),
+    previousDateFrom: Joi.date().iso().less(Joi.ref('dateFrom')),
+    previousDateTo: Joi.date().iso().min(Joi.ref('previousDateFrom')).less(Joi.ref('dateFrom')),
+    financeDateFrom: Joi.date().iso().max(Joi.ref('dateFrom')),
+    month: Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])$/),
+  }).and('dateFrom', 'dateTo').and('previousDateFrom', 'previousDateTo').custom((query, helpers) => {
+    // Seller comparison uses one continuous range split at dateFrom.
+    if (query.previousDateTo && +query.previousDateTo !== +query.dateFrom - 1) return helpers.error('any.invalid');
+    if (query.previousDateFrom && query.financeDateFrom > query.previousDateFrom) return helpers.error('any.invalid');
+    return query;
+  }),
   baseReportQuerySchema,
   financeReportQuerySchema,
   financeBySellerQuerySchema,

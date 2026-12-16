@@ -14,6 +14,7 @@ function toFinanceDailyDto(row = {}) {
     salesChannelCode: row.salesChannelCode || null,
     marketplaceCode: row.marketplaceCode || null,
     itemCount: numberValue(row.itemCount),
+    orderCount: numberValue(row.orderCount),
     revenueAmount: numberValue(row.revenueAmount),
     netRevenueAmount: numberValue(row.netRevenueAmount),
     baseCostAmount: numberValue(row.baseCostAmount),
@@ -113,9 +114,24 @@ function toFinanceCoverageDto(row = {}) {
 function toFinanceDailyProfitDto(row = {}) {
   return {
     ...toFinanceDailyDto(row),
+    recognizedNetRevenueAmount: nullableNumber(row.recognizedNetRevenueAmount),
+    knownCostAmount: nullableNumber(row.knownCostAmount),
+    shippingCostAmount: row.missingCostCount ? null : nullableNumber(row.shippingCostAmount),
     adSpendAmount: numberValue(row.adSpendAmount),
     netProfitAmount: nullableNumber(row.netProfitAmount),
     netMarginBps: row.netMarginBps === null || row.netMarginBps === undefined ? null : numberValue(row.netMarginBps),
+  };
+}
+
+function toSellerRankingDto(row) {
+  return {
+    sellerEmployeeCode: row.sellerEmployeeCode || null,
+    sellerName: row.sellerName || null,
+    ...(row.sellerAvatarUrl !== undefined && { sellerAvatarUrl: row.sellerAvatarUrl }),
+    currency: row.currency || null,
+    itemCount: numberValue(row.itemCount),
+    revenueAmount: numberValue(row.revenueAmount),
+    previousRevenueAmount: nullableNumber(row.previousRevenueAmount),
   };
 }
 
@@ -363,6 +379,7 @@ module.exports = {
   toAdsSellerDailyDto,
   toBuyerInsightsDto,
   toFinanceBySellerDto,
+  toSellerRankingDto,
   toFinanceCoverageDto,
   toFinanceSellerDailyDto,
   toFinanceByTeamDto,

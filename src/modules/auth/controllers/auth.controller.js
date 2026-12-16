@@ -3,6 +3,7 @@ const config = require('../../../config');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const authManager = require('../services/authManager.service');
+const { getSessionBootstrap } = require('../services/sessionBootstrap.service');
 const { toAccountDto, toNonGlobalScopedAccessDto } = require('../dtos/auth.dto');
 const {
   loginSchema,
@@ -138,6 +139,10 @@ async function me(req, res) {
     return;
   }
   const authModel = await authManager.getCurrentAccount(req.auth.accountId);
+  const bootstrap = req.query?.bootstrap === '1'
+    ? await getSessionBootstrap(req.auth, authModel.account)
+    : undefined;
+  if (bootstrap) res.set('Cache-Control', 'private, no-store');
 
   res.status(httpStatus.OK).json({
     success: true,
@@ -147,6 +152,7 @@ async function me(req, res) {
       permissions: authModel.permissions,
       scopes: toNonGlobalScopedAccessDto(authModel.scopes),
       profileSetupRequired: Boolean(req.auth.profileSetupRequired),
+      ...(bootstrap && { bootstrap }),
     },
   });
 }

@@ -2,6 +2,7 @@ jest.mock('../../../src/modules/order/models/order.model', () => ({
   aggregate: jest.fn(),
   countDocuments: jest.fn(),
   findOne: jest.fn(),
+  findOneAndUpdate: jest.fn(),
 }));
 
 const Order = require('../../../src/modules/order/models/order.model');
@@ -17,6 +18,17 @@ function listItemsPipeline() {
   const facet = pipeline.find((stage) => stage.$facet);
   return facet ? facet.$facet.items : pipeline;
 }
+
+test('external import only writes the version used to decide whether an address is locked', async () => {
+  const updatedAt = new Date();
+  Order.findOneAndUpdate.mockReturnValueOnce({ lean: async () => null });
+  await expect(repository.updateFromExternalImport('id', {
+    expectedUpdatedAt: updatedAt, set: { externalStatus: 'SHIPPED' },
+  })).resolves.toBeNull();
+  expect(Order.findOneAndUpdate).toHaveBeenCalledWith(
+    { _id: 'id', updatedAt }, { $set: { externalStatus: 'SHIPPED' } }, expect.any(Object),
+  );
+});
 
 describe('order.repository list', () => {
   test('uses an exact order ID match before list joins', async () => {

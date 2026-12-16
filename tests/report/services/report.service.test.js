@@ -5,6 +5,7 @@ jest.mock('../../../src/modules/auth/public', () => ({ canAccessScope: jest.fn()
 jest.mock('../../../src/modules/finance/public', () => ({
   listFilterOptions: jest.fn(),
   summarizeBySeller: jest.fn(),
+  summarizeSellerRanking: jest.fn(),
   summarizeByTeam: jest.fn(),
   summarizeSellerDaily: jest.fn(),
   summarizeDaily: jest.fn(),
@@ -458,6 +459,7 @@ describe('report.service', () => {
         salesChannelCode: 'AMAZON',
         marketplaceCode: 'AMAZON_US',
         itemCount: 2,
+        orderCount: 1,
         revenueAmount: 10000,
         baseCostAmount: 4000,
         grossProfitAmount: 5000,
@@ -571,7 +573,10 @@ describe('report.service', () => {
         marketplaceCode: 'AMAZON_US',
         currency: 'USD',
         itemCount: 2,
+        orderCount: 1,
         revenueAmount: 10000,
+        recognizedNetRevenueAmount: 9500,
+        shippingCostAmount: 500,
         baseCostAmount: 4000,
         grossProfitAmount: 5000,
         adSpendAmount: 1250,
@@ -603,7 +608,8 @@ describe('report.service', () => {
       expect.objectContaining({ system: true, source: 'REPORT' }),
     );
     expect(result).toEqual([
-      expect.objectContaining({ currency: 'USD', adSpendAmount: 1250, netProfitAmount: 3750, netMarginBps: 3750 }),
+      expect.objectContaining({ currency: 'USD', recognizedNetRevenueAmount: 9500, shippingCostAmount: 500,
+        adSpendAmount: 1250, netProfitAmount: 3750, netMarginBps: 3750 }),
       expect.objectContaining({ currency: 'CAD', adSpendAmount: 0, netProfitAmount: 3500, netMarginBps: 4375 }),
     ]);
   });
@@ -738,8 +744,10 @@ describe('report.service', () => {
         marketplaceCode: 'AMAZON_US',
         currency: 'USD',
         itemCount: 2,
+        orderCount: 1,
         revenueAmount: 10000,
         baseCostAmount: 4000,
+        knownCostAmount: 4750,
         grossProfitAmount: null,
         adSpendAmount: 1250,
         netProfitAmount: null,
@@ -752,6 +760,9 @@ describe('report.service', () => {
 
     await expect(service.getFinanceDailyProfit({}, scopedAuth)).resolves.toEqual([
       expect.objectContaining({
+        orderCount: 1,
+        knownCostAmount: 4750,
+        totalCostAmount: null,
         grossProfitAmount: null,
         netProfitAmount: null,
         missingCostCount: 1,
@@ -810,6 +821,20 @@ describe('report.service', () => {
         partialGrossProfitAmount: 6000,
       }),
     ]);
+  });
+
+  test('seller ranking scopes both periods and skips operating costs and ads', async () => {
+    const range = { rankingCompareFrom: new Date('2026-11-16'), dateFrom: new Date('2026-12-01'), dateTo: new Date('2026-12-15') };
+    financePublic.summarizeSellerRanking.mockResolvedValueOnce([
+      { sellerEmployeeCode: 'J1', currency: 'USD', revenueAmount: 8000, previousRevenueAmount: 0, itemCount: 2 },
+    ]);
+    hrPublic.listEmployeeProfilesByEmployeeCodes.mockResolvedValueOnce([{ employeeCode: 'J1', avatarUrl: '/image' }]);
+    const rows = await service.getFinanceBySeller({ ...range, includeSellerAvatars: true }, scopedAuth);
+    expect(financePublic.summarizeSellerRanking).toHaveBeenCalledWith({ ...range, shopIds: [shopId] }, expect.any(Object));
+    expect(financePublic.summarizeBySeller).not.toHaveBeenCalled();
+    expect(financePublic.summarizeAdsBySeller).not.toHaveBeenCalled();
+    expect(rows[0]).toMatchObject({ sellerAvatarUrl: '/image', itemCount: 2, revenueAmount: 8000, previousRevenueAmount: 0 });
+    expect(rows[0]).not.toHaveProperty('grossProfitAmount');
   });
 
   test('finance by seller includes profile avatars only when requested', async () => {

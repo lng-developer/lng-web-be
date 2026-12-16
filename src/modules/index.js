@@ -75,6 +75,7 @@ router.use('/shops', shop.router);
 router.use('/organization', organization.router);
 router.use('/audit', audit.router);
 router.use('/reports', report.router);
+router.use('/dashboard', report.dashboardRouter);
 router.use('/vendor-submissions', vendorSubmission.router);
 router.use('/fulfillment', fulfillment.router);
 router.use('/hr', hr.router);

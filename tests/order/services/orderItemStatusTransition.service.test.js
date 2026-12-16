@@ -1,5 +1,6 @@
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({
   findById: jest.fn(),
+  findByIdWithOrder: jest.fn(),
   listAllByOrder: jest.fn(),
   updateAsin: jest.fn(),
   updateListingId: jest.fn(),
@@ -104,6 +105,7 @@ describe('orderItemStatusTransition.service', () => {
   });
 
   test('syncs an imported ASIN to the order item projection', async () => {
+    orderItemRepository.findByIdWithOrder.mockResolvedValue({ item: { orderId }, order: { _id: orderId } });
     orderItemRepository.updateAsin.mockResolvedValue({
       _id: orderItemId,
       orderId,

@@ -17,6 +17,11 @@ const { addressValidationStatuses } = require('./constants/orderStatuses');
 const { personalSellerCode, personalSellerItemIds } = require('./services/orderAccess.service');
 
 const publicPort = {
+  dashboardOrderRevisions: orderItemRepository.dashboardOrderRevisions,
+  async getOrderSummary(query, auth) {
+    const result = await require('./services/orderQuery.service').getOrderSummary(query, auth);
+    return require('./dtos/order.dto').toOrderSummaryDto(result);
+  },
   personalSellerItemIds,
   personalSellerCode,
   get orderItemCollection() { return orderItemRepository.orderItemCollection; },
@@ -68,7 +73,7 @@ const publicPort = {
   updateItemStatus: orderItemStatusTransitionService.transitionItemStatus,
   markOrderDelivered: orderItemStatusTransitionService.markOrderDelivered,
   updateItemExternalItemId: orderItemRepository.updateExternalItemId,
-  updateItemAsin: orderItemStatusTransitionService.updateItemAsin,
+  updateItemAsin: orderImportService.updateItemAsin,
   updateItemListingId: orderItemStatusTransitionService.updateItemListingId,
   relinkItemsForCatalogMerge: orderItemRepository.relinkItemsForCatalogMerge,
   firstTrackingDates: orderTimelineRepository.firstTrackingDates,

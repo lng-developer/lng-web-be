@@ -2,6 +2,7 @@ const service = require('./services/chat.service');
 const chatEvents = require('./events');
 
 module.exports = {
+  getUnreadCount: service.getUnreadCount,
   canReadConversation: service.canReadConversation,
   createConversation: service.createConversation,
   findDirectConversation: service.findDirectConversation,

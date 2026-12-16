@@ -22,44 +22,30 @@ concurrency:
 jobs:
   release-source:
     name: release-source
-    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' }}
+    needs: package-pr
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && github.base_ref == 'main' && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     steps:
-      - name: Require develop as the release source
+      - name: Require develop or a tested hotfix from this repository
         env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           RELEASE_SOURCE: ${{ github.head_ref }}
-        run: test "$RELEASE_SOURCE" = 'develop'
-
-  draft-targeted-tests:
-    name: draft-targeted-tests
-    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    env:
-      NODE_OPTIONS: --experimental-vm-modules
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: npm
-      - run: npm i -g npm@11.6.2
-      - run: npm ci
-      - run: node --test .github/scripts/draft-test-scope.check.cjs
-      - name: Run system tests for this change
-        shell: bash
-        run: bash .github/scripts/run-core-tests.sh
+          PACKAGE_RESULT: ${{ needs.package-pr.result }}
+        run: |
+          test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+          [[ "$RELEASE_SOURCE" == develop || ( "$RELEASE_SOURCE" =~ ^hotfix/[^/]+$ && "$PACKAGE_RESULT" == success ) ]]
 
   core-test:
     name: Core test ${{ matrix.shard }}/2
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft) }}
+    if: &run-tests >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+        (github.base_ref == 'develop' || (github.base_ref == 'main' &&
+          github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'hotfix/'))))
     runs-on: ubuntu-latest
     env:
       NODE_OPTIONS: --experimental-vm-modules
-      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      BASE_SHA: ${{ github.base_ref == 'develop' && github.event.pull_request.base.sha || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +66,7 @@ jobs:
 
   windows-powershell-test:
     name: Windows PowerShell test
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft) }}
+    if: *run-tests
     runs-on: windows-latest
     env:
       NODE_OPTIONS: --experimental-vm-modules
@@ -96,7 +82,7 @@ jobs:
 
   startup-smoke:
     name: Startup smoke
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref == 'develop' && !github.event.pull_request.draft) }}
+    if: *run-tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -111,7 +97,7 @@ jobs:
 
   package-pr:
     needs: [core-test, windows-powershell-test, startup-smoke]
-    if: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' }}
+    if: ${{ github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -122,13 +108,13 @@ jobs:
       - run: git archive --format=tar HEAD -o source.tar
       - uses: actions/upload-artifact@v4
         with:
-          name: backend-develop-${{ steps.source.outputs.tree }}
+          name: backend-${{ github.base_ref }}-${{ steps.source.outputs.tree }}
           path: source.tar
           retention-days: 14
           overwrite: true
 
   verify-pr-ci:
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -147,10 +133,10 @@ jobs:
           script: |
             const verify = require('./.github/scripts/verify-pr-ci.cjs');
             const result = await verify({ github, context,
-              workflow: 'develop.yml', artifactPrefix: 'backend-develop',
+              workflow: 'develop.yml', artifactPrefix: 'backend',
               requiredJobs: ["Core test 0/2","Core test 1/2","Windows PowerShell test","Startup smoke","package-pr"] });
             core.setOutput('run-id', result.runId);
-            core.setOutput('artifact-id', result.artifactId);
+            if (result.artifactId) core.setOutput('artifact-id', result.artifactId);
             core.info(`Using PR #${result.prNumber}, run ${result.runId}, tree ${result.tree}`);
 
   deploy-develop:
@@ -188,7 +174,12 @@ jobs:
 
   deploy:
     name: Deploy to VPS
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: [verify-pr-ci, core-test, windows-powershell-test, startup-smoke]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && needs.verify-pr-ci.result == 'success' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' &&
+        needs.core-test.result == 'success' && needs.windows-powershell-test.result == 'success' &&
+        needs.startup-smoke.result == 'success'))
     runs-on: ubuntu-latest
 
     steps:

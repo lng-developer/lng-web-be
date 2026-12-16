@@ -191,6 +191,7 @@ async function getAttendanceSummaryByProfileIds(profileIds = [], dateRange = {})
 }
 
 module.exports = {
+  getMyProfile: (auth) => require('./services/employeeProfile.service').getMyProfile(auth),
   calculatePayroll: payrollService.calculatePayroll,
   finalizePayroll: payrollService.finalizePayroll,
   getEmployeeProfileByAccountId,

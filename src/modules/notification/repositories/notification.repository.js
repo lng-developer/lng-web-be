@@ -20,7 +20,7 @@ async function listForRecipient({ recipientAccountId, unreadOnly = false, ...pag
   };
   const [items, total] = await Promise.all([
     Notification.find(filter)
-      .sort({ readAt: 1, createdAt: -1, _id: -1 })
+      .sort({ createdAt: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),

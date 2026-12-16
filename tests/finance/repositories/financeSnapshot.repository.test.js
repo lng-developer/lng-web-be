@@ -6,6 +6,20 @@ const AdsSpendDaily = require('../../../src/modules/finance/models/adsSpendDaily
 const repository = require('../../../src/modules/finance/repositories/financeSnapshot.repository');
 
 describe('financeSnapshot.repository', () => {
+  test('seller ranking applies scope once and splits both periods at the selected start', async () => {
+    FinanceSnapshot.aggregate.mockResolvedValueOnce([]);
+    const rankingCompareFrom = new Date('2026-11-16T08:00:00Z');
+    const dateFrom = new Date('2026-12-01T08:00:00Z');
+    const dateTo = new Date('2026-12-16T07:59:59.999Z');
+    await repository.summarizeSellerRanking({ rankingCompareFrom, dateFrom, dateTo, currency: 'USD', sellerEmployeeCode: 'J2' });
+    const [match, group] = FinanceSnapshot.aggregate.mock.calls.at(-1)[0];
+    expect(match.$match).toMatchObject({ orderedAt: { $gte: rankingCompareFrom, $lte: dateTo }, currency: 'USD', sellerEmployeeCode: 'J2' });
+    const current = { $gte: ['$orderedAt', dateFrom] };
+    expect(group.$group.revenueAmount.$sum.$cond).toEqual([current, '$customerPaidAmount', 0]);
+    expect(group.$group.previousRevenueAmount.$sum.$cond).toEqual([current, 0, '$customerPaidAmount']);
+    expect(group.$group.itemCount.$sum.$cond).toEqual([current, 1, 0]);
+  });
+
   test('includes a provisional seller-day profit for snapshots missing cost', async () => {
     FinanceSnapshot.aggregate.mockResolvedValueOnce([]);
     await repository.summarizeSellerDaily({});
@@ -88,6 +102,14 @@ describe('financeSnapshot.repository', () => {
     expect(pipeline.find((stage) => stage.$group).$group._id.date).toEqual({
       $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: 'Asia/Ho_Chi_Minh' },
     });
+    const group = pipeline.find(stage => stage.$group).$group;
+    const project = pipeline.find(stage => stage.$project).$project;
+    expect(group.recognizedNetRevenueAmount.$sum.$ifNull[0]).toBe('$recognizedNetRevenueAmount');
+    expect(group.shippingCostAmount).toEqual({ $sum: '$shippingCostBreakdown' });
+    expect(project.knownCostAmount).toBe('$totalCostAmount');
+    expect(project.shippingCostAmount.$cond).toEqual([
+      { $eq: ['$shippingCostCount', '$itemCount'] }, '$shippingCostAmount', null,
+    ]);
   });
 
   test('counts distinct orders in each seller-day profitability row', async () => {
@@ -209,8 +231,11 @@ describe('financeSnapshot.repository', () => {
     await repository.summarizeDaily();
 
     const pipeline = FinanceSnapshot.aggregate.mock.calls.at(-1)[0];
+    const group = pipeline.find((stage) => stage.$group).$group;
     const project = pipeline.find((stage) => stage.$project).$project;
 
+    expect(group.orderIds).toEqual({ $addToSet: '$orderId' });
+    expect(project.orderCount).toEqual({ $size: '$orderIds' });
     expect(project.grossProfitAmount).toEqual({
       $cond: [{ $and: [{ $eq: ['$missingCostCount', 0] }, { $eq: ['$missingProfitCount', 0] }] }, '$grossProfitAmount', null],
     });

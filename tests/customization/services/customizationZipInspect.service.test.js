@@ -397,6 +397,16 @@ describe('customizationZipInspect.service', () => {
     );
   });
 
+  test('does not apply an ASIN from another order item before import identity validation', async () => {
+    repository.findByOrderItem.mockResolvedValue(payload());
+    mockZip([{ fileName: 'another.json', compressedSize: 100, uncompressedSize: 500,
+      generalPurposeBitFlag: 0, externalFileAttributes: 0,
+      content: JSON.stringify({ orderItemId: '999999999999999', asin: 'B0TESTASIN' }) }]);
+    const result = await service.extractZipImagesForOrderItem(orderItemId);
+    expect(result.payload.parsedData.amazonCustomization.customerInputs.asin).toBe('B0TESTASIN');
+    expect(orderPublic.updateItemAsin).not.toHaveBeenCalled();
+  });
+
   test('extractZipImagesForOrderItem parses json customer inputs and links image uploads', async () => {
     repository.findByOrderItem.mockResolvedValue(payload({
       metadata: {

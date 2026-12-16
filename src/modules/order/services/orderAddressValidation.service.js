@@ -365,6 +365,9 @@ async function updateShippingAddress(orderId, shippingAddressPatch = {}, authCon
   const updated = await withOrderOperation(async (session) => {
     const persisted = await orderRepository.updateShippingAddress(orderId, {
       shippingAddress,
+      // Older imports have no separate marketplace fingerprint. Capture it before editing.
+      lastImportedAddressKey: order.lastImportedAddressKey || order.externalData?.addressValidation?.inputKey
+        || (order.shippingAddress?.addressLine1 ? addressValidationCacheRepository.computeAddressKey(order.shippingAddress) : undefined),
       addressValidationStatus: addressValidationStatuses.NOT_CHECKED,
       'externalData.addressValidation': {
         provider: activeProvider(),

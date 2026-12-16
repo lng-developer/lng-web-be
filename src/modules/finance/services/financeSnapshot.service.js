@@ -616,11 +616,13 @@ function applyMissingCoverage(rows, missing, keys = ['currency'], includeMissing
     row.missingSnapshotCount = (row.missingSnapshotCount || 0) + 1;
     row.missingCostCount = (row.missingCostCount || 0) + 1;
     row.itemCount = (row.itemCount || 0) + 1;
-    if (keys.includes('date') && keys.includes('sellerEmployeeCode')) {
+    if (keys.includes('date')) {
       const orders = new Map((row.orderIds || []).filter(Boolean).map(id => [String(id), id]));
       if (item.orderId) orders.set(String(item.orderId), item.orderId);
       row.orderIds = [...orders.values()];
       row.orderCount = orders.size;
+    }
+    if (keys.includes('date') && keys.includes('sellerEmployeeCode')) {
       if (item.price) row.revenueAmount = (row.revenueAmount || 0) + moneyAmount(item.price.itemPriceAmount) + moneyAmount(item.price.shippingPriceAmount);
       row.sellerAccountId ||= item.sellerAccountId || null;
       row.sellerName ||= item.sellerName || null;
@@ -738,6 +740,32 @@ function applyOperatingCost(row, operatingCostAmount, extra = {}) {
       netProfitAmount !== null && revenueAmount > 0 ? Math.round((netProfitAmount / revenueAmount) * 10000) : null,
     ...(partialNetProfitAmount === null ? {} : { partialNetProfitAmount }),
   };
+}
+
+async function dashboardRevisions(query) {
+  const [finance, orders] = await Promise.all([
+    repository.dashboardFinanceRevisions(query), orderPublic.dashboardOrderRevisions(query),
+  ]);
+  return [...finance, orders];
+}
+
+async function dashboardDays(query) {
+  const [daily, sellers, missing] = await Promise.all([
+    repository.summarizeDailyProfit(query), repository.dashboardSellerDays(query), missingSnapshotItems(query),
+  ]);
+  return {
+    daily: applyMissingCoverage(daily, missing, ['date', 'shopId', 'salesChannelCode', 'marketplaceCode', 'currency']),
+    // A missing snapshot contributes a current item, never revenue or a prior-period sale.
+    sellers: [...sellers, ...missing.map(({ date, sellerEmployeeCode, currency, salesChannelCode }) => ({
+      date, sellerEmployeeCode, currency, salesChannelCode, itemCount: 1, missing: true,
+    }))],
+  };
+}
+
+async function summarizeSellerRanking(query) {
+  // Include missing snapshots in the current item count only, as in the full seller report.
+  const [rows, missing] = await Promise.all([repository.summarizeSellerRanking(query), missingSnapshotItems(query)]);
+  return applyMissingCoverage(rows, missing, ['sellerEmployeeCode', 'currency'], false);
 }
 
 async function summarizeBySeller(query = {}) {
@@ -1184,6 +1212,9 @@ module.exports = {
   recalculateOrderItem,
   updateActualVendorCost,
   summarizeBySeller,
+  dashboardRevisions,
+  dashboardDays,
+  summarizeSellerRanking,
   summarizeSellerDaily,
   summarizeByTeam,
   summarizeAdsByChannel,

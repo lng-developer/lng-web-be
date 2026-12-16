@@ -18,6 +18,7 @@ const {
   toBuyerInsightsDto,
   toProductSalesRowDto,
   toFinanceBySellerDto,
+  toSellerRankingDto,
   toFinanceCoverageDto,
   toFinanceSellerDailyDto,
   toFinanceByTeamDto,
@@ -442,10 +443,21 @@ async function getFinanceOrderProfitability(query = {}, authContext) {
   return { ...result, items: (result.items || []).map(toFinanceOrderProfitabilityDto) };
 }
 
+async function withSellerAvatars(rows) {
+  const employeeCodes = [...new Set(rows.map(row => row.sellerEmployeeCode).filter(code => code && code !== 'UNASSIGNED'))];
+  const profiles = employeeCodes.length ? await hrPublic.listEmployeeProfilesByEmployeeCodes(employeeCodes) : [];
+  const avatarByCode = new Map(profiles.map(profile => [profile.employeeCode, profile.avatarUrl]));
+  return rows.map(row => ({ ...row, sellerAvatarUrl: avatarByCode.get(row.sellerEmployeeCode) || null }));
+}
+
 async function getFinanceBySeller({ includeSellerAvatars, ...query } = {}, authContext) {
   const scopedQuery = applyReportScope(query, authContext, { financeDimensions: true });
   if (!scopedQuery) {
     return [];
+  }
+  if (query.rankingCompareFrom) {
+    const ranking = await financePublic.summarizeSellerRanking(scopedQuery, systemContext(authContext));
+    return (includeSellerAvatars ? await withSellerAvatars(ranking) : ranking).map(toSellerRankingDto);
   }
   const adsQuery = await resolveScopedAdsQuery(scopedQuery, authContext);
   const canReadAdsForScope = Boolean(adsQuery);
@@ -457,15 +469,8 @@ async function getFinanceBySeller({ includeSellerAvatars, ...query } = {}, authC
     includeAdOnly: canReadAdsForScope,
     expectedDays: reportDayCount(query),
   });
-  if (!includeSellerAvatars) return rows.map(row => toFinanceBySellerDto(operatingScope(row, scopedQuery)));
-
-  const employeeCodes = [...new Set(rows.map(row => row.sellerEmployeeCode).filter(code => code && code !== 'UNASSIGNED'))];
-  const profiles = employeeCodes.length ? await hrPublic.listEmployeeProfilesByEmployeeCodes(employeeCodes) : [];
-  const avatarByCode = new Map(profiles.map(profile => [profile.employeeCode, profile.avatarUrl]));
-  return rows.map(row => toFinanceBySellerDto({
-    ...operatingScope(row, scopedQuery),
-    sellerAvatarUrl: avatarByCode.get(row.sellerEmployeeCode) || null,
-  }));
+  const sellers = includeSellerAvatars ? await withSellerAvatars(rows) : rows;
+  return sellers.map(row => toFinanceBySellerDto(operatingScope(row, scopedQuery)));
 }
 
 async function getFinanceSellerDaily(query = {}, authContext) {
@@ -955,6 +960,8 @@ async function exportReportCsv(query = {}, authContext) {
 }
 
 module.exports = {
+  hasGlobalReportRead,
+  withSellerAvatars,
   getProductSales,
   exportReportCsv,
   getAdsChannelPerformance,

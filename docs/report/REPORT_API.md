@@ -1,12 +1,41 @@
 # Report API
 
-Report APIs are read-only dashboard endpoints. They aggregate live data through module public ports and do not persist report snapshots.
-
-All routes require `REPORTS:READ`.
+Routes under `/api/reports` require `REPORTS:READ` and aggregate live data through module public ports. The workspace overview has its own section permissions and optional materialized view.
 
 Common query filters are `dateFrom`, `dateTo`, `shopId`, `salesChannelCode`, `marketplaceCode`, `sellerEmployeeCode`, and `teamId`. Unsupported filters are stripped by validation.
 
 Send `timeZone=Asia/Ho_Chi_Minh` or `timeZone=America/Los_Angeles` to set the reporting calendar. Finance uses inclusive ISO timestamp bounds and groups by the selected local day, with `Asia/Ho_Chi_Minh` as the default. When a time zone is supplied, Ads uses the local calendar dates of those bounds to select whole marketplace reporting days. Ads values retain their source day.
+
+## GET /api/dashboard/overview
+
+Send inclusive ISO timestamps `dateFrom`, `dateTo` and optionally the preceding range `previousDateFrom`, `previousDateTo`. The optional `financeDateFrom` extends daily rows for month-to-date comparisons. Seller ranking starts at `previousDateFrom` and compares against the current period. The other optional filters are `salesChannelCode`, `timeZone` and target `month` (YYYY-MM). The date basis is ORDERED_AT.
+
+The response contains `success` and a `data` object. Each section uses the same DTO as the corresponding standalone API.
+
+| Key | Permission |
+| --- | --- |
+| orderSummary, previousOrderSummary | ORDERS:READ or ORDERS:WRITE under the existing order scope |
+| listingSummary | CATALOG:READ or CATALOG:WRITE under the existing catalog scope |
+| dailyProfit, sellerRanking | REPORTS:READ under the existing report and Ads scopes |
+| monthlyTarget | Global REPORTS:READ, excluding personal sellers. Only global admins can edit |
+
+An unauthorized section is omitted. `unavailable` lists failed sections so consumers can distinguish a failed read from zero. `asOf` is the finance read timestamp, or request time when there is no cached finance result. Workbench pagination, search, CSV exports and editing monthly targets remain independent.
+
+### Projection rollout
+
+Global daily and seller results share a 25-second Redis entry when Redis is ready. Concurrent identical global reads share one in-flight operation. The cache excludes scoped reads, personal sellers, order counts, listing counts and editable targets.
+
+`DASHBOARD_PROJECTION_MODE` defaults to `off` (live finance sources). Set `shadow` to publish daily records, compare them with live results and return live data without Redis. Check the logs for `Dashboard projection mismatch` and `Dashboard projection failed`. Set `read` after parity checks, or return to `off` to roll back. Modes have separate cache keys.
+
+The `dashboarddailies` collection stores both sets of rows in one atomic document per calendar date and time zone. Full-day global comparisons spanning up to 370 days use this path. On a cache miss the reader compares counts and latest update times for orders, items, snapshots and Ads per day. It replaces changed or absent days in batches and reconciles records older than 24 hours on access. Corrections that bypass timestamps can require a forced rebuild. Scoped users and unsupported ranges always use live reports. Projection errors fall back to live reports.
+
+To compare both time zones without writing, run the following from the backend root with the intended environment selected. Arguments are current start, current end, comparison start and optional finance start. Use windows of at most 366 days including the comparison.
+
+```sh
+node tools/scripts/maintenance/dashboardProjection.js 2026-12-01 2026-12-15 2026-11-16 2026-11-01
+```
+
+Append `--apply` to rebuild matched windows in the selected database. The script reports counts, durations and equality without logging financial totals or identifiers.
 
 ## GET /api/reports/product-sales
 
@@ -82,6 +111,10 @@ Each item:
 
 Returns daily total-cost P&L rows, including revenue, fees, refunds, discounts, fulfillment cost, gross profit, ads spend, net profit, margin, and missing-cost count.
 
+Daily Summary uses `recognizedNetRevenueAmount` after cancellations, refunds and discounts. `totalCostAmount` includes base cost, shipping and other fulfillment charges. `shippingCostAmount` is nullable when any shipping breakdown or required cost is unavailable. `profitAfterAdsAmount` already deducts marketplace fees, fulfillment and recorded ad spend. It excludes operating costs and stays null for incomplete financial or advertising coverage.
+
+`knownCostAmount` is the subtotal of fulfillment costs for items with a recorded cost. It remains available for dashboard estimates when `missingCostCount` is positive and `totalCostAmount` is null. Estimates do not change reported profit.
+
 The rows also expose `totalCostAmount`, `additionalFulfillmentCostAmount`, `marketplaceFeeAmount`, `refundAmount`, and `discountAmount` so the UI can show each net-profit deduction. Missing fulfillment cost remains `null` rather than being displayed as zero.
 
 ## GET /api/reports/finance/orders-profitability
@@ -100,6 +133,8 @@ Returns `{ items, pagination, summaryByCurrency }`. Each item includes `orderId`
 `summaryByCurrency` is an additive selected-filter overview. Each row includes `currency`, `orderCount`, `costedOrderCount`, `missingCostOrderCount`, `revenueAmount`, `totalCostAmount`, `profitAmount`, `marginBps`, `profitableOrderCount`, and `lossOrderCount`. `totalCostAmount`, `profitAmount`, and `marginBps` only aggregate orders whose fulfillment cost is complete; they are not estimated from incomplete orders.
 
 ## GET /api/reports/finance/by-seller
+
+For dashboard rankings, pass `rankingCompareFrom` before `dateFrom` and supply `dateTo`. This returns only sellers with positive current revenue, grouped by employee code and currency, with seller name, optional avatar, current item count, revenue and `previousRevenueAmount` for [rankingCompareFrom, dateFrom). Both periods use the same report permissions. A missing prior period returns null. Omit this parameter for the full profitability report.
 
 Returns profitability grouped by seller and currency, including attributed team/department, operating cost, and net profit.
 
