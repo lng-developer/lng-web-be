@@ -2,6 +2,7 @@ const auth = require('../../auth/public');
 const mongoose = require('mongoose');
 const order = require('../../order/public');
 const shop = require('../../shop/public');
+const vendor = require('../../vendor/public');
 const logger = require('../../../shared/utils/logger');
 const { fulfillmentReadSource: submissions } = require('../../vendorSubmission/public');
 const { fulfillmentReadSource: shipments, trackingSyncPermission } = require('../../shipment/public');
@@ -27,7 +28,8 @@ function readScope(source, context, sellerCode) {
   };
 }
 
-async function loadChildren(source, rows, table) {
+async function loadChildren(source, rows, { view, manualVendorIds }) {
+  const table = view === 'table';
   const bindings = new Map(rows.flatMap((row) => row.refs
     .filter((ref) => ref.kind === source.kind).map((ref) => [String(ref.id), { row, ref }])));
   if (!bindings.size) return;
@@ -40,13 +42,15 @@ async function loadChildren(source, rows, table) {
     batches.push(source.listByIds(ids.slice(index, index + batchSize), { table }));
   }
   const records = (await Promise.all(batches)).flat();
+  const manualIds = table && source.kind === 'submissions'
+    && (manualVendorIds ? new Set(manualVendorIds) : await source.manualVendorIdsForTable(records));
   records.sort(compareRecords);
   for (const record of records) {
     const { row, ref } = bindings.get(String(record._id));
     if (String(row._id.shopId) !== String(record.shopId).toLowerCase()
         || String(ref.itemId) !== String(record.orderItemId ?? null)
         || String(ref.orderId) !== String(record.orderId ?? null)) continue;
-    row.children[source.kind].push(table ? source.toTableDto(record) : source.toDto(record));
+    row.children[source.kind].push(table ? source.toTableDto(record, manualIds) : source.toDto(record));
   }
 }
 
@@ -124,10 +128,11 @@ async function readSnapshot(query, sources) {
     return null;
   }
   if (!page) return null;
+  const manualVendorIds = await submissions.manualVendorIdsForTable(page.rows.flatMap(row => row.submissionRecords));
   return {
     items: page.rows.map((row) => {
       const children = {
-        submissions: row.submissionRecords.sort(compareRecords).map(submissions.toTableDto),
+        submissions: row.submissionRecords.sort(compareRecords).map(record => submissions.toTableDto(record, manualVendorIds)),
         shipments: row.shipmentRecords.sort(compareRecords).map(shipments.toTableDto),
       };
       applyCurrentShipments(children.shipments, row.cancelled);
@@ -153,12 +158,14 @@ async function resolveSources(authContext) {
 
 async function listOrders(query, authContext = {}, timing = {}) {
   const { sources, access } = await resolveSources(authContext);
-  const projected = await readSnapshot(query, sources);
+  const filterManualReady = query.provider === 'MANUAL' && access.submissions && (!query.progress || query.progress === 'READY');
+  const projected = !filterManualReady && await readSnapshot(query, sources);
   if (projected) {
     timing.path = 'snapshot';
     return { items: projected.items, pagination: { total: projected.total, page: query.page, limit: query.limit }, access };
   }
   timing.path = 'source';
+  if (filterManualReady) query = { ...query, manualVendorIds: await vendor.listManualVendorIds() };
   const { rows, total } = await repository.list(query, sources, order.fulfillmentOrderIdentity, statuses);
   for (const row of rows) row.children = { submissions: [], shipments: [] };
   const shopIds = [...new Set(rows.map((row) => String(row._id.shopId)))];
@@ -166,7 +173,7 @@ async function listOrders(query, authContext = {}, timing = {}) {
     shopIds.length ? shop.findByIds(shopIds) : [],
     !query.externalOrderId && loadOrderIdentity(rows),
     ...sources.map(async (source) => {
-      await loadChildren(source, rows, query.view === 'table');
+      await loadChildren(source, rows, query);
       if (source.kind === 'shipments') await markCurrentShipments(rows);
     }),
   ]);

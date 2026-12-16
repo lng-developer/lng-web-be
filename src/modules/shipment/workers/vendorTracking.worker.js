@@ -51,7 +51,8 @@ async function processTrackingCheck(job, jobToken) {
       write: mutate => polls.withOwnedWrite(id, token, mutate),
     }, trackingBatch(job.data.discoveryId));
     if (result.reason === 'LEASE_LOST') return { outcome: 'LEASE_LOST' };
-    clearPending = true;
+    // Replay the vendor response after Amazon finishes, even if the vendor only supplied it once.
+    clearPending = result.reason !== 'AWAITING_MARKETPLACE_RESULT';
     if (result.reason === MANUAL_TRACKING_ALLOCATION_REQUIRED) {
       outcome = result.reason;
       delay = settings.intervalMinutes * 60000;

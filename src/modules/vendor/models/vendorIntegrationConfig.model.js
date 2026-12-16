@@ -40,7 +40,7 @@ const vendorIntegrationConfigSchema = new mongoose.Schema(
     baseUrl: {
       type: String,
       required() {
-        return this.mode !== vendorIntegrationModes.MANUAL;
+        return this.get('mode') !== vendorIntegrationModes.MANUAL;
       },
       trim: true,
       default: null,
@@ -51,7 +51,7 @@ const vendorIntegrationConfigSchema = new mongoose.Schema(
     authType: {
       type: String,
       required() {
-        return this.mode !== vendorIntegrationModes.MANUAL;
+        return this.get('mode') !== vendorIntegrationModes.MANUAL;
       },
       uppercase: true,
       trim: true,

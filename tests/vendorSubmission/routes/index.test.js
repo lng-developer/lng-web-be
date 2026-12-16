@@ -202,6 +202,18 @@ describe('vendorSubmission routes', () => {
     expect(service.markFailed).not.toHaveBeenCalled();
   });
 
+  test('manual handoff validates the explicit flag and trims the vendor order reference', async () => {
+    const mark = (body) => request(createServer(), {
+      method: 'POST', path: `/${submissionId}/mark-submitted`,
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['VENDOR_SUBMISSIONS:WRITE'] }) }, body,
+    });
+    expect((await mark({ vendorExternalOrderId: '123' })).statusCode).toBe(400);
+    expect((await mark({ manual: false })).statusCode).toBe(400);
+    expect((await mark({ manual: true, vendorExternalOrderId: ' 00123 ', note: ' sent ' })).statusCode).toBe(200);
+    expect(service.markSubmitted).toHaveBeenCalledWith(submissionId, expect.any(Object),
+      { manual: true, vendorExternalOrderId: '00123', note: 'sent' });
+  });
+
   test('mark submitted and cancel require write permission', async () => {
     service.markSubmitted.mockResolvedValue({ id: submissionId, status: 'SUBMITTED' });
     service.cancel.mockResolvedValue({ id: submissionId, status: 'CANCELLED' });
@@ -214,7 +226,7 @@ describe('vendorSubmission routes', () => {
     expect(submitted.statusCode).toBe(200);
     expect(service.markSubmitted).toHaveBeenCalledWith(submissionId, expect.objectContaining({
       permissions: ['VENDOR_SUBMISSIONS:WRITE'], source: 'HTTP', auditContext: expect.objectContaining({ requestId: null }),
-    }));
+    }), {});
 
     const cancelled = await request(createServer(), {
       method: 'POST',

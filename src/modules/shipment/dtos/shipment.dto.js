@@ -15,6 +15,9 @@ function toShipmentDto(shipment) {
     vendorExternalOrderId: shipment.vendorExternalOrderId || null,
     vendorOrderCode: shipment.vendorOrderCode || null,
     vendorOrderReference: shipment.vendorOrderReference || null,
+    ...((shipment.provider === 'MANUAL' || shipment.awaitingVendorTracking) && { vendorShipMethod: shipment.vendorShipMethod || null }),
+    ...(shipment.awaitingVendorTracking && { awaitingVendorTracking: true }),
+    ...(shipment.trackingChanged && { trackingChanged: true }),
     carrier: shipment.carrier || null,
     trackingNumber: shipment.trackingNumber || null,
     trackingUrl: shipment.trackingUrl || null,
@@ -61,7 +64,24 @@ function toFulfillmentShipmentTableDto(shipment) {
   const { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
     carrier, trackingNumber, status, lastCheckedAt } = toShipmentDto(shipment);
   return { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
-    carrier, trackingNumber, status, lastCheckedAt };
+    carrier, trackingNumber, status, lastCheckedAt,
+    ...(shipment.awaitingVendorTracking && { awaitingVendorTracking: true }),
+    ...(shipment.trackingChanged && { trackingChanged: true }),
+    ...((provider === 'MANUAL' || shipment.awaitingVendorTracking || shipment.trackingChanged) && {
+      vendorShipMethod: shipment.vendorShipMethod || null,
+      vendorShipDate: shipment.vendorShipDate || null,
+      marketplaceConfirmationStatus: shipment.marketplaceConfirmationStatus || 'PENDING',
+      updatedAt: shipment.updatedAt,
+    }) };
+}
+
+function toManualCandidateDto(shipment, submission) {
+  const { id, shopId, orderItemId, externalOrderId, vendorExternalOrderId, status, trackingNumber, updatedAt } = toShipmentDto(shipment);
+  return {
+    id, shopId, orderItemId, externalOrderId, vendorExternalOrderId, status, trackingNumber, updatedAt,
+    provider: shipment.provider,
+    vendorId: submission?.vendorId || null, vendorName: submission?.vendorName || null, sku: submission?.sku || null,
+  };
 }
 
 function toPaginatedResponse(result = {}) {
@@ -107,6 +127,7 @@ function toWebhookLogPageDto(result = {}) {
 }
 
 module.exports = {
+  toManualCandidateDto,
   toId,
   toPaginatedResponse,
   toShipmentDto,

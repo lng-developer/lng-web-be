@@ -83,6 +83,52 @@ describe('shipment routes', () => {
     jest.clearAllMocks();
   });
 
+  test('manual endpoints require write, validate size and version, and strip untrusted fields', async () => {
+    const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:WRITE'] }) };
+    const patch = { method: 'PATCH', path: `/${shipmentId}/manual-tracking` };
+    const options = { method: 'GET', path: '/manual-tracking/options' };
+    const preview = { method: 'POST', path: '/manual-tracking/preview' };
+    const xlsx = { method: 'POST', path: '/manual-tracking/xlsx' };
+    for (const entry of [options, preview, patch, xlsx]) {
+      expect((await request(createServer(), entry)).statusCode).toBe(403);
+    }
+    const result = await request(createServer(), { ...options, headers });
+    expect(result.body.data.services['UPS Ground']).toBe('UPS');
+    expect((await request(createServer(), { ...xlsx, headers })).statusCode).toBe(400);
+    const row = { trackingNumber: '123456789', carrier: 'UPS', vendorShipMethod: 'UPS Ground' };
+    const invalid = await request(createServer(), { ...preview, headers, body: { rows: Array(101).fill(row) } });
+    expect(invalid.statusCode).toBe(400);
+    expect((await request(createServer(), { ...patch, headers, body: row })).statusCode).toBe(400);
+    service.previewManualTracking.mockResolvedValue({ items: [] });
+    expect((await request(createServer(), { ...preview, headers, body: { rows: [{ ...row, shipDate: '' }] } })).statusCode).toBe(200);
+    service.updateManualTracking.mockResolvedValue({ id: shipmentId });
+    const body = { ...row, expectedUpdatedAt: '2025-04-23T17:30:00Z', status: 'SHIPPED', reportedShippedAt: '2020-01-01' };
+    expect((await request(createServer(), { ...patch, headers, body })).statusCode).toBe(200);
+    expect(service.updateManualTracking).toHaveBeenCalledWith(shipmentId,
+      { ...row, expectedUpdatedAt: new Date(body.expectedUpdatedAt), replace: false }, expect.objectContaining({ source: 'HTTP' }));
+  });
+
+  test('confirmed tracking corrections require explicit consent, date and a trimmed reason on PATCH only', async () => {
+    const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:WRITE'] }) };
+    const patch = { method: 'PATCH', path: `/${shipmentId}/manual-tracking`, headers };
+    const body = {
+      trackingNumber: '1Z1234567891', carrier: 'UPS', vendorShipMethod: 'UPS Ground', shipDate: '2025-10-02',
+      expectedUpdatedAt: '2025-10-02T17:30:00Z', replace: true, reopenConfirmed: true, note: '  Wrong label  ',
+    };
+    for (const change of [{ replace: false }, { replace: undefined }, { reopenConfirmed: 'true' },
+      { note: '  ' }, { note: null }, { note: undefined }, { shipDate: '' }, { shipDate: undefined }]) {
+      expect((await request(createServer(), { ...patch, body: { ...body, ...change } })).statusCode).toBe(400);
+    }
+    expect(service.updateManualTracking).not.toHaveBeenCalled();
+    service.updateManualTracking.mockResolvedValue({ id: shipmentId });
+    expect((await request(createServer(), { ...patch, body })).statusCode).toBe(200);
+    expect(service.updateManualTracking).toHaveBeenCalledWith(shipmentId,
+      { ...body, expectedUpdatedAt: new Date(body.expectedUpdatedAt), note: 'Wrong label' }, expect.anything());
+    service.previewManualTracking.mockResolvedValue({ items: [] });
+    await request(createServer(), { method: 'POST', path: '/manual-tracking/preview', headers, body: { rows: [body] } });
+    expect(service.previewManualTracking.mock.calls[0][0].rows[0]).not.toHaveProperty('reopenConfirmed');
+  });
+
   test('manual marketplace status requires write permission and validates input', async () => {
     const path = `/${shipmentId}/marketplace-confirmation`;
     const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['SHIPMENTS:READ'] }) };

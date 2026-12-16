@@ -18,11 +18,15 @@ async function findByCommandId(commandId) {
   return AmazonTrackingSubmission.findOne({ commandId }).lean();
 }
 
-async function updateById(id, patch, { expectedStatus } = {}) {
+function withTransaction(operation) {
+  return AmazonTrackingSubmission.db.transaction(operation);
+}
+
+async function updateById(id, patch, { expectedStatus, session } = {}) {
   return AmazonTrackingSubmission.findOneAndUpdate(
     { _id: id, ...(expectedStatus && { status: expectedStatus }) },
     { $set: patch },
-    { returnDocument: 'after', runValidators: true },
+    { returnDocument: 'after', runValidators: true, ...(session && { session }) },
   ).lean();
 }
 
@@ -46,6 +50,7 @@ async function listSubmissions({ shopIds, page, limit }) {
 }
 
 module.exports = {
+  withTransaction,
   create,
   findById,
   findDraftByChecksum,
