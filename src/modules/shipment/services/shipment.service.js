@@ -557,8 +557,10 @@ async function resolveSafeShipDate(shipment, vendorShippedAt) {
   const vendorShippedAt = payload.shippedAt ? new Date(payload.shippedAt) : null;
   let shippedAt = null;
   if (!keepPending) {
-    if (shipment.provider === 'TWINKLPRINT') shippedAt = reportedShippedAt || observedDispatchedAt;
-    else if (shipment.provider === 'BURGERPRINTS') shippedAt = reportedShippedAt || asDateOrNull(vendorShipDate);
+    if (shipment.provider === 'TWINKLPRINT') {
+      shippedAt = reportedShippedAt || observedDispatchedAt
+        || await resolveSafeShipDate(shipment, asDateOrNull(vendorShipDate) || vendorShippedAt);
+    } else if (shipment.provider === 'BURGERPRINTS') shippedAt = reportedShippedAt || asDateOrNull(vendorShipDate);
     else shippedAt = payload.useVendorLabelDate ? vendorShippedAt : await resolveSafeShipDate(shipment, vendorShippedAt);
   }
   const nextTrackingStatus = keepPending ? shipmentStatuses.TRACKING_PENDING : shipmentStatuses.SHIPPED;
@@ -804,8 +806,10 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
   // Keep the internal label workflow separate from Amazon's dispatch requirements.
   const lngDate = amazonShipDate(dispatchDate) ? dispatchDate : labelDate;
   const lngReady = update.provider === 'LNG_GROUP' && Boolean(validTrackingNumber(trackingNumber) && amazonShipDate(lngDate));
+  const twinklReady = update.provider === 'TWINKLPRINT' && Boolean(validTrackingNumber(trackingNumber)
+    && (trackingNumber === update.trackingNumber || dispatchDate));
   const statusUnchanged = Boolean(existing && (!nextStatus || existing.status === nextStatus)
-    && !(lngReady && existing.status === shipmentStatuses.TRACKING_PENDING));
+    && !((lngReady || twinklReady) && existing.status === shipmentStatuses.TRACKING_PENDING));
 
   if (existing?.status === shipmentStatuses.CANCELLED) {
     return { applied: false, reason: 'SHIPMENT_CANCELLED', shipment: toShipmentDto(existing) };
@@ -882,8 +886,7 @@ async function applyTrackingUpdate(vendorSubmissionId, update = {}, authContext,
     vendorShipMethod: update.vendorShipMethod,
     vendorShipDate,
     keepTrackingPending: (update.provider === 'LNG_GROUP' && !lngReady)
-      || (update.provider === 'TWINKLPRINT' && !update.reportedShippedAt && !observedDispatchedAt
-        && (!nextStatus || nextStatus === shipmentStatuses.SHIPPED))
+      || (update.provider === 'TWINKLPRINT' && !twinklReady)
       || (update.provider === 'BEEFUL' && !nextStatus),
     useVendorLabelDate: lngReady,
     note: update.note || null,

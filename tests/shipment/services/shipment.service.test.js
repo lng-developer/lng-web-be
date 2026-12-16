@@ -970,15 +970,39 @@ describe('shipment.service', () => {
       expect.objectContaining({ vendorShipMethod: null }));
   });
 
-  test('keeps TwinklPrint labels pending and rechecks previously auto-dated shipments', async () => {
-    const pending = { ...shipment, provider: 'TWINKLPRINT' };
-    const label = { provider: pending.provider, trackingNumber: '9214490123456700000018', vendorShipMethod: 'Standard' };
+  test.each([
+    ['new label', false, '2025-12-09', '2025-12-09'],
+    ['unchanged pending label', true, null, '2025-12-08'],
+  ])('TwinklPrint uses the label or shared ship date for %s without asserting dispatch', async (_, stored, vendorShipDate, expected) => {
+    const label = { provider: 'TWINKLPRINT', trackingNumber: '9214490123456700000018', vendorShipMethod: 'Standard' };
+    const pending = { ...shipment, provider: label.provider, ...(stored && { ...label, carrier: label.provider }) };
     repository.findActiveByVendorSubmission.mockResolvedValue(pending);
     repository.findById.mockResolvedValue(pending);
-    await service.applyTrackingUpdate(vendorSubmissionId, label, { system: true });
-    expect(repository.updatePendingTracking).toHaveBeenCalledWith(shipmentId,
-      expect.objectContaining({ status: 'TRACKING_PENDING', shippedAt: null, reportedShippedAt: null }));
+    orderPublic.findById.mockResolvedValue({ shipByDate: '2025-12-08' });
+    await service.applyTrackingUpdate(vendorSubmissionId, { ...label, rawStatus: 'InfoReceived', vendorShipDate }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId, expect.objectContaining({
+      status: 'SHIPPED', shippedAt: new Date(expected), reportedShippedAt: null, observedDispatchedAt: null,
+    }));
+    expect(orderPublic.appendTimelineOnce).toHaveBeenCalledWith(expect.objectContaining({ eventType: 'TRACKING_AVAILABLE' }));
+  });
 
+  test.each([
+    ['9214490123456700000019', null],
+    ['', '9214490123456700000018'],
+  ])('TwinklPrint requires valid incoming tracking %s before estimating a ship date', async (trackingNumber, stored) => {
+    const pending = { ...shipment, provider: 'TWINKLPRINT', trackingNumber: stored, carrier: 'TWINKLPRINT' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(pending);
+    repository.findById.mockResolvedValue(pending);
+    await service.applyTrackingUpdate(vendorSubmissionId, {
+      provider: pending.provider, trackingNumber,
+    }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+    expect(orderPublic.transitionItemStatus).not.toHaveBeenCalled();
+  });
+
+  test('rechecks TwinklPrint estimates and replaces them with the reported dispatch time', async () => {
+    const pending = { ...shipment, provider: 'TWINKLPRINT' };
+    const label = { provider: pending.provider, trackingNumber: '9214490123456700000018', vendorShipMethod: 'Standard' };
     const legacy = { ...pending, ...label, carrier: pending.provider, status: 'SHIPPED', shippedAt: new Date('2025-12-09') };
     expect(service.shouldSkipShipment(legacy)).toBe(false);
     expect(service.shouldSkipShipment({ ...legacy, marketplaceConfirmationStatus: 'CONFIRMED' })).toBe(true);
