@@ -157,8 +157,8 @@ npm test -- --runInBand
 - Do not revert user changes or unrelated dirty worktree files.
 - Commit messages should follow `<type>(<scope>): <description>` when commits are requested.
 - **Hotfix & Release Flow**:
-  - All feature work, bug fixes, and hotfixes must target `develop` via PR (`feature/*`, `fix/*`, `hotfix/*` ➔ `develop`).
-  - Releases to `main` only promote from `develop` (`develop` ➔ `main`).
+  - Feature work and regular bug fixes target `develop` via PR. Normal releases promote `develop` to `main`.
+  - For an independent production hotfix, branch from `main` as `hotfix/<name>`, follow [.github/CI.md](.github/CI.md), and open a PR into `main`. Backport the fix to `develop` via PR after release.
   - CI test suites gate PRs; deploy to VPS deploys the verified commit SHA without duplicate test runs.
 
 ## What Not To Do
