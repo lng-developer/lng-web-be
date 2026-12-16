@@ -524,13 +524,14 @@ async function findByIds(shipmentIds = []) {
 }
 
 const fulfillmentTableFields = 'vendorSubmissionId orderId orderItemId shopId provider vendorExternalOrderId '
-  + 'carrier trackingNumber status lastCheckedAt updatedAt vendorShipMethod vendorShipDate marketplaceConfirmationStatus awaitingVendorTracking trackingChanged';
+  + 'carrier trackingNumber status lastCheckedAt updatedAt vendorShipMethod vendorShipDate reportedShippedAt observedDispatchedAt '
+  + 'marketplaceConfirmationStatus awaitingVendorTracking trackingChanged';
 const fulfillmentTableSnapshotFields = Object.fromEntries(
   ['_id', ...fulfillmentTableFields.split(' ')].map((field) => [field, `$${field}`]),
 );
 
 function findFulfillmentRecords(ids, { table } = {}) {
-  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt reportedShippedAt observedDispatchedAt '
+  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt '
     + 'deliveredAt note createdAt marketplaceConfirmedAt marketplaceSubmissionId';
   return Shipment.find({ _id: { $in: ids } })
     .select(table ? fulfillmentTableFields : `${fulfillmentTableFields} ${detail}`).lean();

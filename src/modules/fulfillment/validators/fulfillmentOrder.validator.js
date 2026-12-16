@@ -13,6 +13,13 @@ const listOrderQuerySchema = Joi.object({
   page: Joi.number().integer().min(1).max(Math.floor(Number.MAX_SAFE_INTEGER / 100)).default(1),
   limit: Joi.number().integer().min(1).max(100).default(20),
   externalOrderId: Joi.string().trim().max(160).empty(''),
+  externalOrderIds: Joi.string().max(4000).custom((value, helpers) => {
+    const ids = value.split(',').map(id => id.trim());
+    if (ids.length > 100 || ids.some(id => !id || id.length > 160 || /[\r\n\t]/.test(id))) {
+      return helpers.message({ custom: '{{#label}} must contain 1 to 100 comma-separated order IDs of up to 160 characters each' });
+    }
+    return [...new Set(ids)];
+  }),
   progress: Joi.string().valid('SUBMISSION_FAILED', 'TRACKING_PENDING', 'READY', 'DELIVERED'),
   shopId: Joi.string().hex().length(24).lowercase(),
   provider: Joi.string().trim().uppercase().max(100).empty(''),
@@ -21,9 +28,10 @@ const listOrderQuerySchema = Joi.object({
   trackingNumber: Joi.string().trim().max(160).empty(''),
   dateFrom: dateOnly,
   dateTo: dateOnly,
-  sort: Joi.string().valid('updatedAt', '-updatedAt', 'lastSubmittedAt', '-lastSubmittedAt', 'lastShippedAt', '-lastShippedAt')
+  sort: Joi.string().valid('updatedAt', '-updatedAt', 'lastSubmittedAt', '-lastSubmittedAt', 'lastShippedAt', '-lastShippedAt',
+    'lastTrackingCheckedAt', '-lastTrackingCheckedAt')
     .default('-updatedAt'),
-}).custom((value, helpers) => {
+}).oxor('externalOrderId', 'externalOrderIds').custom((value, helpers) => {
   if (value.dateFrom && value.dateTo && value.dateFrom > value.dateTo) {
     return helpers.message({ custom: 'dateFrom must be on or before dateTo' });
   }

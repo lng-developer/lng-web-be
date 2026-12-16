@@ -60,17 +60,26 @@ function toShipmentSummaryDto(shipment) {
   };
 }
 
-function toFulfillmentShipmentTableDto(shipment) {
+function toFulfillmentShipmentTableDto(shipment, parsed) {
   const { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
-    carrier, trackingNumber, status, lastCheckedAt } = toShipmentDto(shipment);
+    carrier, trackingNumber, status, lastCheckedAt, marketplaceConfirmationStatus } = toShipmentDto(shipment);
+  const includeTrackingDetails = provider === 'MANUAL' || shipment.awaitingVendorTracking || shipment.trackingChanged;
   return { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
     carrier, trackingNumber, status, lastCheckedAt,
+    ...(parsed && { amazonPreview: {
+      trackingNumber: parsed.trackingNumber || null,
+      carrierCode: parsed.carrierCode || null,
+      shipMethod: parsed.shipMethod || null,
+      shipDate: parsed.shipDate || parsed.previewDate || null,
+      ...(parsed.shipDateEstimated && { shipDateEstimated: true }),
+    } }),
     ...(shipment.awaitingVendorTracking && { awaitingVendorTracking: true }),
     ...(shipment.trackingChanged && { trackingChanged: true }),
-    ...((provider === 'MANUAL' || shipment.awaitingVendorTracking || shipment.trackingChanged) && {
+    ...((includeTrackingDetails || (status === 'TRACKING_PENDING' && shipment.marketplaceConfirmationStatus))
+      && { marketplaceConfirmationStatus }),
+    ...(includeTrackingDetails && {
       vendorShipMethod: shipment.vendorShipMethod || null,
       vendorShipDate: shipment.vendorShipDate || null,
-      marketplaceConfirmationStatus: shipment.marketplaceConfirmationStatus || 'PENDING',
       updatedAt: shipment.updatedAt,
     }) };
 }
