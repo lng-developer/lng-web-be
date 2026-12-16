@@ -16,7 +16,7 @@ async function fetchTrackingByExternalOrderId(externalOrderId, { credential, ord
   const trackingNumber = number || scanned;
   if (!trackingNumber) return result;
   const carrier = cleanString(order.shippingProvider).toUpperCase();
-  if (!carrier || !isValidTrackingNumber(trackingNumber)) throw new Error('Incomplete BeeFul tracking');
+  if (!isValidTrackingNumber(trackingNumber)) throw new Error('Incomplete BeeFul tracking');
   const { reportedShippedAt } = trackingDates({ shippedAt: order.tracking?.pickedUpAt });
   const delivered = trackingDates({ shippedAt: order.tracking?.deliveredAt }).reportedShippedAt;
   return {
