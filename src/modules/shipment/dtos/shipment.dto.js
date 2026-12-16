@@ -64,6 +64,8 @@ function toFulfillmentShipmentTableDto(shipment, parsed) {
   const { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
     carrier, trackingNumber, status, lastCheckedAt, marketplaceConfirmationStatus } = toShipmentDto(shipment);
   const includeTrackingDetails = provider === 'MANUAL' || shipment.awaitingVendorTracking || shipment.trackingChanged;
+  const pendingLabel = status === 'TRACKING_PENDING' && !trackingNumber && vendorSubmissionId && vendorExternalOrderId
+    && ['PENDING', 'FAILED'].includes(marketplaceConfirmationStatus);
   return { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
     carrier, trackingNumber, status, lastCheckedAt,
     ...(parsed && { amazonPreview: {
@@ -77,10 +79,10 @@ function toFulfillmentShipmentTableDto(shipment, parsed) {
     ...(shipment.trackingChanged && { trackingChanged: true }),
     ...((includeTrackingDetails || (status === 'TRACKING_PENDING' && shipment.marketplaceConfirmationStatus))
       && { marketplaceConfirmationStatus }),
+    ...((includeTrackingDetails || pendingLabel) && { updatedAt: shipment.updatedAt }),
     ...(includeTrackingDetails && {
       vendorShipMethod: shipment.vendorShipMethod || null,
       vendorShipDate: shipment.vendorShipDate || null,
-      updatedAt: shipment.updatedAt,
     }) };
 }
 
