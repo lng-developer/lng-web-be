@@ -52,6 +52,37 @@ test('rejects another manual job when one is waiting', async () => {
   await expect(control.requestRun({ fromDate: '2026-02-01', toDate: '2026-02-02' })).rejects.toMatchObject({ statusCode: 409 });
 });
 
+test('accepts another date while a failed run waits and still retries the failed run', async () => {
+  const now = new Date();
+  await control.requestRun({ fromDate: '2026-01-01', toDate: '2026-01-02' });
+  const oldJob = (await control.poll(now)).job;
+  await control.finish({ ...oldJob, success: false, count: 0 }, now);
+
+  await expect(control.requestRun({ fromDate: '2026-02-01', toDate: '2026-02-02' })).resolves.toMatchObject({
+    job: { status: 'PENDING', fromDate: '2026-02-01', toDate: '2026-02-02' },
+  });
+  const running = (await control.poll(new Date(now.getTime() + 60000))).job;
+  expect(running.id).not.toBe(oldJob.id);
+  await control.finish({ ...running, success: true, count: 1 }, new Date(now.getTime() + 60000));
+  expect((await control.poll(new Date(now.getTime() + 120000))).job).toBeNull();
+
+  const claims = await Promise.all([control.poll(new Date(now.getTime() + 16 * 60000)),
+    control.poll(new Date(now.getTime() + 16 * 60000))]);
+  expect(claims.map(({ job }) => job).filter(Boolean)).toEqual([expect.objectContaining({ id: oldJob.id })]);
+});
+
+test('moves a failed run saved in the old active slot aside for a new manual request', async () => {
+  const retryAt = new Date(Date.now() + 60000);
+  const oldJob = { id: 'old-retry', type: 'SCHEDULED', status: 'PENDING', retryAt,
+    fromDate: '2026-01-01', toDate: '2026-01-02', scheduledDay: '2026-01-02' };
+  await repository.get();
+  await repository.createJob(oldJob);
+
+  const status = await control.requestRun({ fromDate: '2026-02-01', toDate: '2026-02-01' });
+  expect(status.job).toMatchObject({ type: 'MANUAL', fromDate: '2026-02-01', retryAt: null });
+  expect((await repository.get()).retryJobs).toEqual([expect.objectContaining(oldJob)]);
+});
+
 test('disabling the schedule cancels only queued scheduled work', async () => {
   await control.setSchedule({ enabled: true, time: '22:00' });
   await repository.createJob({ id: 'scheduled', type: 'SCHEDULED', fromDate: '2026-12-08', toDate: '2026-12-09', scheduledDay: '2026-12-09', status: 'PENDING' });

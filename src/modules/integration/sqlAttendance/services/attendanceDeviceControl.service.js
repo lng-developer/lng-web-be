@@ -19,9 +19,9 @@ async function setSchedule({ enabled, time }) {
   return toDeviceControlDto(await repository.updateSchedule(enabled, time, scheduleStartedOn));
 }
 async function requestRun({ fromDate, toDate }) {
-  await repository.get();
+  const state = await repository.get();
   const job = { id: crypto.randomUUID(), type: 'MANUAL', fromDate, toDate, status: 'PENDING' };
-  const result = await repository.createJob(job);
+  const result = await repository.createManualJob(job, state.job);
   if (!result) throw conflict('An attendance device run is already queued or running');
   return toDeviceControlDto(result);
 }
@@ -33,9 +33,12 @@ async function cancelRun(id) {
 }
 
 async function poll(now = new Date()) {
-  let state = await repository.get();
+  const state = await repository.get();
   await repository.heartbeat(now);
-  if (!state.job && state.enabled) {
+  const token = crypto.randomUUID();
+  const expiresAt = new Date(now.getTime() + LEASE_MS);
+  const retry = !state.job && await repository.claimRetry(token, now, expiresAt);
+  if (!state.job && !retry && state.enabled && !state.retryJobs?.some((job) => job.type === 'SCHEDULED')) {
     const local = vietnamNow(now);
     const today = dayKey(local);
     const hourMinute = local.toISOString().slice(11, 16);
@@ -43,13 +46,13 @@ async function poll(now = new Date()) {
     if (due >= (state.scheduleStartedOn || due) && (!state.lastScheduledDay || state.lastScheduledDay < due)) {
       const job = { id: crypto.randomUUID(), type: 'SCHEDULED', fromDate: state.lastScheduledDay || due,
         toDate: due, scheduledDay: due, status: 'PENDING' };
-      await repository.createJob(job, { enabled: true, time: state.time, lastScheduledDay: state.lastScheduledDay || null });
+      await repository.createJob(job, { enabled: true, time: state.time, lastScheduledDay: state.lastScheduledDay || null,
+        'retryJobs.type': { $ne: 'SCHEDULED' } });
     }
   }
-  const token = crypto.randomUUID();
-  state = await repository.claim(token, now, new Date(now.getTime() + LEASE_MS));
-  if (!state?.job) return { job: null };
-  return { job: { id: state.job.id, fromDate: state.job.fromDate, toDate: state.job.toDate, leaseToken: token } };
+  const claimed = retry || await repository.claim(token, now, expiresAt);
+  if (!claimed?.job) return { job: null };
+  return { job: { id: claimed.job.id, fromDate: claimed.job.fromDate, toDate: claimed.job.toDate, leaseToken: token } };
 }
 
 async function renew({ id, leaseToken }, now = new Date()) {
@@ -63,7 +66,7 @@ async function finish({ id, leaseToken, success, count, inserted, updated, uncha
   if (!state.job || state.job.id !== id || state.job.leaseToken !== leaseToken) throw conflict('Attendance device job lease expired');
   const lastResult = { id, type: state.job.type, fromDate: state.job.fromDate, toDate: state.job.toDate,
     status: success ? 'SUCCESS' : 'FAILED', count, inserted: inserted || 0, updated: updated || 0, unchanged: unchanged || 0, failed: failed || 0, errorCode: success ? null : (errorCode || 'UPLOAD_FAILED'), failures: failures || [], finishedAt: now };
-  const finished = await repository.finish(id, leaseToken, now, success, lastResult, state.job.scheduledDay);
+  const finished = await repository.finish(id, leaseToken, now, success, lastResult, state.job);
   if (!finished) throw conflict('Attendance device job lease expired');
   return { accepted: true };
 }
