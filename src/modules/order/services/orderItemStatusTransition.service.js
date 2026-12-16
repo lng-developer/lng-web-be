@@ -232,19 +232,6 @@ async function markOrderDelivered(orderId, deliveredAt = new Date(), context = {
   return updated;
 }
 
-async function updateItemAsin(orderItemId, asin) {
-  const updated = await orderItemRepository.updateAsin(orderItemId, asin);
-  if (updated) {
-    await orderWorkbenchProjectionService.updateOrderWorkbenchItem(
-      updated.orderId,
-      orderItemId,
-      { 'item.asin': updated.asin },
-      { source: 'ORDER_ITEM_ASIN' },
-    );
-  }
-  return updated;
-}
-
 async function updateItemListingId(orderItemId, listingId) {
   const updated = await orderItemRepository.updateListingId(orderItemId, listingId);
   if (updated) {
@@ -319,6 +306,5 @@ module.exports = {
   markOrderDelivered,
   syncParentOrderStatus,
   transitionItemStatus,
-  updateItemAsin,
   updateItemListingId,
 };
