@@ -230,6 +230,7 @@ async function receiveVendorWebhook(provider, req) {
       && [shipmentStatuses.DELIVERED, shipmentStatuses.RETURNED].includes(existing?.status);
     const observedDispatchedAt = dispatchObservation(normalized);
     const newEvidence = (observedDispatchedAt && !existing?.observedDispatchedAt)
+      || (normalized.vendorShipDate && normalized.vendorShipDate !== existing?.vendorShipDate)
       || (normalized.reportedShippedAt && new Date(normalized.reportedShippedAt).getTime() !== new Date(existing?.reportedShippedAt).getTime());
     const trackingNumber = resolveVendorTrackingNumber(normalized.trackingNumber, existing?.trackingNumber);
     const trackingChanged = trackingNumber && (existing?.trackingNumber !== trackingNumber

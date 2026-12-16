@@ -427,12 +427,6 @@ async function listSubmittedForTracking(query = {}, orderCollection) {
             $or: [
               { 'trackingShipment.awaitingVendorTracking': true },
               { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
-              { 'trackingShipment.carrier': { $in: [null, ''] } },
-              {
-                'trackingShipment.observedDispatchedAt': null,
-                'trackingShipment.reportedShippedAt': null,
-                'trackingShipment.marketplaceConfirmationStatus': { $ne: 'CONFIRMED' },
-              },
               { 'trackingShipment.status': 'TRACKING_PENDING' },
             ],
             'trackingShipment.status': {

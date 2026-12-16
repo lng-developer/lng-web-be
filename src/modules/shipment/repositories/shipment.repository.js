@@ -490,14 +490,6 @@ async function updateTrackingIfNotDelivered(shipmentId, patch, session) {
   ).lean();
 }
 
-async function updatePendingTracking(shipmentId, patch, session) {
-  return Shipment.findOneAndUpdate(
-    { _id: shipmentId, status: shipmentStatuses.TRACKING_PENDING, awaitingVendorTracking: { $ne: true } },
-    { $set: patch, $inc: { __v: 1 } },
-    { returnDocument: 'after', runValidators: true, session },
-  ).lean();
-}
-
 async function touchLastCheckedAtByVendorSubmission(vendorSubmissionId, lastCheckedAt, session) {
   return Shipment.findOneAndUpdate(
     { vendorSubmissionId },
@@ -506,7 +498,7 @@ async function touchLastCheckedAtByVendorSubmission(vendorSubmissionId, lastChec
   ).lean();
 }
 
-async function updateVendorShipDateIfCurrent(shipment, vendorShipDate, session) {
+async function updateVendorShipDateIfCurrent(shipment, vendorShipDate, shippedAt, session) {
   return Shipment.findOneAndUpdate(
     {
       _id: shipment._id,
@@ -514,7 +506,7 @@ async function updateVendorShipDateIfCurrent(shipment, vendorShipDate, session) 
       status: shipment.status,
       updatedAt: shipment.updatedAt,
     },
-    { $set: { vendorShipDate }, $inc: { __v: 1 } },
+    { $set: { vendorShipDate, shippedAt }, $inc: { __v: 1 } },
     { returnDocument: 'after', runValidators: true, session },
   ).lean();
 }
@@ -623,5 +615,4 @@ module.exports = {
   touchLastCheckedAtByVendorSubmission,
   updateStatusIfCurrent,
   updateTrackingIfNotDelivered,
-  updatePendingTracking,
 };
