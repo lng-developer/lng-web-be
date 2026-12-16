@@ -2,6 +2,7 @@ const Joi = require('joi');
 const AppError = require('../../../../shared/errors/appError');
 const errorCodes = require('../../../../shared/constants/errorCodes');
 const { twinklprintTerminalCostStatus } = require('../../constants/vendorSubmission.constants');
+const { publicFailureDetail } = require('../../dtos/vendorSubmission.dto');
 
 const provider = 'TWINKLPRINT';
 const invalid = message => new AppError(message, 400, true, errorCodes.VALIDATION_ERROR);
@@ -97,8 +98,10 @@ async function submitPayload(payload, { credential }) {
   const created = data?.success_orders;
   if (created?.length !== 1 || created[0].order_id !== externalId || data.skip_orders?.length) {
     const skipped = data?.skip_orders?.find(row => row.order_id === externalId);
-    if (skipped?.msg && !created?.length && !/duplicate|exist|already|trùng|tồn tại/i.test(skipped.msg)) {
-      throw invalid('TwinklPrint rejected order ' + externalId);
+    const message = publicFailureDetail(skipped?.msg)?.message.replace(/\s+/g, ' ');
+    if (message && !created?.length && !/duplicate|exist|already|trùng|tồn tại/i.test(skipped.msg)) {
+      throw new AppError('TwinklPrint rejected order ' + externalId + ': ' + message, 400, true,
+        errorCodes.VALIDATION_ERROR, { response: { message } });
     }
     throw new AppError('Verify TwinklPrint order ' + externalId + ' before resending', 409, true, errorCodes.CONFLICT_ERROR);
   }
