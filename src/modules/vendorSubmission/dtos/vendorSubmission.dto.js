@@ -122,7 +122,7 @@ function toFulfillmentSubmissionDto(submission) {
       .map((entry) => publicFailureDetail(entry?.message, { field: entry?.field })).filter(Boolean);
   }
 
-  if (!failureDetails.length && ['MANGOTEE', 'PRINTWAY'].includes(submission.provider)) {
+  if (!failureDetails.length && ['MANGOTEE', 'PRINTWAY', 'TWINKLPRINT'].includes(submission.provider)) {
     const detail = publicFailureDetail(response.message);
     if (detail) failureDetails.push(detail);
   }
@@ -156,6 +156,7 @@ function toPaginatedResponse(result) {
 }
 
 module.exports = {
+  publicFailureDetail,
   stripUnsafe,
   toFulfillmentSubmissionDto,
   toFulfillmentSubmissionTableDto,
