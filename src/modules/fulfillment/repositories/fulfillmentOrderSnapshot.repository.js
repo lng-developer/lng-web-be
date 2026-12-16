@@ -1,7 +1,7 @@
 const mongoose = require('mongoose');
 const { escapeRegex } = require('../../../shared/utils/search');
 const { getPaginationOffset } = require('../../../shared/utils/pagination');
-const { snapshotSourceStages, searchRegex, objectId, nonemptyString, cancelledLookup, lastTrackingCheck } =
+const { snapshotSourceStages, searchRegex, objectId, nonemptyString, cancelledLookup, lastTrackingCheck, updatedAtRange } =
   require('./fulfillmentOrder.repository');
 
 const COLLECTION = 'fulfillment_order_snapshots';
@@ -123,10 +123,7 @@ async function list(query, scopes, statuses) {
     ...(trackingRegex && { 'visible.trackingNumbers': trackingRegex }),
     ...(orderRegex && { $or: [{ externalOrderId: orderRegex }, { 'visible.sourceOrderIds': orderRegex }] }),
     ...(query.externalOrderIds && { $expr: { $in: [externalOrderId, { $literal: query.externalOrderIds }] } }),
-    ...((query.dateFrom || query.dateTo) && { 'visible.updatedAt': {
-      ...(query.dateFrom && { $gte: new Date(`${query.dateFrom}T00:00:00.000Z`) }),
-      ...(query.dateTo && { $lte: new Date(`${query.dateTo}T23:59:59.999Z`) }),
-    } }),
+    ...((query.dateFrom || query.dateTo) && { 'visible.updatedAt': updatedAtRange(query) }),
   };
   const sort = query.sort || '-updatedAt';
   const descending = sort.startsWith('-');

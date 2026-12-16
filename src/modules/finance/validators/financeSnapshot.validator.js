@@ -1,4 +1,5 @@
 const Joi = require('joi');
+const { ALLOWED_REPORT_TIMEZONES } = require('../../../shared/utils/reportTimeZone');
 const {
   financeCostStatuses,
   financeSnapshotStatuses,
@@ -79,6 +80,7 @@ const completedSettlementImportParamsSchema = Joi.object({
 });
 
 const listImportBatchesQuerySchema = Joi.object({
+  timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   sourceType: Joi.string().trim().uppercase().valid('ADS', 'SETTLEMENTS', 'TRANSACTIONS'),
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase(),
@@ -120,6 +122,7 @@ const listAdsUnassignedRowsQuerySchema = Joi.object({
 });
 
 const listImportedDataQuerySchema = Joi.object({
+  timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   importBatchId: objectId,
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase(),
@@ -137,6 +140,7 @@ const listImportedDataQuerySchema = Joi.object({
 });
 
 const listSettlementsQuerySchema = Joi.object({
+  timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase(),
   marketplaceCode: Joi.string().trim().uppercase(),

@@ -14,7 +14,7 @@ function rewriteReference(line, source, rawRow, restore) {
   const reference = line.rawReference;
   const hash = hashRawLedgerRow(rawRow.raw);
   if (restore) {
-    const { sourceRowHash, ...keys } = reference;
+    const { sourceRowHash, postedDateOnly, ...keys } = reference;
     return hash === sourceRowHash ? { ...keys, raw: rawRow.raw } : null;
   }
   if (line.amount !== (rawRow[source.amountField] || 0) || hash !== hashRawLedgerRow(reference.raw)) return null;

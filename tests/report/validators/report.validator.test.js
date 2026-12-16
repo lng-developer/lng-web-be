@@ -61,3 +61,20 @@ test('order profitability query accepts only known cost coverage filters', () =>
   expect(validate(financeOrderProfitabilityQuerySchema, { costCoverage: 'complete' }).value.costCoverage).toBe('COMPLETE');
   expect(validate(financeOrderProfitabilityQuerySchema, { costCoverage: 'partial' }).details).toEqual(expect.any(Array));
 });
+
+test.each([
+  [financeReportQuerySchema, 'America/Los_Angeles', '2026-03-08', '2026-03-08T08:00:00.000Z', '2026-03-09T06:59:59.999Z'],
+  [productSalesQuerySchema, 'America/Los_Angeles', '2026-11-01', '2026-11-01T07:00:00.000Z', '2026-11-02T07:59:59.999Z'],
+  [baseReportQuerySchema, 'Asia/Ho_Chi_Minh', '2026-01-01', '2025-12-31T17:00:00.000Z', '2026-01-01T16:59:59.999Z'],
+])('an explicit timezone covers the full local day %#', (schema, timeZone, day, start, end) => {
+  const result = validate(schema, { dateFrom: day, dateTo: day, timeZone });
+  expect(result.details).toBeUndefined();
+  expect(result.value).toMatchObject({ dateFrom: new Date(start), dateTo: new Date(end) });
+});
+
+test('keeps explicit timestamps and rejects nonexistent calendar dates', () => {
+  const timeZone = 'America/Los_Angeles';
+  const instant = '2026-07-01T00:00:00.000Z';
+  expect(validate(baseReportQuerySchema, { dateFrom: instant, timeZone }).value.dateFrom).toEqual(new Date(instant));
+  expect(validate(baseReportQuerySchema, { dateFrom: '2026-02-30', timeZone }).details).toBeDefined();
+});

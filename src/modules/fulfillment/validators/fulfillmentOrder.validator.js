@@ -1,4 +1,5 @@
 const Joi = require('joi');
+const { ALLOWED_REPORT_TIMEZONES } = require('../../../shared/utils/reportTimeZone');
 const { supportedTrackingProviders } = require('../../shipment/public');
 
 const dateOnly = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).custom((value, helpers) => {
@@ -28,6 +29,7 @@ const listOrderQuerySchema = Joi.object({
   trackingNumber: Joi.string().trim().max(160).empty(''),
   dateFrom: dateOnly,
   dateTo: dateOnly,
+  timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   sort: Joi.string().valid('updatedAt', '-updatedAt', 'lastSubmittedAt', '-lastSubmittedAt', 'lastShippedAt', '-lastShippedAt',
     'lastTrackingCheckedAt', '-lastTrackingCheckedAt')
     .default('-updatedAt'),
