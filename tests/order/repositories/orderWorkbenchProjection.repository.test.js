@@ -266,7 +266,7 @@ describe('orderWorkbenchProjection.repository', () => {
       search: 'nurse',
       employeeCode: 'J2501',
       vendorId: 'vendor-1',
-      stage: 'TRACKING_PENDING',
+      itemStatus: 'TRACKING_PENDING',
     });
 
     expect(OrderWorkbenchProjection.aggregate).toHaveBeenCalledWith(expect.arrayContaining([
@@ -289,26 +289,13 @@ describe('orderWorkbenchProjection.repository', () => {
     expect(result).toEqual(expect.objectContaining({ ALL: 7, NO_PSD: 2, NEEDS_MAPPING: 1 }));
   });
 
-  test('filters by stage TRACKING_PENDING and READY_FOR_SCALE', async () => {
+  test('keeps a raw itemStatus separate from derived workflow stages', async () => {
     OrderWorkbenchProjection.find.mockReturnValue({
       sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn().mockResolvedValue([]),
     });
-
-    await repository.findPage({ stage: 'TRACKING_PENDING' });
+    await repository.findPage({ itemStatus: 'TRACKING_PENDING' });
     expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith(expect.objectContaining({
       'items.item.status': 'TRACKING_PENDING',
-    }), expect.any(Object));
-
-    await repository.findPage({ stage: 'READY_FOR_SCALE' });
-    expect(OrderWorkbenchProjection.find).toHaveBeenCalledWith(expect.objectContaining({
-      $and: expect.arrayContaining([
-        {
-          $or: [
-            { 'items.production.scaleStatus': 'NEED_SCALE' },
-            { 'items.item.status': 'NEED_PRODUCTION' },
-          ],
-        },
-      ]),
     }), expect.any(Object));
   });
 

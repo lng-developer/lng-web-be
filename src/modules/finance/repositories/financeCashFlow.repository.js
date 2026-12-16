@@ -1,4 +1,6 @@
 const mongoose = require('mongoose');
+const { withDateRange } = require('./importDateRange');
+const { isPostedDateOnly } = require('../importDates');
 const FinanceImportBatch = require('../models/financeImportBatch.model');
 const MarketplaceFeeLine = require('../models/marketplaceFeeLine.model');
 const MarketplaceSettlement = require('../models/marketplaceSettlement.model');
@@ -26,14 +28,6 @@ function scopeFilter(query = {}) {
   return filter;
 }
 
-function withDateRange(filter, field, query = {}) {
-  if (!query.dateFrom && !query.dateTo) return filter;
-  filter[field] = {};
-  if (query.dateFrom) filter[field].$gte = new Date(query.dateFrom);
-  if (query.dateTo) filter[field].$lte = new Date(query.dateTo);
-  return filter;
-}
-
 function reconciliationStatus(row = {}) {
   if (row.orderItemId) return 'LINKED';
   if (row.orderId) return 'NEEDS_REVIEW';
@@ -56,6 +50,10 @@ function movementProjection({ sourceKind, amount }) {
   return {
     _id: 1,
     occurredAt: '$postedAt',
+    'rawReference.postedDateOnly': 1,
+    'rawReference.raw.date/time': 1,
+    'rawReference.raw.posted-date-time': 1,
+    'rawReference.raw.posted-date': 1,
     sourceKind,
     amount,
     currency: { $ifNull: ['$currency', 'USD'] },
@@ -210,7 +208,11 @@ async function getCashFlow(query = {}) {
   return {
     summaryByCurrency: [...summaries.values()].sort((left, right) => left.currency.localeCompare(right.currency)),
     importErrorCount: errors,
-    items: (movement.items || []).map((row) => ({ ...row, reconciliationStatus: reconciliationStatus(row) })),
+    items: (movement.items || []).map(({ rawReference, ...row }) => ({
+      ...row,
+      ...(row.occurredAt && isPostedDateOnly(rawReference) && { occurredDate: row.occurredAt.toISOString().slice(0, 10) }),
+      reconciliationStatus: reconciliationStatus(row),
+    })),
     pagination: { total: movement.total?.[0]?.count || 0, page, limit },
   };
 }

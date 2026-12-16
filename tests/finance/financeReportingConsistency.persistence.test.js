@@ -81,7 +81,8 @@ test('keeps currencies and seller item scopes separate and does not present part
   expect(rows.items).toHaveLength(2);
   expect(rows.summaryByCurrency.find(r => r.currency === 'EUR')).toMatchObject({ revenueAmount: 1000, profitAmount: 950 });
   expect(rows.summaryByCurrency.find(r => r.currency === 'USD')).toMatchObject({ revenueAmount: 2000, profitAmount: null, totalCostAmount: null, missingCostOrderCount: 1 });
-  expect((await repository.summarizeDaily({ sellerEmployeeCode: 'A' })).every(r => r.date === '2026-11-25')).toBe(true);
+  expect((await repository.summarizeDaily({ sellerEmployeeCode: 'A' })).every(r => r.date === '2026-11-24')).toBe(true);
+  expect((await repository.summarizeDaily({ sellerEmployeeCode: 'A', timeZone: 'Asia/Ho_Chi_Minh' })).every(r => r.date === '2026-11-25')).toBe(true);
 });
 
 

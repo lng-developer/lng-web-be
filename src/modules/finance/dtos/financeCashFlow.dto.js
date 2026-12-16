@@ -6,6 +6,7 @@ function toCashFlowItemDto(row = {}) {
   return {
     id: toId(row._id || row.id),
     occurredAt: row.occurredAt || null,
+    ...(row.occurredDate && { occurredDate: row.occurredDate }),
     sourceKind: row.sourceKind,
     amount: row.amount || 0,
     currency: row.currency || 'USD',

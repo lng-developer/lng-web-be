@@ -13,7 +13,7 @@ Finance owns persisted item calculations. Reports aggregates the same effective 
 - `feeConfidence=ALLOCATED` retains estimated item attribution even though the order fee is known. It is not `ACTUAL` item evidence.
 - Legacy report `grossProfitAmount` / `netProfitAmount` are deprecated compatibility fields. New UI reads the explicit stages and their margins. Version-1 snapshot readers retain the persisted result and expose migration coverage until rebuilt.
 
-Finance list `groupBy=ORDER` paginates internal order/currency groups with matching item children. Detail accepts the same shop, seller, team, currency and date filters. CSV exports item rows across repository pages. Order counts are distinct within a scope and are not additive across sellers when one order belongs to several sellers. Profit reports use purchase date and Asia/Ho_Chi_Minh; settlement and cash-flow event dates are unchanged.
+Finance list `groupBy=ORDER` paginates internal order/currency groups with matching item children. Detail accepts the same shop, seller, team, currency and date filters. CSV exports item rows across repository pages. Order counts are distinct within a scope and are not additive across sellers when one order belongs to several sellers. Profit reports use purchase date and the selected reporting calendar (America/Los_Angeles by default); settlement and cash-flow event dates are unchanged.
 
 ## Scoped correction
 
@@ -49,4 +49,4 @@ A read-only source coverage check on the reviewed candidate returned 78 items, z
 
 Known limit: partial Order Cost subtotals currently sum complete orders; known items inside an incomplete order remain available in detail. Complete totals are null. Extend partial-subtotal semantics only with a clearly labeled UI contract.
 
-Ads coverage requires every contributing seller and day. Team operating-cost allocation remains unavailable. Reports show separate currency totals and use Vietnam calendar boundaries regardless of browser timezone.
+Ads coverage requires every contributing seller and day. Team operating-cost allocation remains unavailable. Reports show separate currency totals and use the selected calendar boundaries regardless of browser timezone.

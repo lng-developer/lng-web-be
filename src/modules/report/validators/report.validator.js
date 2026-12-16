@@ -1,8 +1,21 @@
 const Joi = require('joi');
-const { ALLOWED_REPORT_TIMEZONES } = require('../../../shared/utils/reportTimeZone');
+const { ALLOWED_REPORT_TIMEZONES, DEFAULT_REPORT_TIMEZONE, reportDayStart, reportDayEnd } = require('../../../shared/utils/reportTimeZone');
 
 const objectId = Joi.string().hex().length(24);
-const reportTimeZone = Joi.string().trim().valid(...ALLOWED_REPORT_TIMEZONES);
+const reportTimeZone = Joi.string().trim().valid(...ALLOWED_REPORT_TIMEZONES).default(DEFAULT_REPORT_TIMEZONE);
+
+function reportBound(boundary) {
+  return Joi.date().iso().custom((date, helpers) => {
+    const day = helpers.original;
+    if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return date;
+    if (date.toISOString().slice(0, 10) !== day) return helpers.error('date.base');
+    const { timeZone } = helpers.state.ancestors[0];
+    return boundary(day, typeof timeZone === 'string' ? timeZone.trim() : undefined);
+  });
+}
+
+const rangeStart = reportBound(reportDayStart);
+const rangeEnd = reportBound(reportDayEnd);
 
 function validate(schema, payload) {
   const result = schema.validate(payload, { abortEarly: false, stripUnknown: true, convert: true });
@@ -18,8 +31,8 @@ function validate(schema, payload) {
 const baseReportQuerySchema = Joi.object({
   currency: Joi.string().trim().uppercase().length(3),
   externalOrderId: Joi.string().trim().max(255),
-  dateFrom: Joi.date().iso(),
-  dateTo: Joi.date().iso().min(Joi.ref('dateFrom')),
+  dateFrom: rangeStart,
+  dateTo: rangeEnd.min(Joi.ref('dateFrom')),
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase(),
   marketplaceCode: Joi.string().trim().uppercase(),
@@ -38,7 +51,7 @@ const financeReportQuerySchema = baseReportQuerySchema.keys({
 
 const financeBySellerQuerySchema = financeReportQuerySchema.keys({
   includeSellerAvatars: Joi.boolean(),
-  rankingCompareFrom: Joi.date().iso().less(Joi.ref('dateFrom')),
+  rankingCompareFrom: rangeStart.less(Joi.ref('dateFrom')),
 }).with('rankingCompareFrom', ['dateFrom', 'dateTo']);
 
 const financeOrderProfitabilityQuerySchema = financeReportQuerySchema.keys({
@@ -56,19 +69,19 @@ const vendorPerformanceQuerySchema = baseReportQuerySchema.keys({
 module.exports = {
   productSalesQuerySchema: Joi.object({
     month: Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])$/),
-    dateFrom: Joi.date().iso(),
-    dateTo: Joi.date().iso().min(Joi.ref('dateFrom')),
+    dateFrom: rangeStart,
+    dateTo: rangeEnd.min(Joi.ref('dateFrom')),
     timeZone: reportTimeZone,
     includeVendorBreakdown: Joi.boolean(),
   }).xor('month', 'dateFrom').and('dateFrom', 'dateTo'),
   dashboardQuerySchema: Joi.object({
-    dateFrom: Joi.date().iso(),
-    dateTo: Joi.date().iso().min(Joi.ref('dateFrom')),
-    timeZone: reportTimeZone.default('Asia/Ho_Chi_Minh'),
+    timeZone: reportTimeZone,
+    dateFrom: rangeStart,
+    dateTo: rangeEnd.min(Joi.ref('dateFrom')),
     salesChannelCode: Joi.string().trim().uppercase().max(100),
-    previousDateFrom: Joi.date().iso().less(Joi.ref('dateFrom')),
-    previousDateTo: Joi.date().iso().min(Joi.ref('previousDateFrom')).less(Joi.ref('dateFrom')),
-    financeDateFrom: Joi.date().iso().max(Joi.ref('dateFrom')),
+    previousDateFrom: rangeStart.less(Joi.ref('dateFrom')),
+    previousDateTo: rangeEnd.min(Joi.ref('previousDateFrom')).less(Joi.ref('dateFrom')),
+    financeDateFrom: rangeStart.max(Joi.ref('dateFrom')),
     month: Joi.string().pattern(/^\d{4}-(0[1-9]|1[0-2])$/),
   }).and('dateFrom', 'dateTo').and('previousDateFrom', 'previousDateTo').custom((query, helpers) => {
     // Seller comparison uses one continuous range split at dateFrom.

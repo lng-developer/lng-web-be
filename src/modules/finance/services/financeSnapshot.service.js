@@ -772,6 +772,7 @@ async function summarizeBySeller(query = {}) {
   const [rows, reportDates] = await Promise.all([summarizeWithCoverage('summarizeBySeller', query, ['sellerEmployeeCode', 'currency']), getReportDateKeys(query)]);
   const operatingCosts = await resolveOperatingCosts(
     rows.flatMap((row) => reportDates.map((date) => ({ sellerAccountId: row.sellerAccountId, date }))),
+    query.timeZone,
   );
   return rows
     .map((row) =>
@@ -787,7 +788,7 @@ async function summarizeBySeller(query = {}) {
     .sort((left, right) => String(left.sellerEmployeeCode || '').localeCompare(String(right.sellerEmployeeCode || '')));
 }
 
-async function resolveOperatingCosts(rows = []) {
+async function resolveOperatingCosts(rows = [], timeZone) {
   const accountIds = [
     ...new Set(
       rows
@@ -804,12 +805,11 @@ async function resolveOperatingCosts(rows = []) {
       const account = byId.get(String(row.sellerAccountId));
       const start = account?.operatingCostStartedAt || account?.createdAt;
       const end = account?.deactivatedAt;
-      if (!account || (account.createdAt && row.date < reportDateKey(account.createdAt)) || (end && row.date > reportDateKey(end))) return [];
+      if (!account || (account.createdAt && row.date < reportDateKey(account.createdAt, timeZone)) || (end && row.date > reportDateKey(end, timeZone))) return [];
       const applies =
         account &&
         Number(account.operatingCostAmount) > 0 &&
-        start && row.date >= reportDateKey(start) &&
-        (!end || row.date <= reportDateKey(end));
+        start && row.date >= reportDateKey(start, timeZone);
       return [[`${row.sellerAccountId}|${row.date}`, applies ? Number(account.operatingCostAmount) : 0]];
     }),
   );
@@ -833,7 +833,7 @@ async function getReportDateKeys(query = {}) {
 
 async function summarizeSellerDaily(query = {}) {
   const rows = await summarizeWithCoverage('summarizeSellerDaily', query, ['date', 'sellerEmployeeCode', 'currency']);
-  const operatingCosts = await resolveOperatingCosts(rows);
+  const operatingCosts = await resolveOperatingCosts(rows, query.timeZone);
   return rows.map((row) => {
     const operatingCostAmount = operatingCosts.get(`${row.sellerAccountId}|${row.date}`) || 0;
     return applyOperatingCost(row, operatingCostAmount, { operatingCostDays: operatingCostAmount ? 1 : 0,

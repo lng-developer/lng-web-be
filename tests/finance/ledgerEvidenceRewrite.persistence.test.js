@@ -15,11 +15,71 @@ const settlement = require('../../src/modules/finance/models/marketplaceSettleme
 const fees = require('../../src/modules/finance/models/marketplaceFeeLine.model');
 const batchModel = require('../../src/modules/finance/models/financeImportBatch.model');
 const finance = require('../../src/modules/finance/services/financeImport.service');
-const { getSettlement } = require('../../src/modules/finance/services/financeSettlement.service');
+const { getSettlement, listSettlements } = require('../../src/modules/finance/services/financeSettlement.service');
 const { getCashFlow } = require('../../src/modules/finance/repositories/financeCashFlow.repository');
 const { rewriteLedgerEvidence } = require('../../src/modules/finance/services/ledgerEvidenceRewrite.service');
+const { getCashFlow: cashFlowDto } = require('../../src/modules/finance/services/financeCashFlow.service');
+const ads = require('../../src/modules/finance/models/adsSpendDaily.model');
+const { listImportedDataQuerySchema, listImportBatchesQuerySchema, listSettlementsQuerySchema } =
+  require('../../src/modules/finance/validators/financeSnapshot.validator');
+const { listCashFlowQuerySchema } = require('../../src/modules/finance/validators/financeCashFlow.validator');
 
 afterEach(() => jest.restoreAllMocks());
+
+test.each([listImportedDataQuerySchema, listImportBatchesQuerySchema, listSettlementsQuerySchema, listCashFlowQuerySchema])(
+  'finance queries retain supported time zones and reject unknown zones %#', schema => {
+    expect(schema.validate({ timeZone: 'America/Los_Angeles' }).error).toBeUndefined();
+    expect(schema.validate({ timeZone: 'Asia/Ho_Chi_Minh' }).value.timeZone).toBe('Asia/Ho_Chi_Minh');
+    expect(schema.validate({ timeZone: 'Europe/London' }).error).toBeDefined();
+  },
+);
+
+test('distinguishes calendar dates from midnight timestamps in imported rows, settlements, ads and cash flow', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri('finance_calendar_dates'));
+    const auth = { permissions: ['FINANCE:READ'] };
+    const shopId = new mongoose.Types.ObjectId();
+    const day = { shopId, timeZone: 'America/Los_Angeles',
+      dateFrom: new Date('2026-03-08T08:00:00Z'), dateTo: new Date('2026-03-09T06:59:59.999Z') };
+    const timestamp = new Date('2026-03-08T00:00:00Z');
+    const next = new Date('2026-03-09T00:00:00Z');
+    const tx = { shopId, postedAt: timestamp, ledgerCategory: 'TRANSACTION', currency: 'USD' };
+    await ledger.collection.insertMany([
+      { ...tx, amount: 1, rawReference: { raw: { 'date/time': 'Mar 8, 2026' } } },
+      { ...tx, amount: 2, rawReference: { raw: { 'date/time': '3/8/2026' } } },
+      { ...tx, amount: 4, rawReference: { raw: { 'date/time': timestamp.toISOString() } } },
+      { ...tx, amount: 8, rawReference: { sourceRowHash: 'legacy' } },
+      { ...tx, amount: 16, postedAt: next, rawReference: { raw: { 'date/time': '2026-03-09' } } },
+      { ...tx, amount: 32, postedAt: next, rawReference: { raw: { 'posted-date': '2026-03-09', 'posted-date-time': next.toISOString() } } },
+    ]);
+    const result = await finance.listImportedData('transactions', day, auth);
+    expect(result.total).toBe(3);
+    expect(result.items.map(item => item.amount)).toEqual([32, 2, 1]);
+    expect(result.items[0]).not.toHaveProperty('postedDate');
+    expect(result.items[1]).toMatchObject({ postedAt: timestamp, postedDate: '2026-03-08' });
+    const vn = await finance.listImportedData('transactions', { shopId, timeZone: 'Asia/Ho_Chi_Minh',
+      dateFrom: new Date('2026-03-07T17:00:00Z'), dateTo: new Date('2026-03-08T16:59:59.999Z') }, auth);
+    expect(vn.items.map(item => item.amount)).toEqual([8, 4, 2, 1]);
+    expect(vn.items[0]).not.toHaveProperty('postedDate');
+    expect(vn.items[1]).not.toHaveProperty('postedDate');
+    await batchModel.collection.insertMany([{ shopId, createdAt: timestamp }, { shopId, createdAt: next }]);
+    expect((await finance.listImportBatches(day, auth)).items).toMatchObject([{ createdAt: next }]);
+    const midday = new Date('2026-03-08T12:00:00Z');
+    await ads.collection.insertMany([timestamp, midday, next].map(reportDate => ({ shopId, reportDate })));
+    expect((await finance.listImportedData('ads', day, auth)).items.map(row => row.reportDate)).toEqual([midday, timestamp]);
+    await settlement.collection.insertOne({ shopId, settlementId: 'test', depositAt: timestamp, totalAmount: 345,
+      currency: 'USD', rawReference: { raw: { 'deposit-date': '2026-03-08' } } });
+    expect((await listSettlements(day, auth)).items).toMatchObject([{ depositDate: '2026-03-08' }]);
+    const flow = await cashFlowDto(day, auth);
+    expect(flow.summaryByCurrency).toMatchObject([{ transactionNetAmount: 35, settlementPayoutAmount: 345 }]);
+    expect(flow.items[0]).not.toHaveProperty('occurredDate');
+    expect(flow.items[1]).toMatchObject({ occurredDate: '2026-03-08', occurredAt: timestamp });
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+});
 
 test('preserves money, settlement links and raw evidence through rewrite, reprocess and restore', async () => {
   const mongo = await MongoMemoryServer.create();
@@ -73,6 +133,8 @@ test('preserves money, settlement links and raw evidence through rewrite, reproc
       ledger: await ledger.find({}).sort({ _id: 1 }).select('_id amount currency orderId orderItemId').lean(),
     });
     const baseline = await money();
+    expect(baseline.settlement.settlement).toMatchObject({ periodStartDate: '2026-11-29', periodEndDate: '2026-11-30' });
+    expect(baseline.settlement.ledger.items.map(item => item.postedDate)).toEqual(['2026-11-30', '2026-11-29']);
     expect(baseline.ledger.map(({ amount }) => amount)).toEqual([1234, 610, -100]);
     const stats = () => mongoose.connection.db.command({ collStats: ledger.collection.name });
     const before = await stats();
@@ -93,6 +155,17 @@ test('preserves money, settlement links and raw evidence through rewrite, reproc
     await finance.retryImportBatch(settlementBatch.importBatchId, auth);
     const saved = await ledger.findOne({ amount: 1234 }).lean();
     expect(saved.rawReference).toHaveProperty('sourceRowHash');
+    const timeZone = 'America/Los_Angeles';
+    const day = { timeZone, dateFrom: new Date('2026-11-29T08:00:00Z'), dateTo: new Date('2026-11-30T07:59:59.999Z') };
+    const detail = await getSettlement(settlementId, day, auth);
+    expect(detail.ledger.summary).toMatchObject({ lineCount: 1, netAmount: 610 });
+    expect(detail.ledger.items[0]).toMatchObject({ postedDate: '2026-11-29' });
+    const imported = await finance.listImportedData('transactions', { ...day, importBatchId: saved.importBatchId }, auth);
+    expect(imported.items).toMatchObject([{ amount: 1234, postedDate: '2026-11-29' }]);
+    expect(imported.items[0]).not.toHaveProperty('rawReference');
+    const flow = await getCashFlow({ ...day, shopId });
+    expect(flow.items.map(row => row.occurredDate)).toEqual(Array(3).fill('2026-11-29'));
+    expect(flow.summaryByCurrency[0]).toMatchObject({ transactionNetAmount: 1234, feeAmount: -125 });
     expect(saved.rawReference).not.toHaveProperty('raw');
     expect(String(saved.importBatchId)).not.toBe(replay.importBatchId);
     expect(await ledger.countDocuments()).toBe(3);

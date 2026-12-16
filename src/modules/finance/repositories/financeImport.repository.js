@@ -1,4 +1,5 @@
 const AdsSpendDaily = require('../models/adsSpendDaily.model');
+const { withDateRange } = require('./importDateRange');
 const FinanceImportBatch = require('../models/financeImportBatch.model');
 const mongoose = require('mongoose');
 const MarketplaceFeeLine = require('../models/marketplaceFeeLine.model');
@@ -262,14 +263,6 @@ function buildScopeFilter(query = {}) {
   return filter;
 }
 
-function withDateRange(filter, dateField, query = {}) {
-  if (!query.dateFrom && !query.dateTo) return filter;
-  filter[dateField] = {};
-  if (query.dateFrom) filter[dateField].$gte = query.dateFrom;
-  if (query.dateTo) filter[dateField].$lte = query.dateTo;
-  return filter;
-}
-
 async function withTransactionFeeSummaries(items) {
   const scopeKey = (row = {}) => [row.shopId, row.salesChannelCode, row.marketplaceCode].map((value) => String(value || '')).join('|');
   const scopes = new Map();
@@ -321,10 +314,9 @@ async function withTransactionFeeSummaries(items) {
 
 async function listImportBatches(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
-  const filter = buildScopeFilter(query);
+  const filter = withDateRange(buildScopeFilter(query), 'createdAt', query);
   if (query.sourceType) filter.sourceType = query.sourceType;
   if (query.status) filter.status = query.status;
-  withDateRange(filter, 'createdAt', query);
   const [items, total] = await Promise.all([
     FinanceImportBatch.find(filter)
       .sort({ createdAt: -1, _id: -1 })

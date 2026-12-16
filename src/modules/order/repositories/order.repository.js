@@ -1,3 +1,4 @@
+const { stageCandidates, displayStageFilter, applyTabCondition } = require('./orderListFilters');
 const mongoose = require('mongoose');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const Order = require('../models/order.model');
@@ -70,6 +71,8 @@ function toObjectId(value) {
 }
 
 function buildFilter({
+  stageCandidates: candidatesOnly,
+  stageMatch,
   recordId,
   recordIds,
   shopId,
@@ -92,6 +95,8 @@ function buildFilter({
   shipByDateTo,
 } = {}) {
   const filter = {};
+  if (candidatesOnly) filter.$and = [stageCandidates()];
+  if (stageMatch) filter.$and = [displayStageFilter(stageMatch.stage, stageMatch.ids.map(toObjectId))];
   if (recordId) filter._id = toObjectId(recordId);
   else if (recordIds?.length) filter._id = { $in: recordIds.map(toObjectId) };
 
@@ -178,7 +183,7 @@ function applyTabFilter(filter, tab = orderListTabs.ALL) {
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.NO_COST_CENTER) {
-    next.costCenterStatus = { $in: [costCenterStatuses.MISSING, null] };
+    applyTabCondition(next, 'costCenterStatus', { $in: [costCenterStatuses.MISSING, null] });
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.NO_PSD) {
@@ -186,7 +191,7 @@ function applyTabFilter(filter, tab = orderListTabs.ALL) {
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.ADDRESS_ISSUE) {
-    next.addressValidationStatus = { $nin: [addressValidationStatuses.VALID, addressValidationStatuses.OVERRIDDEN] };
+    applyTabCondition(next, 'addressValidationStatus', { $nin: [addressValidationStatuses.VALID, addressValidationStatuses.OVERRIDDEN] });
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.PAYMENT_PENDING) {
@@ -202,7 +207,7 @@ function applyTabFilter(filter, tab = orderListTabs.ALL) {
   }
   if (tab === orderListTabs.DELIVERED) next.deliveredAt = { $exists: true, $ne: null };
   if (tab === orderListTabs.CANCELLED) mergeStatusFilter(next, orderStatuses.CANCELLED);
-  if (tab === orderListTabs.OPEN_CASE) next.caseStatus = caseStatuses.OPEN;
+  if (tab === orderListTabs.OPEN_CASE) applyTabCondition(next, 'caseStatus', caseStatuses.OPEN);
 
   const itemStatus = ITEM_STATUS_BY_TAB[tab];
   if (itemStatus) {
@@ -489,7 +494,10 @@ function matchingStages({ filter, search, employeeCode, itemStatus, vendorId, pr
           as: 'fulfillmentPlans',
         },
       }] : []),
-      { $match: { ...filter, ...(currentPsd ? { hasCurrentPsd: false } : {}), ...joinedFilter } },
+      { $match: {
+        ...filter, ...(currentPsd ? { hasCurrentPsd: false } : {}), ...joinedFilter,
+        ...(filter.$and && joinedFilter?.$and ? { $and: [...filter.$and, ...joinedFilter.$and] } : {}),
+      } },
     ]
     : [{ $match: filter }];
 }
@@ -688,7 +696,7 @@ function tabCountGroupStage({ includeItemStatus = false, currentPsd = false } = 
         $cond: [
           {
             $and: [
-              { $in: ['$costCenterStatus', [costCenterStatuses.MISSING, null]] },
+              { $in: [{ $ifNull: ['$costCenterStatus', null] }, [costCenterStatuses.MISSING, null]] },
               notCancelled,
             ],
           },
@@ -763,7 +771,7 @@ function tabCountGroupStage({ includeItemStatus = false, currentPsd = false } = 
         $cond: [{
           $and: [
             { $eq: ['$status', orderStatuses.SHIPPED] },
-            { $eq: ['$deliveredAt', null] },
+            { $eq: [{ $ifNull: ['$deliveredAt', null] }, null] },
           ],
         }, 1, 0],
       },
@@ -887,13 +895,20 @@ async function listWorkbench(query = {}) {
         items: itemsPipeline.slice(prePagination.length),
         total: [{ $count: 'count' }],
         totalItems: [
+          ...(prePagination.some(stage => stage.$lookup?.as === 'items') ? [] : [{
+            $lookup: {
+              from: 'orderitems', localField: '_id', foreignField: 'orderId', as: 'items',
+              pipeline: [{ $project: { _id: 0, quantity: 1 } }],
+            },
+          }]),
           { $unwind: { path: '$items', preserveNullAndEmptyArrays: false } },
+          ...(employeeCode ? [{ $match: { 'items.sku': { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' } } }] : []),
           { $group: { _id: null, count: { $sum: { $ifNull: ['$items.quantity', 1] } } } },
         ],
       },
     },
   ]);
-  const totalItems = result.totalItems?.[0]?.count ?? result.total?.[0]?.count ?? 0;
+  const totalItems = result.totalItems?.[0]?.count ?? 0;
   return {
     ...toPaginatedResult({
       items: result.items || [],

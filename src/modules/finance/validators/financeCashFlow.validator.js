@@ -1,4 +1,5 @@
 const Joi = require('joi');
+const { ALLOWED_REPORT_TIMEZONES } = require('../../../shared/utils/reportTimeZone');
 
 const objectId = Joi.string().hex().length(24);
 
@@ -20,6 +21,7 @@ function validate(schema, payload) {
 }
 
 const listCashFlowQuerySchema = Joi.object({
+  timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase(),
   marketplaceCode: Joi.string().trim().uppercase(),

@@ -1,5 +1,8 @@
 const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
+const sourceRepository = require('../../../src/modules/order/repositories/order.repository');
+const Order = require('../../../src/modules/order/models/order.model');
+const OrderItem = require('../../../src/modules/order/models/orderItem.model');
 const Projection = require('../../../src/modules/order/models/orderWorkbenchProjection.model');
 const repository = require('../../../src/modules/order/repositories/orderWorkbenchProjection.repository');
 const { toOrderWorkbenchRow } = require('../../../src/modules/order/dtos/orderWorkbenchProjection.dto');
@@ -108,4 +111,34 @@ test.each([false, true])('loads a large SLA table in ranked batches and rechecks
   } finally {
     rowsRead.mockRestore();
   }
+});
+
+test('source and projection intersect conflicting filters, count quantities and exclude cancelled orders', async () => {
+  const id = () => new mongoose.Types.ObjectId();
+  const shopId = id();
+  const rows = [
+    { _id: id(), shopId, status: 'CANCELLED', costCenterStatus: 'MISSING' },
+    { _id: id(), shopId, status: 'PROCESSING', costCenterStatus: 'PRESENT', caseStatus: 'OPEN' },
+    { _id: id(), shopId, status: 'SHIPPED' },
+  ];
+  const items = rows.flatMap(order => ['J2502-TEST', 'J2503-OTHER'].map((sku, index) => ({
+    _id: id(), sku, orderId: order._id, quantity: index + 2,
+  })));
+  await Order.collection.insertMany(rows);
+  await OrderItem.collection.insertMany(items);
+  await Projection.collection.insertMany(rows.map(order => ({
+    ...order, orderId: order._id, order,
+    items: items.filter(item => item.orderId === order._id).map(item => ({ item })),
+  })));
+  for (const [find, count] of [[sourceRepository.listWorkbench, sourceRepository.countByTabs], [repository.findPage, repository.countByTabs]]) {
+    const counts = await count({ shopId });
+    expect(counts).toMatchObject({ ALL: 3, SHIPPED: 1, NO_COST_CENTER: 1 });
+    expect(await find({ shopId, tab: 'NO_COST_CENTER' })).toMatchObject({ total: 1, totalItems: 5 });
+    expect(await find({ shopId, tab: 'NO_COST_CENTER', costCenterStatus: 'PRESENT' })).toMatchObject({ total: 0 });
+    expect(await find({ shopId, tab: 'OPEN_CASE', caseStatus: 'NONE' })).toMatchObject({ total: 0 });
+    expect(await find({ shopId, employeeCode: 'J2502', sellerEmployeeCode: 'J2502' })).toMatchObject({ total: 3, totalItems: 6 });
+  }
+  const query = { shopId, employeeCode: 'J2502', search: 'TEST', stageMatch: { stage: 'OPEN_CASE', ids: [rows[1]._id] } };
+  expect(await sourceRepository.listWorkbench(query)).toMatchObject({ total: 1, totalItems: 2 });
+  expect(await sourceRepository.countByTabs(query)).toMatchObject({ ALL: 1, OPEN_CASE: 1 });
 });

@@ -9,7 +9,7 @@ const { productSalesQuerySchema } = require('../../src/modules/report/validators
 const id = () => new mongoose.Types.ObjectId();
 const shop = id();
 const otherShop = id();
-const query = { month: '2026-12' };
+const query = { month: '2026-12', timeZone: 'Asia/Ho_Chi_Minh' };
 let db;
 
 beforeAll(async () => {
@@ -85,7 +85,7 @@ test('uses Pacific month boundaries across the end of daylight saving', async ()
   await line(await order(pacificShop, '2026-12-01T08:00:00.000Z'), 30);
   const access = { scopes: [{ scopeType: 'shop', scopeId: String(pacificShop), permissions: ['REPORTS:READ'] }] };
 
-  const rows = await service.getProductSales({ month: '2026-11', timeZone: 'America/Los_Angeles' }, access);
+  const rows = await service.getProductSales({ month: '2026-11' }, access);
 
   expect(rows).toEqual([{ type: null, size: null, color: null, units: 5, unknownQuantityLines: 0 }]);
 

@@ -203,6 +203,7 @@ test('preview, activate and backfill real Orders, Finance and Ads with independe
 
   const reportAuth = { permissions: ['REPORTS:READ'] };
   const query = {
+    timeZone: 'Asia/Ho_Chi_Minh',
     ...identity, shopId: String(identity.shopId), dateFrom: ordersFrom, dateTo: new Date(+ordersFrom + 86400000 - 1),
   };
   const adsBySeller = await report.getAdsSellerDaily(query, reportAuth);

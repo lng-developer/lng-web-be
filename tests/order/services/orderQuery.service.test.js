@@ -377,6 +377,31 @@ describe('orderQuery.service summary and expanded reads', () => {
     expect(result.items[0].order).toMatchObject({ totalAmount: 90, itemsCount: 1, itemsSummary: [{ sku: 'J2502-TEST' }] });
   });
 
+  test('filters enriched source rows before pagination and uses the same scope for summary', async () => {
+    const query = { page: 2, limit: 1, stage: 'NEED_CUSTOMIZATION', search: 'test' };
+    const auth = scopedShopAuth(['ORDERS:READ']);
+    const source = { total: 1, page: 1, limit: 100, items: [{
+      _id: orderId, shopId, status: 'PROCESSING',
+      items: [{ _id: itemId, orderId, customizationRawSummary: { hasCustomization: true } }],
+    }] };
+    shipmentPublic.listSummariesByOrderItemIds.mockResolvedValue([]);
+    productionPublic.listWorkbenchTaskSummariesByOrderItemIds.mockResolvedValue([]);
+    customizationPublic.listOrderItemCustomizationViews.mockResolvedValue([]);
+    orderRepository.listWorkbench.mockResolvedValueOnce(source);
+    await service.listOrderWorkbench(query, auth, { forceSourceRead: true });
+    expect(orderRepository.listWorkbench).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      page: 1, limit: 100, stageCandidates: true, shopIds: [shopId], search: 'test',
+    }));
+    expect(orderRepository.listWorkbench).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      page: 2, limit: 1, stageMatch: { stage: query.stage, ids: [orderId] }, shopIds: [shopId],
+    }));
+    orderRepository.listWorkbench.mockResolvedValueOnce(source);
+    await service.getOrderSummary(query, auth);
+    expect(orderRepository.countByTabs).toHaveBeenCalledWith(expect.objectContaining({
+      stageMatch: { stage: query.stage, ids: [orderId] }, shopIds: [shopId], search: 'test',
+    }));
+  });
+
   test('returns expanded order items with customization dto', async () => {
     const authContext = { permissions: ['ORDERS:READ'] };
     const result = await service.getExpandedOrder(orderId, authContext);
