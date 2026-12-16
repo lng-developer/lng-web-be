@@ -113,9 +113,22 @@ test('does not retry creation when place fails', async () => {
   expect(fetch).toHaveBeenCalledTimes(3);
 });
 
+test('keeps only the matching sanitized TwinklPrint rejection for the failure history and fulfillment table', async () => {
+  fetch.mockResolvedValueOnce(ok({ success_orders: [], skip_orders: [
+    { order_id: 'other', msg: 'Unrelated rejection' },
+    { order_id: 'ABC#1', msg: 'Invalid SKU1\nfor test@example.com https://vendor.example/art?token=secret', token: 'private' },
+  ] }));
+  const message = 'Invalid SKU1 for [email] [URL]';
+  await expect(adapter.submitPayload(payload, { credential })).rejects.toMatchObject({
+    statusCode: 400, message: 'TwinklPrint rejected order ABC#1: ' + message,
+    details: { response: { message } },
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
 test('does not accept skipped orders, mismatches or malformed artwork', async () => {
   fetch.mockResolvedValueOnce(ok({ success_orders: [], skip_orders: [{ order_id: 'ABC#1', msg: 'duplicate' }] }));
-  await expect(adapter.submitPayload(payload, { credential })).rejects.toThrow();
+  await expect(adapter.submitPayload(payload, { credential })).rejects.toMatchObject({ statusCode: 409 });
   delete payload.items[0].mockup_front_url;
   expect(() => adapter.validatePayload(payload)).toThrow(/mockup/);
   expect(fetch).toHaveBeenCalledTimes(1);
