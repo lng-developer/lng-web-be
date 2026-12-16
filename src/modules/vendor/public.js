@@ -34,6 +34,7 @@ const publicPort = {
   getVendorProductionLines: service.getVendorProductionLines,
   getVendorIntegrationCredential: service.getVendorIntegrationCredential,
   getVendorIntegrationConfig: service.getVendorIntegrationConfig,
+  listManualVendorIds: service.listManualVendorIds,
   getVendorIntegrationAssignment: service.getVendorIntegrationAssignment,
   refreshVendorIntegrationCredential: service.refreshVendorIntegrationCredential,
   selectCostRate: service.selectCostRate,

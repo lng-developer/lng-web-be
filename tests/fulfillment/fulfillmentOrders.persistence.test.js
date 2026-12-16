@@ -451,3 +451,73 @@ test('uses the source when the snapshot expires and replaces a deleted order on 
     else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
   }
 });
+
+test('manual handoff eligibility and tracking details use scoped live and snapshot rows', async () => {
+  const service = require('../../src/modules/fulfillment/services/fulfillmentOrder.service');
+  const port = require('../../src/modules/vendorSubmission/public');
+  const vendorId = id();
+  const native = id();
+  const invalid = id();
+  const implicit = id();
+  const bound = id();
+  const generic = id();
+  const inactive = id();
+  const lng = id();
+  const orphan = id();
+  const manualOrder = id();
+  const make = (vendor, provider = null) => submission({
+    orderId: manualOrder, orderItemId: id(), status: provider ? 'SUBMITTED' : 'READY', provider,
+    vendorExternalOrderId: provider ? '000321' : null,
+    payloadSnapshot: { orderItem: { sku: 'SKU-1' }, vendorProduct: { vendor: { id: String(vendor), name: 'Print' } } },
+  });
+  const ready = make(vendorId);
+  const recorded = make(vendorId, 'MANUAL');
+  recorded.payloadSnapshot.orderItemSnapshot = recorded.payloadSnapshot.orderItem;
+  delete recorded.payloadSnapshot.orderItem;
+  const configless = { ...make(implicit), orderId: id() };
+  const vendor = (_id, overrides) => ({ _id, code: String(_id), status: 'ACTIVE', ...overrides });
+  await mongoose.connection.collection('vendors').insertMany([
+    vendor(vendorId), vendor(native), vendor(invalid), vendor(implicit), vendor(generic),
+    vendor(lng, { code: 'LNG_GROUP' }), vendor(bound, { providerKey: 'MERCHIZE' }), vendor(inactive, { status: 'INACTIVE' }),
+  ]);
+  await mongoose.connection.collection('vendorintegrationconfigs').insertMany([
+    { vendorId, mode: 'MANUAL', apiKeyEncrypted: 'private' },
+    { vendorId: native, mode: 'NATIVE', adapterKey: 'MERCHIZE', status: 'DISCONNECTED' },
+    { vendorId: generic, mode: 'GENERIC_API', providerKey: 'CUSTOM', status: 'DISCONNECTED' },
+    { vendorId: orphan, mode: 'MANUAL' },
+    { vendorId: invalid, mode: 'MANUAL', providerKey: 'MERCHIZE' },
+  ]);
+  await mongoose.connection.collection('vendorsubmissions').insertMany([
+    ready, recorded, configless, make(native), make(invalid), make(id()), make(lng),
+    make(bound), make(generic), make(inactive), make(orphan), make(null),
+  ]);
+  const previous = process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+  try {
+    await service.rebuildSnapshot();
+    process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = 'true';
+    for (const fresh of [false, true]) {
+      const response = await list({ view: 'table', fresh }).expect(200);
+      expect(response.headers['server-timing']).toContain(fresh ? 'fulfillment-source' : 'fulfillment-snapshot');
+      const rows = response.body.data.items.find(row => row.orderId === String(manualOrder)).submissions;
+      const implicitRow = response.body.data.items.find(row => row.orderId === String(configless.orderId));
+      expect(implicitRow.submissions[0]).toMatchObject({ manual: true, vendorId: String(implicit) });
+      expect(rows.filter(row => row.manual)).toHaveLength(2);
+      for (const record of [ready, recorded]) {
+        expect(rows.find(row => row.id === String(record._id))).toMatchObject({
+          manual: true, vendorId: String(vendorId), sku: 'SKU-1', orderItemId: String(record.orderItemId),
+        });
+      }
+    }
+    const filtered = await list({ view: 'table', provider: 'MANUAL', progress: 'READY', limit: 1 }).expect(200);
+    expect(filtered.body.data.pagination.total).toBe(2);
+    expect(await port.listManualTrackingDetails([recorded._id])).toEqual([{
+      id: String(recorded._id), vendorId: String(vendorId), vendorName: 'Print', sku: 'SKU-1',
+      orderItemId: String(recorded.orderItemId), shopId: String(shopA), status: 'SUBMITTED', provider: 'MANUAL',
+    }]);
+    await expect(port.listTrackingDiscoveryPage({ provider: 'MANUAL' }, { system: true }))
+      .resolves.toMatchObject({ ids: [] });
+  } finally {
+    if (previous === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+    else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
+  }
+});

@@ -25,6 +25,7 @@ const {
 const repository = require('../repositories/vendorSubmission.repository');
 const {
   stripUnsafe,
+  toManualTrackingDetailsDto,
   toPaginatedResponse,
   toPayloadPreviewDto,
   toVendorSubmissionDto,
@@ -502,6 +503,17 @@ async function exportSubmissionsCsv(query = {}, authContext) {
   ]);
 }
 
+async function listManualTrackingDetails(ids) {
+  if (!ids.length) return [];
+  return (await repository.findManualTrackingDetails(ids)).map(toManualTrackingDetailsDto);
+}
+
+async function manualVendorIdsForTable(records) {
+  const ids = records.filter(row => row.status === vendorSubmissionStatuses.READY)
+    .map(row => snapshotId(row.payloadSnapshot?.vendorProduct?.vendor));
+  return new Set(await vendorPublic.listManualVendorIds(ids));
+}
+
 async function listSubmittedForTracking(query = {}, authContext) {
   const listQuery = {
     provider: query.provider ? String(query.provider).trim().toUpperCase() : undefined,
@@ -718,12 +730,24 @@ async function getPayloadPreview(submissionId, authContext) {
   return toPayloadPreviewDto(submission.payloadSnapshot || {});
 }
 
-async function markSubmitted(submissionId, authContext) {
+async function markSubmitted(submissionId, authContext, payload = {}) {
   const submission = await loadSubmission(submissionId);
   assertCanAccessShop(submission.shopId, vendorSubmissionPermissions.WRITE, authContext);
-  await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
+  const vendorId = snapshotId(submission.payloadSnapshot?.vendorProduct?.vendor);
+  const eligible = submission.status === vendorSubmissionStatuses.READY && vendorId
+    && (await vendorPublic.listManualVendorIds([vendorId])).length > 0;
+  const manual = payload.manual === true || submission.provider === 'MANUAL' || eligible;
+  if (manual) {
+    const ids = await orderPublic.personalSellerItemIds(authContext, vendorSubmissionPermissions.WRITE);
+    if (ids !== undefined && !ids.map(String).includes(String(submission.orderItemId))) throw forbidden();
+  }
+  const order = await orderPublic.assertMarketplaceAllowsFulfillment(submission.orderId, submission.orderItemId);
   if (submission.status === vendorSubmissionStatuses.SUBMITTED) {
-    if (submission.submittedResponse) {
+    if (manual && (submission.provider !== 'MANUAL'
+      || (payload.vendorExternalOrderId && payload.vendorExternalOrderId !== submission.vendorExternalOrderId))) {
+      throw conflict('This submission already has a different vendor handoff');
+    }
+    if (submission.submittedResponse && submission.provider !== 'MANUAL') {
       await syncBundledSiblingSubmissionsOnSuccess(submission, { externalId: submission.vendorExternalOrderId, response: submission.submittedResponse }, { provider: submission.provider }, authContext);
       await syncVendorCosts(submission);
     }
@@ -734,13 +758,21 @@ async function markSubmitted(submissionId, authContext) {
     throw conflict('Vendor submission is not ready to submit', { status: submission.status });
   }
 
+  if (manual) {
+    if (order?.caseStatus === 'OPEN') throw conflict('Resolve the open order case before submitting');
+    if (!eligible || (submission.provider && submission.provider !== 'MANUAL')) {
+      throw conflict('Vendor is not configured for manual submission');
+    }
+    if (!config.mapping.manualApplyJobsEnabled) await assertCurrentVendorSelection(submission);
+  }
   const patch = {
     status: vendorSubmissionStatuses.SUBMITTED,
+    ...(manual && { provider: 'MANUAL', vendorExternalOrderId: payload.vendorExternalOrderId || null }),
     submittedBy: authContext?.accountId || null,
     submittedAt: new Date(),
-    statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.SUBMITTED, authContext),
+    statusHistory: appendStatusHistory(submission, vendorSubmissionStatuses.SUBMITTED, authContext, payload.note),
   };
-  const updated = await withCurrentVendorSelection(submission, () => config.mapping.manualApplyJobsEnabled
+  const updated = await withCurrentVendorSelection(submission, () => manual || config.mapping.manualApplyJobsEnabled
     ? repository.transitionStatus(submissionId, [vendorSubmissionStatuses.READY], patch)
     : repository.updateById(submissionId, patch));
   if (!updated) throw conflict('Vendor submission changed before confirmation');
@@ -889,6 +921,10 @@ async function createAndSubmitFromProductionTask(productionTaskId, authContext) 
   const task = await productionPort.getTaskById(productionTaskId, { ...(authContext || {}), system: true });
   if (!task) throw notFound('Production task not found');
 
+  const vendorId = snapshotId(task.vendorProduct?.vendor);
+  if (vendorId && (await vendorPublic.listManualVendorIds([vendorId])).length) {
+    return createFromProductionTask(productionTaskId, authContext);
+  }
   if (vendorCode(task) === 'LNG_GROUP') {
     return submitReadyFulfillmentGroup(task, authContext);
   }
@@ -1638,6 +1674,7 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   const provider = String(integration?.adapterKey || integration?.providerKey || '').trim().toUpperCase();
   const requestedProvider = String(payload.provider || '').trim().toUpperCase();
   if (!vendorId || !integration) throw validationError('Vendor integration is not configured');
+  if (integration.mode === 'MANUAL') throw validationError('Manual vendor orders must be placed externally');
   if (provider === 'CUSTOM') throw validationError('Generic API vendor submission is not supported');
   if (!provider) throw validationError('Native vendor integration is not configured');
   if (!dryRun && integration.status !== 'CONNECTED') {
@@ -2017,6 +2054,8 @@ module.exports = {
   getPayloadPreview,
   getSubmission,
   listSubmissions,
+  listManualTrackingDetails,
+  manualVendorIdsForTable,
   listSubmittedForTracking,
   listSubmittedHistoryForTracking,
   listTrackingDiscoveryPage,

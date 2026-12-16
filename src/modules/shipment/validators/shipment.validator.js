@@ -65,6 +65,29 @@ const summaryQuerySchema = Joi.object({
   dateTo: dateParam,
 });
 
+const manualFields = {
+  carrier: Joi.string().trim().max(80),
+  vendorShipMethod: Joi.string().trim().max(120),
+  trackingNumber: Joi.string().trim().max(160),
+  shipDate: Joi.string().trim().max(32).allow(''),
+  note: Joi.string().trim().max(1000).allow('', null),
+};
+const manualTrackingSchema = Joi.object({
+  ...manualFields,
+  expectedUpdatedAt: Joi.date().iso().required(),
+  replace: Joi.boolean().strict().default(false),
+}).fork(['carrier', 'vendorShipMethod', 'trackingNumber'], field => field.required()).required();
+
+const previewManualTrackingSchema = Joi.object({
+  shopId: objectId.lowercase(),
+  rows: Joi.array().min(1).max(100).items(Joi.object({
+    ...manualFields,
+    shipmentId: objectId.lowercase(),
+    externalOrderId: Joi.string().trim().max(160).allow(''),
+    vendorExternalOrderId: Joi.string().trim().max(160).allow(''),
+  }).fork(['carrier', 'vendorShipMethod', 'trackingNumber'], field => field.allow(''))).required(),
+}).required();
+
 const updateTrackingSchema = Joi.object({
   carrier: Joi.string().trim().min(1).max(80).required(),
   trackingNumber: Joi.string().trim().min(1).max(160).required(),
@@ -126,6 +149,8 @@ const trackingSyncConfigSchema = Joi.object({
 });
 
 module.exports = {
+  manualTrackingSchema,
+  previewManualTrackingSchema,
   exportShipmentsQuerySchema,
   listWebhookLogsQuerySchema,
   listShipmentsQuerySchema,

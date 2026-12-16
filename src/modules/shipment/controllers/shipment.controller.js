@@ -1,5 +1,7 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
 const service = require('../services/shipment.service');
+const { readTrackingXlsx } = require('../services/manualTrackingXlsx.service');
+const { AMAZON_SHIPPING_SERVICES } = require('../constants/shipment.constants');
 const trackingSyncConfigService = require('../services/trackingSyncConfig.service');
 const trackingScheduler = require('../services/vendorTrackingRecheckScheduler.service');
 const webhookService = require('../services/shipmentWebhook.service');
@@ -10,6 +12,8 @@ const {
   recheckSelectedShipmentsSchema,
   summaryQuerySchema,
   marketplaceConfirmationSchema,
+  manualTrackingSchema,
+  previewManualTrackingSchema,
   updateStatusSchema,
   updateTrackingSchema,
   trackingSyncConfigSchema,
@@ -67,6 +71,24 @@ async function createFromVendorSubmission(req, res) {
     success: true,
     data: await service.createFromVendorSubmission(req.params.vendorSubmissionId, auditAuth(req)),
   });
+}
+
+function manualTrackingOptions(req, res) {
+  res.status(httpStatus.OK).json({ success: true, data: { services: AMAZON_SHIPPING_SERVICES } });
+}
+
+async function previewManualTracking(req, res) {
+  const payload = assertValid(previewManualTrackingSchema, req.body);
+  res.status(httpStatus.OK).json({ success: true, data: await service.previewManualTracking(payload, req.auth) });
+}
+
+async function updateManualTracking(req, res) {
+  const payload = assertValid(manualTrackingSchema, req.body);
+  res.status(httpStatus.OK).json({ success: true, data: await service.updateManualTracking(req.params.id, payload, auditAuth(req)) });
+}
+
+async function parseManualTrackingFile(req, res) {
+  res.status(httpStatus.OK).json({ success: true, data: { rows: await readTrackingXlsx(req.file?.buffer) } });
 }
 
 async function updateTracking(req, res) {
@@ -175,6 +197,10 @@ async function listVendorWebhookLogs(req, res) {
 }
 
 module.exports = {
+  manualTrackingOptions,
+  previewManualTracking,
+  updateManualTracking,
+  parseManualTrackingFile,
   createFromVendorSubmission,
   exportShipmentsCsv,
   getShipment,

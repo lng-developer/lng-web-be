@@ -129,12 +129,21 @@ function toFulfillmentSubmissionDto(submission) {
   return failureDetails.length ? { ...dto, failureDetails } : dto;
 }
 
-function toFulfillmentSubmissionTableDto(submission) {
+function toManualTrackingDetailsDto(submission) {
+  const { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider } = toVendorSubmissionDto(submission);
+  return { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider };
+}
+
+function toFulfillmentSubmissionTableDto(submission, manualVendorIds) {
   const {
     id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason, failureDetails, awaitingPaymentAmount,
+    sku, vendorId, orderItemId,
   } = toFulfillmentSubmissionDto(submission);
+  const manual = (status === vendorSubmissionStatuses.SUBMITTED && provider === 'MANUAL')
+    || (status === vendorSubmissionStatuses.READY && (!provider || provider === 'MANUAL') && manualVendorIds?.has(vendorId));
   return {
     id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason,
+    ...(manual && { manual, sku, vendorId, orderItemId }),
     ...(failureDetails && { failureDetails }),
     ...(awaitingPaymentAmount && { awaitingPaymentAmount }),
   };
@@ -160,6 +169,7 @@ module.exports = {
   stripUnsafe,
   toFulfillmentSubmissionDto,
   toFulfillmentSubmissionTableDto,
+  toManualTrackingDetailsDto,
   toId,
   toPaginatedResponse,
   toPayloadPreviewDto,

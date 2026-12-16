@@ -17,6 +17,7 @@ const {
   SUPPORTED_TRACKING_PROVIDERS,
 } = require('../constants/shipment.constants');
 const repository = require('../repositories/shipment.repository');
+const manualTracking = require('./manualTracking.service');
 const { getTrackingAdapter } = require('./vendorTrackingAdapterRegistry.service');
 const { normalizeShipmentStatus, dispatchObservation } = require('./vendorTrackingNormalizer.service');
 const { amazonShipDate, validTrackingNumber, resolveVendorTrackingNumber } = require('./amazonCarrierNormalization.service');
@@ -196,6 +197,7 @@ async function syncWorkbenchShipment(shipment, poll) {
 
 async function recordShipmentOperation({ action, shipment, authContext = {}, changes = null, metadata = {}, poll }) {
   const entityId = String(shipment._id || shipment.id);
+  const session = poll?.session || poll?.rematchSession;
   await syncWorkbenchShipment(shipment, poll);
   try {
     await auditPublic.record({
@@ -214,9 +216,9 @@ async function recordShipmentOperation({ action, shipment, authContext = {}, cha
       changes,
       metadata,
       deduplicationKey: `operations:${action.toLowerCase()}:${entityId}:${auditMutationIdentity(shipment, authContext)}`,
-    }, poll?.rematchSession ? { session: poll.rematchSession } : {});
+    }, session ? { session } : {});
   } catch (error) {
-    if (poll?.rematchSession) throw error;
+    if (session) throw error;
     logger.warn('shipment_audit_write_failed', { action, entityId, error });
   }
 }
@@ -290,6 +292,7 @@ async function repairTrackingSideEffects(shipment, carrier, trackingNumber, auth
       trackingUrl: shipment.trackingUrl,
       status: shipment.status,
     })}`,
+    poll?.session,
   );
 }
 
@@ -450,6 +453,58 @@ async function createFromVendorSubmission(vendorSubmissionId, authContext, poll)
   }
 }
 
+async function previewManualTracking({ rows, shopId }, authContext) {
+  if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
+  const permission = shipmentPermissions.WRITE;
+  let shopIds;
+  if (shopId) {
+    assertCanAccessShop(shopId, permission, authContext);
+    shopIds = [shopId];
+  } else if (!hasPermission(authContext, permission) && !authPublic.isSuperAdmin?.(authContext)) {
+    shopIds = scopedShopIds({ scopes: (authContext.scopes || []).filter(authPublic.isScopeActive) }, permission);
+    if (!shopIds.length) throw forbidden();
+  }
+  const sellerOrderItemIds = await orderPublic.personalSellerItemIds(authContext, permission);
+  return manualTracking.preview({ rows, shopIds, sellerOrderItemIds }, authContext);
+}
+
+async function updateManualTracking(shipmentId, payload, authContext) {
+  if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
+  const shipment = await loadShipment(shipmentId);
+  assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  const ids = await orderPublic.personalSellerItemIds(authContext, shipmentPermissions.WRITE);
+  if (ids && !ids.map(String).includes(String(shipment.orderItemId))) throw forbidden();
+  if (shipment.provider !== 'MANUAL' || manualTracking.isLocked(shipment)
+    || Number(shipment.updatedAt) !== Number(payload.expectedUpdatedAt)
+    || (shipment.trackingNumber && !payload.replace)
+    || (shipment.status === 'SHIPPED' && !payload.shipDate)) {
+    throw conflict('Shipment changed or cannot be edited. Refresh and review tracking.');
+  }
+  const order = await orderPublic.assertMarketplaceAllowsFulfillment(shipment.orderId, shipment.orderItemId);
+  const { patch, issue } = manualTracking.normalizeManualTracking(payload, order.orderedAt);
+  if (issue) throw validationError('Invalid manual tracking', { reason: issue });
+  if (payload.note !== undefined) patch.note = payload.note || null;
+  if (shipment.trackingNumber !== patch.trackingNumber) patch.trackingUrl = null;
+  const submission = { id: shipment.vendorSubmissionId, provider: 'MANUAL', vendorExternalOrderId: shipment.vendorExternalOrderId };
+  return guardedVendorTrackingWrite(submission).write(async session => {
+    const updated = await repository.updateManualTracking(shipment, patch, session);
+    if (!updated) throw conflict('Shipment changed. Refresh and review tracking.');
+    const poll = { write: mutate => mutate(session), session };
+    const changes = {};
+    for (const key of ['status', 'trackingNumber', 'carrier', 'vendorShipMethod', 'vendorShipDate']) {
+      if (shipment[key] !== updated[key]) changes[key] = { from: shipment[key] ?? null, to: updated[key] ?? null };
+    }
+    await recordShipmentOperation({
+      action: 'SHIPMENT_TRACKING_UPDATED', shipment: updated, authContext, poll, changes,
+      metadata: { provider: 'MANUAL', reasonProvided: auditReasonProvided(payload.note) },
+    });
+    if (updated.status === shipmentStatuses.SHIPPED) {
+      await repairTrackingSideEffects(updated, updated.carrier, updated.trackingNumber, authContext, poll);
+    }
+    return toShipmentDto(updated);
+  });
+}
+
 async function updateTracking(shipmentId, payload = {}, authContext, poll) {
   const carrier = String(payload.carrier || '').trim();
   const trackingNumber = String(payload.trackingNumber || '').trim();
@@ -462,6 +517,7 @@ async function updateTracking(shipmentId, payload = {}, authContext, poll) {
 
   const shipment = await loadShipment(shipmentId);
   assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  if (shipment.provider === 'MANUAL') throw conflict('Use manual tracking to confirm dispatch');
   const vendorShipMethod = payload.vendorShipMethod || (
     shipment.trackingNumber === trackingNumber && shipment.carrier?.toLowerCase() === carrier.toLowerCase()
       ? shipment.vendorShipMethod : null
@@ -925,6 +981,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
   const submission = await vendorSubmissionPublic.getById(payload.vendorSubmissionId, undefined, { forTracking: true });
   if (!submission) throw notFound('Vendor submission not found');
   assertCanAccessShop(submission.shopId, shipmentPermissions.WRITE, authContext);
+  if (submission.provider === 'MANUAL') return { applied: false, reason: 'MANUAL' };
   if (siblingOf) {
     if (submission.status !== 'SUBMITTED' || trackingOrderKey(deriveTrackingIdentity(submission), submission.vendorExternalOrderId) !== siblingOf.key) return;
     const current = await repository.findActiveByVendorSubmission(payload.vendorSubmissionId);
@@ -1113,6 +1170,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
 }
 
 async function recheckAuthorizedShipment(shipment, authContext, batch) {
+  if (shipment.provider === 'MANUAL') return { applied: false, reason: 'MANUAL' };
   try {
     return await recheckVendorTracking({ vendorSubmissionId: String(shipment.vendorSubmissionId) }, authContext, null, batch);
   } catch (error) {
@@ -1385,6 +1443,8 @@ async function updateMarketplaceConfirmation(shipmentIds, data) {
 }
 
 module.exports = {
+  previewManualTracking,
+  updateManualTracking,
   applyTrackingUpdate,
   cancelUntrackedForVendorRematch,
   createFromVendorSubmission,

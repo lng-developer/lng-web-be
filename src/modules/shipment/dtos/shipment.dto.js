@@ -15,6 +15,7 @@ function toShipmentDto(shipment) {
     vendorExternalOrderId: shipment.vendorExternalOrderId || null,
     vendorOrderCode: shipment.vendorOrderCode || null,
     vendorOrderReference: shipment.vendorOrderReference || null,
+    ...(shipment.provider === 'MANUAL' && { vendorShipMethod: shipment.vendorShipMethod || null }),
     carrier: shipment.carrier || null,
     trackingNumber: shipment.trackingNumber || null,
     trackingUrl: shipment.trackingUrl || null,
@@ -61,7 +62,21 @@ function toFulfillmentShipmentTableDto(shipment) {
   const { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
     carrier, trackingNumber, status, lastCheckedAt } = toShipmentDto(shipment);
   return { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
-    carrier, trackingNumber, status, lastCheckedAt };
+    carrier, trackingNumber, status, lastCheckedAt,
+    ...(provider === 'MANUAL' && {
+      vendorShipMethod: shipment.vendorShipMethod || null,
+      vendorShipDate: shipment.vendorShipDate || null,
+      marketplaceConfirmationStatus: shipment.marketplaceConfirmationStatus || 'PENDING',
+      updatedAt: shipment.updatedAt,
+    }) };
+}
+
+function toManualCandidateDto(shipment, submission) {
+  const { id, shopId, orderItemId, externalOrderId, vendorExternalOrderId, status, trackingNumber, updatedAt } = toShipmentDto(shipment);
+  return {
+    id, shopId, orderItemId, externalOrderId, vendorExternalOrderId, status, trackingNumber, updatedAt,
+    vendorId: submission?.vendorId || null, vendorName: submission?.vendorName || null, sku: submission?.sku || null,
+  };
 }
 
 function toPaginatedResponse(result = {}) {
@@ -107,6 +122,7 @@ function toWebhookLogPageDto(result = {}) {
 }
 
 module.exports = {
+  toManualCandidateDto,
   toId,
   toPaginatedResponse,
   toShipmentDto,

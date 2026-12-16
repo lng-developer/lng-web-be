@@ -57,6 +57,30 @@ describe('AmazonTrackingSubmission Service', () => {
   });
 
   describe('createSubmission', () => {
+    it('does not queue a stale manual shipment and only links the command in the same transaction', async () => {
+      const session = { active: true };
+      const updatedAt = new Date('2025-09-01');
+      const manual = { _id: shipmentId1, shopId, provider: 'MANUAL', status: 'SHIPPED', updatedAt,
+        externalOrderId: '111-2222222-3333331', carrier: 'UPS', vendorShipMethod: 'UPS Ground',
+        trackingNumber: '1Z9999999999999999', reportedShippedAt: new Date('2025-09-01') };
+      extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+      shipmentPublic.findByIds.mockResolvedValue([manual]);
+      repository.create.mockResolvedValue({ _id: submissionId });
+      repository.withTransaction.mockImplementation(operation => operation(session));
+      shipmentPublic.updateMarketplaceConfirmation.mockResolvedValueOnce({ matchedCount: 0 }).mockResolvedValueOnce({ matchedCount: 1 });
+      const create = () => service.createSubmission({ shopId, agentId, shipmentIds: [shipmentId1] }, authUser);
+      await expect(create()).rejects.toMatchObject({ statusCode: 409 });
+      expect(extensionCommandRepository.createCommand).not.toHaveBeenCalled();
+      expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledWith([shipmentId1], {
+        status: 'SUBMITTED', submissionId, session, manualVersions: [{ id: shipmentId1, updatedAt }],
+      });
+      extensionCommandRepository.createCommand.mockResolvedValue({ _id: commandId });
+      repository.updateById.mockResolvedValue({ _id: submissionId, commandId, shopId, status: 'PENDING' });
+      await create();
+      expect(extensionCommandRepository.createCommand).toHaveBeenCalledWith(expect.any(Object), session);
+      expect(repository.updateById).toHaveBeenCalledWith(submissionId, { commandId }, { session });
+    });
+
     it('creates an Amazon tracking submission, generates valid TSV feed and links command', async () => {
       extensionCommandRepository.findAgentById.mockResolvedValue({
         _id: agentId,

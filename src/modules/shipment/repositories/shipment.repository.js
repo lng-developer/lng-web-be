@@ -438,6 +438,31 @@ async function updateById(shipmentId, patch) {
   ).lean();
 }
 
+async function findManualCandidates({ shopIds, sellerOrderItemIds, rows }) {
+  const matches = rows.filter(row => row.externalOrderId || row.vendorExternalOrderId).map(row => ({
+    ...(row.externalOrderId && { externalOrderId: row.externalOrderId }),
+    ...(row.vendorExternalOrderId && { vendorExternalOrderId: row.vendorExternalOrderId }),
+    ...(row.shipmentId && { _id: row.shipmentId }),
+  }));
+  if (!matches.length) return [];
+  return Shipment.find({
+    provider: 'MANUAL',
+    status: { $ne: shipmentStatuses.CANCELLED },
+    ...(shopIds && { shopId: { $in: shopIds } }),
+    ...(sellerOrderItemIds && { orderItemId: { $in: sellerOrderItemIds } }),
+    $or: matches,
+  }).select('vendorSubmissionId orderId orderItemId shopId externalOrderId vendorExternalOrderId status marketplaceConfirmationStatus trackingNumber updatedAt')
+    .limit(501).lean();
+}
+
+async function updateManualTracking(current, patch, session) {
+  return Shipment.findOneAndUpdate({
+    _id: current._id, provider: 'MANUAL', updatedAt: current.updatedAt,
+    status: current.status, trackingNumber: current.trackingNumber || null,
+    marketplaceConfirmationStatus: { $in: [null, '', 'PENDING', 'FAILED'] },
+  }, { $set: patch, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true, session }).lean();
+}
+
 async function updateTrackingIfNotDelivered(shipmentId, patch, session) {
   return Shipment.findOneAndUpdate(
     {
@@ -496,14 +521,14 @@ async function findByIds(shipmentIds = []) {
 }
 
 const fulfillmentTableFields = 'vendorSubmissionId orderId orderItemId shopId provider vendorExternalOrderId '
-  + 'carrier trackingNumber status lastCheckedAt updatedAt';
+  + 'carrier trackingNumber status lastCheckedAt updatedAt vendorShipMethod vendorShipDate marketplaceConfirmationStatus';
 const fulfillmentTableSnapshotFields = Object.fromEntries(
   ['_id', ...fulfillmentTableFields.split(' ')].map((field) => [field, `$${field}`]),
 );
 
 function findFulfillmentRecords(ids, { table } = {}) {
-  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt reportedShippedAt observedDispatchedAt vendorShipDate '
-    + 'deliveredAt note createdAt marketplaceConfirmationStatus marketplaceConfirmedAt marketplaceSubmissionId';
+  const detail = 'externalOrderId vendorOrderCode vendorOrderReference trackingUrl shippedAt reportedShippedAt observedDispatchedAt '
+    + 'deliveredAt note createdAt marketplaceConfirmedAt marketplaceSubmissionId';
   return Shipment.find({ _id: { $in: ids } })
     .select(table ? fulfillmentTableFields : `${fulfillmentTableFields} ${detail}`).lean();
 }
@@ -514,10 +539,21 @@ async function updateMarketplaceConfirmationIfCurrent(shipmentId, expectedStatus
     { $set: patch }, { returnDocument: 'after', runValidators: true }).lean();
 }
 
-async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirmedAt, submissionId, expectedSubmissionId }) {
+async function updateMarketplaceConfirmation(shipmentIds = [], {
+  status, confirmedAt, submissionId, expectedSubmissionId, manualVersions, session,
+}) {
   return Shipment.updateMany(
     {
       _id: { $in: shipmentIds },
+      ...(manualVersions && {
+        $or: [
+          { _id: { $nin: manualVersions.map(row => row.id) } },
+          {
+            provider: 'MANUAL', status: 'SHIPPED', marketplaceConfirmationStatus: { $in: ['PENDING', 'FAILED', null, ''] },
+            $or: manualVersions.map(({ id, updatedAt }) => ({ _id: id, updatedAt })),
+          },
+        ],
+      }),
       ...(expectedSubmissionId && {
         marketplaceSubmissionId: expectedSubmissionId,
         marketplaceConfirmationStatus: 'SUBMITTED',
@@ -530,6 +566,7 @@ async function updateMarketplaceConfirmation(shipmentIds = [], { status, confirm
         ...(submissionId !== undefined ? { marketplaceSubmissionId: submissionId } : {}),
       },
     },
+    ...(session ? [{ session }] : []),
   );
 }
 
@@ -543,6 +580,8 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  findManualCandidates,
+  updateManualTracking,
   fulfillmentTableSnapshotFields,
   withTrackingWrite,
   fulfillmentCollection: Shipment.collection.name,

@@ -31,6 +31,12 @@ function sourceStages(source, identity, query, { selection = false, prefilter, s
     ? [query.shopId].filter((id) => !validShopIds || validShopIds.includes(id))
     : validShopIds;
   const linkedItem = { $arrayElemAt: ['$linkedItems', 0] };
+  const provider = { $toUpper: nonemptyString('$provider') };
+  const manualReady = source.kind === 'submissions' && query.manualVendorIds && { $and: [
+    { $eq: ['$status', source.statuses.READY] },
+    { $eq: [{ $ifNull: ['$provider', ''] }, ''] },
+    { $in: [nonemptyString({ $ifNull: source.vendorIdFields }), query.manualVendorIds] },
+  ] };
   const scopedRecords = [
     ...(prefilter ? [{ $match: prefilter }] : []),
     ...(selectedShopIds ? [{ $match: { shopId: { $in: selectedShopIds.flatMap((id) => [id, id.toUpperCase(), new mongoose.Types.ObjectId(id)]) } } }] : []),
@@ -54,7 +60,7 @@ function sourceStages(source, identity, query, { selection = false, prefilter, s
           rawProvider: { $ifNull: ['$provider', null] },
         }),
       }),
-      ...(query.provider && { provider: { $toUpper: nonemptyString('$provider') } }),
+      ...(query.provider && { provider: manualReady ? { $cond: [manualReady, 'MANUAL', provider] } : provider }),
       ...(snapshot && { child: source.tableSnapshotFields }),
     } },
     { $match: { shopId: { $ne: null } } },

@@ -2,6 +2,24 @@ const Shipment = require('../../../src/modules/shipment/models/shipment.model');
 const repository = require('../../../src/modules/shipment/repositories/shipment.repository');
 
 describe('shipment.repository', () => {
+  test('manual import uses exact scoped matches and compares the shipment version and marketplace state on write', async () => {
+    const query = { select: jest.fn().mockReturnThis(), limit: jest.fn().mockReturnThis(), lean: jest.fn() };
+    jest.spyOn(Shipment, 'find').mockReturnValue(query);
+    const row = { externalOrderId: 'AMZ-1', vendorExternalOrderId: 'PO-1' };
+    await repository.findManualCandidates({ shopIds: ['shop'], sellerOrderItemIds: [], rows: [row] });
+    expect(Shipment.find).toHaveBeenCalledWith(expect.objectContaining({
+      provider: 'MANUAL', shopId: { $in: ['shop'] }, orderItemId: { $in: [] }, $or: [row],
+    }));
+    jest.spyOn(Shipment, 'findOneAndUpdate').mockReturnValue(query);
+    const current = { _id: 'id', status: 'TRACKING_PENDING', updatedAt: new Date(), trackingNumber: null };
+    const patch = { trackingNumber: 'TRACK1234' };
+    await repository.updateManualTracking(current, patch, 'session');
+    expect(Shipment.findOneAndUpdate).toHaveBeenCalledWith({
+      ...current, provider: 'MANUAL', marketplaceConfirmationStatus: { $in: [null, '', 'PENDING', 'FAILED'] },
+    }, { $set: patch, $inc: { __v: 1 } }, expect.objectContaining({ session: 'session', runValidators: true }));
+    jest.restoreAllMocks();
+  });
+
   test('stores code only under the original shop, receipt and compatible code', async () => {
     const lean=jest.fn().mockResolvedValue({vendorOrderCode:'RY-1'});
     jest.spyOn(Shipment, 'findOneAndUpdate').mockReturnValue({lean});

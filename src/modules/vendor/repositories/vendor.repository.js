@@ -1,6 +1,8 @@
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 const Vendor = require('../models/vendor.model');
+const VendorIntegrationConfig = require('../models/vendorIntegrationConfig.model');
+const { Types } = require('mongoose');
 
 function buildFilter({
   id,
@@ -32,6 +34,18 @@ async function create(payload) {
 
 async function findById(vendorId) {
   return Vendor.findById(vendorId).lean();
+}
+
+function listActiveIntegrationBindings(vendorIds) {
+  return Vendor.aggregate([
+    { $match: { status: 'ACTIVE', ...(vendorIds && { _id: { $in: vendorIds.map(id => new Types.ObjectId(id)) } }) } },
+    { $lookup: {
+      from: VendorIntegrationConfig.collection.name, localField: '_id', foreignField: 'vendorId',
+      pipeline: [{ $project: { _id: 0, mode: 1, adapterKey: 1, providerKey: 1 } }],
+      as: 'integrations',
+    } },
+    { $project: { code: 1, providerKey: 1, integrations: 1 } },
+  ]);
 }
 
 function listActiveBeefulIds(vendorId) {
@@ -81,6 +95,7 @@ module.exports = {
   create,
   findById,
   listActiveBeefulIds,
+  listActiveIntegrationBindings,
   findByCode,
   findByLegacyId,
   list,

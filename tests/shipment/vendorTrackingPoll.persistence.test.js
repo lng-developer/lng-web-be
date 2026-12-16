@@ -15,6 +15,59 @@ beforeAll(async () => {
 });
 afterAll(async () => { await mongoose.disconnect(); await db?.stop(); });
 
+test('manual label stays off the upload queue and only one concurrent dispatch can commit', async () => {
+  const oid = () => new mongoose.Types.ObjectId();
+  const shopId = oid();
+  const orderId = oid();
+  const orderItemId = oid();
+  const vendorSubmissionId = oid();
+  const externalOrderId = '111-2222222-3333331';
+  const auth = { permissions: ['SHIPMENTS:WRITE', 'VENDOR_SUBMISSIONS:READ'], accountId: String(oid()) };
+  const identity = { orderId, orderItemId, shopId, provider: 'MANUAL', vendorExternalOrderId: 'PO-01' };
+  const dbCollection = name => mongoose.connection.collection(name);
+  await dbCollection('orders').insertOne({
+    _id: orderId, shopId, externalOrderId, salesChannelCode: 'AMAZON', orderedAt: new Date('2025-01-01'),
+  });
+  await dbCollection('orderitems').insertOne({
+    _id: orderItemId, orderId, shopId, salesChannelCode: 'AMAZON', status: 'TRACKING_PENDING',
+    externalOrderId, externalItemId: '1234567890', quantity: 1,
+  });
+  await VendorSubmission.collection.insertOne({
+    ...identity, _id: vendorSubmissionId, status: 'SUBMITTED', productionTaskId: oid(),
+    payloadSnapshot: { orderItem: { externalOrderId, sku: 'POLO' }, vendorProduct: { vendor: { id: String(oid()), name: 'Manual' } } },
+  });
+  const current = await shipmentService.createFromVendorSubmission(String(vendorSubmissionId), auth);
+  const input = { carrier: 'UPS', vendorShipMethod: 'UPS Ground', trackingNumber: '1Z1234567890' };
+  const { items } = await shipmentService.previewManualTracking({ rows: [{ ...input, externalOrderId }] }, auth);
+  expect(items[0]).toMatchObject({ issue: null, candidates: [{ id: current.id, sku: 'POLO' }] });
+  const pending = await shipmentService.updateManualTracking(current.id, { ...input, expectedUpdatedAt: current.updatedAt }, auth);
+  expect(await shipments.findReadyForMarketplaceUpload(shopId)).toEqual([]);
+  expect(await dbCollection('orderitems').findOne({ _id: orderItemId })).toMatchObject({ status: 'TRACKING_PENDING' });
+  const confirm = trackingNumber => shipmentService.updateManualTracking(current.id, {
+    ...input, trackingNumber, expectedUpdatedAt: pending.updatedAt, shipDate: '2025-02-02', replace: true,
+  }, auth);
+  const results = await Promise.allSettled([confirm('1Z1234567890'), confirm('1Z1234567891')]);
+  expect(results.filter(row => row.status === 'fulfilled')).toHaveLength(1);
+  expect(results.find(row => row.status === 'rejected').reason).toMatchObject({ statusCode: 409 });
+  expect(await shipments.findReadyForMarketplaceUpload(shopId)).toMatchObject([{
+    vendorShipDate: '2025-02-02', reportedShippedAt: new Date('2025-02-02'), marketplaceConfirmationStatus: 'PENDING',
+  }]);
+  expect(await dbCollection('orderitems').findOne({ _id: orderItemId })).toMatchObject({ status: 'SHIPPED' });
+  expect(await dbCollection('ordertimelines').countDocuments({ orderItemId, eventType: 'TRACKING_AVAILABLE' })).toBe(1);
+
+  const amazon = require('../../src/modules/integration/amazonTrackingSubmission/services/amazonTrackingSubmission.service');
+  const agentId = oid();
+  await dbCollection('extensionagents').insertOne({ _id: agentId, shopId });
+  const queue = () => amazon.createSubmission({
+    agentId: String(agentId), shopId: String(shopId), shipmentIds: [current.id],
+  }, { system: true });
+  const queued = await queue();
+  expect(queued.commandId).toBeTruthy();
+  expect(await shipments.findById(current.id)).toMatchObject({ marketplaceConfirmationStatus: 'SUBMITTED' });
+  await expect(queue()).rejects.toMatchObject({ statusCode: 409 });
+  expect(await dbCollection('extensioncommands').countDocuments({ agentId })).toBe(1);
+});
+
 test('duplicate discovery, competing workers and expired leases converge across restart', async () => {
   const id = new mongoose.Types.ObjectId();
   const now = new Date();
