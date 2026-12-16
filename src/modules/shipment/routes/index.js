@@ -1,4 +1,7 @@
 const express = require('express');
+const multer = require('multer');
+const AppError = require('../../../shared/errors/appError');
+const errorCodes = require('../../../shared/constants/errorCodes');
 const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
 const controller = require('../controllers/shipment.controller');
@@ -7,10 +10,22 @@ const { shipmentPermissions } = require('../constants/shipment.constants');
 const router = express.Router();
 const requireRead = authPublic.authorizeAnyPermission(shipmentPermissions.READ);
 const requireWrite = authPublic.authorizeAnyPermission(shipmentPermissions.WRITE);
+const uploadTracking = multer({
+  storage: multer.memoryStorage(), limits: { fileSize: 2 * 1024 * 1024 + 1, files: 1, fields: 0, parts: 2 },
+}).single('file');
 const requireWebhookLogRead = authPublic.authorizeAnyPermission(
   shipmentPermissions.READ,
   shipmentPermissions.WRITE,
 );
+
+router.get('/manual-tracking/options', authPublic.authenticate, requireWrite, controller.manualTrackingOptions);
+router.post('/manual-tracking/preview', authPublic.authenticate, requireWrite, asyncHandler(controller.previewManualTracking));
+router.post('/manual-tracking/xlsx', authPublic.authenticate, requireWrite, (req, res, next) => {
+  uploadTracking(req, res, error => next(error || !/\.xlsx$/i.test(req.file?.originalname || '')
+    ? new AppError('Invalid or oversized tracking workbook', 400, true, errorCodes.VALIDATION_ERROR)
+    : undefined));
+}, asyncHandler(controller.parseManualTrackingFile));
+router.patch('/:id/manual-tracking', authPublic.authenticate, requireWrite, asyncHandler(controller.updateManualTracking));
 
 router.get('/health', (req, res) => {
   res.status(200).json({ module: 'shipment', status: 'ok' });

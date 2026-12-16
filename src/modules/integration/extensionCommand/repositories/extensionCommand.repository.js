@@ -24,7 +24,10 @@ function findAgentById(agentId) { return ExtensionAgent.findById(agentId).lean()
 function findAgentForToken(extensionTokenId, clientId) {
   return ExtensionAgent.findOne({ extensionTokenId, clientId }).lean();
 }
-async function createCommand(payload) { return (await ExtensionCommand.create(payload)).toObject(); }
+async function createCommand(payload, session) {
+  const command = session ? await new ExtensionCommand(payload).save({ session }) : await ExtensionCommand.create(payload);
+  return command.toObject();
+}
 function findCommandById(id) { return ExtensionCommand.findById(id).select('+leaseTokenHash').lean(); }
 async function releaseUnclaimedImageCommand(commandId, parentJobId, now) {
   const result = await ExtensionCommand.updateOne(

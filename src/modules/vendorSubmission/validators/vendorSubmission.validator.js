@@ -54,6 +54,12 @@ const summaryQuerySchema = Joi.object({
   dateTo: Joi.string().isoDate(),
 });
 
+const markSubmittedSchema = Joi.object({
+  manual: Joi.boolean().strict().valid(true),
+  vendorExternalOrderId: Joi.string().trim().max(160).empty(''),
+  note: Joi.string().trim().max(1000).empty(''),
+}).with('vendorExternalOrderId', 'manual').with('note', 'manual');
+
 const markFailedSchema = Joi.object({
   failureReason: Joi.string().trim().min(1).max(1000).required(),
 });
@@ -98,6 +104,7 @@ module.exports = {
   exportSubmissionsQuerySchema,
   listSubmissionsQuerySchema,
   markFailedSchema,
+  markSubmittedSchema,
   reconcileSchema,
   recheckReadyProductionTasksSchema,
   retrySchema,

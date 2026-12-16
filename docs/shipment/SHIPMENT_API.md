@@ -20,9 +20,74 @@ Authorization: Bearer <accessToken>
 1. `VendorSubmission.status = SUBMITTED`.
 2. A successful or replayed vendor submission automatically ensures the shipment exists.
 3. Shipment starts as `TRACKING_PENDING`.
-4. Operator enters `carrier + trackingNumber`.
-5. Shipment becomes `SHIPPED`, and order item status is transitioned through `order.public.transitionItemStatus(..., 'SHIPPED')`.
+4. A manual vendor may supply a label before dispatch. Store the tracking number with the shipment still in `TRACKING_PENDING`.
+5. On dispatch the shipment becomes `SHIPPED`, and the order item transitions through `order.public.transitionItemStatus(..., 'SHIPPED')`.
 6. Operator may later mark shipment `DELIVERED`, `EXCEPTION`, `RETURNED`, or `CANCELLED`.
+
+## Manual vendor tracking
+
+Record an external order with `POST /api/vendor-submissions/:id/mark-submitted` and `{ "manual": true, "vendorExternalOrderId": "PO-1", "note": "Placed externally" }`. Both text fields are optional. Requires `VENDOR_SUBMISSIONS:WRITE`. The server verifies the active vendor, current task and shop before creating the pending shipment. An explicit manual integration or a custom vendor without an API binding qualifies. Disconnected native integrations stay on the API workflow.
+
+All four endpoints below require `SHIPMENTS:WRITE`.
+
+| Endpoint | Behavior |
+| --- | --- |
+| GET `/api/shipments/manual-tracking/options` | Returns `services`, mapping full shipping method names to carriers. |
+| POST `/api/shipments/manual-tracking/xlsx` | Accepts one multipart `file` up to 2 MiB. Returns first-sheet `rows` as strings. Format IDs and tracking numbers as text. Formulas are rejected. |
+| POST `/api/shipments/manual-tracking/preview` | Accepts optional `shopId` and 1–100 `rows`. Returns `items` in input order with an `issue` or null and a list of `candidates`. This operation never writes. |
+| PATCH `/api/shipments/:id/manual-tracking` | Applies one reviewed row with the candidate's `expectedUpdatedAt`. Returns a shipment. A stale update returns 409. |
+
+Use the following columns in the pending CSV, pasted table or workbook.
+
+```text
+Order ID,Vendor Order ID,Carrier,Shipping Method,Tracking Number,Ship Date
+111-2222222-3333331,PO-1,UPS,UPS Ground,1Z1234567890,2025-10-02
+```
+
+Send the first two columns as `externalOrderId` and `vendorExternalOrderId` for exact matching. At least one must be present. If both are present they must agree. For ambiguous matches choose a `shipmentId` and preview again. Duplicate or already tracked shipments cannot be bulk applied.
+
+Preview and PATCH share the following tracking fields. Only PATCH requires the version timestamp.
+
+```json
+{
+  "carrier": "UPS",
+  "vendorShipMethod": "UPS Ground",
+  "trackingNumber": "1Z1234567890",
+  "shipDate": "2025-10-02",
+  "expectedUpdatedAt": "2025-10-02T18:00:00.000Z"
+}
+```
+
+Leave `shipDate` blank for labels. A Pacific calendar date confirms dispatch. An existing code requires explicit `replace: true` when confirming or editing. A shipped item cannot revert to a label. Ordinary edits require a pending or failed marketplace confirmation. Manual shipment edits and marketplace command creation check the stored version before committing. Sending a command does not confirm marketplace acceptance.
+
+### Import before API vendor tracking arrives
+
+Preview candidates include `provider`. An API shipment must belong to a matching, submitted vendor order with a supported tracking identity. The initial import requires an empty tracking number and `TRACKING_PENDING`. It retains the API provider and sets `awaitingVendorTracking`. A ship date is a dispatch confirmation. Enter it only after the shipment actually left.
+
+Both scheduled vendor checks and operator rechecks include these shipments, even after Amazon confirmation. A missing or invalid vendor number leaves the import in place. Matching numbers clear the flag without reopening the Amazon confirmation. A different valid number replaces the provisional one and records both codes in the order timeline and audit. A shipped record returns to `PENDING` with `trackingChanged` for operator review. Scheduled Amazon uploads exclude these changed records. A successful confirmation clears the badge.
+
+During `SUBMITTED`, edits and reconciliation are locked. A background worker retains the response in the poll record and retries on its next scheduled check after the result. An operator can also recheck once the result is available. Automatic reconciliation requires vendor polling to be enabled. Manual-only vendors never participate.
+
+### Correct a confirmed tracking number
+
+Use the single-shipment PATCH for a `SHIPPED` shipment with an existing tracking number and `CONFIRMED` marketplace status when the provider is `MANUAL` or the shipment is still awaiting vendor tracking. Send a different tracking number, a valid carrier and service, the dispatch date, both flags and a nonblank reason in `note` (up to 1,000 characters after trimming).
+
+```json
+{
+  "carrier": "UPS",
+  "vendorShipMethod": "UPS Ground",
+  "trackingNumber": "1Z1234567891",
+  "shipDate": "2025-10-02",
+  "expectedUpdatedAt": "2025-10-03T18:00:00.000Z",
+  "replace": true,
+  "reopenConfirmed": true,
+  "note": "Vendor replaced the original label"
+}
+```
+
+The shipment stays `SHIPPED`. Its marketplace status returns to `PENDING` with `trackingChanged` for operator review. Scheduled uploads skip the correction. An API shipment still awaiting the vendor retains that flag. The update clears `marketplaceConfirmedAt`, `marketplaceSubmissionId` and `trackingUrl` without submitting a command. The original shipment note stays intact. The order timeline records the reason and both tracking numbers. Audit records the actor, tracking and status changes, previous submission ID and reason presence.
+
+Invalid input returns 400. A stale version, ineligible state or in-flight `SUBMITTED` shipment returns 409. Corrections require audit logging and return 503 when disabled. Bulk preview keeps confirmed shipments locked.
 
 ## Endpoints
 
@@ -83,6 +148,8 @@ Rules:
 - order item is transitioned to `TRACKING_PENDING`
 
 ### PATCH `/api/shipments/:id/tracking`
+
+For a `MANUAL` shipment use the manual tracking endpoint above.
 
 Body:
 

@@ -39,6 +39,7 @@ jest.mock('../../../src/modules/vendor/public', () => ({
   createTwinklprintOrder: jest.fn(),
   getTwinklprintOrder: jest.fn(),
   placeTwinklprintOrder: jest.fn(),
+  listManualVendorIds: jest.fn(),
   getVendorIntegrationAssignment: jest.fn(),
   getVendorIntegrationCredential: jest.fn(),
 }));
@@ -178,6 +179,7 @@ describe('vendorSubmission.service', () => {
     jest.resetAllMocks();
     withDistributedLock.mockImplementation(async (_key, run) => run());
     mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(false);
+    vendorPublic.listManualVendorIds.mockResolvedValue([]);
     vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER');
     productionPublic.getTaskById.mockResolvedValue(readyTask);
     productionPublic.getTasksByOrderId.mockResolvedValue([]);
@@ -406,6 +408,72 @@ describe('vendorSubmission.service', () => {
       limit: 20,
       shopIds: [shopId],
     });
+  });
+
+  test('manual QC stops at READY and records one operator handoff without an adapter', async () => {
+    vendorPublic.listManualVendorIds.mockResolvedValue([vendorId]);
+    productionPublic.getTasksByOrderId.mockResolvedValue([readyTask]);
+    const ready = await service.dispatchAfterQc(productionTaskId, { system: true });
+    expect(ready.status).toBe('READY');
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+
+    const payload = { manual: true, vendorExternalOrderId: '000321', note: 'Placed externally' };
+    const auth = { accountId: actorId, permissions: ['VENDOR_SUBMISSIONS:WRITE'] };
+    const result = await service.markSubmitted(submissionId, auth, payload);
+    expect(result).toMatchObject({ status: 'SUBMITTED', provider: 'MANUAL', vendorExternalOrderId: '000321',
+      statusHistory: [{ actorId, reason: 'Placed externally' }] });
+    expect(repository.transitionStatus).toHaveBeenCalledWith(submissionId, ['READY'], expect.any(Object));
+    expect(vendorPublic.listManualVendorIds).toHaveBeenCalledWith([vendorId]);
+    expect(productionPublic.markSentToVendor).toHaveBeenCalledWith(productionTaskId, submissionId, expect.any(Object));
+    expect(shipmentPublic.ensureFromVendorSubmission).toHaveBeenCalledWith(submissionId, auth);
+    repository.findById.mockResolvedValue({ ...submission, ...result });
+    await service.markSubmitted(submissionId, auth, payload);
+    expect(shipmentPublic.ensureFromVendorSubmission).toHaveBeenCalledTimes(2);
+    await expect(service.markSubmitted(submissionId, auth, { ...payload, vendorExternalOrderId: 'other' }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).toHaveBeenCalledTimes(1);
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
+  });
+
+  test.each(['READY', 'SUBMITTED'])('manual handoff refuses native %s submissions', async (status) => {
+    repository.findById.mockResolvedValue({ ...submission, status });
+    await expect(service.markSubmitted(submissionId, { system: true }, { manual: true }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
+    expect(shipmentPublic.ensureFromVendorSubmission).not.toHaveBeenCalled();
+  });
+
+  test('manual handoff without an external ID rejects stale production selection and hidden seller items', async () => {
+    vendorPublic.listManualVendorIds.mockResolvedValue([vendorId]);
+    const auth = { permissions: ['VENDOR_SUBMISSIONS:WRITE'] };
+    const submit = () => service.markSubmitted(submissionId, auth, { manual: true });
+    productionPublic.getTasksByOrderId.mockResolvedValue([readyTask]);
+    orderPublic.personalSellerItemIds.mockResolvedValueOnce(['another-item']);
+    await expect(submit()).rejects.toMatchObject({ statusCode: 403 });
+    productionPublic.getTasksByOrderId.mockResolvedValueOnce([{ ...readyTask, vendorProduct: { id: 'changed' } }]);
+    await expect(submit()).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.transitionStatus).not.toHaveBeenCalled();
+    await expect(submit()).resolves.toMatchObject({ provider: 'MANUAL', vendorExternalOrderId: null });
+  });
+
+  test('bodyless manual confirmation cannot bypass selection checks or seller restrictions', async () => {
+    vendorPublic.listManualVendorIds.mockResolvedValue([vendorId]);
+    const auth = { permissions: ['VENDOR_SUBMISSIONS:WRITE'] };
+    await expect(service.markSubmitted(submissionId, auth)).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.updateById).not.toHaveBeenCalled();
+    productionPublic.getTasksByOrderId.mockResolvedValue([readyTask]);
+    await expect(service.markSubmitted(submissionId, auth)).resolves.toMatchObject({ provider: 'MANUAL' });
+    repository.findById.mockResolvedValue({ ...submission, status: 'SUBMITTED', provider: 'MANUAL' });
+    orderPublic.personalSellerItemIds.mockResolvedValue(['hidden']);
+    await expect(service.markSubmitted(submissionId, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(shipmentPublic.ensureFromVendorSubmission).toHaveBeenCalledTimes(1);
+  });
+
+  test('manual mode never falls through to a stale native adapter', async () => {
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ mode: 'MANUAL', adapterKey: 'MERCHIZE', status: 'CONNECTED' });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+      .rejects.toMatchObject({ statusCode: 400 });
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
   });
 
   test('mark submitted updates submission and calls production handoff', async () => {

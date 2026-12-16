@@ -46,6 +46,14 @@ test('repair failure leaves stored update pending and retry receives that same i
   expect(polls.finish.mock.calls[1][6]).toBe(true);
 });
 
+test('keeps a vendor response scheduled until Amazon finishes the previous upload', async () => {
+  shipment.recheckVendorTracking.mockResolvedValue({ reason: 'AWAITING_MARKETPLACE_RESULT' });
+  expect((await worker.processTrackingCheck(job)).outcome).toBe('AWAITING_MARKETPLACE_RESULT');
+  const [, , , next, now, , clearPending] = polls.finish.mock.calls[0];
+  expect(next.getTime()).toBeGreaterThan(now.getTime());
+  expect(clearPending).toBe(false);
+});
+
 test('lost lease suppresses completion', async () => {
   shipment.recheckVendorTracking.mockResolvedValue({ reason: 'LEASE_LOST' });
   expect(await worker.processTrackingCheck(job)).toEqual({ outcome: 'LEASE_LOST' });

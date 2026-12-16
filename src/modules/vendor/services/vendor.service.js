@@ -1,5 +1,5 @@
 const twinklprintFees = require('../utils/twinklprintFees');
-const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const { assertValidObjectId, isValidObjectId } = require('../../../shared/utils/objectId');
 const { isDeepStrictEqual } = require('util');
 const catalogPublic = require('../../catalog/public');
 const auditPublic = require('../../audit/public');
@@ -400,6 +400,19 @@ async function getVendorIntegrationConfig(vendorId, authContext = {}) {
   const config = await integrationRepository.findByVendorId(vendorId);
   if (!config) return null;
   return toVendorIntegrationConfigDto(config);
+}
+
+async function listManualVendorIds(vendorIds) {
+  const ids = vendorIds && [...new Set(vendorIds.filter(isValidObjectId))];
+  if (ids?.length === 0) return [];
+  const vendors = await vendorRepository.listActiveIntegrationBindings(ids);
+  return vendors.filter(({ code, providerKey, integrations }) => {
+    // Vendor settings also represent manual mode by deleting the integration.
+    if (!integrations.length) return !providerKey && !nativeVendorProviderKeys.includes(code);
+    const [config] = integrations;
+    return integrations.length === 1 && config.mode === vendorIntegrationModes.MANUAL
+      && !config.adapterKey && !config.providerKey;
+  }).map(vendor => String(vendor._id));
 }
 
 async function getVendorIntegrationAssignment(vendorId) {
@@ -3211,6 +3224,7 @@ module.exports = {
   createVendor,
   updateVendor,
   getVendorIntegrationConfig,
+  listManualVendorIds,
   getVendorIntegrationAssignment,
   testVendorIntegrationConnection,
   updateVendorIntegrationConfig,

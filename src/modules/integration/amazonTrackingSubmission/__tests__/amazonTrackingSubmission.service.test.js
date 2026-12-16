@@ -57,6 +57,44 @@ describe('AmazonTrackingSubmission Service', () => {
   });
 
   describe('createSubmission', () => {
+    it('keeps changed vendor tracking out of scheduled uploads even if a plan is stale', async () => {
+      const changed = { _id: shipmentId1, shopId, trackingChanged: true, provider: 'PRINTWAY',
+        status: 'SHIPPED', carrier: 'UPS', vendorShipMethod: 'UPS Ground', reportedShippedAt: new Date('2025-09-01'),
+        externalOrderId: '111-2222222-3333331', trackingNumber: '1Z9999999999999999' };
+      shipmentPublic.findShippedByShop.mockResolvedValue([changed]);
+      expect(await service.planScheduledBatch(shopId)).toEqual({ shipmentIds: [], warning: null });
+      extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+      shipmentPublic.findByIds.mockResolvedValue([changed]);
+      await expect(service.createSubmission({ shopId, agentId, shipmentIds: [shipmentId1] }, authUser, { scheduled: true }))
+        .rejects.toMatchObject({ statusCode: 409 });
+      expect(extensionCommandRepository.createCommand).not.toHaveBeenCalled();
+    });
+
+    it.each([{ provider: 'MANUAL' }, { provider: 'PRINTWAY', awaitingVendorTracking: true },
+      { provider: 'PRINTWAY', trackingChanged: true }])('does not queue stale tracking and links the command atomically for %j', async source => {
+      const session = { active: true };
+      const updatedAt = new Date('2025-09-01');
+      const manual = { _id: shipmentId1, shopId, ...source, status: 'SHIPPED', updatedAt,
+        externalOrderId: '111-2222222-3333331', carrier: 'UPS', vendorShipMethod: 'UPS Ground',
+        trackingNumber: '1Z9999999999999999', reportedShippedAt: new Date('2025-09-01') };
+      extensionCommandRepository.findAgentById.mockResolvedValue({ _id: agentId, shopId });
+      shipmentPublic.findByIds.mockResolvedValue([manual]);
+      repository.create.mockResolvedValue({ _id: submissionId });
+      repository.withTransaction.mockImplementation(operation => operation(session));
+      shipmentPublic.updateMarketplaceConfirmation.mockResolvedValueOnce({ matchedCount: 0 }).mockResolvedValueOnce({ matchedCount: 1 });
+      const create = () => service.createSubmission({ shopId, agentId, shipmentIds: [shipmentId1] }, authUser);
+      await expect(create()).rejects.toMatchObject({ statusCode: 409 });
+      expect(extensionCommandRepository.createCommand).not.toHaveBeenCalled();
+      expect(shipmentPublic.updateMarketplaceConfirmation).toHaveBeenCalledWith([shipmentId1], {
+        status: 'SUBMITTED', submissionId, session, manualVersions: [{ id: shipmentId1, updatedAt }],
+      });
+      extensionCommandRepository.createCommand.mockResolvedValue({ _id: commandId });
+      repository.updateById.mockResolvedValue({ _id: submissionId, commandId, shopId, status: 'PENDING' });
+      await create();
+      expect(extensionCommandRepository.createCommand).toHaveBeenCalledWith(expect.any(Object), session);
+      expect(repository.updateById).toHaveBeenCalledWith(submissionId, { commandId }, { session });
+    });
+
     it('creates an Amazon tracking submission, generates valid TSV feed and links command', async () => {
       extensionCommandRepository.findAgentById.mockResolvedValue({
         _id: agentId,

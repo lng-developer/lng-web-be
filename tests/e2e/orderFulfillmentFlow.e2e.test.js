@@ -75,6 +75,7 @@ jest.mock('../../src/modules/customization/public', () => ({
 }));
 
 jest.mock('../../src/modules/vendor/public', () => ({
+  listManualVendorIds: async () => [],
   listVendorCostCenterFacilitiesByIds: jest.fn().mockResolvedValue([]),
   getVendorById: jest.fn(),
   getVendorProductById: jest.fn(),

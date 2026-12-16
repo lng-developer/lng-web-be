@@ -71,7 +71,7 @@ function buildFilter(query = {}) {
 
 function buildTrackingFilter(query = {}) {
   const provider = String(query.provider || '').trim().toUpperCase();
-  const allowedProviders = provider ? [provider] : AUTOMATED_TRACKING_PROVIDERS;
+  const allowedProviders = AUTOMATED_TRACKING_PROVIDERS.filter(key => !provider || provider === key);
   const completeIdentity = {
     provider: { $in: allowedProviders },
     vendorExternalOrderId: { $nin: [null, ''] },
@@ -328,10 +328,27 @@ const fulfillmentFields = [
     ['externalOrderId', 'title', 'sku'].map((field) => `payloadSnapshot.${key}.${field}`)),
 ];
 
+const manualTrackingFields = [
+  'payloadSnapshot.vendorProduct.vendor.id', 'payloadSnapshot.vendorProduct.vendor._id',
+  'payloadSnapshot.vendorProduct.vendor.name', 'payloadSnapshot.vendorProduct.vendorName',
+  ...['orderItem', 'orderItemSnapshot', 'listing', 'listingSnapshot'].map(key => `payloadSnapshot.${key}.sku`),
+];
+
+function findManualTrackingDetails(ids) {
+  return VendorSubmission.find({
+    _id: { $in: ids }, $or: [{ provider: 'MANUAL' }, buildTrackingFilter()],
+  }).select([
+    'shopId', 'orderId', 'orderItemId', 'status', 'provider', 'vendorExternalOrderId', ...manualTrackingFields,
+    'payloadSnapshot.orderItem.externalOrderId', 'payloadSnapshot.orderItemSnapshot.externalOrderId',
+    'payloadSnapshot.externalOrderId', 'payloadSnapshot.vendorClientOrderId',
+    'payloadSnapshot.fulfillQty', 'payloadSnapshot.orderItem.quantity',
+  ]).lean();
+}
+
 const fulfillmentTableFields = [
   'orderId', 'orderItemId', 'shopId', 'status', 'provider', 'vendorExternalOrderId',
   'vendorOrderCode', 'submittedAt', 'failureReason', 'updatedAt',
-  'payloadSnapshot.vendorProduct.vendor.name', 'payloadSnapshot.vendorProduct.vendorName',
+  ...manualTrackingFields,
 ];
 
 function fulfillmentResponse(statuses) {
@@ -353,10 +370,17 @@ function fulfillmentResponse(statuses) {
 const fulfillmentTableSnapshotFields = {
   ...Object.fromEntries(fulfillmentTableFields.filter((field) => !field.includes('.')).map((field) => [field, `$${field}`])),
   _id: '$_id',
-  payloadSnapshot: { vendorProduct: {
-    vendorName: '$payloadSnapshot.vendorProduct.vendorName',
-    vendor: { name: '$payloadSnapshot.vendorProduct.vendor.name' },
-  } },
+  payloadSnapshot: {
+    vendorProduct: {
+      vendorName: '$payloadSnapshot.vendorProduct.vendorName',
+      vendor: {
+        id: '$payloadSnapshot.vendorProduct.vendor.id', _id: '$payloadSnapshot.vendorProduct.vendor._id',
+        name: '$payloadSnapshot.vendorProduct.vendor.name',
+      },
+    },
+    orderItem: { sku: { $ifNull: ['$payloadSnapshot.orderItem.sku', '$payloadSnapshot.orderItemSnapshot.sku'] } },
+    listing: { sku: { $ifNull: ['$payloadSnapshot.listing.sku', '$payloadSnapshot.listingSnapshot.sku'] } },
+  },
   submittedResponse: fulfillmentResponse([vendorSubmissionStatuses.FAILED, vendorSubmissionStatuses.NEEDS_REVIEW]),
 };
 
@@ -401,6 +425,7 @@ async function listSubmittedForTracking(query = {}, orderCollection) {
           { trackingShipment: { $exists: false } },
           {
             $or: [
+              { 'trackingShipment.awaitingVendorTracking': true },
               { 'trackingShipment.trackingNumber': { $in: [null, ''] } },
               { 'trackingShipment.status': 'TRACKING_PENDING' },
             ],
@@ -771,6 +796,7 @@ module.exports = {
   rewritePayloadStorage,
   fulfillmentCollection: VendorSubmission.collection.name,
   findFulfillmentRecords,
+  findManualTrackingDetails,
   findCancelledFulfillmentRecords,
   listTrackingSiblingIds,
   findTrackingContextById,

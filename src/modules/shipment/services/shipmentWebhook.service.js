@@ -199,6 +199,13 @@ async function receiveVendorWebhook(provider, req) {
 
     const guardedWrite = shipmentService.guardedVendorTrackingWrite(submission);
     const existing = await shipmentRepository.findActiveByVendorSubmission(submission.id);
+    if (existing?.awaitingVendorTracking && shipmentStatus !== shipmentStatuses.CANCELLED) {
+      // Only the submission-scoped poll may reconcile a provisional label.
+      const result = { reason: 'AWAITING_VENDOR_TRACKING', vendorSubmissionId: submission.id };
+      await writeLog({ provider, outcome: vendorWebhookOutcomes.SKIPPED, httpStatus: httpStatus.ACCEPTED,
+        message: result.reason, normalized, submission, rawPayload: body, result, req });
+      return { statusCode: httpStatus.ACCEPTED, data: result };
+    }
     if (existing?.status === shipmentStatuses.CANCELLED) {
       const result = {
         shipmentId: existing._id || existing.id,
