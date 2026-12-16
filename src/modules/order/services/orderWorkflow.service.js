@@ -79,7 +79,7 @@ function deriveOrderItemWorkflow({
     return stage('NEED_ADDRESS', workflowOwners.CS, ['ADDRESS_NOT_VALID'], ['VALIDATE_ADDRESS']);
   }
   if (hasRequiredCustomization(item, customization)
-    && !readyCustomizationStatuses.has(String(customization.status || '').toUpperCase())) {
+    && !readyCustomizationStatuses.has(String(customization?.status || '').toUpperCase())) {
     return stage('NEED_CUSTOMIZATION', workflowOwners.CS, ['CUSTOMIZATION_NOT_READY'], ['RECHECK_CUSTOMIZATION']);
   }
   if (!hasReadyMapping(mapping)) {
@@ -109,7 +109,43 @@ function deriveOrderItemWorkflow({
   return stage('NEEDS_ATTENTION', workflowOwners.OPERATIONS, blockers, ['RECHECK_ORDER_ITEM']);
 }
 
+// In an order with several items the first outstanding workflow step wins.
+// Completed/cancelled items must never hide a blocker on another visible item.
+const stagePriority = [
+  'OPEN_CASE', 'NEED_ADDRESS', 'NEED_CUSTOMER_IMAGE', 'QC_REJECTED', 'NEEDS_ATTENTION',
+  'NEED_CUSTOMIZATION', 'NEED_MAPPING', 'NEED_TEMPLATE', 'NEED_PSD', 'NEED_PRODUCTION',
+  'READY_FOR_SCALE', 'IN_SCALE', 'QC_PENDING', 'READY_TO_SEND_VENDOR', 'SENT_TO_VENDOR',
+  'TRACKING_PENDING', 'SHIPPED', 'DELIVERED', 'CANCELLED', 'REFUNDED', 'FAILED',
+];
+const overridingOrderStatuses = ['SHIPPED', 'DELIVERED', 'CANCELLED', 'REFUNDED', 'FAILED', 'ON_HOLD'];
+
+function isDisplayStage(value) {
+  return stagePriority.includes(value) || overridingOrderStatuses.includes(value);
+}
+
+function deriveOrderDisplayStatus(order = {}, stages = []) {
+  if (order.status === 'SHIPPED' && order.deliveredAt) return 'DELIVERED';
+  if (overridingOrderStatuses.includes(order.status)) return order.status;
+  return stagePriority.find(value => stages.includes(value)) || order.status || null;
+}
+
+function deriveWorkbenchItemWorkflow(row, order) {
+  return deriveOrderItemWorkflow({
+    item: row.item, order, customization: row.customization, mapping: row.fulfillmentPlan,
+    listing: row.listing, production: row.production, shipment: row.tracking,
+  });
+}
+
+function deriveWorkbenchDisplayStatus(order, items) {
+  return deriveOrderDisplayStatus(order, items.map(row => deriveWorkbenchItemWorkflow(row, order).stage));
+}
+
 module.exports = {
+  deriveOrderDisplayStatus,
+  deriveWorkbenchDisplayStatus,
+  deriveWorkbenchItemWorkflow,
+  isDisplayStage,
+  overridingOrderStatuses,
   deriveOrderItemWorkflow,
   workflowOwners,
 };

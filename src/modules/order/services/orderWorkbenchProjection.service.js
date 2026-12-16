@@ -90,7 +90,10 @@ function buildBaseProjection(order, items = []) {
     case: null,
     items: (items || []).map((item) => ({
       orderItemId: item._id || item.id,
-      item: { ...pick(item, ITEM_FIELDS), originalSku: toOriginalSku(item), ...toMarketplaceItemFields(item) },
+      item: {
+        ...pick(item, ITEM_FIELDS), originalSku: toOriginalSku(item), ...toMarketplaceItemFields(item),
+        ...(item.customizationRawSummary?.hasCustomization ? { customizationRawSummary: { hasCustomization: true } } : {}),
+      },
       seller: null,
       listing: null,
       customization: null,
