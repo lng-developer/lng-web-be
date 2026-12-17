@@ -132,6 +132,7 @@ async function reprocessImportBatch(req, res) {
 async function listImportedData(req, res) {
   const params = assertValid(importedDataParamsSchema, req.params);
   const query = assertValid(listImportedDataQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await importService.listImportedData(params.sourceType, query, auditAuth(req)),

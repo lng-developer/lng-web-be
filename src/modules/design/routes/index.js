@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const express = require('express');
 const fs = require('fs');
 const multer = require('multer');
@@ -80,21 +81,21 @@ router.get(
   asyncHandler(controller.listSubmissionScores),
 );
 
-router.get(
+registerSearchRoute(router,
   '/psd-files',
   authPublic.authenticate,
   requirePsdRequestRead,
   asyncHandler(controller.listPsdFiles),
 );
 
-router.get(
+registerSearchRoute(router,
   '/files',
   authPublic.authenticate,
   requirePsdRequestRead,
   asyncHandler(controller.listDesignFiles),
 );
 
-router.get(
+registerSearchRoute(router,
   '/files/export.csv',
   authPublic.authenticate,
   requirePsdRequestRead,
@@ -115,49 +116,49 @@ router.patch(
   asyncHandler(controller.voidSubmissionScore),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks',
   authPublic.authenticate,
   requirePsdRequestRead,
   asyncHandler(controller.listTasks),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/asin-summary',
   authPublic.authenticate,
   requirePsdRequestRead,
   asyncHandler(controller.listAsinSummary),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/export.csv',
   authPublic.authenticate,
   requireRead,
   asyncHandler(controller.exportTasksCsv),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/psd-export.csv',
   authPublic.authenticate,
   requirePsdRequestRead,
   asyncHandler(controller.exportPsdTasksCsv),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/psd-export.xlsx',
   authPublic.authenticate,
   requirePsdRequestRead,
   asyncHandler(controller.exportPsdTasksXlsx),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/workload',
   authPublic.authenticate,
   requireRead,
   asyncHandler(controller.getWorkload),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/summary',
   authPublic.authenticate,
   requirePsdRequestRead,

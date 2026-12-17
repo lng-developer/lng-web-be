@@ -8,6 +8,11 @@ const {
   designTaskTypes,
 } = require('../constants/design.constants');
 
+const designBatchSchema = Joi.object({
+  field: Joi.string().valid('sku', 'asin', 'listingId').required(),
+  values: Joi.array().required(),
+});
+
 const objectId = Joi.string().hex().length(24);
 const psdStatuses = Object.freeze(['MISSING', 'PRESENT']);
 const taskSortFields = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status', 'urgency']);
@@ -42,7 +47,7 @@ function normalizeSellerAlias(value, helpers) {
 
 const taskFilterQuery = {
   orderId: Joi.string().trim().max(160),
-  search: Joi.string().trim().max(200),
+  search: Joi.string().trim().max(255),
   asin: Joi.string().trim().max(100),
   requireAsin: Joi.boolean(),
   etsyListingId: Joi.string().trim().max(100),
@@ -240,7 +245,7 @@ const submissionScoresQuerySchema = Joi.object({
 });
 
 const psdFilesQuerySchema = Joi.object({
-  search: Joi.string().trim().max(200),
+  search: Joi.string().trim().max(255),
   role: Joi.string().trim().uppercase().valid('REFERENCE', 'SUBMISSION', 'APPROVED'),
   designerId: objectId,
   submitterId: objectId,
@@ -282,6 +287,7 @@ const voidSubmissionScoreSchema = Joi.object({
 });
 
 module.exports = {
+  designBatchSchema,
   asinSummaryQuerySchema,
   approveTaskSchema,
   assigneesQuerySchema,

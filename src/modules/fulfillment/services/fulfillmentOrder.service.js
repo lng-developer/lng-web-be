@@ -156,17 +156,33 @@ async function resolveSources(authContext) {
   return { context, sources, access };
 }
 
+async function withSearch(query, sources) {
+  if (!sources.length || (!query.batchSearch && !query.search)) return query;
+  const search = query.batchSearch || { partial: true, values: [query.search] };
+  // Match operational IDs on visible sources only, never on a hidden sibling sharing an item.
+  const [searchReferences, ...matches] = await Promise.all([
+    order.resolveBatchSearch(search, {
+      excludeOperational: true,
+      shopId: query.shopId,
+      externalIdPattern: search.partial ? repository.searchRegex(query.search) : undefined,
+    }),
+    ...sources.map(source => source.findBatchReferences(search, { shopId: query.shopId, shopIds: source.scope.shopIds })),
+  ]);
+  return { ...query, searchReferences, sourceReferences: matches.flat() };
+}
+
 async function listOrders(query, authContext = {}, timing = {}) {
   const { sources, access } = await resolveSources(authContext);
   const filterManualReady = query.provider === 'MANUAL' && access.submissions && (!query.progress || query.progress === 'READY');
-  const projected = !filterManualReady && await readSnapshot(query, sources);
+  query = await withSearch(query, sources);
+  const projected = !query.searchReferences && !filterManualReady && await readSnapshot(query, sources);
   if (projected) {
     timing.path = 'snapshot';
     return { items: projected.items, pagination: { total: projected.total, page: query.page, limit: query.limit }, access };
   }
   timing.path = 'source';
   if (filterManualReady) query = { ...query, manualVendorIds: await vendor.listManualVendorIds() };
-  const { rows, total } = await repository.list(query, sources, order.fulfillmentOrderIdentity, statuses, submissions.collection);
+  const { rows, total, batchMatched = [] } = await repository.list(query, sources, order.fulfillmentOrderIdentity, statuses, submissions.collection);
   for (const row of rows) row.children = { submissions: [], shipments: [] };
   const shopIds = [...new Set(rows.map((row) => String(row._id.shopId)))];
   const [shops] = await Promise.all([
@@ -179,6 +195,7 @@ async function listOrders(query, authContext = {}, timing = {}) {
   ]);
   const shopNames = new Map(shops.map((record) => [String(record._id), record.name]));
   return {
+    ...(query.batchSearch && { batchMatched }),
     items: rows.map((row) => toFulfillmentOrderDto(row, shopNames.get(String(row._id.shopId)), row.children)),
     pagination: { total, page: query.page, limit: query.limit },
     access,
@@ -193,6 +210,7 @@ async function selectPendingShipments(query, authContext, paginated) {
       .filter((scope) => scope.scopeType === 'shop' && (scope.permissions || []).includes(trackingSyncPermission))
       .map((scope) => String(scope.scopeId).toLowerCase())
       .filter((id) => /^[a-f0-9]{24}$/.test(id)))];
+  query = await withSearch(query, sources);
   return repository.listPendingShipmentIds(
     { ...query, progress: 'TRACKING_PENDING' }, sources, order.fulfillmentOrderIdentity,
     statuses, submissions.collection, writeShops, paginated,

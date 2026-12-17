@@ -18,6 +18,7 @@ function assertValid(schema, input) {
 
 async function listOrders(req, res) {
   const value = assertValid(listOrderQuerySchema, req.query);
+  if (req.batchSearch) value.batchSearch = req.batchSearch;
   const timing = {};
   const data = await service.listOrders(value, req.auth, timing);
   if (timing.path) res.append('Server-Timing', `fulfillment-${timing.path}`);
@@ -26,6 +27,7 @@ async function listOrders(req, res) {
 
 async function listPendingShipmentIds(req, res) {
   const query = assertValid(pendingShipmentQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({ success: true, data: await service.listPendingShipmentIds(query, req.auth) });
 }
 

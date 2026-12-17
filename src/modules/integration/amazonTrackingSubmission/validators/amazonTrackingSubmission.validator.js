@@ -36,7 +36,7 @@ const previewSubmissionSchema = Joi.object({
 
 const listTrackingOrdersQuerySchema = paginationSchema.keys({
   shopId: objectIdSchema.required(),
-  search: Joi.string().trim().max(100).allow('').default(''),
+  search: Joi.string().trim().max(255).allow('').default(''),
   filter: Joi.string().valid('PENDING', 'CONFIRMED', 'ALL').default('PENDING'),
   sort: Joi.string().valid('shipByDate', '-shipByDate'),
   status: Joi.string().valid('PENDING', 'SUBMITTED', 'CONFIRMED', 'FAILED'),

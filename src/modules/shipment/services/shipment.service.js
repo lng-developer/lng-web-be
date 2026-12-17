@@ -323,17 +323,34 @@ async function markOrderDeliveredWhenComplete(shipment, deliveredAt, poll) {
   }
 }
 
-async function listShipments(query = {}, authContext) {
+async function withSearch(query) {
+  if (!query.batchSearch && !query.search) return query;
+  const search = query.batchSearch || { partial: true, values: [query.search] };
+  const { shopId, shopIds } = query;
+  const [searchReferences, sourceReferences] = await Promise.all([
+    orderPublic.resolveBatchSearch(search, { shopId, shopIds, excludeOperational: true }),
+    repository.findBatchReferences(search, { shopId, shopIds }),
+  ]);
+  return { ...query, searchReferences, sourceReferences };
+}
+
+async function listTrackingOrders(query, orderCollection) {
+  return repository.listTrackingOrders(await withSearch(query), orderCollection);
+}
+
+async function listShipments(query = {}, authContext, options) {
   const scopedQuery = authContext ? await scopedReadQuery(query, authContext) : query;
   if (!scopedQuery) {
     return toPaginatedResponse({
       items: [],
+      ...(query.batchSearch && { batchMatched: [] }),
       total: 0,
       page: query.page || 1,
       limit: query.limit || 20,
     });
   }
-  return toPaginatedResponse(await repository.list(scopedQuery));
+  const filters = await withSearch(scopedQuery);
+  return toPaginatedResponse(options ? await repository.list(filters, options) : await repository.list(filters));
 }
 
 function csvCell(value) {
@@ -347,7 +364,7 @@ function csvRows(rows) {
 }
 
 async function exportShipmentsCsv(query = {}, authContext) {
-  const result = await listShipments({ ...query, page: 1, limit: query.limit || 5000 }, authContext);
+  const result = await listShipments({ ...query, page: 1, limit: query.limit || 5000 }, authContext, { maxLimit: 5000 });
   return csvRows([
     [
       'Shipment ID', 'Order ID', 'Order item ID', 'External order ID', 'Provider',
@@ -1499,7 +1516,7 @@ async function summarizeShipments(query = {}, authContext) {
       byCarrier: [],
     };
   }
-  const summary = await repository.summarize(scopedQuery);
+  const summary = await repository.summarize(await withSearch(scopedQuery));
   return {
     total: summary.total || 0,
     trackingPending: summary.byStatus?.[shipmentStatuses.TRACKING_PENDING] || 0,
@@ -1572,6 +1589,7 @@ module.exports = {
   updateMarketplaceConfirmation,
   updateMarketplaceConfirmationStatus,
   listShipments,
+  listTrackingOrders,
   listSummariesByOrderItemIds,
   recheckSelectedShipments,
   recheckSubmittedVendorTracking,

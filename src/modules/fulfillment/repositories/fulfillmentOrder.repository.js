@@ -1,3 +1,4 @@
+const { searchFilter, matchedValues } = require('../../../shared/utils/referenceSearch');
 const mongoose = require('mongoose');
 const { escapeRegex } = require('../../../shared/utils/search');
 const { getPaginationOffset } = require('../../../shared/utils/pagination');
@@ -145,12 +146,13 @@ function progressMatch(progress) {
   }
 }
 
-function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection, sort }) {
+function groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection, sort, searchReferences }) {
   const submission = { $eq: ['$kind', 'submissions'] };
   const shipment = { $eq: ['$kind', 'shipments'] };
   const activeShipment = { $and: [shipment, { $ne: ['$status', statuses.shipments.CANCELLED] }] };
   return { $group: {
     _id: { orderId: '$orderId', shopId: '$shopId' },
+    ...(searchReferences && { searchRows: { $push: { _id: '$_id', orderItemId: '$orderItemId', orderId: '$orderId' } } }),
     externalOrderId: { $max: '$externalOrderId' },
     updatedAt: { $max: '$updatedAt' },
     lastSubmittedAt: { $max: '$lastSubmittedAt' },
@@ -202,6 +204,7 @@ function matchingOrders(query, sources, identity, statuses, selection = false) {
   const trackingNumberRegex = trackingNumber && new RegExp(escapeRegex(trackingNumber), 'i');
   const filter = {
     ...progressMatch(query.progress),
+    ...(query.searchReferences && searchFilter(query, { orderId: 'searchRows.orderId', orderItemId: 'searchRows.orderItemId' }, 'searchRows._id')),
     ...(provider && { providerMatches: 1 }),
     ...(trackingNumberRegex && { trackingNumberMatches: 1 }),
     ...((dateFrom || dateTo) && { updatedAt: updatedAtRange(query) }),
@@ -211,7 +214,8 @@ function matchingOrders(query, sources, identity, statuses, selection = false) {
     ...others.map((source) => ({ $unionWith: {
       coll: source.collection, pipeline: sourceStages(source, identity, query, { selection }),
     } })),
-    groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection, sort: query.sort }),
+    groupStage(statuses, { externalOrderRegex, trackingNumberRegex, provider, selection, sort: query.sort,
+      searchReferences: query.searchReferences }),
     ...(selection ? [{ $match: { ...filter, 'candidates.0': { $exists: true } } }]
       : Object.keys(filter).length ? [{ $match: filter }] : []),
     ...(externalOrderRegex || query.externalOrderIds ? [
@@ -275,10 +279,15 @@ async function list(query, sources, identity, statuses, submissionCollection) {
         } },
       ],
       total: [{ $count: 'count' }],
+      ...(query.batchSearch && { matches: [{ $unwind: '$searchRows' }, { $replaceWith: '$searchRows' },
+        { $match: searchFilter(query) }] }),
     } },
   ];
   const [result] = await mongoose.connection.collection(first.collection).aggregate(pipeline, { allowDiskUse: true }).toArray();
-  return { rows: result?.rows || [], total: result?.total[0]?.count || 0 };
+  return {
+    rows: result?.rows || [], total: result?.total[0]?.count || 0,
+    ...(query.batchSearch && { batchMatched: matchedValues(query, result?.matches || []) }),
+  };
 }
 
 async function listPendingShipmentIds(query, sources, identity, statuses, cancelledCollection, writeShops, paginated) {
@@ -286,7 +295,7 @@ async function listPendingShipmentIds(query, sources, identity, statuses, cancel
   if (!shipment || writeShops?.length === 0) return { rows: [], total: 0 };
   const { externalOrderId, dateFrom, dateTo, trackingNumber, provider } = query;
   // Date, order and tracking searches can match a sibling record in the same fulfillment order.
-  const groupByOrder = Boolean(externalOrderId || query.externalOrderIds || dateFrom || dateTo || trackingNumber);
+  const groupByOrder = Boolean(query.searchReferences || externalOrderId || query.externalOrderIds || dateFrom || dateTo || trackingNumber);
   const pipeline = groupByOrder ? [
     ...matchingOrders(query, sources, identity, statuses, true),
     { $unwind: '$candidates' },

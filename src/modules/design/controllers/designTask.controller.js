@@ -10,6 +10,7 @@ const {
   bulkAssignTasksSchema,
   cancelTaskSchema,
   createTaskSchema,
+  designBatchSchema,
   designFilesQuerySchema,
   exportTasksQuerySchema,
   listTasksQuerySchema,
@@ -30,8 +31,14 @@ const {
 } = require('../validators/designTask.validator');
 const { assertValid } = require('./requestValidation');
 
+function readSearch(req, schema) {
+  const query = assertValid(schema, req.query);
+  if (req.batchSearch) query.batchSearch = assertValid(designBatchSchema, req.batchSearch);
+  return query;
+}
+
 async function listTasks(req, res) {
-  const query = assertValid(listTasksQuerySchema, req.query);
+  const query = readSearch(req, listTasksQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listTasks(query, req.auth),
@@ -39,12 +46,12 @@ async function listTasks(req, res) {
 }
 
 async function listAsinSummary(req, res) {
-  const query = assertValid(asinSummaryQuerySchema, req.query);
+  const query = readSearch(req, asinSummaryQuerySchema);
   res.status(httpStatus.OK).json({ success: true, data: await service.listAsinSummary(query, req.auth) });
 }
 
 async function exportTasksCsv(req, res) {
-  const query = assertValid(exportTasksQuerySchema, req.query);
+  const query = readSearch(req, exportTasksQuerySchema);
   const result = await service.exportTasksCsv(query, req.auth);
   res.setHeader('Content-Type', result.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
@@ -52,7 +59,7 @@ async function exportTasksCsv(req, res) {
 }
 
 async function exportPsdTasksCsv(req, res) {
-  const query = assertValid(listTasksQuerySchema, req.query);
+  const query = readSearch(req, listTasksQuerySchema);
   const result = await service.exportPsdTasksCsv(query, req.auth);
   res.setHeader('Content-Type', result.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
@@ -60,7 +67,7 @@ async function exportPsdTasksCsv(req, res) {
 }
 
 async function exportPsdTasksXlsx(req, res) {
-  const query = assertValid(listTasksQuerySchema, req.query);
+  const query = readSearch(req, listTasksQuerySchema);
   const result = await service.exportPsdTasksXlsx(query, req.auth);
   res.setHeader('Content-Type', result.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
@@ -116,7 +123,7 @@ async function getAssignees(req, res) {
 }
 
 async function getWorkload(req, res) {
-  const query = assertValid(workloadQuerySchema, req.query);
+  const query = readSearch(req, workloadQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.getWorkload(query, req.auth),
@@ -124,7 +131,7 @@ async function getWorkload(req, res) {
 }
 
 async function summarizeTasks(req, res) {
-  const query = assertValid(workloadQuerySchema, req.query);
+  const query = readSearch(req, workloadQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeTasks(query, req.auth),
@@ -255,19 +262,19 @@ async function listSubmissionScores(req, res) {
 }
 
 async function listPsdFiles(req, res) {
-  const query = assertValid(psdFilesQuerySchema, req.query);
+  const query = readSearch(req, psdFilesQuerySchema);
   res
     .status(httpStatus.OK)
     .json({ success: true, data: await service.listPsdFiles(query, req.auth) });
 }
 
 async function listDesignFiles(req, res) {
-  const query = assertValid(designFilesQuerySchema, req.query);
+  const query = readSearch(req, designFilesQuerySchema);
   res.status(httpStatus.OK).json({ success: true, data: await service.listDesignFiles(query, req.auth) });
 }
 
 async function exportDesignFilesCsv(req, res) {
-  const query = assertValid(designFilesQuerySchema, req.query);
+  const query = readSearch(req, designFilesQuerySchema);
   const result = await service.exportDesignFilesCsv(query, req.auth);
   res.setHeader('Content-Type', result.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);

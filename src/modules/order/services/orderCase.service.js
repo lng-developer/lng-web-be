@@ -5,6 +5,7 @@ const { normalizePagination } = require('../../../shared/utils/pagination');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const logger = require('../../../shared/utils/logger');
 const orderAccess = require('./orderAccess.service');
+const { prepareOrderSearch } = require('./orderSearch.service');
 const { addressValidationStatuses, caseStatuses, orderCaseStatuses, orderStatuses, orderItemStatuses } = require('../constants/orderStatuses');
 const { orderTimelineEventTypes } = require('../constants/orderTimelineEventTypes');
 const { orderTimelineSources } = require('../constants/orderTimelineSources');
@@ -57,7 +58,7 @@ function normalizeCasePatch(patch = {}) {
 
 async function emptyCases(query = {}) {
   const { page, limit } = normalizePagination(query);
-  return { items: [], total: 0, page, limit };
+  return { items: [], total: 0, page, limit, ...(query.batchSearch && { batchMatched: [] }) };
 }
 
 async function loadOrder(orderId, session) {
@@ -135,16 +136,12 @@ function appendCaseTimeline(orderCase, eventType, authContext = {}, session) {
 
 async function listOrderCases(query = {}, authContext = {}) {
   const scopedShopIds = orderAccess.getReadableShopIds(authContext);
-  if (scopedShopIds === null) {
-    return toPaginatedOrderCaseDto(await repository.list(query));
+  if (scopedShopIds !== null) {
+    if (!scopedShopIds.length || (query.shopId && !scopedShopIds.includes(String(query.shopId)))) return emptyCases(query);
+    query = { ...query, shopIds: query.shopId ? [query.shopId] : scopedShopIds };
   }
-  if (scopedShopIds.length === 0) return emptyCases(query);
-  if (query.shopId && !scopedShopIds.includes(String(query.shopId))) return emptyCases(query);
-
-  return toPaginatedOrderCaseDto(await repository.list({
-    ...query,
-    shopIds: query.shopId ? [query.shopId] : scopedShopIds,
-  }));
+  const prepared = await prepareOrderSearch({ ...query, search: query.q }, authContext);
+  return toPaginatedOrderCaseDto(await repository.list(prepared));
 }
 
 async function getOrderCase(caseId, authContext = {}) {

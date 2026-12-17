@@ -32,7 +32,10 @@ describe('workScore routes', () => {
       { path: '/:scoreId/override', methods: ['patch'] },
       { path: '/:scoreId/void', methods: ['patch'] },
     ]));
-    expect(routes.some((route) => route.methods.includes('post'))).toBe(false);
+    expect(routes.filter(route => route.methods.includes('post'))).toEqual([
+      { path: '/_search', methods: ['post'] },
+      { path: '/summary/_search', methods: ['post'] },
+    ]);
   });
 
   test('normalizes filters and validates versioned adjustments', () => {

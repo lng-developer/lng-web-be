@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const express = require('express');
 const fs = require('fs');
 const multer = require('multer');
@@ -43,21 +44,21 @@ router.get('/health', (req, res) => {
   res.status(200).json({ module: 'production', status: 'ok' });
 });
 
-router.get(
+registerSearchRoute(router,
   '/tasks',
   authPublic.authenticate,
   requireProductionRead,
   asyncHandler(controller.listTasks),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/summary',
   authPublic.authenticate,
   requireProductionRead,
   asyncHandler(controller.summarizeTasks),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/queue-summary',
   authPublic.authenticate,
   requireProductionRead,
@@ -99,14 +100,14 @@ router.post(
   asyncHandler(controller.bulkPushVendor),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/qc/export',
   authPublic.authenticate,
   requireProductionRead,
   asyncHandler(controller.exportQcTasks),
 );
 
-router.get(
+registerSearchRoute(router,
   '/tasks/export.csv',
   authPublic.authenticate,
   requireProductionRead,

@@ -106,7 +106,7 @@ const listTasksQuerySchema = Joi.object({
   designAssignmentStatus: Joi.string().trim().uppercase().valid('UNASSIGNED', 'ASSIGNED', 'OUTPUT_UPLOADED'),
   sellerCode: Joi.string().trim().uppercase().max(40),
   tab: Joi.string().trim().uppercase().valid('ADDRESS_INVALID', 'FAILED'),
-  search: Joi.string().trim().max(80),
+  search: Joi.string().trim().max(255),
   fileOutput: Joi.string().trim().uppercase().valid('PRESENT', 'MISSING'),
   outputFilename: Joi.string().trim().max(80),
   fileQcStatus: Joi.string().trim().uppercase().valid(...Object.values(productionQcStatuses)),

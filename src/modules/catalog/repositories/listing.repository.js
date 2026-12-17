@@ -265,7 +265,12 @@ function findAssetReference(assetId, listingIds) {
   ] }).select('_id').lean();
 }
 
+function findExternalListingIds(condition, limit) {
+  return Listing.find({ etsyListingId: condition }).select('etsyListingId').limit(limit).lean();
+}
+
 module.exports = {
+  findExternalListingIds,
   claimAsin,
   findAssetReference,
   findIdsBySellerCode,

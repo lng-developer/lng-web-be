@@ -1,4 +1,5 @@
 const express = require('express');
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
 const orderController = require('../controllers/order.controller');
@@ -14,19 +15,19 @@ router.get('/health', (req, res) => {
   res.status(200).json({ module: 'order', status: 'ok' });
 });
 
-router.get(
+registerSearchRoute(router,
   '/',
   authPublic.authenticate,
   requireOrderRead,
   asyncHandler(orderController.listOrders),
 );
-router.get(
+registerSearchRoute(router,
   '/summary',
   authPublic.authenticate,
   requireOrderRead,
   asyncHandler(orderController.getOrderSummary),
 );
-router.get(
+registerSearchRoute(router,
   '/workbench',
   authPublic.authenticate,
   requireOrderRead,
@@ -44,19 +45,19 @@ router.post(
   requireOrderFulfillment,
   asyncHandler(orderController.rebuildOrderWorkbenchProjection),
 );
-router.get(
+registerSearchRoute(router,
   '/export.csv',
   authPublic.authenticate,
   requireOrderRead,
   asyncHandler(orderController.exportOrdersCsv),
 );
-router.get(
+registerSearchRoute(router,
   '/customer-exceptions',
   authPublic.authenticate,
   requireOrderRead,
   asyncHandler(orderController.listCustomerExceptions),
 );
-router.get(
+registerSearchRoute(router,
   '/cases',
   authPublic.authenticate,
   requireOrderRead,

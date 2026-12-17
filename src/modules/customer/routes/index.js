@@ -1,4 +1,5 @@
 const express = require('express');
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
 const controller = require('../controllers/customer.controller');
@@ -11,9 +12,9 @@ router.get('/health', (req, res) => {
   res.status(200).json({ module: 'customer', status: 'ok' });
 });
 
-router.get('/', authPublic.authenticate, requireRead, asyncHandler(controller.listCustomers));
-router.get('/summary', authPublic.authenticate, requireRead, asyncHandler(controller.getSummary));
-router.get('/export.csv', authPublic.authenticate, requireRead, asyncHandler(controller.exportCustomersCsv));
+registerSearchRoute(router, '/', authPublic.authenticate, requireRead, asyncHandler(controller.listCustomers));
+registerSearchRoute(router, '/summary', authPublic.authenticate, requireRead, asyncHandler(controller.getSummary));
+registerSearchRoute(router, '/export.csv', authPublic.authenticate, requireRead, asyncHandler(controller.exportCustomersCsv));
 router.get('/:customerId', authPublic.authenticate, requireRead, asyncHandler(controller.getCustomer));
 router.get('/:customerId/timeline', authPublic.authenticate, requireRead, asyncHandler(controller.listTimeline));
 router.post('/:customerId/notes', authPublic.authenticate, requireWrite, asyncHandler(controller.addNote));

@@ -1,3 +1,4 @@
+const { escapeRegex } = require('../../../shared/utils/search');
 const AdsSpendDaily = require('../models/adsSpendDaily.model');
 const { withDateRange } = require('./importDateRange');
 const FinanceImportBatch = require('../models/financeImportBatch.model');
@@ -328,6 +329,37 @@ async function listImportBatches(query = {}) {
   return toPaginatedResult({ items, total, page, limit });
 }
 
+function transactionSearch(query) {
+  const { search, batchSearch, searchReferences = [] } = query;
+  const term = batchSearch ? { $in: batchSearch.values } : new RegExp(escapeRegex(search), 'i');
+  if (batchSearch?.field === 'orderId') return { externalOrderId: term };
+  // Some refunds are linked only at order level. Never include sibling item rows.
+  const alternatives = [
+    { orderItemId: { $in: searchReferences.map(ref => ref.orderItemId).filter(Boolean) } },
+    { orderItemId: null, orderId: { $in: searchReferences.map(ref => ref.orderId).filter(Boolean) } },
+  ];
+  if (!batchSearch || batchSearch.field === 'sku') alternatives.push({ sku: term });
+  if (!batchSearch) alternatives.push({ externalOrderId: term });
+  return { $or: alternatives };
+}
+
+async function matchedTransactionValues(model, filter, { batchSearch, searchReferences = [] }) {
+  const rows = await model.find(filter).select('orderId orderItemId sku externalOrderId').lean();
+  const direct = new Set();
+  const itemIds = new Set();
+  const orderIds = new Set();
+  for (const row of rows) {
+    if (batchSearch.field === 'orderId') direct.add(row.externalOrderId);
+    if (batchSearch.field === 'sku') direct.add(row.sku);
+    if (row.orderItemId) itemIds.add(String(row.orderItemId));
+    else if (row.orderId) orderIds.add(String(row.orderId));
+  }
+  for (const ref of searchReferences) {
+    if (itemIds.has(String(ref.orderItemId)) || orderIds.has(String(ref.orderId))) direct.add(ref.value);
+  }
+  return batchSearch.values.filter(value => direct.has(value));
+}
+
 async function listImportedData(sourceType, query = {}) {
   const source = importedDataSources[sourceType];
   if (!source) return toPaginatedResult({ items: [], total: 0, page: 1, limit: 20 });
@@ -341,20 +373,23 @@ async function listImportedData(sourceType, query = {}) {
     if (query.linkStatus === 'UNLINKED') filter.orderId = null;
   }
   if (sourceType === 'settlements' && query.settlementId) filter.settlementId = query.settlementId;
-  const [items, total] = await Promise.all([
+  if (query.batchSearch || query.search) filter.$and = [transactionSearch(query)];
+  const [items, total, batchMatched] = await Promise.all([
     source.model.find(filter)
       .sort({ [source.dateField]: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
     source.model.countDocuments(filter),
+    query.batchSearch ? matchedTransactionValues(source.model, filter, query) : null,
   ]);
-  return toPaginatedResult({
+  const result = toPaginatedResult({
     items: sourceType === 'transactions' ? await withTransactionFeeSummaries(items) : items,
     total,
     page,
     limit,
   });
+  return batchMatched ? { ...result, batchMatched } : result;
 }
 
 async function settlementLedgerSummary(filter) {

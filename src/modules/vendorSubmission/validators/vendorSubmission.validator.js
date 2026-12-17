@@ -23,6 +23,7 @@ function validate(schema, payload) {
 }
 
 const listSubmissionsQuerySchema = Joi.object({
+  search: Joi.string().trim().max(255),
   id: objectId,
   status: Joi.string().trim().uppercase().valid(...Object.values(vendorSubmissionStatuses)),
   productionTaskId: objectId,
@@ -44,6 +45,7 @@ const exportSubmissionsQuerySchema = listSubmissionsQuerySchema.keys({
 });
 
 const summaryQuerySchema = Joi.object({
+  search: Joi.string().trim().max(255),
   id: objectId,
   status: Joi.string().trim().uppercase().valid(...Object.values(vendorSubmissionStatuses)),
   shopId: objectId,

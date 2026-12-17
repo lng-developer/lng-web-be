@@ -1,3 +1,5 @@
+const { findFieldReferences, searchFilter, matchedValues } = require('../../../shared/utils/referenceSearch');
+const { referenceFilter } = require('../../../shared/utils/batchSearch');
 const ProductionTask = require('../models/productionTask.model');
 const readLargePage = require('../../../shared/utils/readLargePage');
 const shareInFlight = require('../../../shared/utils/shareInFlight');
@@ -293,6 +295,17 @@ async function listPsdBlockedByExternalOrderId(externalOrderId) {
     .lean();
 }
 
+function findBatchReferences(search, { shopId, shopIds } = {}) {
+  return findFieldReferences(search, {
+    orderId: ['orderItemSnapshot.externalOrderId'],
+    sku: ['orderItemSnapshot.sku', 'listingSnapshot.sku'],
+    asin: ['orderItemSnapshot.asin', 'listingSnapshot.asin'],
+    listingId: ['orderItemSnapshot.externalListingId', 'orderItemSnapshot.etsyListingId', 'listingSnapshot.etsyListingId', 'listingSnapshot.id'],
+  }, (filter, paths, limit) => ProductionTask.find({
+      ...filter, ...(shopId ? { shopId } : shopIds && { shopId: { $in: shopIds } }),
+    }).select(['orderId', 'orderItemId', ...paths].join(' ')).limit(limit).lean());
+}
+
 function buildFilter(query = {}) {
   if (query.sellerOrderItemIds && !query.sellerOrderItemIds.length) return { _id: null };
   const filter = {};
@@ -455,14 +468,21 @@ function buildFilter(query = {}) {
     filter.status = { $in: OUTPUT_UPLOADED_STATUSES };
   }
 
-  const search = normalizeSearchTerm(query.search);
+  if (query.batchSearch) andClauses.push(searchFilter(query));
+  const search = normalizeSearchTerm(query.search, { maxLength: 255 });
   if (search) {
     const regex = new RegExp(escapeRegex(search), 'i');
     andClauses.push({ $or: [
+      ...(query.searchReferences ? [referenceFilter(query.searchReferences)] : []),
       { 'orderItemSnapshot.externalOrderId': regex },
       { 'orderItemSnapshot.externalItemId': regex },
       { 'orderItemSnapshot.sku': regex },
       { 'orderItemSnapshot.asin': regex },
+      { 'orderItemSnapshot.etsyListingId': regex },
+      { 'orderItemSnapshot.externalListingId': regex },
+      { 'listingSnapshot.asin': regex },
+      { 'listingSnapshot.etsyListingId': regex },
+      { 'listingSnapshot.id': regex },
       { 'orderItemSnapshot.title': regex },
       { 'listingSnapshot.sku': regex },
       { 'listingSnapshot.title': regex },
@@ -505,9 +525,17 @@ function urgencyPipeline(filter, skip, limit, projection) {
   ];
 }
 
-async function list(query = {}, { maxLimit = 100 } = {}) {
+async function list(query = {}, options) {
   const filter = buildFilter(query);
+  if (!query.batchSearch) return readList(query, filter, options);
+  const [page, matches] = await Promise.all([
+    readList(query, filter, options),
+    ProductionTask.find(filter).select('orderId orderItemId').lean(),
+  ]);
+  return { ...page, batchMatched: matchedValues(query, matches) };
+}
 
+async function readList(query, filter, { maxLimit = 100 } = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit });
   const table = query.projection === 'table';
   const skip = getPaginationOffset({ page, limit });
@@ -1037,6 +1065,7 @@ function finishQcDispatch(taskId, claimId, retryAt) {
 }
 
 module.exports = {
+  findBatchReferences,
   ensureQcDispatchIndex,
   claimQcDispatch,
   finishQcDispatch,

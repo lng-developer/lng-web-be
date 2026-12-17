@@ -36,6 +36,7 @@ function auditAuth(req) {
 
 async function listShipments(req, res) {
   const query = assertValid(listShipmentsQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listShipments(query, req.auth),
@@ -44,6 +45,7 @@ async function listShipments(req, res) {
 
 async function exportShipmentsCsv(req, res) {
   const query = assertValid(exportShipmentsQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   const csv = await service.exportShipmentsCsv(query, req.auth);
   res
     .status(httpStatus.OK)
@@ -167,6 +169,7 @@ async function runTrackingSyncNow(req, res) {
 
 async function summarizeShipments(req, res) {
   const query = assertValid(summaryQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeShipments(query, req.auth),

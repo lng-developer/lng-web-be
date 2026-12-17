@@ -1,3 +1,4 @@
+const { findFieldReferences, searchFilter, matchedValues } = require('../../../shared/utils/referenceSearch');
 const VendorSubmission = require('../models/vendorSubmission.model');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFields');
@@ -27,9 +28,24 @@ function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
 }
 
+const searchFields = {
+  vendor: ['vendorExternalOrderId', 'vendorOrderCode', 'payloadSnapshot.vendorClientOrderId', 'payloadSnapshot.merchizeExternalOrderId'],
+  orderId: ['payloadSnapshot.orderItem.externalOrderId', 'payloadSnapshot.orderItemSnapshot.externalOrderId',
+    'payloadSnapshot.externalOrderId', 'payloadSnapshot.orderSnapshot.externalOrderId'],
+  sku: ['payloadSnapshot.orderItem.sku', 'payloadSnapshot.orderItemSnapshot.sku'],
+};
+
+function findBatchReferences(search, { shopId, shopIds } = {}) {
+  return findFieldReferences(search, searchFields, (filter, paths, limit) =>
+    VendorSubmission.find({
+      ...filter, ...(shopId ? { shopId } : shopIds && { shopId: { $in: shopIds } }),
+    }).select(['orderId', 'orderItemId', ...paths].join(' ')).limit(limit).lean());
+}
+
 function buildFilter(query = {}) {
   const filter = {};
   if (query.sellerOrderItemIds) filter.$and = [{ orderItemId: { $in: query.sellerOrderItemIds.map(toObjectId) } }];
+  if (query.searchReferences) filter.$and = [...(filter.$and || []), searchFilter(query)];
   if (query.id) filter._id = toObjectId(query.id);
   if (query.status) filter.status = query.status;
   else filter.status = { $ne: vendorSubmissionStatuses.CANCELLED };
@@ -300,18 +316,21 @@ async function listLatestByProductionTaskIds(productionTaskIds = []) {
   return [...latestByTaskId.values()];
 }
 
-async function list(query = {}) {
-  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
+async function list(query = {}, { maxLimit = 100 } = {}) {
+  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit });
   const filter = buildFilter(query);
-  const [items, total] = await Promise.all([
+  const [items, total, matches] = await Promise.all([
     VendorSubmission.find(filter)
       .sort({ updatedAt: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
     VendorSubmission.countDocuments(filter),
+    query.batchSearch && VendorSubmission.find(filter).select('orderId orderItemId').lean(),
   ]);
-  return toPaginatedResult({ items: items.map(readSubmissionSnapshot), total, page, limit });
+  const pageResult = toPaginatedResult({ items: items.map(readSubmissionSnapshot), total, page, limit });
+  if (matches) pageResult.batchMatched = matchedValues(query, matches);
+  return pageResult;
 }
 
 const fulfillmentFields = [
@@ -792,6 +811,7 @@ function rewritePayloadStorage({ mode, ...options }) {
 }
 
 module.exports = {
+  findBatchReferences,
   fulfillmentTableSnapshotFields,
   rewritePayloadStorage,
   fulfillmentCollection: VendorSubmission.collection.name,

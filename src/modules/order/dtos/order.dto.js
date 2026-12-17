@@ -139,6 +139,7 @@ function toOrderListDto(order) {
 
 function toPaginatedOrderDto(result = {}) {
   return {
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: (result.items || []).map(toOrderListDto),
     pagination: toPagination(result),
     tabCounts: result.tabCounts || {},
@@ -616,6 +617,7 @@ function toWorkbenchTableItem(row, order) {
 
 function toOrderWorkbenchDto(result = {}, view) {
   return {
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: (result.items || []).map((row) => {
       const order = view === 'table' ? toWorkbenchTableOrder(row) : toWorkbenchOrder(row);
       const items = (row.items || []).map((item) => view === 'table'
