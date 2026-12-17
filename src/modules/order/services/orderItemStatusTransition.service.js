@@ -103,8 +103,11 @@ function assertKnownStatus(status) {
   }
 }
 
-function canTransition(fromStatus, toStatus, context = {}) {
+function canTransition(fromStatus, toStatus, context = {}, item = {}) {
   if (fromStatus === toStatus) return true;
+  // Replacements can inherit parsed customization while the new item is still NEW.
+  if (context.source === 'ORDER_READINESS' && item.replacementOfOrderItemId
+    && fromStatus === orderItemStatuses.NEW && toStatus === orderItemStatuses.FULFILLMENT_READY) return true;
   if (context.source === 'PRODUCTION' && context.openCase === true
     && fromStatus === orderItemStatuses.READY_TO_SEND_VENDOR
     && toStatus === orderItemStatuses.NEED_PRODUCTION) return true;
@@ -255,7 +258,7 @@ async function transitionItemStatus(orderItemId, targetStatus, context = {}) {
   }
 
   const currentStatus = item.status || orderItemStatuses.NEW;
-  if (!canTransition(currentStatus, targetStatus, context)) {
+  if (!canTransition(currentStatus, targetStatus, context, item)) {
     throw appError('Invalid order item status transition', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR, {
       orderItemId,
       fromStatus: currentStatus,
