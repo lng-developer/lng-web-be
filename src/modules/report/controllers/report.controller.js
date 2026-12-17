@@ -1,3 +1,4 @@
+const { pipeline } = require('node:stream/promises');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const service = require('../services/report.service');
 const {
@@ -78,7 +79,17 @@ async function getFinanceDailyProfit(req, res) {
 }
 
 async function getFinanceOrderProfitability(req, res) {
-  const query = assertValid(financeOrderProfitabilityQuerySchema, req.query);
+  const { format, ...query } = assertValid(financeOrderProfitabilityQuerySchema, req.query);
+  if (format === 'csv') {
+    delete query.page;
+    delete query.limit;
+    const chunks = await service.exportOrderCostCsv(query, auditAuth(req));
+    res.status(httpStatus.OK)
+      .set('Content-Type', 'text/csv; charset=utf-8')
+      .set('Content-Disposition', 'attachment; filename="order-cost.csv"')
+      .set('Cache-Control', 'private, no-store');
+    return pipeline(chunks, res);
+  }
   res
     .status(httpStatus.OK)
     .json({ success: true, data: await service.getFinanceOrderProfitability(query, auditAuth(req)) });

@@ -422,20 +422,18 @@ async function getFinanceDailyProfit(query = {}, authContext) {
   return result;
 }
 
-async function getFinanceOrderProfitability(query = {}, authContext) {
+async function orderProfitabilityQuery(query, authContext) {
   const scopedQuery = applyReportScope(query, authContext, { financeDimensions: true });
-  if (!scopedQuery) return { items: [], pagination: { total: 0, page: 1, limit: 20 }, summaryByCurrency: [] };
-  const itemQuery = query.externalOrderId ? { externalOrderId: query.externalOrderId } : {};
-  const hasItemFilter = Boolean(query.externalOrderId);
-  const orderItemIds = hasItemFilter
-    ? await orderPublic.findItemIds(itemQuery)
-    : null;
-  if (hasItemFilter && !orderItemIds?.length) {
+  if (!scopedQuery || !query.externalOrderId) return scopedQuery;
+  const orderItemIds = await orderPublic.findItemIds({ externalOrderId: query.externalOrderId });
+  return orderItemIds?.length ? { ...scopedQuery, orderItemIds } : null;
+}
+
+async function getFinanceOrderProfitability(query = {}, authContext) {
+  const financeQuery = await orderProfitabilityQuery(query, authContext);
+  if (!financeQuery) {
     return { items: [], pagination: { total: 0, page: query.page || 1, limit: query.limit || 20 }, summaryByCurrency: [] };
   }
-  const financeQuery = orderItemIds
-    ? { ...scopedQuery, orderItemIds }
-    : scopedQuery;
   const result = await financePublic.summarizeOrderProfitability(
     financeQuery,
     systemContext(authContext),
@@ -809,6 +807,47 @@ function csvRows(rows) {
   return rows.map((row) => row.map(csvCell).join(',')).join('\r\n');
 }
 
+async function exportOrderCostCsv(query = {}, authContext) {
+  const scoped = await orderProfitabilityQuery(query, authContext);
+  const batches = scoped ? financePublic.orderProfitabilityBatches(scoped, systemContext(authContext)) : [];
+  return orderCostCsv(batches, query.timeZone);
+}
+
+async function* orderCostCsv(batches, timeZone = 'America/Los_Angeles') {
+  const date = new Intl.DateTimeFormat('sv-SE', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  const amount = value => value == null ? null : value / 100;
+  const safeCell = value => typeof value === 'string' && /^\s*[=+\-@]/.test(value) ? "'" + value : value;
+  yield '\uFEFF' + csvRows([[
+    'Order ID', 'Ordered at (' + timeZone + ')', 'Channel', 'Marketplace', 'Shop', 'Seller code', 'Seller', 'Team',
+    'Department', 'Items', 'SKU', 'Title', 'Quantity', 'Currency', 'Revenue', 'Discount', 'Refund', 'Net revenue',
+    'Marketplace fee', 'Product cost', 'Shipping cost', 'LNG fulfillment fee', 'Vendor additional cost',
+    'Estimated cost', 'Actual vendor total', 'Effective cost', 'Cost variance', 'Profit before ads', 'Margin (%)',
+    'Cost source', 'Fee confidence', 'Missing cost count',
+  ]]) + '\r\n';
+  for await (const batch of batches) {
+    const shops = await shopPublic.findByIds([...new Set(batch.map(row => row.shopId).filter(Boolean))]);
+    const names = new Map(shops.map(shop => [String(shop.id || shop._id), shop.name || shop.code]));
+    const rows = batch.map(raw => {
+      const row = toFinanceOrderProfitabilityDto(raw);
+      const items = key => row.itemThumbnails.map(item => item[key]).join(' | ');
+      return [
+        row.externalOrderId || row.orderId, row.orderedAt ? date.format(new Date(row.orderedAt)) : null,
+        row.salesChannelCode, row.marketplaceCode, names.get(row.shopId) || row.shopId, row.sellerEmployeeCode,
+        row.sellerName, row.teamName, row.departmentName, row.itemCount, items('sku'), items('title'), items('quantity'),
+        row.currency, amount(row.revenueAmount), amount(row.discountAmount), amount(row.refundAmount),
+        amount(row.netRevenueAmount), amount(row.marketplaceFeeAmount), amount(row.costBreakdown.productAmount),
+        amount(row.costBreakdown.shippingAmount), amount(row.lngFulfillmentFeeAmount), amount(row.vendorAdditionalCostAmount),
+        amount(row.estimatedFulfillmentCostAmount), amount(row.actualVendorTotalAmount), amount(row.effectiveFulfillmentCostAmount),
+        amount(row.costVarianceAmount), amount(row.profitBeforeAdsAmount), amount(row.marginBps), row.costSource,
+        row.feeConfidences.join(' | '), row.missingCostCount,
+      ].map(safeCell);
+    });
+    yield csvRows(rows) + '\r\n';
+  }
+}
+
 function statusRows(title, rows = {}) {
   return [[title], ['Status', 'Count'], ...Object.entries(rows)];
 }
@@ -975,6 +1014,7 @@ module.exports = {
   getFinanceByTeam,
   getFinanceDaily,
   getFinanceDailyProfit,
+  exportOrderCostCsv,
   getFinanceOrderProfitability,
   getFilterOptions,
   getOperationsOverview,
