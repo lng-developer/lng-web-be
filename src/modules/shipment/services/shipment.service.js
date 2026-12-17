@@ -252,8 +252,8 @@ async function notifyOrderOwnerOfException(shipment, poll) {
   }
 }
 
-async function appendShipmentTimeline(shipment, eventType, authContext, metadata = {}, idempotencyKey = null, session) {
-  const item = await orderPublic.findItemById(shipment.orderItemId);
+async function appendShipmentTimeline(shipment, eventType, authContext, metadata = {}, idempotencyKey = null, session, knownItem) {
+  const item = knownItem || await orderPublic.findItemById(shipment.orderItemId);
   if (!item) throw notFound('Order item not found');
   const timeline = {
     orderId: shipment.orderId,
@@ -279,7 +279,7 @@ function transitionShipmentItem(shipment, status, poll) {
   return poll ? poll.write(transition) : transition();
 }
 
-async function repairTrackingSideEffects(shipment, carrier, trackingNumber, authContext, poll) {
+async function repairTrackingSideEffects(shipment, carrier, trackingNumber, authContext, poll, item) {
   await transitionShipmentItem(shipment, 'SHIPPED', poll);
   return appendShipmentTimeline(
     shipment,
@@ -293,6 +293,7 @@ async function repairTrackingSideEffects(shipment, carrier, trackingNumber, auth
       status: shipment.status,
     })}`,
     poll?.session,
+    item,
   );
 }
 
@@ -671,6 +672,14 @@ async function resolveSafeShipDate(shipment) {
   if (shipment.status === shipmentStatuses.EXCEPTION) {
     throw conflict('Exception shipment tracking cannot be changed', { status: shipment.status });
   }
+  // Reject a stale shipment before persisting tracking or emitting the update event.
+  const item = await orderPublic.findItemById(shipment.orderItemId);
+  if (!item) throw notFound('Order item not found');
+  if (!orderPublic.canTransitionItemStatus(item.status, 'SHIPPED', { source: 'SHIPMENT' }, item)) {
+    throw conflict('Invalid order item status transition', {
+      orderItemId: shipment.orderItemId, fromStatus: item.status, targetStatus: 'SHIPPED', source: 'SHIPMENT',
+    });
+  }
   const labelDate = amazonShipDate(vendorShipDate) ? asDateOrNull(vendorShipDate) : null;
   const shippedAt = reportedShippedAt || labelDate || observedDispatchedAt || await resolveSafeShipDate(shipment);
   const updated = await writeShipment(poll, repository.updateTrackingIfNotDelivered, shipmentId, {
@@ -710,7 +719,7 @@ async function resolveSafeShipDate(shipment) {
     changes: { status: { from: shipment.status, to: shipmentStatuses.SHIPPED } },
     metadata: { carrier },
   });
-  await repairTrackingSideEffects(updated, carrier, trackingNumber, authContext, poll);
+  await repairTrackingSideEffects(updated, carrier, trackingNumber, authContext, poll, item);
   return toShipmentDto(updated);
 }
 

@@ -2,10 +2,10 @@ const { getPaginationOffset, normalizePagination } = require('../../../shared/ut
 const { recordStatuses } = require('../constants/mappingRule.constants');
 const VendorRoutingRule = require('../models/vendorRoutingRule.model');
 
+const ruleShopFilter = require('./ruleShopFilter');
+
 function scopedFilter(query = {}) {
-  const filter = {};
-  if (query.shopId) filter.shopId = query.shopId;
-  if (query.shopIds) filter.$or = [{ shopId: null }, { shopId: { $in: query.shopIds } }];
+  const filter = ruleShopFilter(query);
   if (query.salesChannelCode) filter.salesChannelCode = String(query.salesChannelCode).trim().toUpperCase();
   if (query.marketplaceCode) filter.marketplaceCode = String(query.marketplaceCode).trim().toUpperCase();
   if (query.productTypeGroupId) filter.productTypeGroupId = query.productTypeGroupId;

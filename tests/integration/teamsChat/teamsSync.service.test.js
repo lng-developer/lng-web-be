@@ -95,6 +95,12 @@ const teamsMessageMappingRepository = require('../../../src/modules/integration/
 const teamsSubscriptionRepository = require('../../../src/modules/integration/teamsChat/repositories/teamsSubscription.repository');
 const graphClient = require('../../../src/modules/integration/teamsChat/services/microsoftGraphClient');
 const teamsSyncService = require('../../../src/modules/integration/teamsChat/services/teamsSync.service');
+
+test('action RBAC rejects conversation sync by a non-member before contacting Teams', async () => {
+  chatPublic.getConversationById.mockResolvedValueOnce({ participantAccountIds: ['member'] });
+  await expect(teamsSyncService.syncInboundMessagesForConversation({ conversationId: 'chat' },
+    { accountId: 'other', actionRbac: true })).rejects.toMatchObject({ statusCode: 403 });
+});
 const { TEAMS_SYNC_DIRECTIONS, TEAMS_SYNC_STATUSES } = require('../../../src/modules/integration/teamsChat/constants/teams.constants');
 
 describe('Teams chat synchronization service', () => {

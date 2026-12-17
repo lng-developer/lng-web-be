@@ -11,6 +11,7 @@ jest.mock('../../../src/modules/order/public', () => ({
   appendTimeline: jest.fn(),
   appendTimelineOnce: jest.fn(),
   findItemById: jest.fn(),
+  canTransitionItemStatus: jest.fn(),
   listItemsByOrder: jest.fn(),
   markOrderDelivered: jest.fn(),
   transitionItemStatus: jest.fn(),
@@ -134,6 +135,7 @@ describe('shipmentWebhook.service', () => {
     shipmentRepository.withTrackingWrite.mockImplementation(mutate => mutate());
     vendorSubmissionPublic.getByProviderExternalOrderId.mockResolvedValue(submission);
     orderPublic.findItemById.mockResolvedValue(item);
+    orderPublic.canTransitionItemStatus.mockReturnValue(true);
     orderPublic.listItemsByOrder.mockResolvedValue([item]);
     orderPublic.markOrderDelivered.mockResolvedValue({});
     orderPublic.transitionItemStatus.mockResolvedValue({});

@@ -39,7 +39,7 @@ async function listPayloads(req, res) {
   const query = assertValid(listPayloadsQuerySchema, req.query);
   const result = await service.listPayloads(query, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toOperationalPageDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOperationalPageDto(result, req.auth) });
 }
 
 async function summarizePayloads(req, res) {
@@ -51,21 +51,21 @@ async function summarizePayloads(req, res) {
 async function retryPayload(req, res) {
   const { payloadId } = assertValid(payloadIdParamSchema, req.params);
   const result = await retryService.retryCustomization(payloadId, req.auth);
-  res.status(httpStatus.OK).json({ success: true, data: { action: result.action, payload: toOperationalCustomizationDto(result.payload) } });
+  res.status(httpStatus.OK).json({ success: true, data: { action: result.action, payload: toOperationalCustomizationDto(result.payload, req.auth) } });
 }
 
 async function getById(req, res) {
   const { payloadId } = assertValid(payloadIdParamSchema, req.params);
   const payload = await service.getById(payloadId, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload) });
+  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload, req.auth) });
 }
 
 async function getByOrderItem(req, res) {
   const { orderItemId } = assertValid(orderItemIdParamSchema, req.params);
   const payload = await service.getByOrderItem(orderItemId, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload) });
+  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload, req.auth) });
 }
 
 async function createPendingPayload(req, res) {
@@ -80,7 +80,7 @@ async function createPendingPayload(req, res) {
     .json({
       success: true,
       data: {
-        payload: toCustomizationPayloadDto(result.payload),
+        payload: toCustomizationPayloadDto(result.payload, req.auth),
         created: result.created,
       },
     });
@@ -91,7 +91,7 @@ async function markNeedsReview(req, res) {
   const { reason } = assertValid(needsReviewSchema, req.body);
   const payload = await service.markNeedsReview(payloadId, reason, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload) });
+  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload, req.auth) });
 }
 
 async function markFailed(req, res) {
@@ -99,7 +99,7 @@ async function markFailed(req, res) {
   const body = assertValid(failedSchema, req.body);
   const payload = await service.markFailed(payloadId, body, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload) });
+  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload, req.auth) });
 }
 
 async function markParsed(req, res) {
@@ -107,7 +107,7 @@ async function markParsed(req, res) {
   const { parsedData } = assertValid(parsedSchema, req.body);
   const payload = await service.markParsed(payloadId, parsedData, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload) });
+  res.status(httpStatus.OK).json({ success: true, data: toCustomizationPayloadDto(payload, req.auth) });
 }
 
 async function downloadAssetsForOrderItem(req, res) {
@@ -123,7 +123,7 @@ async function downloadAssetsForOrderItem(req, res) {
       failedCount: result.failedCount,
       skippedCount: result.skippedCount,
       assets: result.assets,
-      payload: toCustomizationPayloadDto(result.payload),
+      payload: toCustomizationPayloadDto(result.payload, req.auth),
     },
   });
 }
@@ -144,7 +144,7 @@ async function inspectZipForOrderItem(req, res) {
       entries: result.entries,
       warnings: result.warnings,
       errors: result.errors,
-      payload: toCustomizationPayloadDto(result.payload),
+      payload: toCustomizationPayloadDto(result.payload, req.auth),
     },
   });
 }
@@ -163,7 +163,7 @@ async function extractZipImagesForOrderItem(req, res) {
       skippedCount: result.skippedCount,
       failedCount: result.failedCount,
       extractedImages: result.extractedImages,
-      payload: toCustomizationPayloadDto(result.payload),
+      payload: toCustomizationPayloadDto(result.payload, req.auth),
     },
   });
 }

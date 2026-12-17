@@ -3,10 +3,34 @@ const {
   loginSchema,
   googleLoginSchema,
   microsoftLoginSchema,
+  roleCreateSchema,
+  roleUpdateSchema,
+  scopedRolePermissionSchema,
   validate,
 } = require('../../../src/modules/auth/validators/auth.validator');
 
 describe('auth validators', () => {
+  test.each([
+    ['create role', roleCreateSchema, { code: 'EMPTY_ROLE', name: 'Empty role' }],
+    ['update role', roleUpdateSchema, {}],
+    ['set scoped permissions', scopedRolePermissionSchema, {
+      roleId: 'a'.repeat(24), scopeType: 'shop', scopeId: 'b'.repeat(24),
+    }],
+  ])('%s accepts an explicit empty permission list and validates each entry', (_, schema, input) => {
+    const result = validate(schema, { ...input, permissionIds: [] });
+    expect(result.details).toBeNull();
+    expect(result.value.permissionIds).toEqual([]);
+    for (const permissionIds of [['invalid'], [null], ['a'.repeat(24), 'a'.repeat(24)]]) {
+      expect(validate(schema, { ...input, permissionIds }).details).not.toBeNull();
+    }
+  });
+
+  test('editing role metadata leaves the permission list unspecified', () => {
+    const result = validate(roleUpdateSchema, { name: 'Renamed role' });
+    expect(result.details).toBeNull();
+    expect(result.value).not.toHaveProperty('permissionIds');
+  });
+
   test('loginSchema accepts an employee code identifier', () => {
     const { value, details } = validate(loginSchema, {
       identifier: ' j2501 ',

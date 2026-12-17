@@ -4,6 +4,7 @@ const schema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 120 },
   tokenHash: { type: String, required: true, unique: true, select: false },
   tokenHint: { type: String, required: true },
+  capabilities: { type: [String], default: undefined },
   shopId: { type: mongoose.Schema.Types.ObjectId, required: true, index: true },
   environment: { type: String, required: true, enum: ['local', 'development', 'production'], index: true },
   createdByAccountId: { type: mongoose.Schema.Types.ObjectId, required: true },

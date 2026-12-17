@@ -1,6 +1,6 @@
 jest.mock('../../../auth/public', () => ({ canAccessScope: jest.fn() }));
 jest.mock('../sources/manualExcel/manualExcelImport.service', () => ({ prepareQueuedManualExcelOrderReport: jest.fn() }));
-jest.mock('../services/externalOrderImportQueue.service', () => ({ enqueueImportJob: jest.fn() }));
+jest.mock('../services/externalOrderImportQueue.service', () => ({ assertQueueEnabled: jest.fn(), enqueueImportJob: jest.fn() }));
 jest.mock('../repositories/externalOrderImportJob.repository', () => ({}));
 jest.mock('../repositories/externalOrderImportIssue.repository', () => ({}));
 jest.mock('../repositories/externalOrderRawRecord.repository', () => ({}));

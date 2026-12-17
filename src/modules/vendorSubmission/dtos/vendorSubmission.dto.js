@@ -161,7 +161,12 @@ function toFulfillmentSubmissionTableDto(submission, manualVendorIds) {
   };
 }
 
-function toPayloadPreviewDto(snapshot = {}) {
+function toPayloadPreviewDto(snapshot = {}, auth, shopId) {
+  if (auth?.actionRbac && !require('../../auth/public').canAction(auth, 'ORDERS:READ_PII',
+    { scopeType: 'shop', scopeId: toId(shopId) })) {
+    const { vendorClientOrderId, fulfillQty, externalOrderId, provider } = snapshot;
+    return { vendorClientOrderId, fulfillQty, externalOrderId, provider };
+  }
   return stripUnsafe(snapshot);
 }
 
@@ -177,7 +182,18 @@ function toPaginatedResponse(result) {
   };
 }
 
+function toActionResponse(data, auth) {
+  if (!auth?.actionRbac || !data) return data;
+  const { payloadSnapshot, submittedResponse, ...safe } = data;
+  if (payloadSnapshot && require('../../auth/public').canAction(auth, 'VENDOR_SUBMISSIONS:PREVIEW_PAYLOAD',
+    { scopeType: 'shop', scopeId: data.shopId })) {
+    safe.payloadSnapshot = toPayloadPreviewDto(payloadSnapshot, auth, data.shopId);
+  }
+  return safe;
+}
+
 module.exports = {
+  toActionResponse,
   publicFailureDetail,
   stripUnsafe,
   toFulfillmentSubmissionDto,

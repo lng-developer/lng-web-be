@@ -17,6 +17,8 @@ jest.mock('../../../src/modules/order/public', () => ({
   personalSellerItemIds: jest.fn(),
   assertMarketplaceAllowsFulfillment: jest.fn(),
   findById: jest.fn(),
+  findItemsByIds: jest.fn(),
+  canTransitionItemStatus: jest.fn(),
   listItemsByOrder: jest.fn(),
 }));
 
@@ -182,7 +184,12 @@ describe('vendorSubmission.service', () => {
     vendorPublic.listManualVendorIds.mockResolvedValue([]);
     vendorOrderId.allocate.mockResolvedValue('113-TEST-ORDER');
     productionPublic.getTaskById.mockResolvedValue(readyTask);
-    productionPublic.getTasksByOrderId.mockResolvedValue([]);
+    productionPublic.getTasksByOrderId.mockResolvedValue([readyTask]);
+    orderPublic.findItemsByIds.mockImplementation(async ids => ids.map(id => ({
+      _id: id, orderId, status: 'READY_TO_SEND_VENDOR',
+    })));
+    orderPublic.canTransitionItemStatus.mockImplementation((from, to) =>
+      from === 'READY_TO_SEND_VENDOR' && to === 'SENT_TO_VENDOR');
     productionPublic.listTasks.mockResolvedValue({
       items: [{ id: productionTaskId }],
       total: 1,
@@ -224,6 +231,24 @@ describe('vendorSubmission.service', () => {
         response: { success: true, data: { _id: 'MZ-ORDER-1' } },
       })),
     });
+  });
+
+  test.each(['task', 'item', 'bundle'])('refuses dispatch before claiming a stale %s', async (kind) => {
+    if (kind === 'task') {
+      productionPublic.getTasksByOrderId.mockResolvedValue([{ ...readyTask, status: 'NEED_SCALE' }]);
+    } else if (kind === 'item') {
+      orderPublic.findItemsByIds.mockResolvedValue([{ _id: orderItemId, orderId, status: 'IN_PRODUCTION' }]);
+    } else {
+      repository.findById.mockResolvedValue({
+        ...submission,
+        payloadSnapshot: { ...submission.payloadSnapshot, bundledTaskIds: [productionTaskId, '660000000000000000120081'] },
+      });
+    }
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    expect(submitRegistry.getAdapter('MERCHIZE').submitPayload).not.toHaveBeenCalled();
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
   });
 
   test.each(['markSubmitted', 'retry', 'submitToVendor'])('%s blocks marketplace cancellation before vendor writes', async (method) => {
@@ -458,6 +483,7 @@ describe('vendorSubmission.service', () => {
 
   test('bodyless manual confirmation cannot bypass selection checks or seller restrictions', async () => {
     vendorPublic.listManualVendorIds.mockResolvedValue([vendorId]);
+    productionPublic.getTasksByOrderId.mockResolvedValueOnce([]);
     const auth = { permissions: ['VENDOR_SUBMISSIONS:WRITE'] };
     await expect(service.markSubmitted(submissionId, auth)).rejects.toMatchObject({ statusCode: 409 });
     expect(repository.updateById).not.toHaveBeenCalled();

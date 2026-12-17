@@ -189,11 +189,17 @@ function toOrderItemCustomizationViewDto(payload, { includeSourceCustomizationUr
   };
 }
 
-function toCustomizationPayloadDto(payload) {
+function canView(auth, payload, code) {
+  return !auth?.actionRbac || require('../../auth/public').canAction(auth, code,
+    payload.shopId ? { scopeType: 'shop', scopeId: String(payload.shopId) } : { scopeType: 'global' });
+}
+
+function toCustomizationPayloadDto(payload, auth) {
   if (!payload) {
     return null;
   }
 
+  const showRaw = canView(auth, payload, 'CUSTOMIZATIONS:READ_RAW');
   const assets = payload.assets || [];
   const customizedUrlAsset = findCustomizedUrlAsset(assets);
   const customizedUrlMetadata = customizedUrlAsset?.metadata || {};
@@ -208,9 +214,9 @@ function toCustomizationPayloadDto(payload) {
     orderId: toId(payload.orderId),
     shopId: toId(payload.shopId),
     source: payload.source,
-    rawRecordId: toId(payload.rawRecordId),
+    rawRecordId: showRaw ? toId(payload.rawRecordId) : null,
     status: payload.status,
-    assets: stripLocalPath(assets),
+    assets: showRaw ? stripLocalPath(assets) : [],
     downloadedZip: toDownloadedZip(customizedUrlAsset),
     zipInspection: toZipInspection(customizedUrlAsset),
     extractedImages,
@@ -225,7 +231,7 @@ function toCustomizationPayloadDto(payload) {
       extractedImages,
       failedImages,
     },
-    parsedData,
+    parsedData: showRaw ? parsedData : {},
     errorCode: payload.errorCode,
     errorMessage: payload.errorMessage,
     retryCount: payload.retryCount,
@@ -260,7 +266,7 @@ function assetSummary(assets = []) {
   };
 }
 
-function toOperationalCustomizationDto(payload) {
+function toOperationalCustomizationDto(payload, auth) {
   const context = payload.context || {};
   const inputs = payload.parsedData?.amazonCustomization?.customerInputs
     || payload.parsedData?.etsyCustomization?.customerInputs
@@ -282,19 +288,19 @@ function toOperationalCustomizationDto(payload) {
       sku: context.item?.sku || null,
       title: context.item?.title || null,
     },
-    customer: {
+    customer: canView(auth, payload, 'ORDERS:READ_PII') ? {
       name: context.order?.buyer?.name || null,
       email: context.order?.buyer?.emailMasked || null,
-    },
-    shop: { name: context.shop?.name || null },
+    } : {},
+    shop: { ...(auth?.actionRbac && { id: toId(payload.shopId || context.order?.shopId) }), name: context.shop?.name || null },
     inputs: toCustomerInputsView(inputs),
     assets: assetSummary(payload.assets || []),
   };
 }
 
-function toOperationalPageDto(result = {}) {
+function toOperationalPageDto(result = {}, auth) {
   return {
-    items: (result.items || []).map(toOperationalCustomizationDto),
+    items: (result.items || []).map((payload) => toOperationalCustomizationDto(payload, auth)),
     pagination: { total: result.total || 0, page: result.page || 1, limit: result.limit || 20 },
   };
 }

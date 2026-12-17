@@ -31,6 +31,13 @@ const service = require('../../../src/modules/order/services/orderItemStatusTran
 const orderPublic = require('../../../src/modules/order/public');
 
 describe('orderItemStatusTransition.service', () => {
+  test.each([
+    ['SENT_TO_VENDOR', true], ['TRACKING_PENDING', true], ['SHIPPED', true],
+    ['NEW', false], ['CANCELLED', false], ['REFUNDED', false], ['FAILED', false],
+  ])('checks shipment eligibility for %s via the order public port', (status, allowed) => {
+    expect(orderPublic.canTransitionItemStatus(status, 'SHIPPED', { source: 'SHIPMENT' })).toBe(allowed);
+  });
+
   test('only a production case hold can move a ready item back to production', () => {
     const hold = { source: 'PRODUCTION', openCase: true };
     expect(service.canTransition('READY_TO_SEND_VENDOR', 'NEED_PRODUCTION', hold)).toBe(true);

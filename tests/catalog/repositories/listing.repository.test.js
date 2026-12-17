@@ -5,6 +5,7 @@ jest.mock('../../../src/modules/catalog/models/listing.model', () => ({
   aggregate: jest.fn(),
 }));
 
+const { Types } = require('mongoose');
 const Listing = require('../../../src/modules/catalog/models/listing.model');
 const repository = require('../../../src/modules/catalog/repositories/listing.repository');
 
@@ -148,11 +149,21 @@ describe('listing.repository', () => {
     expect(Listing.countDocuments).not.toHaveBeenCalled();
     expect(Listing.aggregate).toHaveBeenCalledTimes(1);
     expect(Listing.aggregate).toHaveBeenCalledWith(expect.arrayContaining([
-      { $match: expect.objectContaining({ shopId: '660000000000000000000201' }) },
+      { $match: expect.objectContaining({ shopId: new Types.ObjectId('660000000000000000000201') }) },
     ]));
     const totals = Listing.aggregate.mock.calls[0][0][1].$facet.totals[0].$group;
     expect(totals.noPsdCount).toEqual({
       $sum: { $cond: [{ $eq: [{ $ifNull: ['$defaultPsdTemplateAssetId', null] }, null] }, 1, 0] },
+    });
+  });
+
+  test('matches assigned shops and listing ids as ObjectIds in the summary', async () => {
+    Listing.aggregate.mockResolvedValue([]);
+    const shopId = new Types.ObjectId();
+    const listingId = new Types.ObjectId();
+    await repository.summarize({ shopIds: [String(shopId)], listingIds: [String(listingId)] });
+    expect(Listing.aggregate.mock.calls[0][0][0]).toEqual({
+      $match: { shopId: { $in: [shopId] }, _id: { $in: [listingId] } },
     });
   });
 

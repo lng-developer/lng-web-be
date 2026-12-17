@@ -24,9 +24,14 @@ async function findByDirectKey(directKey) {
   return Conversation.findOne({ directKey }).lean();
 }
 
-async function listForAccount(accountId, query = {}) {
+async function listAccessForAccount(accountId) {
+  return Conversation.find(buildParticipantFilter(accountId)).select('_id shopId type relatedResource').lean();
+}
+
+async function listForAccount(accountId, query = {}, visibleIds) {
   const { page, limit } = normalizePagination(query);
   const filter = buildParticipantFilter(accountId);
+  if (visibleIds) filter._id = { $in: visibleIds };
   const [items, total] = await Promise.all([
     Conversation.find(filter)
       .sort({ lastMessageAt: -1, updatedAt: -1, _id: -1 })
@@ -57,6 +62,7 @@ module.exports = {
   listIdsForAccount,
   findByDirectKey,
   findById,
+  listAccessForAccount,
   listForAccount,
   updateLastMessage,
 };

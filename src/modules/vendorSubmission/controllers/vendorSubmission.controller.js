@@ -1,4 +1,5 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
+const { toActionResponse } = require('../dtos/vendorSubmission.dto');
 const service = require('../services/vendorSubmission.service');
 const {
   cancelSchema,
@@ -50,21 +51,21 @@ async function exportSubmissionsCsv(req, res) {
 async function getSubmission(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.getSubmission(req.params.id, req.auth),
+    data: toActionResponse(await service.getSubmission(req.params.id, req.auth), req.auth),
   });
 }
 
 async function createFromProductionTask(req, res) {
   res.status(httpStatus.CREATED).json({
     success: true,
-    data: await service.createFromProductionTask(req.params.productionTaskId, auditAuth(req)),
+    data: toActionResponse(await service.createFromProductionTask(req.params.productionTaskId, auditAuth(req)), req.auth),
   });
 }
 
 async function recheckProductionTask(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.recheckProductionTask(req.params.productionTaskId, auditAuth(req)),
+    data: toActionResponse(await service.recheckProductionTask(req.params.productionTaskId, auditAuth(req)), req.auth),
   });
 }
 
@@ -72,7 +73,7 @@ async function recheckReadyProductionTasks(req, res) {
   const query = assertValid(recheckReadyProductionTasksSchema, { ...req.query, ...req.body });
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.recheckReadyProductionTasks(query, auditAuth(req)),
+    data: toActionResponse(await service.recheckReadyProductionTasks(query, auditAuth(req)), req.auth),
   });
 }
 
@@ -87,7 +88,7 @@ async function markSubmitted(req, res) {
   const payload = assertValid(markSubmittedSchema, req.body ?? {});
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.markSubmitted(req.params.id, auditAuth(req), payload),
+    data: toActionResponse(await service.markSubmitted(req.params.id, auditAuth(req), payload), req.auth),
   });
 }
 
@@ -95,7 +96,7 @@ async function markFailed(req, res) {
   const payload = assertValid(markFailedSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.markFailed(req.params.id, payload, auditAuth(req)),
+    data: toActionResponse(await service.markFailed(req.params.id, payload, auditAuth(req)), req.auth),
   });
 }
 
@@ -103,7 +104,7 @@ async function cancel(req, res) {
   const payload = assertValid(cancelSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.cancel(req.params.id, payload, auditAuth(req)),
+    data: toActionResponse(await service.cancel(req.params.id, payload, auditAuth(req)), req.auth),
   });
 }
 
@@ -120,7 +121,7 @@ async function retry(req, res) {
   const payload = assertValid(retrySchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.retry(req.params.id, payload, auditAuth(req)),
+    data: toActionResponse(await service.retry(req.params.id, payload, auditAuth(req)), req.auth),
   });
 }
 
@@ -128,7 +129,7 @@ async function submitToVendor(req, res) {
   const payload = assertValid(submitToVendorSchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.submitToVendor(req.params.id, payload, auditAuth(req)),
+    data: toActionResponse(await service.submitToVendor(req.params.id, payload, auditAuth(req)), req.auth),
   });
 }
 
@@ -136,7 +137,7 @@ async function placeTwinklprintOrder(req, res) {
   const payload = assertValid(placeTwinklprintOrderSchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.placeTwinklprintOrder(req.params.id, payload, auditAuth(req)),
+    data: toActionResponse(await service.placeTwinklprintOrder(req.params.id, payload, auditAuth(req)), req.auth),
   });
 }
 
@@ -144,7 +145,7 @@ async function reconcile(req, res) {
   const payload = assertValid(reconcileSchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.reconcile(req.params.id, payload, auditAuth(req)),
+    data: toActionResponse(await service.reconcile(req.params.id, payload, auditAuth(req)), req.auth),
   });
 }
 

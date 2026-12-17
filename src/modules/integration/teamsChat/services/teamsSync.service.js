@@ -1,4 +1,6 @@
 const config = require('../../../../config');
+const AppError = require('../../../../shared/errors/appError');
+const errorCodes = require('../../../../shared/constants/errorCodes');
 const logger = require('../../../../shared/utils/logger');
 const authPublic = require('../../../auth/public');
 const chatPublic = require('../../../chat/public');
@@ -637,7 +639,7 @@ async function ensureWebhookSubscription() {
   }
 }
 
-async function syncInboundMessagesForConversation({ conversationId, limit = 30 }) {
+async function syncInboundMessagesForConversation({ conversationId, limit = 30 }, auth) {
   if (!config.teams.enabled) {
     return { status: 'DISABLED', syncedCount: 0 };
   }
@@ -648,6 +650,9 @@ async function syncInboundMessagesForConversation({ conversationId, limit = 30 }
   }
 
   const participantAccountIds = (conversation.participantAccountIds || []).map((id) => String(id));
+  if (auth?.actionRbac && (!auth.accountId || !participantAccountIds.includes(String(auth.accountId)))) {
+    throw new AppError('Forbidden', 403, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   const teamsChatId = await resolveTeamsChat({
     conversationId: conversation.id,
     participantAccountIds,

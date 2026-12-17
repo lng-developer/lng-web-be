@@ -32,6 +32,7 @@ jest.mock('../../../src/modules/hr/services/payrollAdjustment.service', () => ({
   cancelAdjustment: jest.fn(), createAdjustment: jest.fn(), createBulkAdjustment: jest.fn(), listAdjustments: jest.fn(), updateAdjustment: jest.fn(),
 }));
 jest.mock('../../../src/modules/hr/services/payrollConfig.service', () => ({
+  DEFAULT_PAYROLL_SETTINGS: jest.requireActual('../../../src/modules/hr/services/payrollConfig.service').DEFAULT_PAYROLL_SETTINGS,
   getPayrollSettings: jest.fn(), updatePayrollSettings: jest.fn(),
 }));
 

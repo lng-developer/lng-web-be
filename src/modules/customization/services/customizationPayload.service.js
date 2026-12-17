@@ -195,6 +195,15 @@ async function createPendingPayload(payload = {}, authContext) {
   await assertOrderItemMatchesPayload(normalizedPayload);
   assertCanAccessShop(normalizedPayload.shopId, ORDER_WRITE_PERMISSION, authContext);
 
+  if (authContext?.actionRbac && normalizedPayload.assets?.length) {
+    const media = require('../../media/public');
+    for (const ref of normalizedPayload.assets) {
+      if (!ref.assetId) continue;
+      const asset = await media.assertMediaAssetExists(ref.assetId);
+      await media.assertAttachableAsset(asset, normalizedPayload.shopId, authContext);
+    }
+  }
+
   if (normalizedPayload.rawCustomization.provider === 'ETSY') {
     const latest = await repository.findByOrderItem(normalizedPayload.orderItemId);
     if (latest?.rawCustomization?.mediaAssets?.length && !normalizedPayload.rawCustomization.mediaAssets?.length) {

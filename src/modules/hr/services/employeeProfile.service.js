@@ -28,16 +28,12 @@ const avatarTypes = new Map([
 ]);
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
-const sensitiveKeys = [
-  'identityCard',
-  'taxIdentification',
-  'socialInsuranceNumber',
-  'bankAccount',
-  'baseCurrency',
-  'baseSalary',
-  'allowances',
-  'responsibilityAllowance',
-];
+const sensitiveGroups = {
+  HR_IDENTITY: ['identityCard', 'taxIdentification', 'socialInsuranceNumber'],
+  HR_BANK: ['bankAccount'],
+  HR_COMPENSATION: ['baseCurrency', 'baseSalary', 'allowances', 'responsibilityAllowance'],
+};
+const sensitiveKeys = Object.values(sensitiveGroups).flat();
 const piiKeys = new Set([
   ...sensitiveKeys,
   'address',
@@ -105,7 +101,21 @@ function hasPermission(authContext, permission) {
   return (authContext?.permissions || []).includes(permission);
 }
 
+function canProfileAction(auth, code, profile) {
+  return authPublic.canAction(auth, code, { scopeType: 'global' })
+    || (profile.teamId && authPublic.canAction(auth, code, { scopeType: 'team', scopeId: profile.teamId }))
+    || (profile.departmentId && authPublic.canAction(auth, code, { scopeType: 'department', scopeId: profile.departmentId }))
+    || (Boolean(profile.accountId) && String(profile.accountId) === String(auth.accountId)
+      && authPublic.canAction(auth, code, { scopeType: 'own' }));
+}
+
+function readSensitiveGroups(auth, profile) {
+  if (!auth.actionRbac) return canReadSensitive(auth);
+  return Object.keys(sensitiveGroups).filter((resource) => canProfileAction(auth, `${resource}:READ`, profile));
+}
+
 function canReadSensitive(authContext) {
+  if (authContext.actionRbac) return Object.keys(sensitiveGroups).some((resource) => authPublic.canAction(authContext, `${resource}:READ`));
   return hasPermission(authContext, hrPermissions.COMPENSATION_READ)
     || hasPermission(authContext, hrPermissions.COMPENSATION_WRITE);
 }
@@ -124,6 +134,13 @@ function canAccessProfile(authContext, profile, permissions) {
 }
 
 function profileCapabilities(profile, authContext) {
+  if (authContext.actionRbac) {
+    return {
+      edit: !profile.isDeleted && canProfileAction(authContext, 'HR_EMPLOYEES:UPDATE', profile),
+      delete: !profile.isDeleted && canProfileAction(authContext, 'HR_EMPLOYEES:DELETE', profile),
+      restore: Boolean(profile.isDeleted) && canProfileAction(authContext, 'HR_EMPLOYEES:RESTORE', profile),
+    };
+  }
   const canWrite = canAccessProfile(authContext, profile, [hrPermissions.EMPLOYEE_WRITE]);
   const isDeleted = Boolean(profile.isDeleted);
   return {
@@ -182,7 +199,15 @@ function assertObjectId(value, field) {
   }
 }
 
-function assertCanWriteSensitive(authContext, payload) {
+function assertCanWriteSensitive(authContext, payload, profile) {
+  if (authContext.actionRbac) {
+    for (const [resource, keys] of Object.entries(sensitiveGroups)) {
+      if (keys.some((key) => Object.hasOwn(payload, key)) && !canProfileAction(authContext, `${resource}:UPDATE`, profile)) {
+        throw forbidden();
+      }
+    }
+    return;
+  }
   const hasSensitivePayload = sensitiveKeys.some((key) => Object.hasOwn(payload || {}, key));
   if (hasSensitivePayload && !hasPermission(authContext, hrPermissions.COMPENSATION_WRITE)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
@@ -313,8 +338,8 @@ async function organizationOptionsForProfiles(profiles) {
 
 async function createProfile(payload, authContext = {}) {
   const normalizedPayload = normalizeProfilePayload(payload);
-  assertCanWriteSensitive(authContext, normalizedPayload);
   const organization = await resolveOrganization(normalizedPayload);
+  assertCanWriteSensitive(authContext, normalizedPayload, { ...normalizedPayload, ...organization });
   assertCanAccessProfile(
     authContext,
     { ...normalizedPayload, ...organization },
@@ -338,18 +363,23 @@ async function createProfile(payload, authContext = {}) {
     await recordProfileAudit('HR_EMPLOYEE_PROFILE_CREATED', profile, authContext, {
       status: profile.status || null,
     });
-    return toEmployeeProfileDetailDto(profile, { includeSensitive: canReadSensitive(authContext) });
+    return toEmployeeProfileDetailDto(profile, { includeSensitive: readSensitiveGroups(authContext, profile) });
   } catch (error) {
     throw duplicateError(error, 'Employee profile has duplicate fields');
   }
 }
 
 async function listProfiles(query = {}, authContext = {}) {
-  if (query.includeDeleted && !hasPermission(authContext, hrPermissions.EMPLOYEE_WRITE)) {
+  if (query.includeDeleted && !(authContext.actionRbac
+    ? authPublic.canAction(authContext, 'HR_EMPLOYEES:LIST_DELETED')
+    : hasPermission(authContext, hrPermissions.EMPLOYEE_WRITE))) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   if (query.includeSensitive && !canReadSensitive(authContext)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
+  if (query.includeDeleted && authContext.actionRbac) {
+    authContext = authPublic.projectAction(authContext, 'HR_EMPLOYEES:LIST+HR_EMPLOYEES:LIST_DELETED', [hrPermissions.EMPLOYEE_READ]);
   }
   const permissions = [
     hrPermissions.EMPLOYEE_READ,
@@ -385,7 +415,7 @@ async function getProfile(profileId, authContext = {}, { includeSensitive = fals
   if (!canAccessProfile(authContext, profile, [hrPermissions.EMPLOYEE_READ, hrPermissions.EMPLOYEE_WRITE])) throw forbidden();
   const organizationsByAccountId = await organizationOptionsForProfiles([profile]);
   return toEmployeeProfileDetailDto(profile, {
-    includeSensitive,
+    includeSensitive: includeSensitive && readSensitiveGroups(authContext, profile),
     capabilities: profileCapabilities(profile, authContext),
     ...organizationOptions(profile, organizationsByAccountId),
   });
@@ -398,6 +428,7 @@ async function getMyProfile(authContext = {}) {
   const profile = await ensureMyProfile(authContext);
   const organizationsByAccountId = await organizationOptionsForProfiles([profile]);
   return toEmployeePersonalProfileDto(profile, {
+    includeSensitive: authContext.actionRbac ? readSensitiveGroups(authContext, profile) : true,
     ...organizationOptions(profile, organizationsByAccountId),
   });
 }
@@ -442,6 +473,7 @@ async function updateMyPersonalProfile(payload = {}, authContext = {}) {
   }
 
   const current = await ensureMyProfile(authContext);
+  if (authContext.actionRbac) assertCanWriteSensitive(authContext, payload, current);
   try {
     const updated = await repository.updateById(current._id || current.id, {
       ...payload,
@@ -449,7 +481,9 @@ async function updateMyPersonalProfile(payload = {}, authContext = {}) {
     });
     const changedFields = Object.keys(payload).sort();
     await recordProfileAudit('HR_EMPLOYEE_PROFILE_PERSONAL_COMPLETED', updated, authContext, { changedFields });
-    return toEmployeePersonalProfileDto({ ...updated, ...payload });
+    return toEmployeePersonalProfileDto({ ...updated, ...payload }, {
+      includeSensitive: authContext.actionRbac ? readSensitiveGroups(authContext, current) : true,
+    });
   } catch (error) {
     throw duplicateError(error, 'Employee profile has duplicate fields');
   }
@@ -458,12 +492,12 @@ async function updateMyPersonalProfile(payload = {}, authContext = {}) {
 async function updateProfile(profileId, payload, authContext = {}) {
   assertObjectId(profileId, 'profileId');
   const normalizedPayload = normalizeProfilePayload(payload);
-  assertCanWriteSensitive(authContext, normalizedPayload);
   const current = await repository.findById(profileId, { includeSensitive: true });
   if (!current || current.isDeleted) {
     throw new AppError('Employee profile not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
   assertCanAccessProfile(authContext, current, [hrPermissions.EMPLOYEE_WRITE]);
+  assertCanWriteSensitive(authContext, normalizedPayload, current);
   assertProfileDateOrder({ ...current, ...normalizedPayload });
 
   const organization = await resolveOrganization({
@@ -476,6 +510,7 @@ async function updateProfile(profileId, payload, authContext = {}) {
     [hrPermissions.EMPLOYEE_WRITE],
   );
 
+  assertCanWriteSensitive(authContext, normalizedPayload, { ...current, ...normalizedPayload, ...organization });
   if (normalizedPayload.accountId && String(normalizedPayload.accountId) !== String(current.accountId)) {
     await assertActiveAccount(normalizedPayload.accountId);
     const existing = await repository.findByAccountId(normalizedPayload.accountId, { includeDeleted: true });
@@ -504,9 +539,9 @@ async function updateProfile(profileId, payload, authContext = {}) {
             await organizationPublic.syncTeamMembership({
               accountId: current.accountId,
               teamId: organization.teamId,
-            }, { session });
+            }, { session, ...(authContext.actionRbac ? { actorAuth: authContext } : {}) });
           } else {
-            await organizationPublic.deactivateTeamMembership(current.accountId, { session });
+            await organizationPublic.deactivateTeamMembership(current.accountId, { session, ...(authContext.actionRbac ? { actorAuth: authContext } : {}) });
           }
         });
       } finally {
@@ -520,7 +555,7 @@ async function updateProfile(profileId, payload, authContext = {}) {
       changedFields,
       sensitiveFieldsChanged: Object.keys(normalizedPayload).some((key) => piiKeys.has(key)),
     });
-    return toEmployeeProfileDetailDto(updated, { includeSensitive: canReadSensitive(authContext) });
+    return toEmployeeProfileDetailDto(updated, { includeSensitive: readSensitiveGroups(authContext, updated) });
   } catch (error) {
     throw duplicateError(error, 'Employee profile has duplicate fields');
   }
@@ -552,7 +587,7 @@ async function storeProfileAvatar(current, file, authContext = {}) {
     await discardAvatarAsset(String(current.avatarAssetId), profileId, 'HR_AVATAR_REPLACED');
   }
   await recordProfileAudit('HR_EMPLOYEE_AVATAR_UPDATED', updated, authContext);
-  return toEmployeeProfileDetailDto(updated, { includeSensitive: canReadSensitive(authContext) });
+  return toEmployeeProfileDetailDto(updated, { includeSensitive: readSensitiveGroups(authContext, updated) });
 }
 
 async function uploadProfileAvatar(profileId, file, authContext = {}) {
@@ -632,6 +667,7 @@ async function restoreProfile(profileId, authContext = {}) {
 }
 
 module.exports = {
+  assertCanWriteSensitive,
   assertCanAccessProfile,
   createProfile,
   deleteProfile,

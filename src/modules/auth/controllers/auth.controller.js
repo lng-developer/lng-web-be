@@ -3,6 +3,7 @@ const config = require('../../../config');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const authManager = require('../services/authManager.service');
+const { visibleSession } = require('../services/actionAccess.service');
 const { getSessionBootstrap } = require('../services/sessionBootstrap.service');
 const { toAccountDto, toNonGlobalScopedAccessDto } = require('../dtos/auth.dto');
 const {
@@ -60,7 +61,7 @@ function setRefreshTokenCookie(res, refreshToken) {
 function respondWithSession(res, session) {
   const { refreshToken, tokenType = 'Bearer', ...data } = session;
   setRefreshTokenCookie(res, refreshToken);
-  res.status(httpStatus.OK).json({ success: true, data: { ...data, tokenType } });
+  res.status(httpStatus.OK).json({ success: true, data: visibleSession({ ...data, tokenType }) });
 }
 
 async function login(req, res) {
@@ -146,14 +147,14 @@ async function me(req, res) {
 
   res.status(httpStatus.OK).json({
     success: true,
-    data: {
-      account: toAccountDto(authModel.account),
+    data: visibleSession({
+      account: toAccountDto(authModel.account, { self: true }),
       roles: authModel.roles,
       permissions: authModel.permissions,
       scopes: toNonGlobalScopedAccessDto(authModel.scopes),
       profileSetupRequired: Boolean(req.auth.profileSetupRequired),
       ...(bootstrap && { bootstrap }),
-    },
+    }),
   });
 }
 
@@ -163,14 +164,14 @@ async function changeOwnPassword(req, res) {
 
   res.status(httpStatus.OK).json({
     success: true,
-    data: toAccountDto(account),
+    data: toAccountDto(account, { self: true }),
   });
 }
 
 async function setInitialPassword(req, res) {
   const payload = assertValid(initialPasswordSchema, req.body);
   const account = await authManager.setInitialPassword(req.auth.accountId, payload, requestContext(req));
-  res.status(httpStatus.OK).json({ success: true, data: toAccountDto(account) });
+  res.status(httpStatus.OK).json({ success: true, data: toAccountDto(account, { self: true }) });
 }
 
 module.exports = {

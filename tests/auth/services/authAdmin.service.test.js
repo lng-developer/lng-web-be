@@ -348,6 +348,31 @@ describe('authAdmin', () => {
     await expect(authAdmin.listAssignableRoles({ roles: ['SUPER_ADMIN'] })).resolves.toHaveLength(2);
   });
 
+  test('permission catalog reflects global delegation limits without widening the actor scope', async () => {
+    const original = process.env.ACTION_RBAC_DELEGABLE;
+    process.env.ACTION_RBAC_DELEGABLE = 'SHOPS:LIST,ORDERS:LIST,ROLES:READ';
+    try {
+      const codes = ['SHOPS:LIST', 'ORDERS:LIST', 'ROLES:READ', 'VENDORS:LIST'];
+      permissionRepository.list.mockResolvedValue({
+        items: codes.map(code => ({ _id: new mongoose.Types.ObjectId(), code })),
+        page: 1, limit: 20, total: 4,
+      });
+      adminReadRepository.permissionUsage.mockResolvedValue({
+        roles: new Map(), scopedRoles: new Map(), assignments: new Map(),
+      });
+      const result = await authAdmin.listPermissions({}, {
+        actionRbac: true, roles: [], permissions: ['SHOPS:LIST', 'ROLES:READ', 'VENDORS:LIST'],
+        scopes: [{ scopeType: 'shop', scopeId: 'shop-a', permissions: ['ORDERS:LIST'] }],
+      });
+      expect(result.items.map(p => p.globalDelegable)).toEqual([true, false, false, false]);
+      const legacy = await authAdmin.listPermissions({});
+      expect(legacy.items[0]).not.toHaveProperty('globalDelegable');
+    } finally {
+      if (original === undefined) delete process.env.ACTION_RBAC_DELEGABLE;
+      else process.env.ACTION_RBAC_DELEGABLE = original;
+    }
+  });
+
   test('listPermissions includes FE usage metadata', async () => {
     permissionRepository.list.mockResolvedValue({
       items: [{
@@ -1221,6 +1246,28 @@ describe('authAdmin', () => {
       roleId,
       permissionIds: [permissionId],
     });
+  });
+
+  test.each(['grant', 'replace', 'remove'])('checks delegated team permissions before implicit %s', async (operation) => {
+    const userRoleId = '507f1f77bcf86cd799439014';
+    const actor = { actionRbac: true, accountId: '507f1f77bcf86cd799439021', permissions: ['TEAM_MEMBERS:ADD'] };
+    accountRepository.findById.mockResolvedValue({ _id: accountId });
+    roleRepository.findByCode
+      .mockResolvedValueOnce({ _id: roleId, code: 'LEADER' })
+      .mockResolvedValueOnce({ _id: userRoleId, code: 'USER' });
+    scopedRolePermissionRepository.findByScopeRole.mockResolvedValue(null);
+    permissionRepository.findByIds.mockImplementation(async ids =>
+      ids.map(id => ({ _id: id, code: 'ACCOUNTS:CREATE' })));
+    const existing = { accountId, roleId: userRoleId, scopeType: 'team', scopeId: teamId, customPermissions: [permissionId] };
+    if (operation === 'grant') {
+      scopedRolePermissionRepository.findByScopeRole.mockResolvedValueOnce({ permissions: [permissionId] });
+    } else {
+      accessAssignmentRepository.findActiveByAccountRoleScope.mockResolvedValueOnce(null).mockResolvedValueOnce(existing);
+    }
+    const change = operation === 'remove' ? authAdmin.deactivateTeamRoleAssignments : authAdmin.ensureTeamLeaderAssignment;
+    await expect(change(accountId, teamId, { authContext: actor })).rejects.toMatchObject({ statusCode: 403 });
+    expect(accessAssignmentRepository.upsertActiveScopedRole).not.toHaveBeenCalled();
+    expect(accessAssignmentRepository.deactivateActiveByAccountRoleScope).not.toHaveBeenCalled();
   });
 
   test('ensureTeamLeaderAssignment creates team scoped leader assignment and removes user assignment', async () => {

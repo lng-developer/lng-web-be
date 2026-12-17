@@ -418,16 +418,25 @@ async function listNormalizationRuleGroups(query = {}, authContext = {}) {
   };
 }
 
+function assertNormalizationKind(rule, authContext) {
+  if (!authContext.actionRbac) return;
+  const resource = authContext.actionPolicy?.split(':')[0];
+  if (resource === 'SEMANTIC_RULES' && rule.matchTarget !== 'LABEL') throw forbidden();
+  if (resource === 'VALUE_ALIASES' && (rule.matchTarget !== 'VALUE' || !rule.normalizedValue)) throw forbidden();
+}
+
 async function getNormalizationRule(ruleId, authContext = {}) {
   assertValidObjectId(ruleId, 'ruleId');
   const rule = await normalizationRepository.findById(ruleId);
   if (!rule) throw notFound('Normalization rule not found');
+  assertNormalizationKind(rule, authContext);
   if (rule.shopId) assertCanAccessShop(rule.shopId, MAPPING_READ, authContext);
   return toNormalizationRuleDto(rule);
 }
 
 async function createNormalizationRule(payload, authContext = {}) {
   const normalized = normalizeRulePayload(payload, { defaults: true });
+  assertNormalizationKind(normalized, authContext);
   assertRuleWriteAccess(normalized.shopId, authContext);
   const created = await withTransaction(async (session) => {
     const rule = await normalizationRepository.create(normalized, { session });
@@ -458,6 +467,8 @@ async function updateNormalizationRule(ruleId, patch, authContext = {}) {
   const updated = await withTransaction(async (session) => {
     const existing = await normalizationRepository.findById(ruleId, { session });
     if (!existing) throw notFound('Normalization rule not found');
+    assertNormalizationKind(existing, authContext);
+    assertNormalizationKind({ ...existing, ...updatePatch }, authContext);
     assertRuleWriteAccess(existing.shopId, authContext);
     const rule = await normalizationRepository.update(ruleId, updatePatch, { session });
     await recordRuleAudit('normalization', ruleId, auditEventForChange('normalization', existing, rule), existing, rule, authContext, session);

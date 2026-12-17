@@ -43,12 +43,31 @@ async function record(payload, { session } = {}) {
   return toAuditEventDto(await repository.upsertByDeduplicationKey(value, { session }));
 }
 
+function permittedEvent(event, authContext) {
+  if (!authContext?.actionRbac) return event;
+  const scope = event.scopeType && event.scopeId
+    ? { scopeType: String(event.scopeType).toLowerCase(), scopeId: event.scopeId }
+    : { scopeType: 'global' };
+  const auth = getAuthPublic();
+  const detail = auth.canAction(authContext, 'AUDIT:READ_DETAIL', scope);
+  const personal = auth.canAction(authContext, 'AUDIT:READ_PERSONAL_DATA', scope);
+  return {
+    ...event,
+    ...(!detail || !personal ? { metadata: {}, changes: null, deduplicationKey: null } : {}),
+    ...(!personal ? {
+      actorSnapshot: {}, actorEmail: null, ipAddress: null, userAgent: null,
+      actorLabel: null, actorEmployeeCode: null, entityLabel: null, scopeLabel: null,
+    } : {}),
+  };
+}
+
 async function listEvents(query, authContext) {
   const scopes = readableScopes(authContext);
   if (scopes && query.scopeId && !scopes.some((scope) => (
     scope.scopeType === query.scopeType && scope.scopeId === query.scopeId
   ))) throw forbidden();
-  return toAuditEventListDto(await repository.list(query, scopes));
+  const result = await repository.list(query, scopes);
+  return toAuditEventListDto({ ...result, items: result.items.map(event => permittedEvent(event, authContext)) });
 }
 
 function csvCell(value) {
@@ -90,7 +109,7 @@ async function exportEventsCsv(query, authContext) {
 async function getEvent(eventId, authContext) {
   const event = await repository.findById(eventId, readableScopes(authContext));
   if (!event) throw notFound();
-  return toAuditEventDto(event);
+  return toAuditEventDto(permittedEvent(event, authContext));
 }
 
 module.exports = { exportEventsCsv, getEvent, listEvents, record };

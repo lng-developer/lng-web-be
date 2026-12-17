@@ -15,6 +15,11 @@ function toId(value) { return value === undefined || value === null ? null : Str
 function activeKey(type, orderItemId) { return `${type}:${orderItemId}`; }
 const MANUAL_VENDOR_SELECTION = 'MANUAL_VENDOR_SELECTION';
 const permissionsByType = { MAPPING: 'MAPPING:WRITE', PRODUCTION: 'PRODUCTION:WRITE', [MANUAL_VENDOR_SELECTION]: 'MAPPING:WRITE' };
+const actionsByType = {
+  MAPPING: 'FULFILLMENT_PLANS:RECHECK',
+  PRODUCTION: 'PRODUCTION:RECHECK',
+  [MANUAL_VENDOR_SELECTION]: 'FULFILLMENT_PLANS:SELECT',
+};
 const PROCESSING_STALE_MS = 5 * 60 * 1000;
 function toDto(job, reused = false) {
   return job && { id: toId(job), orderItemId: toId(job.orderItemId), type: job.type, status: job.status, result: job.result || null, errorMessage: job.errorMessage || null, startedAt: job.startedAt || null, finishedAt: job.finishedAt || null, reused };
@@ -36,7 +41,10 @@ async function enqueueExistingJob(job) {
   }
 }
 
-async function reuseJob(existing, orderItemId, input) {
+async function reuseJob(existing, orderItemId, input, authContext) {
+  if (authContext.actionRbac && String(existing.requestedBy) !== String(authContext.accountId)) {
+    throw new AppError('A recheck is in progress', httpStatus.CONFLICT, true, errorCodes.CONFLICT_ERROR);
+  }
   const manual = existing.type === MANUAL_VENDOR_SELECTION;
   if (manual && (toId(existing.orderItemId) !== orderItemId
     || toId(existing.input?.vendorProductId) !== input.vendorProductId
@@ -53,7 +61,7 @@ async function reuseJob(existing, orderItemId, input) {
 }
 
 async function requestRecheckJob(orderItemId, type, authContext = {}, input) {
-  if (!config.redis.enabled) throw unavailable();
+  if (!config.redis.enabled && !authContext.actionRbac) throw unavailable();
   if (type === MANUAL_VENDOR_SELECTION) assertValidObjectId(orderItemId, 'orderItemId');
   const item = await orderItemRepository.findById(orderItemId);
   if (!item) throw new AppError('Order item not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
@@ -62,13 +70,15 @@ async function requestRecheckJob(orderItemId, type, authContext = {}, input) {
     && !authPublic.canAccessScope(authContext, 'MAPPING:READ', { scopeType: 'shop', scopeId: item.shopId })) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
+  // In action mode only an authorized shop can observe queue availability.
+  if (!config.redis.enabled) throw unavailable();
   const selection = type === MANUAL_VENDOR_SELECTION ? {
     vendorProductId: input.vendorProductId.toLowerCase(), vendorCostCenterId: input.vendorCostCenterId.toLowerCase(),
   } : undefined;
   // Selecting a vendor can reallocate shipping costs on other items of the same order.
   const key = activeKey(type, selection ? toId(item.orderId) : toId(item));
   const existing = await repository.findActive(key);
-  if (existing) return reuseJob(existing, toId(item), selection);
+  if (existing) return reuseJob(existing, toId(item), selection, authContext);
   let job;
   try {
     job = await repository.create({
@@ -78,7 +88,7 @@ async function requestRecheckJob(orderItemId, type, authContext = {}, input) {
   } catch (error) {
     if (!isDuplicateKeyError(error)) throw error;
     const existingJob = await repository.findActive(key);
-    if (existingJob) return reuseJob(existingJob, toId(item), selection);
+    if (existingJob) return reuseJob(existingJob, toId(item), selection, authContext);
     throw error;
   }
   try {
@@ -102,6 +112,9 @@ async function requestRecheckJob(orderItemId, type, authContext = {}, input) {
 async function getRecheckJob(jobId, authContext = {}) {
   const job = await repository.findById(jobId);
   if (!job) throw new AppError('Recheck job not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
+  if (authContext.actionRbac && (!job.requestedBy || String(job.requestedBy) !== String(authContext.accountId))) {
+    throw new AppError('Recheck job not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
+  }
   if (job.type !== MANUAL_VENDOR_SELECTION
     || !authPublic.canAccessScope(authContext, 'MAPPING:WRITE', { scopeType: 'shop', scopeId: job.shopId })) {
     orderAccess.assertCanReadShop(job.shopId, authContext);
@@ -113,8 +126,15 @@ async function processRecheckJob(jobId) {
   const job = await repository.claim(jobId);
   if (!job) return null;
   const manual = job.type === MANUAL_VENDOR_SELECTION;
-  const authContext = { system: true, accountId: job.requestedBy || null, source: manual ? 'MAPPING' : 'ORDER_RECHECK_JOB' };
+  let authContext = { system: true, accountId: job.requestedBy || null, source: manual ? 'MAPPING' : 'ORDER_RECHECK_JOB' };
   try {
+    if (authPublic.actionRbacEnabled?.() && job.requestedBy) {
+      const account = await authPublic.getCurrentAccount(job.requestedBy);
+      const projected = authPublic.projectAction(authPublic.buildAuthContext(account), actionsByType[job.type],
+        [permissionsByType[job.type], ...(manual ? ['MAPPING:READ'] : [])]);
+      assertCanRequest(job.type, job.shopId, projected);
+      authContext = { ...projected, source: authContext.source };
+    }
     let result;
     if (manual) {
       result = await require('../../mapping/public').selectFulfillmentPlan(toId(job.orderItemId), {

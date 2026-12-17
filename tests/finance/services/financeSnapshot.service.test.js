@@ -18,6 +18,7 @@ jest.mock('../../../src/modules/shipment/public', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  ...jest.requireActual('../../../src/modules/auth/services/actionAccess.service'),
   canAccessScope: jest.fn(),
   listOperatingCostAccounts: jest.fn(),
 }));
@@ -385,6 +386,138 @@ describe('financeSnapshot.service', () => {
       createdAt: new Date('2026-07-06T00:00:00.000Z'),
       updatedAt: new Date('2026-07-06T00:00:00.000Z'),
     }));
+  });
+
+  describe('action grants', () => {
+    const readCost = 'FINANCE_SNAPSHOTS:READ_COST';
+    const readProfit = 'FINANCE_SNAPSHOTS:READ_PROFIT';
+    const listing = 'FINANCE_SNAPSHOTS:LIST';
+    const snapshot = {
+      orderId, orderItemId, shopId, currency: 'USD', calculationVersion: 2,
+      customerPaidAmount: 3000, recognizedNetRevenueAmount: 3000, feeAmount: 101,
+      effectiveFulfillmentCostAmount: 1234, estimatedFulfillmentCostAmount: 1200,
+      costVarianceAmount: 34, baseCostAmount: 1000, costLines: [{ amount: 1234 }],
+      actualVendorTotalAmount: 1234, actualVendorShippingAmount: 234,
+      actualVendorAllocation: { amount: 1234 }, costComponents: [{ amount: 1234 }],
+      profitBeforeAdsAmount: 1665, grossMarginBps: 5550,
+    };
+    const aggregate = {
+      orderId, currency: 'USD', revenueAmount: 3000, marketplaceFeeAmount: 101,
+      profitAmount: 1665, marginBps: 5550, knownCostAmount: 1234,
+      baseCostAmount: 1000, totalCostAmount: 1234, additionalFulfillmentCostAmount: 234,
+      totalDeductionAmount: 1335, estimatedFulfillmentCostAmount: 1200, costVarianceAmount: 34,
+    };
+    function reader(permissions, scopes = []) {
+      return authPublic.projectAction({ actionRbac: true, permissions: [listing, ...permissions], scopes }, listing, ['FINANCE:READ']);
+    }
+
+    test('shared grouped pages mask children and currency totals per caller without mutating the cached DTO', async () => {
+      repository.list.mockResolvedValue({ items: [snapshot], groupedRows: [aggregate], total: 1 });
+      repository.summarizeOrderPnl.mockResolvedValue([aggregate]);
+      const [limited, full] = await Promise.all([
+        service.listSnapshots({ groupBy: 'ORDER' }, reader([readProfit])),
+        service.listSnapshots({ groupBy: 'ORDER' }, reader([readCost, readProfit])),
+      ]);
+      expect(repository.list).toHaveBeenCalledTimes(1);
+      expect(full.items[0].children[0].actualVendorCost.totalAmount).toBe(1234);
+      expect(full.summaryByCurrency[0].profitAmount).toBe(1665);
+      expect(limited.items[0]).toMatchObject({
+        cost: { totalCostAmount: null }, margin: { grossProfitAmount: null }, profitBeforeAdsAmount: null,
+        children: [{
+          costComponents: [], costVarianceAmount: null, estimatedFulfillmentCostAmount: null,
+          actualVendorCost: { totalAmount: null, shippingAmount: null, allocation: null },
+          orderPnl: { profitAmount: null, totalDeductionAmount: null, additionalFulfillmentCostAmount: null },
+          cost: { costLines: [], totalCostAmount: null }, revenue: { customerPaidAmount: 3000 },
+        }],
+      });
+      expect(limited.summaryByCurrency[0]).toMatchObject({
+        knownCostAmount: null, baseCostAmount: null, totalCostAmount: null, totalDeductionAmount: null, profitAmount: null,
+      });
+    });
+
+    test('cost permission in one shop never exposes a different shop, unfiltered totals or inferred profit', async () => {
+      const scoped = reader([], [{ scopeType: 'shop', scopeId: shopId, permissions: [readCost] }]);
+      repository.list.mockResolvedValue({ items: [snapshot, { ...snapshot, shopId: orderId }], total: 2 });
+      repository.summarizeOrderPnl.mockResolvedValue([aggregate]);
+      const page = await service.listSnapshots({}, scoped);
+      expect(page.items[0]).toMatchObject({
+        cost: { totalCostAmount: 1234 }, margin: { grossProfitAmount: null }, revenue: { feeAmount: null },
+        orderPnl: { totalDeductionAmount: null, marketplaceFeeAmount: null, profitAmount: null },
+      });
+      expect(page.items[1].cost.totalCostAmount).toBeNull();
+      expect(page.summaryByCurrency[0].totalCostAmount).toBeNull();
+      repository.findByOrderItem.mockResolvedValue(snapshot);
+      financeImportRepository.listSourceReferencesByOrderItem.mockResolvedValue([{ amount: 101 }]);
+      const detail = await service.getSnapshotByOrderItem(orderItemId, scoped);
+      expect(detail.evidence.sourceReferences[0].amount).toBeNull();
+      expect(detail.actualVendorCost.totalAmount).toBe(1234);
+    });
+
+    test('order summary and currency groups include no sensitive totals or source amounts', async () => {
+      repository.listByOrder.mockResolvedValue([snapshot]);
+      const summary = await service.getOrderSummary(orderId, reader([]));
+      for (const row of [summary, summary.summaryByCurrency[0]]) {
+        expect(row).toMatchObject({ totalCostAmount: null, baseCostAmount: null, grossProfitAmount: null, grossMarginBps: null });
+        expect(row.snapshots[0].effectiveFulfillmentCostAmount).toBeNull();
+      }
+    });
+
+    test('batch search and CSV both use the caller permissions', async () => {
+      orderPublic.resolveBatchSearch.mockResolvedValue([{ orderItemId, value: 'sku' }]);
+      repository.listMatchingItemIds.mockResolvedValue([orderItemId]);
+      repository.list.mockResolvedValue({ items: [snapshot], total: 1 });
+      repository.summarizeOrderPnl.mockResolvedValue([aggregate]);
+      const query = { batchSearch: { field: 'sku', values: ['sku'] } };
+      const page = await service.listSnapshots(query, reader([]));
+      expect(page.batchMatched).toEqual(['sku']);
+      expect(page.items[0].profitBeforeAdsAmount).toBeNull();
+      const csv = await service.exportSnapshotsCsv(query, reader([]));
+      expect(csv.split('\r\n')[1].split(',').slice(11, 15)).toEqual(['', '', '', '']);
+    });
+
+    test('workbench cost reads reproject the exact cost grant rather than using the order permission', async () => {
+      const auth = reader([], [{ scopeType: 'shop', scopeId: shopId, permissions: [readCost] }]);
+      await expect(service.listActualFulfillmentTotals([orderItemId], reader([]))).resolves.toEqual([]);
+      expect(repository.listFulfillmentCostFields).not.toHaveBeenCalled();
+      repository.listFulfillmentCostFields.mockResolvedValue([]);
+      await service.listActualFulfillmentTotals([orderItemId], auth);
+      expect(repository.listFulfillmentCostFields).toHaveBeenCalledWith({
+        orderItemIds: [orderItemId], accessOr: [{ shopId }],
+      });
+    });
+
+    test('rejects changed order item ownership before creating a recalculation guard', async () => {
+      const auth = { actionRbac: true, scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['FINANCE:WRITE'] }] };
+      repository.findByOrderItem.mockResolvedValue({ shopId });
+      orderPublic.findItemById.mockResolvedValue({ ...item, shopId: orderId });
+      await expect(service.recalculateOrderItem(orderItemId, auth)).rejects.toMatchObject({ statusCode: 403 });
+      expect(require('../../../src/modules/finance/repositories/financeRecalculationRequest.repository').prepareGuard).not.toHaveBeenCalled();
+      expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
+    });
+
+    test('checks every bulk order scope before any guard, snapshot write or audit', async () => {
+      const second = '660000000000000000140299';
+      orderPublic.listItemsByOrder.mockResolvedValueOnce([item]).mockResolvedValueOnce([{ ...item, shopId: second }]);
+      repository.listByOrderItemIds.mockResolvedValue([]);
+      const auth = { actionRbac: true, scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['FINANCE:WRITE'] }] };
+      await expect(service.recalculateOrders([orderId, second], auth)).rejects.toMatchObject({ statusCode: 403 });
+      expect(require('../../../src/modules/finance/repositories/financeRecalculationRequest.repository').prepareGuard).not.toHaveBeenCalled();
+      expect(repository.upsertByOrderItem).not.toHaveBeenCalled();
+      expect(auditPublic.record).not.toHaveBeenCalled();
+    });
+
+    test('recalculation permission alone exposes neither cost nor profit on item, order or bulk', async () => {
+      orderPublic.listItemsByOrder.mockResolvedValue([item]);
+      repository.listByOrderItemIds.mockResolvedValue([]);
+      const auth = { actionRbac: true, permissions: ['FINANCE:WRITE'] };
+      const result = await service.recalculateOrderItem(orderItemId, auth);
+      expect(result.cost.totalCostAmount).toBeNull();
+      const order = await service.recalculateOrder(orderId, auth);
+      expect(order.snapshots[0].profitBeforeAdsAmount).toBeNull();
+      expect(order.summary).toMatchObject({ baseCostAmount: null, grossProfitAmount: null });
+      const bulk = await service.recalculateOrders([orderId], auth);
+      expect(bulk.succeeded[0].summary).toMatchObject({ baseCostAmount: null, grossProfitAmount: null });
+    });
   });
 
   test('recalculates estimated snapshot from order item and fulfillment plan', async () => {

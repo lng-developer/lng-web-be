@@ -73,7 +73,23 @@ function rotationOffDateKeys(profileId, rotations) {
   )).map((rotation) => rotation.workDateKey);
 }
 
+function globalAction(auth, code) {
+  return require('../../auth/public').canAction(auth, code, { scopeType: 'global' });
+}
+
+function visibleResults(auth, results) {
+  return !auth.actionRbac || (globalAction(auth, 'HR_PAYROLL:LIST_RESULTS') && globalAction(auth, 'HR_PAYROLL:READ_RESULT'))
+    ? results : undefined;
+}
+
 function capabilities(run, authContext = {}) {
+  if (authContext.actionRbac) {
+    return {
+      finalize: run.status === 'DRAFT' && globalAction(authContext, 'HR_PAYROLL:FINALIZE'),
+      markPaid: run.status === 'FINALIZED' && globalAction(authContext, 'HR_PAYROLL:PAY'),
+      email: ['FINALIZED', 'PAID'].includes(run.status) && globalAction(authContext, 'HR_PAYROLL:EMAIL'),
+    };
+  }
   const permissions = authContext.permissions || [];
   return {
     finalize: run.status === 'DRAFT' && permissions.includes(hrPermissions.PAYROLL_FINALIZE),
@@ -155,7 +171,7 @@ async function calculatePayroll({ month, year, profileIds = [], shadow = false }
   }
   const results = calculateResults(inputs, month, year, settings);
 
-  if (shadow) return toShadowPayrollDto({ month, year, results });
+  if (shadow) return toShadowPayrollDto({ month, year, results: visibleResults(actor, results) || [] });
   if (!actor.accountId) throw appError('Payroll actor is required', httpStatus.FORBIDDEN, errorCodes.AUTHORIZATION_ERROR);
 
   const session = await mongoose.startSession();
@@ -181,7 +197,8 @@ async function calculatePayroll({ month, year, profileIds = [], shadow = false }
     });
     const names = await organizationNamesForResults(persistedResults);
     return toPayrollRunDto(run, {
-      results: persistedResults,
+      results: visibleResults(actor, persistedResults),
+      includePayrollSettings: !actor.actionRbac || globalAction(actor, 'HR_PAYROLL_SETTINGS:READ'),
       capabilities: capabilities(run, actor),
       ...names,
     });
@@ -219,7 +236,8 @@ async function getPayrollRun(payrollRunId, authContext = {}) {
   const results = await repository.listResultsByRun(payrollRunId);
   const names = await organizationNamesForResults(results);
   const response = toPayrollRunDto(run, {
-    results,
+    results: visibleResults(authContext, results),
+    includePayrollSettings: !authContext.actionRbac || globalAction(authContext, 'HR_PAYROLL_SETTINGS:READ'),
     capabilities: capabilities(run, authContext),
     ...names,
   });
@@ -296,10 +314,12 @@ async function listPayrollResults(query = {}, authContext = {}) {
   const { teamNamesById, departmentNamesById } = await organizationNamesForResults(result.items);
   const response = {
     items: result.items.map((item) => toPayrollResultDto(item, {
-      markPaid: run.status === 'FINALIZED' && item.status === 'FINALIZED' && (authContext.permissions || []).includes(hrPermissions.PAYROLL_PAY),
+      markPaid: run.status === 'FINALIZED' && item.status === 'FINALIZED' && capabilities(run, authContext).markPaid,
     }, {
       teamName: teamNamesById.get(toId(item.employeeSnapshot?.teamId)) || null,
       departmentName: departmentNamesById.get(toId(item.employeeSnapshot?.departmentId)) || null,
+      includePayrollSettings: !authContext.actionRbac || globalAction(authContext, 'HR_PAYROLL_SETTINGS:READ'),
+      summaryOnly: authContext.actionRbac,
     })),
     summary: result.summary,
     pagination: result.pagination,
@@ -354,8 +374,9 @@ async function getPayrollResult(payrollResultId, authContext = {}) {
   if (!run) throw notFound('Payroll run not found');
   const { teamNamesById, departmentNamesById } = await organizationNamesForResults([result]);
   const response = toPayrollResultDto(result, {
-    markPaid: run.status === 'FINALIZED' && result.status === 'FINALIZED' && (authContext.permissions || []).includes(hrPermissions.PAYROLL_PAY),
+    markPaid: run.status === 'FINALIZED' && result.status === 'FINALIZED' && capabilities(run, authContext).markPaid,
   }, {
+    includePayrollSettings: !authContext.actionRbac || globalAction(authContext, 'HR_PAYROLL_SETTINGS:READ'),
     teamName: teamNamesById.get(toId(result.employeeSnapshot?.teamId)) || null,
     departmentName: departmentNamesById.get(toId(result.employeeSnapshot?.departmentId)) || null,
   });
@@ -401,7 +422,8 @@ async function finalizePayroll({ payrollRunId, expectedVersion }, actor = {}) {
     }
   }));
   return toPayrollRunDto(transitioned.run, {
-    results: transitioned.results,
+    results: visibleResults(actor, transitioned.results),
+    includePayrollSettings: !actor.actionRbac || globalAction(actor, 'HR_PAYROLL_SETTINGS:READ'),
     capabilities: capabilities(transitioned.run, actor),
   });
 }

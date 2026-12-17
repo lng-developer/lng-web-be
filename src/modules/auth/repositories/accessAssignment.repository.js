@@ -118,6 +118,12 @@ async function deactivate(assignmentId, { session } = {}) {
   ).lean();
 }
 
+async function listActiveGlobal(accountIds, { session } = {}) {
+  return AccessAssignment.find({
+    accountId: { $in: accountIds }, scopeType: accessScopeTypes.GLOBAL, status: accessAssignmentStatuses.ACTIVE,
+  }).session(session).lean();
+}
+
 async function deactivateActiveGlobalByAccount(accountId, { session } = {}) {
   return AccessAssignment.updateMany(
     {
@@ -292,6 +298,7 @@ module.exports = {
   findAccountIdsByScopes,
   update,
   deactivate,
+  listActiveGlobal,
   deactivateActiveGlobalByAccount,
   upsertActiveScopedRole,
   deactivateActiveByAccountRoleScope,

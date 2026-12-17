@@ -1,6 +1,6 @@
 # RBAC theo thao tác và phạm vi dữ liệu
 
-**Đề xuất để review, chưa bật trên hệ thống.** Mục tiêu là cấp được một thao tác cho một người tại đúng nơi họ làm việc. Ví dụ, nhân viên CS có thể sửa địa chỉ ở shop A, chỉ xem đơn ở shop B và không được xuất danh sách của cả hai shop.
+**Đã có [bản thử BE và FE tại local](LOCAL.md), mặc định tắt trên các môi trường khác.** Mục tiêu là cấp được một thao tác cho một người tại đúng nơi họ làm việc. Ví dụ, nhân viên CS có thể sửa địa chỉ ở shop A, chỉ xem đơn ở shop B và không được xuất danh sách của cả hai shop.
 
 | Nhu cầu | Tài liệu |
 |---|---|

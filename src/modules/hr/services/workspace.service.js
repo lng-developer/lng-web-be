@@ -1,3 +1,4 @@
+const authPublic = require('../../auth/public');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
@@ -8,6 +9,7 @@ const profileRepository = require('../repositories/employeeProfile.repository');
 const leaveRepository = require('../repositories/leave.repository');
 const overtimeRepository = require('../repositories/overtime.repository');
 const payrollRepository = require('../repositories/payroll.repository');
+const { toPayrollResultDto } = require('../dtos/payroll.dto');
 const attendanceService = require('./attendance.service');
 const profileService = require('./employeeProfile.service');
 const leaveService = require('./leave.service');
@@ -87,15 +89,17 @@ async function getMyWorkspace({ dateKey, year, month, announcementId }, authCont
   const dateKeys = monthDateKeys(year, month);
   const dateFrom = dateKeys[0];
   const dateTo = dateKeys.at(-1);
+  const read = (resource) => !authContext.actionRbac
+    || authPublic.canAction(authContext, `HR_${resource}:READ_SELF`, { scopeType: 'own' });
   const [schedule, attendance, monthlyAttendance, balances, leaveRequests, overtimeRequests, payroll, announcements] = await Promise.all([
-    scheduleResolver.resolveWorkContexts({ profileId, workDateKeys: dateKeys }),
-    attendanceRepository.findByProfileAndWorkDate(profileId, dateKey),
-    attendanceRepository.list({ profileId, dateFrom, dateTo, limit: 100 }),
-    leaveRepository.listBalances({ profileId, year }),
-    leaveRepository.listRequests({ profileId, dateFrom, dateTo, limit: 100 }),
-    overtimeRepository.listRequests({ profileId, dateFrom, dateTo, limit: 100 }),
-    payrollRepository.listResultsForAccount(authContext.accountId, { limit: 1 }),
-    announcementRepository.list({ filter: announcementFilter, limit: 5 }),
+    read('SCHEDULE') ? scheduleResolver.resolveWorkContexts({ profileId, workDateKeys: dateKeys }) : [],
+    read('ATTENDANCE') ? attendanceRepository.findByProfileAndWorkDate(profileId, dateKey) : null,
+    read('ATTENDANCE') ? attendanceRepository.list({ profileId, dateFrom, dateTo, limit: 100 }) : emptyPage(),
+    read('LEAVE_BALANCES') ? leaveRepository.listBalances({ profileId, year }) : [],
+    read('LEAVE') ? leaveRepository.listRequests({ profileId, dateFrom, dateTo, limit: 100 }) : emptyPage(),
+    read('OVERTIME') ? overtimeRepository.listRequests({ profileId, dateFrom, dateTo, limit: 100 }) : emptyPage(),
+    read('PAYROLL') ? payrollRepository.listResultsForAccount(authContext.accountId, { limit: 1 }) : emptyPage(),
+    read('ANNOUNCEMENTS') ? announcementRepository.list({ filter: announcementFilter, limit: 5 }) : emptyPage(),
   ]);
   const attendanceByDate = new Map((monthlyAttendance.items || []).map((item) => [item.workDateKey, item]));
   const calendar = schedule.map((day) => ({
@@ -106,34 +110,41 @@ async function getMyWorkspace({ dateKey, year, month, announcementId }, authCont
   }));
   return {
     dateKey,
-    profile: { id: profileId, employeeCode: profile.employeeCode, fullName: profile.fullName, departmentId: toId(profile.departmentId), teamId: toId(profile.teamId), jobTitle: profile.jobTitle || null, status: profile.status },
+    profile: read('EMPLOYEES') ? { id: profileId, employeeCode: profile.employeeCode, fullName: profile.fullName, departmentId: toId(profile.departmentId), teamId: toId(profile.teamId), jobTitle: profile.jobTitle || null, status: profile.status } : null,
     today: { schedule: schedule.find((item) => item.workDateKey === dateKey) || null, attendance: attendance || null },
     schedule,
     calendar,
     leave: { balances, availableUnits: balances.reduce((sum, item) => sum + (item.availableUnits || 0), 0), requests: leaveRequests.items || [] },
     overtime: { requests: overtimeRequests.items || [] },
-    latestPayroll: payroll.items?.[0] || null,
+    latestPayroll: authContext.actionRbac
+      ? toPayrollResultDto(payroll.items?.[0], undefined, { includePayrollSettings: false })
+      : payroll.items?.[0] || null,
     announcements: announcements.items || [],
   };
 }
 
 async function getTeamWorkspace({ dateKey, teamId, days = 1 }, authContext = {}) {
   const authorizedTeamId = resolveTeamWorkspaceTeamId(teamId, authContext);
-  const attendanceAllowed = hasAny(authContext, [hrTimePermissions.ATTENDANCE_READ, hrTimePermissions.ATTENDANCE_MANAGE]);
-  const leaveAllowed = hasAny(authContext, [hrTimePermissions.LEAVE_READ, hrTimePermissions.LEAVE_APPROVE]);
-  const overtimeAllowed = hasAny(authContext, [hrTimePermissions.OVERTIME_READ, hrTimePermissions.OVERTIME_APPROVE]);
-  const scheduleAllowed = hasAny(authContext, [hrTimePermissions.SCHEDULE_READ, hrTimePermissions.SCHEDULE_WRITE]);
-  const profilesAllowed = hasAny(authContext, [hrPermissions.EMPLOYEE_READ, hrPermissions.EMPLOYEE_WRITE, hrPermissions.CALENDAR_READ, hrPermissions.CALENDAR_WRITE, hrTimePermissions.SCHEDULE_READ, hrTimePermissions.SCHEDULE_WRITE, hrTimePermissions.ATTENDANCE_READ, hrTimePermissions.ATTENDANCE_MANAGE]);
+  const scope = authorizedTeamId ? { scopeType: 'team', scopeId: authorizedTeamId } : { scopeType: 'global' };
+  const section = (action, legacy, previous) => {
+    if (!authContext.actionRbac) return previous ? authContext : null;
+    return authPublic.canAction(authContext, action, scope) ? authPublic.projectAction(authContext, action, [legacy]) : null;
+  };
+  const attendanceAuth = section('HR_ATTENDANCE:READ', hrTimePermissions.ATTENDANCE_READ, hasAny(authContext, [hrTimePermissions.ATTENDANCE_READ, hrTimePermissions.ATTENDANCE_MANAGE]));
+  const leaveAuth = section('HR_LEAVE:READ', hrTimePermissions.LEAVE_READ, hasAny(authContext, [hrTimePermissions.LEAVE_READ, hrTimePermissions.LEAVE_APPROVE]));
+  const overtimeAuth = section('HR_OVERTIME:READ', hrTimePermissions.OVERTIME_READ, hasAny(authContext, [hrTimePermissions.OVERTIME_READ, hrTimePermissions.OVERTIME_APPROVE]));
+  const scheduleAuth = section('HR_SHIFT_ASSIGNMENTS:READ', hrTimePermissions.SCHEDULE_READ, hasAny(authContext, [hrTimePermissions.SCHEDULE_READ, hrTimePermissions.SCHEDULE_WRITE]));
+  const profilesAuth = section('HR_EMPLOYEES:LIST', hrPermissions.EMPLOYEE_READ, hasAny(authContext, [hrPermissions.EMPLOYEE_READ, hrPermissions.EMPLOYEE_WRITE, hrPermissions.CALENDAR_READ, hrPermissions.CALENDAR_WRITE, hrTimePermissions.SCHEDULE_READ, hrTimePermissions.SCHEDULE_WRITE, hrTimePermissions.ATTENDANCE_READ, hrTimePermissions.ATTENDANCE_MANAGE]));
   const query = { ...(authorizedTeamId ? { teamId: authorizedTeamId } : {}), limit: 100 };
   const rangeStart = new Date(`${dateKey}T00:00:00.000Z`);
   rangeStart.setUTCDate(rangeStart.getUTCDate() - days + 1);
   const dateFrom = rangeStart.toISOString().slice(0, 10);
   const [profiles, attendance, leaves, overtime, assignments] = await Promise.all([
-    profilesAllowed ? profileService.listProfiles(query, authContext) : emptyPage(),
-    attendanceAllowed ? attendanceService.listAttendance({ ...query, dateFrom, dateTo: dateKey }, authContext) : emptyPage(),
-    leaveAllowed ? leaveService.listRequests({ ...query, status: 'PENDING' }, authContext) : emptyPage(),
-    overtimeAllowed ? overtimeService.listRequests({ ...query, status: 'PENDING' }, authContext) : emptyPage(),
-    scheduleAllowed ? scheduleService.listAssignments(query, authContext) : emptyPage(),
+    profilesAuth ? profileService.listProfiles(query, profilesAuth) : emptyPage(),
+    attendanceAuth ? attendanceService.listAttendance({ ...query, dateFrom, dateTo: dateKey }, attendanceAuth) : emptyPage(),
+    leaveAuth ? leaveService.listRequests({ ...query, status: 'PENDING' }, leaveAuth) : emptyPage(),
+    overtimeAuth ? overtimeService.listRequests({ ...query, status: 'PENDING' }, overtimeAuth) : emptyPage(),
+    scheduleAuth ? scheduleService.listAssignments(query, scheduleAuth) : emptyPage(),
   ]);
   return { dateKey, rangeDays: days, profiles, attendance, pendingLeaves: leaves, pendingOvertime: overtime, assignments };
 }
