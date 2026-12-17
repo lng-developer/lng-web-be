@@ -12,6 +12,21 @@ const repository = require('../../../src/modules/hr/repositories/attendance.repo
 describe('attendance repository', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  test('queries open punches within the work date range in newest check-in order', async () => {
+    const sort = jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+    AttendanceDaily.find.mockReturnValue({ sort });
+
+    await repository.listOpenByProfileAndDateRange('profile-1', '2026-07-16', '2026-07-19');
+
+    expect(AttendanceDaily.find).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      workDateKey: { $gte: '2026-07-16', $lte: '2026-07-19' },
+      checkInAt: { $ne: null },
+      checkOutAt: null,
+    });
+    expect(sort).toHaveBeenCalledWith({ checkInAt: -1, _id: -1 });
+  });
+
   test('returns summary counts for the filtered attendance list', async () => {
     const lean = jest.fn().mockResolvedValue([]);
     const limit = jest.fn().mockReturnValue({ lean });
