@@ -116,7 +116,7 @@ async function findReadyForMarketplaceUpload(shopId, { limit = 100 } = {}) {
 const amazonTrackingIdentityFields = ['orderItemId', 'externalOrderId'];
 const amazonTrackingDetailFields = [
   'orderId', 'shopId', 'status', 'carrier', 'trackingNumber', 'provider', 'reportedShippedAt', 'observedDispatchedAt',
-  'vendorShipMethod', 'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt', 'trackingChanged',
+  'vendorShipMethod', 'vendorShipDate', 'shippedAt', 'marketplaceConfirmationStatus', 'marketplaceConfirmedAt', 'marketplaceSubmissionId', 'trackingChanged',
 ];
 const amazonTrackingFields = [...amazonTrackingIdentityFields, ...amazonTrackingDetailFields].join(' ');
 const amazonTrackingPendingProjection = Object.fromEntries([
@@ -343,6 +343,7 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
               marketplaceConfirmationStatus: 1, trackingChanged: 1,
               ...(includeAmazonPreview && {
                 shopId: 1, status: 1, provider: 1, vendorShipMethod: 1, orderId: 1, orderItemId: 1, externalOrderId: 1,
+                marketplaceSubmissionId: 1,
               }),
             } },
           ],

@@ -317,11 +317,45 @@ describe('financeImport.service', () => {
     expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
   });
 
-  test('flags a conflicting refund identity before changing financial rows', async () => {
+  test.each([null, 3785, 1790])('keeps two refunds across overlapping reports with prior amount %s', async prior => {
+    const refunds = new Map();
+    const ledger = new Map();
+    const fees = new Map();
+    repository.findRefundByExternalId.mockImplementation(async ({ externalRefundId }) => refunds.get(externalRefundId));
+    repository.upsertRefundRecord.mockImplementation(async row => refunds.set(row.externalRefundId, row));
+    repository.upsertLedgerLine.mockImplementation(async row => ledger.set(row.rawReference.dedupKey, row));
+    repository.upsertFeeLine.mockImplementation(async row => fees.set(row.rawReference.dedupKey, row));
+    repository.listUnallocatedOrderRefunds.mockResolvedValue([]);
+    const run = async (...rows) => {
+      const result = await service.importTransactions([
+        'date/time,transaction status,type,order id,product sales,selling fees,total', ...rows,
+      ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+      expect(result.errors).toEqual([]);
+    };
+    const first = '2026-12-10,Deferred,Refund,114-1,-37.85,1.51,-36.34';
+    const second = '2026-12-11,Deferred,Refund,114-1,-17.90,0.72,-17.18';
+    const released = line => line.replace(/^.*?,Deferred/, '2026-12-16,Released');
+    if (prior) await run(prior === 3785 ? first : second);
+    const [original] = refunds.keys();
+    await run(second, first);
+    await run(released(first), released(second));
+    await run(released(second));
+    await run(second, first);
+    if (prior) expect(refunds.get(original).totalRefundAmount).toBe(prior);
+    expect([...refunds.values()].map(row => row.totalRefundAmount).sort()).toEqual([1790, 3785]);
+    expect([...ledger.values()].map(row => row.transactionStatus)).toEqual(['Released', 'Released']);
+    expect([...fees.values()].map(row => row.totalFeeAmount).sort()).toEqual([-151, -72]);
+    for (const [key, row] of ledger) {
+      expect(refunds.get(key + ':REFUND').totalRefundAmount + fees.get(key + ':SELLING_FEES').totalFeeAmount)
+        .toBe(-row.amount);
+    }
+  });
+
+  test.each(['SKU-1', ''])('rejects a changed amount alone before writing financial rows (sku=%s)', async sku => {
     repository.findRefundByExternalId.mockResolvedValueOnce({ totalRefundAmount: 1000, refundedAt: new Date('2026-11-26'), rawReference: { raw: { 'transaction status': 'Released' } } });
     const result = await service.importTransactions([
       '"date/time","transaction status","type","order id","sku","product sales","total"',
-      '"2026-11-27","Released","Refund","114-1","SKU-1","-20.00","-20.00"',
+      `"2026-11-27","Released","Refund","114-1","${sku}","-20.00","-20.00"`,
     ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
     expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('Ambiguous refund identity') })]));
     expect(repository.upsertLedgerLine).not.toHaveBeenCalled();
@@ -804,6 +838,40 @@ describe('financeImport.service', () => {
         deduplicationKey: 'finance-import:660000000000000000140011:completed',
       }), {});
       expect(JSON.stringify(auditPublic.record.mock.calls[0])).not.toMatch(/raw|fileBytes|settlementId|totalAmount/i);
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('a failed-row retry verifies the report and uses its other refunds only as identity evidence', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'refund-retry-'));
+    const filePath = path.join(directory, 'transactions.csv');
+    const text = [
+      'date/time,transaction status,type,order id,product sales,selling fees,total',
+      '2026-12-16,Released,Refund,114-1,-37.85,1.51,-36.34',
+      '2026-12-16,Released,Refund,114-1,-17.90,0.72,-17.18',
+    ].join('\n');
+    fs.writeFileSync(filePath, text);
+    const batchId = '660000000000000000140013';
+    const batch = {
+      ...context, _id: batchId, dryRun: false, sourceType: 'TRANSACTIONS', status: 'PARTIAL_FAILED',
+      sourceAssetId: '660000000000000000140010', originalFilename: 'transactions.csv',
+      contentHash: require('crypto').createHash('sha256').update(text).digest('hex'),
+      errorCount: 1, skippedRows: 1, errors: [{ row: 'transaction:3', message: 'Ambiguous refund identity' }],
+    };
+    repository.findImportBatchById.mockResolvedValue(batch);
+    repository.findRefundByExternalId.mockResolvedValueOnce({ totalRefundAmount: 3785, refundedAt: new Date('2026-12-16') });
+    repository.listUnallocatedOrderRefunds.mockResolvedValue([]);
+    mediaPublic.withAssetLocalReadFile.mockImplementation((id, read) => read({ localPath: filePath }));
+    const retry = () => service.retryImportBatch(batchId, { system: true }, null, { failedRowsOnly: true });
+    try {
+      await expect(retry()).resolves.toMatchObject({ status: 'COMPLETED', processedRows: 1, validRows: 1 });
+      expect(repository.upsertRefundRecord).toHaveBeenCalledTimes(1);
+      expect(repository.upsertRefundRecord).toHaveBeenCalledWith(expect.objectContaining({ totalRefundAmount: 1790 }));
+      expect(repository.upsertLedgerLine).toHaveBeenCalledTimes(1);
+      fs.appendFileSync(filePath, '\nchanged');
+      await expect(retry()).rejects.toThrow(/checksum/i);
+      expect(repository.upsertRefundRecord).toHaveBeenCalledTimes(1);
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }

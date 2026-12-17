@@ -10,6 +10,11 @@ async function findById(id) {
   return AmazonTrackingSubmission.findById(id).lean();
 }
 
+async function findShipDatesByIds(shopId, submissionIds) {
+  return AmazonTrackingSubmission.find({ shopId, _id: { $in: submissionIds } })
+    .select('rows.shipmentId rows.shipDate').lean();
+}
+
 async function findDraftByChecksum(shopId, checksum) {
   return AmazonTrackingSubmission.findOne({ shopId, checksum, status: 'DRAFT', explicitTrackingData: true }).lean();
 }
@@ -53,6 +58,7 @@ module.exports = {
   withTransaction,
   create,
   findById,
+  findShipDatesByIds,
   findDraftByChecksum,
   findByCommandId,
   updateById,

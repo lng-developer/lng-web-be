@@ -126,6 +126,44 @@ describe('orderImportService', () => {
     expect(catalogPublic.getListingSummariesByIds).not.toHaveBeenCalled();
   });
 
+  test('batch skips cancelled orders with new line IDs but still checks active orders for ASIN changes', async () => {
+    const dto = {
+      ...oneItemDto, externalStatus: 'SHIPPED',
+      items: [{ ...oneItemDto.items[0], externalItemId: 'new-line', asin: 'B0H7QZQX6H' }],
+    };
+    orderRepository.listImportIdentities.mockResolvedValueOnce([
+      { _id: 'cancelled', externalOrderId: dto.externalOrderId, shopId: dto.shopId, status: 'CANCELLED', externalStatus: 'SHIPPED' },
+      { _id: 'active', externalOrderId: 'active', shopId: dto.shopId, status: 'PROCESSING', externalStatus: 'SHIPPED' },
+    ]);
+    orderItemRepository.listImportAsinsByOrderIds.mockResolvedValueOnce([]);
+    await expect(orderImportService.listUnchangedAmazonImportOrders([dto, { ...dto, externalOrderId: 'active' }]))
+      .resolves.toEqual([{ externalOrderId: dto.externalOrderId, orderId: 'cancelled' }]);
+    expect(orderItemRepository.listImportAsinsByOrderIds).toHaveBeenCalledWith(['active']);
+  });
+
+  test.each([false, true])('ignores a new extension line on a cancelled order (concurrent cancellation: %s)', async (concurrent) => {
+    const order = { _id: 'order-1', shopId: oneItemDto.shopId, status: 'CANCELLED', externalStatus: 'UNSHIPPED' };
+    if (concurrent) {
+      orderRepository.findByExternalIdentity.mockResolvedValueOnce({ ...order, status: 'PROCESSING' });
+      orderRepository.updateFromExternalImport.mockResolvedValueOnce(null);
+    }
+    orderRepository.findByExternalIdentity.mockResolvedValueOnce(order);
+    orderRepository.updateFromExternalImport.mockResolvedValue(order);
+    orderItemRepository.findByExternalIdentity.mockResolvedValue(null);
+    orderItemRepository.create.mockResolvedValue({ _id: 'unexpected', orderId: order._id });
+    const result = await orderImportService.importExternalOrder({
+      ...oneItemDto, externalStatus: 'SHIPPED', shippingAddress: { addressLine1: 'Updated street' },
+      items: [{ ...oneItemDto.items[0], externalItemId: 'new-line', asin: 'B0H7QZQX6H' }],
+    });
+    expect(result).toMatchObject({ orderId: order._id, skipped: true, updated: false, itemResults: [] });
+    expect(orderRepository.updateFromExternalImport).toHaveBeenCalledTimes(concurrent ? 1 : 0);
+    expect(orderItemRepository.create).not.toHaveBeenCalled();
+    expect(orderItemRepository.updateFromExternalImport).not.toHaveBeenCalled();
+    expect(orderItemStatusTransitionService.syncParentOrderStatus).not.toHaveBeenCalled();
+    expect(require('../../src/modules/order/services/amazonOrderStatus.service').reconcile).not.toHaveBeenCalled();
+    expect(orderWorkbenchProjectionService.rebuildOrderWorkbenchProjection).not.toHaveBeenCalled();
+  });
+
   test('an unchanged Amazon status cannot hide a changed apartment in a batch', async () => {
     const shippingAddress = { addressLine1: '123 Main St', addressLine2: 'Apt 1', countryCode: 'US' };
     orderRepository.listImportIdentities.mockResolvedValueOnce([{

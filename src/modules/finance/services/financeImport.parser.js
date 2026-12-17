@@ -159,6 +159,17 @@ function toTransactionRow(raw, importKey) {
   return row;
 }
 
+function refundGross(row) {
+  return Math.abs((row.productSalesAmount || 0) + (row.shippingCreditsAmount || 0) + (row.otherAmount || 0));
+}
+
+function splitRefundKey(row) {
+  if (!row.dedupKey || !row.externalOrderId || row.externalOrderId === '---' || row.sku || row.externalItemId
+    || String(row.transactionType).trim().toUpperCase() !== 'REFUND' || !(row.productSalesAmount < 0)) return null;
+  const amount = refundGross(row);
+  return amount ? crypto.createHash('sha256').update(`${row.dedupKey}:refund:${amount}`).digest('hex') : null;
+}
+
 function parseTransactionCsv(text) {
   const lines = splitDelimitedRecords(text);
   const headerIndex = lines.findIndex((line) => ['date/time', 'date'].includes(key(parseDelimitedLine(line)[0])));
@@ -304,7 +315,9 @@ module.exports = {
   parseDelimitedLine,
   parseSettlementTxt,
   parseTransactionCsv,
+  refundGross,
   splitDelimitedRecords,
+  splitRefundKey,
   percentToBps,
   rowObject,
   toAdsRow,
