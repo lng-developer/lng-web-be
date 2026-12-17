@@ -30,6 +30,7 @@ jest.mock('../../../src/modules/organization/public', () => ({
 }));
 
 jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository', () => ({
+  updateActualVendorCost: jest.fn(),
   snapshotCollection: 'financesnapshots',
   findByOrderItem: jest.fn(),
   list: jest.fn(),
@@ -303,6 +304,43 @@ describe('financeSnapshot.service', () => {
       ],
     },
   };
+
+  describe('shipped vendor rematch', () => {
+    const charge = { currency: 'USD', totalAmount: 770, allocation: { vendorOrderId: 'old' } };
+    const input = { expectedAmount: 770, currency: 'USD', shipmentId: 'shipment' };
+    const writer = { permissions: ['FINANCE:WRITE'] };
+    const release = (refundAmount, actor = writer) => service.releaseVendorCostForRematch(orderItemId,
+      { vendorCost: charge }, { ...input, refundAmount }, actor, transactionSession);
+
+    beforeEach(() => {
+      repository.findByOrderItem.mockResolvedValue({ orderItemId, customerPaidAmount: 2765, feeAmount: 287,
+        currency: 'USD', shipmentId: 'shipment', actualVendorTotalAmount: 770, actualVendorCurrency: 'USD',
+        actualVendorAllocation: charge.allocation, totalCostAmount: 745 });
+      repository.updateActualVendorCost.mockImplementation(async (_, patch) => patch);
+    });
+
+    test.each([[770, 0], [200, 570], [0, 770]])('refund %i retains %i once through reprice and new charge', async (refund, retained) => {
+      await release(refund);
+      const [, patch, options] = repository.updateActualVendorCost.mock.calls[0];
+      expect(options.session).toBe(transactionSession);
+      expect(patch).toMatchObject({ retainedVendorCostAmount: retained, actualVendorTotalAmount: null,
+        actualVendorAllocation: null, shipmentId: null, totalCostAmount: null });
+      const { calculateSnapshotFinancials } = require('../../../src/modules/finance/services/financeCalculation.service');
+      const next = { ...patch, customerPaidAmount: 2765, feeAmount: 287, costStatus: 'PRESENT', totalCostAmount: 800 };
+      expect(calculateSnapshotFinancials(next).effectiveFulfillmentCostAmount).toBe(800 + retained);
+      const actual = { ...next, actualVendorTotalAmount: 900 };
+      expect(calculateSnapshotFinancials(actual).profitBeforeAdsAmount).toBe(1578 - retained);
+      expect(calculateSnapshotFinancials({ ...actual, ...calculateSnapshotFinancials(actual) }).effectiveFulfillmentCostAmount).toBe(900 + retained);
+    });
+
+    test('rejects unverified, excessive and stale refunds', async () => {
+      await expect(release(770, { permissions: ['FINANCE:READ'] })).rejects.toMatchObject({ statusCode: 403 });
+      await expect(release(771)).rejects.toThrow();
+      repository.findByOrderItem.mockResolvedValueOnce({ actualVendorTotalAmount: 800 });
+      await expect(release(770)).rejects.toThrow();
+      expect(repository.updateActualVendorCost).not.toHaveBeenCalled();
+    });
+  });
 
   beforeEach(() => {
     jest.resetAllMocks();

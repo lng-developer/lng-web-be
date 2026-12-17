@@ -2297,10 +2297,10 @@ async function getFulfillmentPlanForOrderItem(orderItemId, authContext) {
   return toFulfillmentPlanDto(await repository.findActiveByOrderItem(orderItemId));
 }
 
-async function resetFulfillmentPlanForVendorRematch(orderItemId, authContext = {}) {
+async function resetFulfillmentPlanForVendorRematch(orderItemId, authContext = {}, session) {
   const item = await loadOrderItem(orderItemId);
   await assertCanAccessShop(item.shopId, MAPPING_WRITE, authContext);
-  const existing = await repository.findByOrderItem(orderItemId);
+  const existing = await repository.findByOrderItem(orderItemId, { session });
   if (!existing) throw notFound('Fulfillment plan not found');
   const plan = await repository.upsertByOrderItem(orderItemId, {
     ...existing,
@@ -2312,8 +2312,10 @@ async function resetFulfillmentPlanForVendorRematch(orderItemId, authContext = {
     resolvedAt: null,
     blockingReasons: ['VENDOR_REMATCH_REQUIRED'],
     snapshot: { ...existing.snapshot, vendor: null, vendorProduct: null, vendorCostCenter: null, costEstimate: null },
-  });
-  await syncWorkbenchFulfillmentPlan(plan);
+  }, ...(session ? [{ session }] : []));
+  await syncWorkbenchFulfillmentPlan(plan, session ? { session } : {});
+  // The transaction owner refreshes the order totals after commit.
+  if (session) return toFulfillmentPlanDto(plan);
   if (typeof orderPublic.refreshFulfillmentStatusesForOrder === 'function') {
     await orderPublic.refreshFulfillmentStatusesForOrder(plan.orderId);
   } else if (typeof orderPublic.updateCostCenterStatusForOrder === 'function') {

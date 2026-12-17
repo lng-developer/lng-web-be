@@ -50,7 +50,9 @@ function withTrackingWrite(mutate) {
 }
 
 async function create(payload, session) {
-  const shipment = await new Shipment(payload).save({ session });
+  const prior = await Shipment.findOne({ orderItemId: payload.orderItemId, vendorRematched: true,
+    marketplaceConfirmationStatus: 'CONFIRMED' }, '_id', { session }).lean();
+  const shipment = await new Shipment(prior ? { ...payload, trackingChanged: true } : payload).save({ session });
   return shipment.toObject();
 }
 
@@ -64,7 +66,7 @@ async function findActiveByVendorSubmission(vendorSubmissionId, session) {
 }
 
 async function findByOrderItem(orderItemId) {
-  return Shipment.findOne({ orderItemId }).sort({ updatedAt: -1 }).lean();
+  return Shipment.findOne({ orderItemId, vendorRematched: { $ne: true } }).sort({ updatedAt: -1 }).lean();
 }
 
 async function hasTrackedShipment(orderItemId) {
