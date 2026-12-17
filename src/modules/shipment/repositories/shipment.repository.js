@@ -1,3 +1,4 @@
+const { findFieldReferences, searchFilter, matchedValues } = require('../../../shared/utils/referenceSearch');
 const Shipment = require('../models/shipment.model');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
@@ -9,9 +10,24 @@ function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
 }
 
+const searchFields = {
+  tracking: ['trackingNumber'],
+  vendor: ['vendorExternalOrderId', 'vendorOrderCode', 'vendorOrderReference'],
+  orderId: ['externalOrderId'],
+};
+
+function findBatchReferences(search, { shopId, shopIds, bySubmission = false } = {}) {
+  const recordKey = bySubmission ? 'vendorSubmissionId' : '_id';
+  return findFieldReferences(search, searchFields, (filter, paths, limit) =>
+    Shipment.find({
+      ...filter, ...(shopId ? { shopId } : shopIds && { shopId: { $in: shopIds } }),
+    }).select([recordKey, 'orderId', 'orderItemId', ...paths].join(' ')).limit(limit).lean(), recordKey);
+}
+
 function buildFilter(query = {}) {
   const filter = {};
   if (query.sellerOrderItemIds) filter.$and = [{ orderItemId: { $in: query.sellerOrderItemIds.map(toObjectId) } }];
+  if (query.searchReferences) filter.$and = [...(filter.$and || []), searchFilter(query)];
   if (query.id) filter._id = toObjectId(query.id);
   if (query.status) filter.status = query.status;
   if (query.provider) filter.provider = String(query.provider).trim().toUpperCase();
@@ -269,7 +285,8 @@ async function summarizeAmazonPendingPreview(shopId, { orderItemCollection, repl
   return { rows: preview.rows, counts: { all, pending, confirmed }, totalShipments, totalOrders, confirmedOrders };
 }
 
-async function listTrackingOrders({ shopId, page, limit, filter, status, search, sort, includeAmazonPreview }, orderCollection) {
+async function listTrackingOrders(query, orderCollection) {
+  const { shopId, page, limit, filter, status, search, sort, includeAmazonPreview, batchSearch } = query;
   const scope = { shopId: toObjectId(shopId), status: shipmentStatuses.SHIPPED, trackingNumber: /\S/ };
   const statusMatches = [];
   if (filter === 'PENDING') statusMatches.push({ $ne: ['$confirmation', 'CONFIRMED'] });
@@ -280,6 +297,13 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
   const searchMatches = search ? { $or: ['$marketplaceOrderId', '$trackingNumber', '$carrier'].map(input => ({
     $regexMatch: { input: asString(input), regex: escapeRegex(search), options: 'i' },
   })) } : true;
+  const orderIds = batchSearch?.field === 'orderId' && batchSearch.values;
+  const searchConditions = query.searchReferences && [searchFilter(query, {
+    orderId: 'searchRows.orderId', orderItemId: 'searchRows.orderItemId',
+  }, 'searchRows._id')];
+  if (orderIds) searchConditions.push({ externalOrderId: { $in: orderIds }, 'searchRows.0': { $exists: true } });
+  if (searchConditions && !batchSearch) searchConditions.push({ matched: 1 });
+  const matched = searchConditions ? { $or: searchConditions } : { matched: 1 };
   const ordering = sort
     ? [{ $set: { missingDeadline: { $eq: ['$shipByDate', null] } } }, {
       $sort: { missingDeadline: 1, shipByDate: sort === '-shipByDate' ? -1 : 1, newest: -1, _id: 1 },
@@ -289,7 +313,7 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
   const [result] = await Shipment.aggregate([
     { $match: scope },
     { $project: {
-      orderId: 1, externalOrderId: 1, trackingNumber: 1, carrier: 1, shippedAt: 1, marketplaceConfirmationStatus: 1,
+      orderId: 1, orderItemId: 1, externalOrderId: 1, trackingNumber: 1, carrier: 1, shippedAt: 1, marketplaceConfirmationStatus: 1,
       orderKey: { $convert: { input: '$orderId', to: 'objectId', onError: null, onNull: null } },
     } },
     { $lookup: {
@@ -322,12 +346,16 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
       pending: { $max: { $cond: [{ $ne: ['$confirmation', 'CONFIRMED'] }, 1, 0] } },
       matched: { $max: { $cond: [{ $and: [included, searchMatches] }, 1, 0] } },
       shipmentIds: { $push: { $cond: [included, '$_id', null] } },
+      ...(searchConditions && { searchRows: { $push: { $cond: [included,
+        { _id: '$_id', orderId: '$orderKey', orderItemId: '$orderItemId', externalOrderId: '$marketplaceOrderId' }, '$$REMOVE',
+      ] } } }),
     } },
     { $facet: {
       counts: [{ $group: { _id: null, all: { $sum: 1 }, pending: { $sum: '$pending' }, confirmed: { $sum: '$confirmed' } } }],
-      total: [{ $match: { matched: 1 } }, { $count: 'orders' }],
+      total: [{ $match: matched }, { $count: 'orders' }],
+      ...(batchSearch && { matches: [{ $match: matched }, { $unwind: '$searchRows' }, { $replaceWith: '$searchRows' }] }),
       items: [
-        { $match: { matched: 1 } },
+        { $match: matched },
         ...ordering,
         { $skip: getPaginationOffset({ page, limit }) },
         { $limit: limit },
@@ -353,27 +381,36 @@ async function listTrackingOrders({ shopId, page, limit, filter, status, search,
       ],
     } },
   ]);
+  const batchMatched = batchSearch && matchedValues(query, result?.matches || []);
+  if (orderIds) {
+    const visible = new Set(result?.matches.map(row => row.externalOrderId));
+    for (const value of orderIds) if (visible.has(value) && !batchMatched.includes(value)) batchMatched.push(value);
+  }
   return {
+    ...(batchMatched && { batchMatched }),
     items: result?.items || [],
     total: result?.total[0]?.orders || 0,
     counts: result?.counts[0] || { all: 0, pending: 0, confirmed: 0 },
   };
 }
 
-async function list(query = {}) {
-  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
+async function list(query = {}, { maxLimit = 100 } = {}) {
+  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit });
   const filter = buildFilter(query);
-  const [items, total] = await Promise.all([
+  const [items, total, matches] = await Promise.all([
     Shipment.find(filter)
       .sort({ updatedAt: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
     Shipment.countDocuments(filter),
+    query.batchSearch && Shipment.find(filter).select('orderId orderItemId').lean(),
   ]);
-  return toPaginatedResult({
+  const pageResult = toPaginatedResult({
     items, total, page, limit,
   });
+  if (matches) pageResult.batchMatched = matchedValues(query, matches);
+  return pageResult;
 }
 
 async function summarize(query = {}) {
@@ -588,6 +625,7 @@ async function recordVendorOrderIdentity(vendorSubmissionId, shopId, externalId,
 }
 
 module.exports = {
+  findBatchReferences,
   reconcileVendorTracking,
   findManualCandidates,
   updateManualTracking,

@@ -369,9 +369,14 @@ function resolveOrderItemImageUrl(item = {}, listing = null) {
 }
 
 async function listSnapshots(query = {}, authContext) {
-  const { externalOrderId, ...snapshotQuery } = query;
+  const { externalOrderId, batchSearch, search, ...snapshotQuery } = query;
+  const references = batchSearch ? await orderPublic.resolveBatchSearch(batchSearch) : null;
   let orderItemIds = null;
-  if (externalOrderId) {
+  if (references) {
+    orderItemIds = [...new Set(references.filter(ref => ref.orderItemId).map(ref => String(ref.orderItemId)))];
+  } else if (search) {
+    orderItemIds = [...new Set((await orderPublic.resolveSearch(search)).filter(ref => ref.orderItemId).map(ref => String(ref.orderItemId)))];
+  } else if (externalOrderId) {
     orderItemIds = (await orderPublic.findItemIds({ externalOrderId })).map(String);
   }
   const resolvedSnapshotQuery = scopedReadQuery(
@@ -383,6 +388,12 @@ async function listSnapshots(query = {}, authContext) {
     readSnapshotPage(resolvedSnapshotQuery, authContext),
   );
   assertSnapshotReadAccess(result.items, authContext);
+  if (references) {
+    const ids = await repository.listMatchingItemIds(resolvedSnapshotQuery);
+    const visible = new Set(ids.map(String));
+    const matches = new Set(references.filter(ref => visible.has(String(ref.orderItemId))).map(ref => ref.value));
+    return { ...response, batchMatched: batchSearch.values.filter(value => matches.has(value)) };
+  }
   return response;
 }
 
@@ -444,6 +455,11 @@ function csvRows(rows) {
 }
 
 async function exportSnapshotsCsv(query = {}, authContext) {
+  if (query.batchSearch || query.search) {
+    const { batchSearch, search, ...filters } = query;
+    const references = batchSearch ? await orderPublic.resolveBatchSearch(batchSearch) : await orderPublic.resolveSearch(search);
+    query = { ...filters, orderItemIds: [...new Set(references.filter(ref => ref.orderItemId).map(ref => String(ref.orderItemId)))] };
+  }
   const items = [];
   let page = 1;
   let total;

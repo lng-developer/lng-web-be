@@ -1,4 +1,5 @@
 const express = require('express');
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
 const controller = require('../controllers/workScore.controller');
@@ -14,8 +15,8 @@ const requireRead = authPublic.authorizeAnyPermission(
 );
 const requireAdjust = authPublic.authorizeAnyPermission(workScorePermissions.ADJUST);
 
-router.get('/', authPublic.authenticate, requireRead, asyncHandler(controller.listScores));
-router.get('/summary', authPublic.authenticate, requireRead, asyncHandler(controller.summarizeScores));
+registerSearchRoute(router, '/', authPublic.authenticate, requireRead, asyncHandler(controller.listScores));
+registerSearchRoute(router, '/summary', authPublic.authenticate, requireRead, asyncHandler(controller.summarizeScores));
 router.get('/rules', authPublic.authenticate, requireAdjust, asyncHandler(controller.listRules));
 router.put('/rules', authPublic.authenticate, requireAdjust, asyncHandler(controller.upsertRule));
 router.get('/:scoreId', authPublic.authenticate, requireRead, asyncHandler(controller.getScore));

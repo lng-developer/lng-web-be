@@ -451,17 +451,34 @@ async function loadSubmission(submissionId, find = repository.findById) {
   return submission;
 }
 
-async function listSubmissions(query = {}, authContext) {
+async function withSearch(query) {
+  if (!query.batchSearch && !query.search) return query;
+  const search = query.batchSearch || { partial: true, values: [query.search] };
+  const { shopId, shopIds } = query;
+  // A vendor code belongs to one submission. Only tracking should join through a shipment.
+  const [orderReferences, sourceReferences, trackingReferences] = await Promise.all([
+    orderPublic.resolveBatchSearch(search, { shopId, shopIds, excludeOperational: true }),
+    repository.findBatchReferences(search, { shopId, shopIds }),
+    search.partial || search.field === 'tracking'
+      ? require('../../shipment/public').findBatchReferences({ ...search, field: 'tracking' }, { shopId, shopIds, bySubmission: true })
+      : [],
+  ]);
+  return { ...query, searchReferences: orderReferences, sourceReferences: [...sourceReferences, ...trackingReferences] };
+}
+
+async function listSubmissions(query = {}, authContext, options) {
   const scopedQuery = authContext ? await scopedReadQuery(query, authContext) : query;
   if (!scopedQuery) {
     return toPaginatedResponse({
       items: [],
+      ...(query.batchSearch && { batchMatched: [] }),
       total: 0,
       page: query.page || 1,
       limit: query.limit || 20,
     });
   }
-  return toPaginatedResponse(await repository.list(scopedQuery));
+  const filters = await withSearch(scopedQuery);
+  return toPaginatedResponse(options ? await repository.list(filters, options) : await repository.list(filters));
 }
 
 function csvCell(value) {
@@ -475,7 +492,7 @@ function csvRows(rows) {
 }
 
 async function exportSubmissionsCsv(query = {}, authContext) {
-  const result = await listSubmissions({ ...query, page: 1, limit: query.limit || 5000 }, authContext);
+  const result = await listSubmissions({ ...query, page: 1, limit: query.limit || 5000 }, authContext, { maxLimit: 5000 });
   return csvRows([
     [
       'Submission ID', 'Production task ID', 'Order ID', 'Order item ID', 'External order ID',
@@ -585,7 +602,7 @@ async function summarizeSubmissions(query = {}, authContext) {
       byVendor: [],
     };
   }
-  const summary = await repository.summarize(scopedQuery);
+  const summary = await repository.summarize(await withSearch(scopedQuery));
   return {
     total: summary.total || 0,
     ready: summary.byStatus?.[vendorSubmissionStatuses.READY] || 0,

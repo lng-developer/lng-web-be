@@ -4,6 +4,7 @@ jest.mock('../../../src/modules/order/public', () => ({
   findById: jest.fn(),
   findItemById: jest.fn(),
   findItemIds: jest.fn(),
+  resolveBatchSearch: jest.fn(),
   findItemsByIds: jest.fn(),
   listItems: jest.fn(),
   listItemsByOrder: jest.fn(),
@@ -32,6 +33,7 @@ jest.mock('../../../src/modules/organization/public', () => ({
 jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository', () => ({
   updateActualVendorCost: jest.fn(),
   snapshotCollection: 'financesnapshots',
+  listMatchingItemIds: jest.fn(),
   findByOrderItem: jest.fn(),
   list: jest.fn(),
   listByOrder: jest.fn(),
@@ -1176,6 +1178,24 @@ describe('financeSnapshot.service', () => {
     expect(repository.summarizeOrderPnl).toHaveBeenCalledWith({ orderItemIds: [orderItemId], page: 1, limit: 20 });
     expect(result.items[0].externalOrderId).toBe('113-1234567-1234567');
     expect(result.summaryByCurrency).toEqual([expect.objectContaining({ currency: 'USD', profitAmount: 2152 })]);
+  });
+
+  test('batch search counts matches only from scoped snapshot rows across all pages', async () => {
+    const batchSearch = { field: 'sku', values: ['visible', 'hidden'] };
+    orderPublic.resolveBatchSearch.mockResolvedValueOnce([
+      { value: 'visible', orderId, orderItemId },
+      { value: 'hidden', orderId, orderItemId: '660000000000000000140099' },
+    ]);
+    repository.list.mockResolvedValueOnce({ items: [], total: 1, page: 2, limit: 20 });
+    repository.summarizeOrderPnl.mockResolvedValueOnce([]);
+    repository.listMatchingItemIds.mockResolvedValueOnce([orderItemId]);
+    const result = await service.listSnapshots({ batchSearch, page: 2 }, {
+      permissions: [], scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['FINANCE:READ'] }],
+    });
+    expect(result.batchMatched).toEqual(['visible']);
+    expect(repository.listMatchingItemIds).toHaveBeenCalledWith(expect.objectContaining({
+      accessOr: [{ shopId }], orderItemIds: [orderItemId, '660000000000000000140099'],
+    }));
   });
 
   test('applies the same scoped shop IDs to snapshot rows and Order P&L totals', async () => {

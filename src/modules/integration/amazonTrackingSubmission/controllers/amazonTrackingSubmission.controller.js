@@ -36,6 +36,7 @@ async function previewSubmission(req, res) {
 
 async function listTrackingOrders(req, res) {
   const query = assertValid(listTrackingOrdersQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   const data = await service.listTrackingOrders(query, req.auth);
   res.status(httpStatus.OK).json({ success: true, data });
 }

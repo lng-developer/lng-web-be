@@ -8,14 +8,16 @@ const {
   timelineSchema,
 } = require('../validators/customer.validator');
 
+function searchQuery(req, schema = listCustomersSchema) {
+  return assertValid(schema, { ...req.query, batchSearch: req.batchSearch });
+}
+
 async function listCustomers(req, res) {
-  const query = assertValid(listCustomersSchema, req.query);
-  res.status(200).json({ success: true, data: await service.listCustomers(query) });
+  res.status(200).json({ success: true, data: await service.listCustomers(searchQuery(req), req.auth) });
 }
 
 async function exportCustomersCsv(req, res) {
-  const query = assertValid(exportCustomersSchema, req.query);
-  const csv = await service.exportCustomersCsv(query);
+  const csv = await service.exportCustomersCsv(searchQuery(req, exportCustomersSchema), req.auth);
   res
     .status(200)
     .set('Content-Type', 'text/csv; charset=utf-8')
@@ -24,7 +26,7 @@ async function exportCustomersCsv(req, res) {
 }
 
 async function getSummary(req, res) {
-  const query = assertValid(listCustomersSchema, req.query);
+  const query = searchQuery(req);
   res.status(200).json({ success: true, data: await service.getSummary(query, req.auth) });
 }
 

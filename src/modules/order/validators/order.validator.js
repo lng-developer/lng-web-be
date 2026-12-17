@@ -161,6 +161,8 @@ const orderCaseIdParamSchema = Joi.object({
 });
 
 const listOrderCasesQuerySchema = paginationQuerySchema.keys({
+  dateFrom: Joi.date().iso(),
+  dateTo: Joi.date().iso(),
   orderId: objectIdSchema,
   orderItemId: objectIdSchema,
   shopId: objectIdSchema,
@@ -234,6 +236,7 @@ const addOrderCaseCommentSchema = Joi.object({
 });
 
 const customerExceptionsQuerySchema = paginationQuerySchema.keys({
+  search: Joi.string().trim().max(160),
   shopId: objectIdSchema,
   caseType: Joi.string().trim().uppercase().valid(...Object.values(orderCaseTypes)),
   reason: Joi.string().trim().uppercase().max(120),

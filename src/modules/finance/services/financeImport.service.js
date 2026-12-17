@@ -1265,11 +1265,19 @@ async function getImportBatch(batchId, authContext) {
 
 async function listImportedData(sourceType, query = {}, authContext) {
   assertGlobalAccess(financePermissions.READ, authContext);
-  const result = toPaginatedImportResponse(
-    await repository.listImportedData(sourceType, query),
-    toImportedDataDto,
-  );
-  return result;
+  if ((query.batchSearch || query.search) && sourceType !== 'transactions') {
+    throw appError('Search is available for transaction rows only', httpStatus.BAD_REQUEST, errorCodes.VALIDATION_ERROR);
+  }
+  if (query.batchSearch && query.batchSearch.field !== 'orderId') {
+    query = { ...query, searchReferences: await orderPublic.resolveBatchSearch(query.batchSearch) };
+  } else if (query.search && !query.batchSearch) {
+    query = { ...query, searchReferences: await orderPublic.resolveSearch(query.search) };
+  }
+  const rows = await repository.listImportedData(sourceType, query);
+  return {
+    ...toPaginatedImportResponse(rows, toImportedDataDto),
+    ...(query.batchSearch && { batchMatched: rows.batchMatched }),
+  };
 }
 
 async function retryImportBatch(batchId, authContext, httpContext, { failedRowsOnly = false } = {}) {

@@ -291,7 +291,18 @@ async function summarize(query = {}) {
   };
 }
 
+async function findVendorReferences(condition, { scope, limit }) {
+  const plans = await FulfillmentPlan.find({ ...scope, $or: [
+    { 'snapshot.vendor.code': condition }, { 'snapshot.vendorProduct.vendor.code': condition },
+  ] }).select('orderId orderItemId snapshot.vendor.code snapshot.vendorProduct.vendor.code').limit(limit).lean();
+  return plans.flatMap(({ orderId, orderItemId, snapshot }) =>
+    [...new Set([snapshot.vendor?.code, snapshot.vendorProduct?.vendor?.code])]
+      .filter(value => value && (limit ? condition.test(value) : condition.$in.includes(value)))
+      .map(value => ({ orderId, orderItemId, value })));
+}
+
 module.exports = {
+  findVendorReferences,
   listByOrder,
   updateSnapshot,
   buildFilter,

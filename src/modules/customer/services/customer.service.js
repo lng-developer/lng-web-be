@@ -20,11 +20,11 @@ function scopedParams(params = {}, authContext = {}) {
     .filter((scope) => (scope.permissions || []).some((permission) => ['CUSTOMERS:READ', 'CUSTOMERS:WRITE', 'CUSTOMERS:MANAGE'].includes(permission)))
     .map((scope) => String(scope.scopeId))
     .filter(Boolean);
-  return { ...params, shopIds };
+  return { ...params, shopIds: params.shopId ? shopIds.filter(id => id === params.shopId) : shopIds };
 }
 
-async function listCustomers(params) {
-  const result = await repository.listCustomers(params);
+async function listCustomers(params, authContext) {
+  const result = await repository.listCustomers(scopedParams(params, authContext));
   return { ...result, items: result.items.map(toCustomerDto) };
 }
 
@@ -38,8 +38,8 @@ function csvRows(rows) {
   return `${rows.map((row) => row.map(csvCell).join(',')).join('\r\n')}\r\n`;
 }
 
-async function exportCustomersCsv(params) {
-  const result = await listCustomers({ ...params, page: 1, limit: params.limit || 5000 });
+async function exportCustomersCsv(params, authContext) {
+  const result = await listCustomers({ ...params, page: 1, limit: params.limit || 5000 }, authContext);
   return csvRows([
     [
       'Customer ID', 'Name', 'Email', 'Phone', 'Lifecycle', 'Care status', 'Orders',

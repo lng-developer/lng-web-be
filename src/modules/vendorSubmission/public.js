@@ -4,7 +4,9 @@ const { toFulfillmentSubmissionDto, toFulfillmentSubmissionTableDto } = require(
 const { vendorSubmissionPermissions, vendorSubmissionStatuses } = require('./constants/vendorSubmission.constants');
 
 const publicPort = {
+  findBatchReferences: repository.findBatchReferences,
   fulfillmentReadSource: {
+    findBatchReferences: repository.findBatchReferences,
     permission: vendorSubmissionPermissions.READ,
     collection: repository.fulfillmentCollection,
     externalOrderIdFields: [

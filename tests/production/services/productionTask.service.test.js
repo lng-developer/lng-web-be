@@ -16,6 +16,7 @@ jest.mock('mongoose', () => ({
 }));
 
 jest.mock('../../../src/modules/order/public', () => ({
+  resolveSearch: jest.fn(),
   personalSellerItemIds: jest.fn(),
   assertMarketplaceAllowsFulfillment: jest.fn(),
   appendTimeline: jest.fn(),
@@ -344,6 +345,7 @@ describe('productionTask.service', () => {
 
   beforeEach(() => {
     jest.resetAllMocks();
+    orderPublic.resolveSearch.mockResolvedValue([]);
     vendorPublic.listVendorCostCenterFacilitiesByIds.mockResolvedValue([]);
     service.__clearListEnrichmentCachesForTest?.();
     notificationPublic.notify.mockResolvedValue({ delivered: true, id: 'notification-1' });

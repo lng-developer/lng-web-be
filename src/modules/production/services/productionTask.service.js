@@ -347,7 +347,7 @@ async function assertCanAssignDesignTask(task, assignedDesignUserId, authContext
 
 function emptyTaskList(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit: 100 });
-  return { items: [], total: 0, page, limit };
+  return { items: [], total: 0, page, limit, ...(query.batchSearch && { batchMatched: [] }) };
 }
 
 function emptyTaskSummary() {
@@ -2226,6 +2226,16 @@ function normalizeListQuery(query = {}) {
 
 async function resolveListFilters(query) {
   const filters = normalizeListQuery(query);
+  if (query.batchSearch) {
+    filters.batchSearch = query.batchSearch;
+    [filters.searchReferences, filters.sourceReferences] = await Promise.all([
+      orderPublic.resolveBatchSearch(query.batchSearch, { shopId: filters.shopId }),
+      repository.findBatchReferences(query.batchSearch, filters),
+    ]);
+  } else if (filters.search) {
+    const references = await orderPublic.resolveSearch(filters.search, { shopId: filters.shopId });
+    if (references.length) filters.searchReferences = references;
+  }
   if (filters.scaleDifficultyLevel) {
     filters.listingVariantIds = await catalogPublic.listListingVariantIdsByScaleDifficulty(filters.scaleDifficultyLevel);
   }
@@ -2267,6 +2277,7 @@ async function listTasksWithFilters(normalizedQuery, authContext, { forCsv = fal
   if (forCsv) assertReportSize(result.total);
   const table = normalizedQuery.projection === 'table' && !forCsv;
   const response = {
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: await taskListDtos(result.items, authContext, { table, isQcView, forCsv }),
     total: result.total,
     page: result.page,
@@ -2331,6 +2342,8 @@ async function summarizeQueueCounts(query = {}, authContext) {
   const normalizedQuery = await resolveListFilters(query);
   const baseQuery = {
     ...(normalizedQuery.search ? { search: normalizedQuery.search } : {}),
+    ...(normalizedQuery.searchReferences && { searchReferences: normalizedQuery.searchReferences }),
+    ...(normalizedQuery.batchSearch && { batchSearch: normalizedQuery.batchSearch, sourceReferences: normalizedQuery.sourceReferences }),
     ...(normalizedQuery.fileOutput ? { fileOutput: normalizedQuery.fileOutput } : {}),
     ...(normalizedQuery.fileQcStatus ? { fileQcStatus: normalizedQuery.fileQcStatus } : {}),
     ...(normalizedQuery.outputAssetIds ? { outputAssetIds: normalizedQuery.outputAssetIds } : {}),
@@ -2367,12 +2380,13 @@ function warnIfProductionQueueSlow(startedAt, { route, resultCount, filters }) {
   const thresholdMs = Number(process.env.PRODUCTION_QUEUE_SLOW_MS || 500);
 
   if (durationMs >= thresholdMs) {
+    const { search, batchSearch, searchReferences, sourceReferences, ...safeFilters } = filters;
     logger.warn('slow_production_queue_request', {
       module: 'production',
       route,
       durationMs,
       resultCount,
-      filters,
+      filters: safeFilters,
     });
   }
 }

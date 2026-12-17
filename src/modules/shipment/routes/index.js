@@ -1,3 +1,4 @@
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const express = require('express');
 const multer = require('multer');
 const AppError = require('../../../shared/errors/appError');
@@ -31,21 +32,21 @@ router.get('/health', (req, res) => {
   res.status(200).json({ module: 'shipment', status: 'ok' });
 });
 
-router.get(
+registerSearchRoute(router,
   '/',
   authPublic.authenticate,
   requireRead,
   asyncHandler(controller.listShipments),
 );
 
-router.get(
+registerSearchRoute(router,
   '/export.csv',
   authPublic.authenticate,
   requireRead,
   asyncHandler(controller.exportShipmentsCsv),
 );
 
-router.get(
+registerSearchRoute(router,
   '/summary',
   authPublic.authenticate,
   requireRead,

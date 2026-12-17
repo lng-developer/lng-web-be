@@ -93,6 +93,10 @@ async function listByOrder(orderId, query = {}) {
   return (await FinanceSnapshot.find({ ...buildFilter(query), orderId }).sort({ calculatedAt: -1, _id: -1 }).lean()).map(unpackBsonFields);
 }
 
+function listMatchingItemIds(query) {
+  return FinanceSnapshot.distinct('orderItemId', buildFilter(query));
+}
+
 async function list(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const filter = buildFilter(query);
@@ -728,6 +732,7 @@ async function listOrderProfitability(query = {}) {
     {
       $facet: {
         items: [...itemStages, { $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }],
+        ...(query.batchReferences ? { matched: [...coverageStages, { $unwind: '$orderItemIds' }, { $group: { _id: '$orderItemIds' } }] } : {}),
         total: [...coverageStages, { $count: 'count' }],
         summaryByCurrency: [
           ...coverageStages,
@@ -796,7 +801,9 @@ async function listOrderProfitability(query = {}) {
       },
     },
   ]);
+  const visible = new Set((result.matched || []).map(row => String(row._id)));
   return {
+    ...(query.batchReferences ? { batchMatched: [...new Set(query.batchReferences.filter(ref => visible.has(String(ref.orderItemId))).map(ref => ref.value))] } : {}),
     items: result.items || [],
     pagination: { total: result.total?.[0]?.count || 0, page, limit },
     summaryByCurrency: result.summaryByCurrency || [],
@@ -1280,6 +1287,7 @@ module.exports = {
   listConfirmedZeroAdsDays,
   orderProfitabilityCursor,
   listOrderProfitability,
+  listMatchingItemIds,
   summarizeDaily,
   summarizeDailyProfit,
   matchesCalculatedValues,

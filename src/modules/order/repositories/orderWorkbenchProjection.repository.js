@@ -1,10 +1,11 @@
 const { hydrateVersionedPage, versionedPageKeyFields } = require('../../../shared/utils/readLargePage');
 const mongoose = require('mongoose');
 const OrderWorkbenchProjection = require('../models/orderWorkbenchProjection.model');
-const { stageCandidates, displayStageFilter, applyTabCondition } = require('./orderListFilters');
+const { stageCandidates, displayStageFilter, applyTabCondition, applyOrderReferences, batchMatches, hasOrderSearch } = require('./orderListFilters');
 const { deriveWorkbenchDisplayStatus, isDisplayStage } = require('../services/orderWorkflow.service');
 const { parseEmployeeCodeFromSku } = require('../services/orderImport.helpers');
 const { externalOrderIdFilter } = require('./externalOrderIdFilter');
+const { referenceFilter } = require('../../../shared/utils/batchSearch');
 const { trackingSlaPageStages } = require('./orderSortStages');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { mapPackedRecords } = require('../../../shared/utils/packedBson');
@@ -64,6 +65,14 @@ function buildFilter(query = {}) {
   const filter = {};
   if (query.recordId) filter.orderId = toObjectId(query.recordId);
   else if (query.recordIds?.length) filter.orderId = { $in: query.recordIds.map(toObjectId) };
+  if (query.projectionSearch) {
+    // Older projections can precede an item backfill. Their own order number
+    // remains searchable, still intersected with the seller and shop filters.
+    filter.$or = [
+      { externalOrderId: externalOrderIdFilter(query.projectionSearch) },
+      referenceFilter(query.searchReferences, { orderItemId: null }),
+    ];
+  } else applyOrderReferences(filter, query.searchReferences, 'orderId');
   const directFields = ['shopId', 'status', 'salesChannelCode', 'marketplaceCode', 'externalAccountId', 'costCenterStatus', 'psdStatus', 'addressValidationStatus', 'caseStatus'];
   directFields.forEach((field) => {
     const source = field === 'externalAccountId' ? query.seller : query[field];
@@ -104,7 +113,7 @@ function emptyTabCounts() {
   return Object.fromEntries(Object.values(orderListTabs).map((tabName) => [tabName, 0]));
 }
 
-function tabCountGroupStage() {
+function tabCountGroupStage(searching) {
   const cutoff = newOrderCutoff();
   const hasItemStatus = (status) => ({ $in: [status, '$items.item.status'] });
   const notCancelled = { $ne: ['$status', orderStatuses.CANCELLED] };
@@ -112,7 +121,7 @@ function tabCountGroupStage() {
     _id: null,
     [orderListTabs.ALL]: { $sum: 1 },
     [orderListTabs.NEW_ORDER]: {
-      $sum: { $cond: [{ $and: [{ $gte: ['$orderedAt', cutoff] }, notCancelled] }, 1, 0] },
+      $sum: { $cond: [searching ? notCancelled : { $and: [{ $gte: ['$orderedAt', cutoff] }, notCancelled] }, 1, 0] },
     },
     [orderListTabs.NO_COST_CENTER]: {
       $sum: {
@@ -175,10 +184,10 @@ function tabCountGroupStage() {
   };
 }
 
-function applyTabFilter(filter, tab = orderListTabs.ALL) {
+function applyTabFilter(filter, tab = orderListTabs.ALL, searching = false) {
   const next = { ...filter };
   if (tab === orderListTabs.NEW_ORDER) {
-    applyNewOrderWindow(next);
+    if (!searching) applyNewOrderWindow(next);
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.NO_COST_CENTER) {
@@ -551,7 +560,7 @@ function removeCachedPage(key) {
 }
 
 async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, stage, itemStatus, sellerEmployeeCode, ...query } = {}) {
-  const filter = applyTabFilter(buildSummaryFilter(query), tab);
+  const filter = applyTabFilter(buildSummaryFilter(query), tab, search || hasOrderSearch(query));
   appendSearchFilters(filter, { search, employeeCode, vendorId });
   await applyStageFilter(filter, { stage, itemStatus, sellerEmployeeCode });
   const sortFields = parseSort(sort);
@@ -565,6 +574,7 @@ async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, s
       { $match: filter },
       {
         $project: {
+          ...(query.batchSearch && { orderId: 1 }),
           count: {
             $sum: {
               $map: {
@@ -590,12 +600,14 @@ async function findPage({ view, page = 1, limit = 20, tab = orderListTabs.ALL, s
           _id: null,
           total: { $sum: 1 },
           totalItems: { $sum: '$count' },
+          ...(query.batchSearch && { matched: { $push: { orderId: '$orderId' } } }),
         },
       },
     ]),
   ]);
   return {
     ...toPaginatedResult({ items, total: counts?.total ?? 0, page, limit }),
+    ...batchMatches(query, counts?.matched || [], 'orderId'),
     totalItems: counts?.totalItems ?? 0,
   };
 }
@@ -606,7 +618,7 @@ async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, 
   await applyStageFilter(filter, { stage, itemStatus, sellerEmployeeCode });
   const [result = {}] = await OrderWorkbenchProjection.aggregate([
     { $match: filter },
-    { $group: tabCountGroupStage() },
+    { $group: tabCountGroupStage(search || hasOrderSearch(query)) },
     { $project: { _id: 0 } },
   ]);
   return { ...emptyTabCounts(), ...result };

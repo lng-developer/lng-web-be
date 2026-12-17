@@ -167,6 +167,7 @@ function toPayloadPreviewDto(snapshot = {}) {
 
 function toPaginatedResponse(result) {
   return {
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: (result.items || []).map((item) => toVendorSubmissionDto(item)),
     pagination: {
       total: result.total,

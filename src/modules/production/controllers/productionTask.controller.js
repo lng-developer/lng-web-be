@@ -99,6 +99,7 @@ async function getTaskById(req, res) {
 
 async function listTasks(req, res) {
   const query = assertValid(listTasksQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listTasks(query, req.auth),
@@ -107,6 +108,7 @@ async function listTasks(req, res) {
 
 async function summarizeTasks(req, res) {
   const query = assertValid(listTasksQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeTasks(query, req.auth),
@@ -115,6 +117,7 @@ async function summarizeTasks(req, res) {
 
 async function summarizeQueueCounts(req, res) {
   const query = assertValid(listTasksQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeQueueCounts(query, req.auth),
@@ -197,6 +200,7 @@ async function bulkPushVendor(req, res) {
 
 async function exportQcTasks(req, res) {
   const query = assertValid(listTasksQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   const result = await service.exportQcTasksExcel(query, req.auth);
   res.setHeader('Content-Type', result.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
@@ -205,6 +209,7 @@ async function exportQcTasks(req, res) {
 
 async function exportTasksCsv(req, res) {
   const query = assertValid(exportTasksQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   const result = await service.exportTasksCsv(query, req.auth);
   res.setHeader('Content-Type', result.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);

@@ -72,6 +72,17 @@ function request(server, {
 }
 
 describe('design routes', () => {
+  test('applies task read access and keeps batch search separate from URL filters', async () => {
+    const headers = { 'x-auth-context': JSON.stringify({ permissions: ['DESIGN:READ'] }) };
+    const batchSearch = { field: 'sku', values: ['A', 'A', 'B'] };
+    const options = { method: 'POST', path: '/tasks/_search?page=2', body: { batchSearch } };
+    service.listTasks.mockResolvedValue({ items: [], batchMatched: [] });
+    expect((await request(createServer(), options)).statusCode).toBe(403);
+    expect((await request(createServer(), { ...options, headers })).statusCode).toBe(200);
+    expect(service.listTasks).toHaveBeenLastCalledWith({ page: 2, batchSearch: { field: 'sku', values: ['A', 'B'] } }, expect.any(Object));
+    batchSearch.field = 'tracking';
+    expect((await request(createServer(), { ...options, headers })).statusCode).toBe(400);
+  });
   test('task list accepts total-file sort and rejects invalid directions', async () => {
     service.listTasks.mockResolvedValue({ items: [], pagination: { total: 0, page: 1, limit: 20 } });
     const headers = { 'x-auth-context': JSON.stringify({ permissions: ['DESIGN:READ'] }) };

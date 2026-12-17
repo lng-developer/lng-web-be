@@ -17,6 +17,8 @@ const { addressValidationStatuses } = require('./constants/orderStatuses');
 const { personalSellerCode, personalSellerItemIds } = require('./services/orderAccess.service');
 
 const publicPort = {
+  resolveBatchSearch: require('./services/orderSearch.service').resolveBatchSearch,
+  resolveSearch: require('./services/orderSearch.service').resolveSearch,
   dashboardOrderRevisions: orderItemRepository.dashboardOrderRevisions,
   async getOrderSummary(query, auth) {
     const result = await require('./services/orderQuery.service').getOrderSummary(query, auth);

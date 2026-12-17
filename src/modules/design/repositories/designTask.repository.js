@@ -8,7 +8,7 @@ const {
   designTaskTypes,
 } = require('../constants/design.constants');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
-const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
+const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 
 const SORT_FIELDS = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status']);
 const pendingIdeaPages = new Map();
@@ -28,12 +28,42 @@ function fileDateUpperBound(value) {
   return date;
 }
 
+function batchFilter({ field, values }) {
+  if (field === 'listingId') {
+    return { $or: [
+      { 'listingSnapshot.etsyListingId': { $in: values } },
+      { listingId: { $in: values.filter(value => mongoose.isObjectIdOrHexString(value)).map(toObjectId) } },
+    ] };
+  }
+  return { [`listingSnapshot.${field}`]: { $in: values } };
+}
+
+// Compute matches only after the list's access, status and file filters are applied.
+function matchStages({ field, values }) {
+  const fields = field === 'listingId'
+    ? ['$listingSnapshot.etsyListingId', { $toString: '$listingId' }]
+    : [`$listingSnapshot.${field}`];
+  return [
+    { $project: { value: fields } },
+    { $unwind: '$value' },
+    { $match: { value: { $in: values } } },
+    { $group: { _id: '$value' } },
+  ];
+}
+
+function matchResult(batchSearch, matches = []) {
+  if (!batchSearch) return {};
+  const visible = new Set(matches.map(row => row._id));
+  return { batchMatched: batchSearch.values.filter(value => visible.has(value)) };
+}
+
 function buildFilter(query = {}) {
   const filter = {};
   if (query.sellerRequestedByAccountId) filter.$and = [{ $or: [
     { requestedByAccountId: toObjectId(query.sellerRequestedByAccountId) },
     { listingId: { $in: (query.sellerListingIds || []).map(toObjectId) } },
   ] }];
+  if (query.batchSearch) (filter.$and ??= []).push(batchFilter(query.batchSearch));
   if (query.status) filter.status = query.status;
   if (query.salesChannelCode) filter['listingSnapshot.salesChannelCode'] = query.salesChannelCode;
   if (query.taskType) filter.taskType = query.taskType;
@@ -77,11 +107,11 @@ function buildFilter(query = {}) {
     if (query.dateFrom) filter.createdAt.$gte = new Date(query.dateFrom);
     if (query.dateTo) filter.createdAt.$lte = new Date(query.dateTo);
   }
-  const normalizedSearch = normalizeSearchTerm(query.search);
-  const searchRegex = buildCaseInsensitivePrefixRegex(normalizedSearch);
+  const normalizedSearch = normalizeSearchTerm(query.search, { maxLength: 255 });
+  const searchRegex = normalizedSearch && new RegExp('^' + escapeRegex(normalizedSearch), 'i');
   if (searchRegex) {
     filter.$or = [
-      ...(mongoose.Types.ObjectId.isValid(normalizedSearch) ? [{ _id: toObjectId(normalizedSearch) }] : []),
+      ...(mongoose.Types.ObjectId.isValid(normalizedSearch) ? [{ _id: toObjectId(normalizedSearch) }, { listingId: toObjectId(normalizedSearch) }] : []),
       { 'listingSnapshot.asin': searchRegex },
       { 'listingSnapshot.etsyListingId': searchRegex },
       { 'listingSnapshot.sku': searchRegex },
@@ -187,8 +217,8 @@ const workbenchProjection = {
   } },
 };
 
-async function list(query = {}, { paginate = true } = {}) {
-  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
+async function list(query = {}, { paginate = true, maxLimit = 100 } = {}) {
+  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit });
   const filter = buildFilter(query);
   const urgency = query.sortBy === 'urgency';
   const workbench = query.view === 'workbench';
@@ -206,15 +236,16 @@ async function list(query = {}, { paginate = true } = {}) {
       .limit(paginate ? limit : 0)
       .lean();
   async function read() {
-    const [items, total] = await Promise.all([
+    const [items, total, matches] = await Promise.all([
       readLargePage(paginate ? limit : 0, readPage, ids => {
         const scoped = { $and: [filter, { _id: { $in: ids } }] };
         if (workbench) return DesignTask.aggregate([{ $match: scoped }, { $project: workbenchProjection }]);
         return urgency ? DesignTask.aggregate([{ $match: scoped }]) : DesignTask.find(scoped).lean();
       }),
       DesignTask.countDocuments(filter),
+      query.batchSearch && DesignTask.aggregate([{ $match: filter }, ...matchStages(query.batchSearch)]),
     ]);
-    return toPaginatedResult({ items, total, page, limit });
+    return { ...toPaginatedResult({ items, total, page, limit }), ...matchResult(query.batchSearch, matches) };
   }
 
   if (!paginate || query.taskType !== designTaskTypes.IDEA) return read();
@@ -230,17 +261,22 @@ async function listListingGroups(query = {}, { paginate = true, salesChannelCode
   const field = salesChannelCode === 'ETSY' ? 'etsyListingId' : 'asin';
   const identifierPath = `listingSnapshot.${field}`;
   const { page, limit } = normalizePagination(query);
-  const [result] = await DesignTask.aggregate([
+  const filters = [
     { $match: buildFilter({ ...query, taskType: designTaskTypes.PSD_TEMPLATE }) },
     { $match: { [identifierPath]: { $type: 'string', $ne: '', ...(externalIds ? { $in: externalIds } : {}) },
       'listingSnapshot.salesChannelCode': salesChannelCode } },
+  ];
+  const [result] = await DesignTask.aggregate([
+    ...filters,
     { $group: { _id: `$${identifierPath}`, taskCount: { $sum: 1 },
       listings: { $addToSet: { listingId: { $ifNull: ['$targetListingId', '$listingId'] }, shopId: '$shopId' } } } },
     { $sort: { _id: query.sortOrder === 'desc' ? -1 : 1 } },
     { $facet: { items: paginate ? [{ $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }] : [],
       total: [{ $count: 'count' }] } },
   ]);
-  return { items: result?.items || [], page, limit, total: result?.total?.[0]?.count || 0 };
+  const matches = query.batchSearch && await DesignTask.aggregate([...filters, ...matchStages(query.batchSearch)]);
+  return { items: result?.items || [], page, limit, total: result?.total?.[0]?.count || 0,
+    ...matchResult(query.batchSearch, matches) };
 }
 
 function countStatus(status) {
@@ -345,8 +381,8 @@ async function listTaskFileLinks(query = {}, { exportLimit } = {}) {
     ...taskQuery,
     status: query.taskStatus,
   });
-  const normalizedSearch = normalizeSearchTerm(search);
-  const searchRegex = buildCaseInsensitivePrefixRegex(normalizedSearch);
+  const normalizedSearch = normalizeSearchTerm(search, { maxLength: 255 });
+  const searchRegex = normalizedSearch && new RegExp('^' + escapeRegex(normalizedSearch), 'i');
   const basePipeline = [
     { $match: taskMatch },
     {
@@ -447,7 +483,7 @@ async function listTaskFileLinks(query = {}, { exportLimit } = {}) {
           $match: {
             $or: [
               ...(mongoose.Types.ObjectId.isValid(normalizedSearch)
-                ? [{ _id: toObjectId(normalizedSearch) }]
+                ? [{ _id: toObjectId(normalizedSearch) }, { listingId: toObjectId(normalizedSearch) }]
                 : []),
               { 'fileLinks.assetId': { $in: (query.matchingAssetIds || []).map(toObjectId) } },
               { 'listingSnapshot.sku': searchRegex },
@@ -496,6 +532,7 @@ async function listTaskFileLinks(query = {}, { exportLimit } = {}) {
           { $skip: getPaginationOffset({ page, limit }) },
           { $limit: limit },
         ],
+        ...(query.batchSearch && { matches: [...submitterFilter, ...roleFilter, ...matchStages(query.batchSearch)] }),
         byRole: [...submitterFilter, { $group: { _id: '$fileLinks.role', count: { $sum: 1 } } }],
         submitters: [
           { $match: { 'fileLinks.submittedBy': { $exists: true, $ne: null } } },
@@ -507,6 +544,7 @@ async function listTaskFileLinks(query = {}, { exportLimit } = {}) {
   const byRole = Object.fromEntries((result.byRole || []).map(({ _id, count }) => [_id, count]));
   return {
     items: result.items || [],
+    ...matchResult(query.batchSearch, result.matches),
     byRole,
     submitterIds: (result.submitters || []).map(({ _id }) => _id),
     total: query.role ? byRole[query.role] || 0 : Object.values(byRole).reduce((sum, count) => sum + count, 0),

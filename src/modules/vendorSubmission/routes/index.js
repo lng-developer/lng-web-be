@@ -1,3 +1,4 @@
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const express = require('express');
 const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
@@ -12,21 +13,21 @@ router.get('/health', (req, res) => {
   res.status(200).json({ module: 'vendorSubmission', status: 'ok' });
 });
 
-router.get(
+registerSearchRoute(router,
   '/',
   authPublic.authenticate,
   requireRead,
   asyncHandler(controller.listSubmissions),
 );
 
-router.get(
+registerSearchRoute(router,
   '/export.csv',
   authPublic.authenticate,
   requireRead,
   asyncHandler(controller.exportSubmissionsCsv),
 );
 
-router.get(
+registerSearchRoute(router,
   '/summary',
   authPublic.authenticate,
   requireRead,
