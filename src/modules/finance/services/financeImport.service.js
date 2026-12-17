@@ -1065,7 +1065,7 @@ async function confirmRefund(orderItemId, authContext, httpContext) {
     description: 'Finance confirmed a full customer refund. Fulfillment history remains unchanged.',
   }, authContext);
   await auditPublic.record({ actorType: authContext.accountId ? 'ACCOUNT' : 'SYSTEM', actorAccountId: authContext.accountId || null, actorSnapshot: {}, action: 'FINANCE_REFUND_CONFIRMED', entityType: 'ORDER_ITEM', entityId: String(orderItemId), scopeType: 'SHOP', scopeId: String(item.shopId || ''), outcome: 'SUCCEEDED', source: 'MANUAL', requestId: httpContext?.requestId || null, ipAddress: httpContext?.ipAddress || null, userAgent: httpContext?.userAgent || null, metadata: { allocatedAmount: review.allocatedAmount, expectedCustomerChargeAmount: review.expectedCustomerChargeAmount, refundRecordIds: review.refundRecordIds }, deduplicationKey: `finance-refund-confirmed:${orderItemId}` }, {});
-  return { orderItemId: String(orderItemId), status: item.status, orderCaseId: orderCase.id };
+  return { orderItemId: String(orderItemId), status: item.status, orderCaseId: orderCase?.id || null };
 }
 
 async function reconcileUnlinkedLedgerRows({ dateFrom, dateTo, ledgerCategory, limit = 1000, dryRun = true } = {}) {

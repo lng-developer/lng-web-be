@@ -6,6 +6,10 @@ jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
   findById: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/order/services/orderCase.service', () => ({
+  cancelCasesForCancelledItem: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/order/services/orderItemStatusTransition.service', () => ({
   transitionItemStatus: jest.fn(),
 }));

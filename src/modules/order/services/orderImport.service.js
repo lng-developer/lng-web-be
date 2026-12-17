@@ -9,6 +9,7 @@ const logger = require('../../../shared/utils/logger');
 const { orderTimelineEventTypes } = require('../constants/orderTimelineEventTypes');
 const { orderTimelineSources } = require('../constants/orderTimelineSources');
 const { externalOrderSources } = require('../constants/externalOrderSources');
+const { orderStatuses } = require('../constants/orderStatuses');
 const orderRepository = require('../repositories/order.repository');
 const orderItemRepository = require('../repositories/orderItem.repository');
 const { toOriginalSku } = require('../dtos/orderItem.dto');
@@ -136,22 +137,27 @@ function assertOrderOwnedByShop(order, requestedShopId, identity) {
   });
 }
 
-async function filterUnchangedAmazonImports(candidates) {
-  const unchangedStatus = candidates.filter(({ dto, order }) =>
-    dto.source === externalOrderSources.AMAZON_EXTENSION_REPORT
-    && !shippingAddressChanged(dto, order)
-    && (!dto.externalStatus || order.externalStatus === dto.externalStatus));
-  const orderIdsWithAsins = unchangedStatus
-    .filter(({ dto }) => dto.items.some((item) => normalizeAmazonAsin(item.asin)))
+async function filterSkippableAmazonImports(candidates) {
+  const skippable = candidates.filter(({ dto, order }) => {
+    // A new line ID in a later report must not restart a locally cancelled order.
+    if (order.status === orderStatuses.CANCELLED) {
+      return (normalizeTrimmed(dto.source) || getImportSources(dto)[0]) === externalOrderSources.AMAZON_EXTENSION_REPORT;
+    }
+    return dto.source === externalOrderSources.AMAZON_EXTENSION_REPORT && !shippingAddressChanged(dto, order)
+      && (!dto.externalStatus || order.externalStatus === dto.externalStatus);
+  });
+  const orderIdsWithAsins = skippable
+    .filter(({ dto, order }) => order.status !== orderStatuses.CANCELLED
+      && dto.items.some((item) => normalizeAmazonAsin(item.asin)))
     .map(({ order }) => getEntityId(order));
-  if (!orderIdsWithAsins.length) return unchangedStatus;
+  if (!orderIdsWithAsins.length) return skippable;
 
   const items = await orderItemRepository.listImportAsinsByOrderIds([...new Set(orderIdsWithAsins)]);
   const savedItems = new Map(items.map((item) => [`${item.orderId}:${item.externalItemId}`, item]));
   const listingIds = [...new Set(items.filter((item) => item.listingId).map((item) => String(item.listingId)))];
   const listings = listingIds.length ? await catalogPublic.getListingSummariesByIds(listingIds) : [];
   const listingAsins = new Map(listings.map((listing) => [String(getEntityId(listing)), normalizeAmazonAsin(listing.asin)]));
-  return unchangedStatus.filter(({ dto, order }) => dto.items.every((item) => {
+  return skippable.filter(({ dto, order }) => order.status === orderStatuses.CANCELLED || dto.items.every((item) => {
     const asin = normalizeAmazonAsin(item.asin);
     if (!asin) return true;
     const saved = savedItems.get(`${getEntityId(order)}:${normalizeTrimmed(item.externalItemId)}`);
@@ -189,8 +195,8 @@ async function listUnchangedAmazonImportOrders(dtos) {
     const order = byExternalId.get(buildExternalIdentity(dto).externalOrderId);
     return order && String(order.shopId) === String(dto.shopId) ? [{ dto, order }] : [];
   });
-  const unchanged = await filterUnchangedAmazonImports(candidates);
-  return unchanged.map(({ dto, order }) => ({ externalOrderId: dto.externalOrderId, orderId: getEntityId(order) }));
+  const skipped = await filterSkippableAmazonImports(candidates);
+  return skipped.map(({ dto, order }) => ({ externalOrderId: dto.externalOrderId, orderId: getEntityId(order) }));
 }
 
 async function relinkImportedOrderFinance(orderId) {
@@ -243,8 +249,8 @@ async function upsertOrder(dto, identity, now) {
     if (attempt) existingOrder = await orderRepository.findByExternalIdentity(identity);
     if (!existingOrder) break;
     assertOrderOwnedByShop(existingOrder, dto.shopId, identity);
-    const unchanged = await filterUnchangedAmazonImports([{ dto, order: existingOrder }]);
-    if (unchanged.length) {
+    const skipped = await filterSkippableAmazonImports([{ dto, order: existingOrder }]);
+    if (skipped.length) {
       return { order: existingOrder, created: false, updated: false, skipped: true };
     }
     const order = await orderRepository.updateFromExternalImport(
