@@ -69,6 +69,7 @@ const publicPort = {
   updateMarketplaceConfirmation(...args) {
     return service().updateMarketplaceConfirmation(...args);
   },
+  cancelShippedForVendorRematch(...args) { return service().cancelShippedForVendorRematch(...args); },
   cancelUntrackedForVendorRematch(...args) { return service().cancelUntrackedForVendorRematch(...args); },
   updateStatus(...args) { return service().updateStatus(...args); },
   normalizeTrackingForAmazon(input, options) {

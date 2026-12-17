@@ -11,6 +11,7 @@ jest.mock('../../../src/modules/order/services/orderItemStatusTransition.service
   transitionItemStatus: jest.fn(),
 }));
 jest.mock('../../../src/modules/order/services/orderOperationAudit.service', () => ({
+  recordOrderOperation: jest.fn(),
   withOrderOperation: jest.fn(),
 }));
 jest.mock('../../../src/modules/order/services/orderWorkbenchProjection.service', () => ({
@@ -30,8 +31,11 @@ jest.mock('../../../src/modules/production/public', () => ({
 jest.mock('../../../src/modules/mapping/public', () => ({
   resetFulfillmentPlanForVendorRematch: jest.fn(),
 }));
+jest.mock('../../../src/modules/finance/public', () => ({ releaseVendorCostForRematch: jest.fn() }));
+const finance = require('../../../src/modules/finance/public');
 jest.mock('../../../src/modules/shipment/public', () => ({
   getShipmentByOrderItem: jest.fn(),
+  cancelShippedForVendorRematch: jest.fn(),
   cancelUntrackedForVendorRematch: jest.fn(),
 }));
 
@@ -65,6 +69,35 @@ describe('vendorRematchRecovery.service', () => {
     status.transitionItemStatus.mockResolvedValue({ _id: orderItemId, orderId, status: 'MAPPING_PENDING' });
     shipment.getShipmentByOrderItem.mockResolvedValue({
       id: '660000000000000000000601', status: 'CANCELLED', trackingNumber: null, marketplaceConfirmationStatus: 'PENDING',
+    });
+  });
+
+  describe('shipped item', () => {
+    const shipped = { shipmentId: '660000000000000000000601', trackingNumber: 'TRACK',
+      expectedAmount: 770, refundAmount: 770, currency: 'USD', notProducedConfirmed: true };
+    const submission = { id: '660000000000000000000501', orderItemId, status: 'SUBMITTED',
+      vendorCost: { totalAmount: 770, currency: 'USD' } };
+
+    beforeEach(() => {
+      orderItemRepository.findById.mockResolvedValue({ _id: orderItemId, orderId, status: 'SHIPPED' });
+      orderRepository.findById.mockResolvedValue({ _id: orderId, status: 'SHIPPED' });
+      vendorSubmission.getByOrderItemId.mockResolvedValue(submission);
+      production.cancelTaskAfterExternalVendorCancellation.mockResolvedValue({ status: 'CANCELLED' });
+    });
+
+    test('requires explicit confirmation and rejects a stale repeat', async () => {
+      await expect(service.recoverForVendorRematch(orderItemId, payload, authContext)).rejects.toThrow();
+      orderItemRepository.findById.mockResolvedValue({ orderId, status: 'MAPPING_PENDING' });
+      await expect(service.recoverForVendorRematch(orderItemId, { ...payload, shipped }, authContext)).rejects.toThrow();
+      expect(vendorSubmission.cancelAfterExternalCancellation).not.toHaveBeenCalled();
+    });
+
+    test('reopens the same item with all writes in the same transaction', async () => {
+      await service.recoverForVendorRematch(orderItemId, { ...payload, shipped }, authContext);
+      expect(shipment.cancelShippedForVendorRematch).toHaveBeenCalledWith(submission.id, orderItemId, shipped, payload.reason, authContext, session);
+      expect(finance.releaseVendorCostForRematch).toHaveBeenCalledWith(orderItemId, submission, shipped, authContext, session);
+      expect(mapping.resetFulfillmentPlanForVendorRematch).toHaveBeenCalledWith(orderItemId, authContext, session);
+      expect(status.transitionItemStatus).toHaveBeenCalledWith(orderItemId, 'MAPPING_PENDING', expect.objectContaining({ session }));
     });
   });
 

@@ -265,6 +265,25 @@ describe('shipment.service', () => {
     trackingNumber: null,
   };
 
+  test('archives confirmed tracking only for the reviewed shipment', async () => {
+    const session = {};
+    const current = { ...shipment, status: 'SHIPPED', trackingNumber: 'TRACK', marketplaceConfirmationStatus: 'CONFIRMED' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(current);
+    repository.updateStatusIfCurrent.mockImplementation(async (_, __, patch) => ({ ...current, ...patch }));
+    const cancel = () => service.cancelShippedForVendorRematch(vendorSubmissionId, orderItemId,
+      { shipmentId, trackingNumber: 'TRACK' }, 'vendor cancelled', { system: true }, session);
+    for (const patch of [{ trackingNumber: 'NEW' }, { status: 'DELIVERED' }, { marketplaceConfirmationStatus: 'SUBMITTED' },
+      { observedDispatchedAt: new Date() }, { orderItemId: 'other' }]) {
+      repository.findActiveByVendorSubmission.mockResolvedValueOnce({ ...current, ...patch });
+      await expect(cancel()).rejects.toThrow();
+    }
+    expect(repository.updateStatusIfCurrent).not.toHaveBeenCalled();
+    await cancel();
+    expect(repository.updateStatusIfCurrent).toHaveBeenCalledWith(shipmentId, 'SHIPPED',
+      { status: 'CANCELLED', note: 'vendor cancelled', vendorRematched: true }, session);
+    expect(vendorSubmissionPublic.cancelAfterExternalCancellation).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.resetAllMocks();
     vendorSubmissionPublic.listTrackingSiblingIds.mockResolvedValue([]);

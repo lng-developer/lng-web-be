@@ -54,7 +54,7 @@ function calculateFinancials({ revenue = {}, fee = {}, estimate, actualVendorCos
 }
 
 function calculateSnapshotFinancials(snapshot = {}) {
-  return calculateFinancials({
+  const result = calculateFinancials({
     revenue: snapshot,
     financialStatus: snapshot.financialStatus,
     fee: { amount: snapshot.feeAmount, confidence: snapshot.feeConfidence },
@@ -70,6 +70,14 @@ function calculateSnapshotFinancials(snapshot = {}) {
     // Only explicit internal charges are additive; rate-card vendor components are replaced.
     internalCosts: (snapshot.costLines || []).filter(line => line.code === 'LNG_FULFILLMENT_FEE'),
   });
+  // Old vendor charges belong to this item, independent of the new quote or actual charge.
+  const retained = money(snapshot.retainedVendorCostAmount);
+  if (retained && result.effectiveFulfillmentCostAmount != null) {
+    result.effectiveFulfillmentCostAmount = money(result.effectiveFulfillmentCostAmount + retained);
+    result.profitBeforeAdsAmount = money(result.profitBeforeAdsAmount - retained);
+    result.costComponents.push({ code: 'RETAINED_VENDOR_COST', amount: retained });
+  }
+  return result;
 }
 
 function readSnapshotFinancials(snapshot = {}) {

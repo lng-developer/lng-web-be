@@ -189,7 +189,7 @@ async function syncWorkbenchShipment(shipment, poll) {
   const sync = session => orderPublic.updateOrderWorkbenchItem(
     shipment.orderId,
     tracking.orderItemId,
-    { tracking },
+    { tracking: shipment.vendorRematched ? null : tracking },
     { source: 'SHIPMENT', ...(session && { session }) },
   );
   await (poll ? poll.write(sync) : sync());
@@ -743,6 +743,27 @@ async function updateStatus(shipmentId, payload = {}, authContext, poll) {
   });
   await applyStatusEffects(updated, authContext, poll);
   return toShipmentDto(updated);
+}
+
+async function cancelShippedForVendorRematch(vendorSubmissionId, orderItemId, expected, reason, authContext, session) {
+  const current = await repository.findActiveByVendorSubmission(vendorSubmissionId, session);
+  if (!session || !current || current.status !== shipmentStatuses.SHIPPED
+    || String(current.orderItemId) !== String(orderItemId) || String(current._id) !== expected.shipmentId
+    || !current.trackingNumber || current.trackingNumber !== expected.trackingNumber
+    || current.deliveredAt || current.observedDispatchedAt
+    || !['PENDING', 'FAILED', 'CONFIRMED'].includes(current.marketplaceConfirmationStatus)) {
+    throw conflict('Shipment changed, dispatched or awaiting marketplace processing');
+  }
+  assertCanAccessShop(current.shopId, shipmentPermissions.WRITE, authContext);
+  const updated = await repository.updateStatusIfCurrent(current._id, shipmentStatuses.SHIPPED,
+    { status: shipmentStatuses.CANCELLED, note: reason, vendorRematched: true }, session);
+  if (!updated) throw conflict('Shipment changed during rematch');
+  const poll = { rematchSession: session, write: mutate => mutate(session) };
+  await recordShipmentOperation({
+    action: 'SHIPMENT_STATUS_UPDATED', shipment: updated, authContext, poll,
+    changes: { status: { from: current.status, to: updated.status } }, metadata: { vendorRematched: true },
+  });
+  await applyStatusEffects(updated, authContext, poll);
 }
 
 async function cancelUntrackedForVendorRematch(vendorSubmissionId, reason, authContext, session) {
@@ -1533,6 +1554,7 @@ module.exports = {
   previewManualTracking,
   updateManualTracking,
   applyTrackingUpdate,
+  cancelShippedForVendorRematch,
   cancelUntrackedForVendorRematch,
   createFromVendorSubmission,
   exportShipmentsCsv,

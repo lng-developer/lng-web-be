@@ -216,6 +216,14 @@ const updateOrderItemQuantitySchema = Joi.object({
   reason: Joi.string().trim().max(1000).required(),
 });
 const vendorRematchRecoverySchema = Joi.object({
+  shipped: Joi.object({
+    shipmentId: objectIdSchema.required(),
+    trackingNumber: Joi.string().trim().max(256).required(),
+    notProducedConfirmed: Joi.boolean().strict().valid(true).required(),
+    currency: Joi.string().pattern(/^[A-Z]{3}$/).required(),
+    expectedAmount: Joi.number().strict().integer().min(0).required(),
+    refundAmount: Joi.number().strict().integer().min(0).max(Joi.ref('expectedAmount')).required(),
+  }),
   externalCancellationConfirmed: Joi.boolean().default(false),
   reason: Joi.string().trim().max(1000).required(),
   requireRework: Joi.boolean().default(false),

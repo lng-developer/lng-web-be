@@ -1577,8 +1577,10 @@ function buildReworkPatch(task) {
   };
 }
 
-async function cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, requireRework = false } = {}, authContext = {}) {
-  const task = await repository.findByOrderItem(orderItemId);
+async function cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, requireRework = false, session, expectedSubmissionId } = {}, authContext = {}) {
+  const task = await repository.findByOrderItem(orderItemId, { session });
+  if (expectedSubmissionId && (task?.status !== productionTaskStatuses.SENT_TO_VENDOR
+    || String(task.vendorSubmissionId) !== expectedSubmissionId)) throw conflict('Vendor dispatch changed during rematch');
   if (!task) return null;
   assertCanAccessShop(task.shopId, productionPermissions.WRITE, authContext);
   if (task.status === productionTaskStatuses.CANCELLED) {
@@ -1591,6 +1593,7 @@ async function cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, 
   const patch = requireRework ? buildReworkPatch(task) : null;
   const cancelled = await repository.cancelTask(toId(task), {
     allowSentToVendor: true,
+    ...(session && { session }),
     ...(patch ? { patch } : {}),
   });
   if (!cancelled) throw conflict('Production task changed concurrently');
@@ -1598,6 +1601,7 @@ async function cancelTaskAfterExternalVendorCancellation(orderItemId, { reason, 
     action: 'PRODUCTION_TASK_CANCELLED',
     task: cancelled,
     authContext,
+    session,
     changes: { status: { from: task.status, to: productionTaskStatuses.CANCELLED } },
     metadata: { reason: reason || null, externalVendorCancellation: true, requireRework: Boolean(requireRework) },
   });
