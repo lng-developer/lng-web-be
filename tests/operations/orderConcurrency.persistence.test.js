@@ -4,7 +4,11 @@ const { MongoMemoryReplSet } = require('mongodb-memory-server');
 jest.mock('../../src/modules/audit/public', () => ({ record: jest.fn() }));
 jest.mock('../../src/modules/vendorSubmission/public', () => ({ getByOrderItemId: jest.fn() }));
 jest.mock('../../src/modules/shipment/public', () => ({ getShipmentByOrderItem: jest.fn() }));
-jest.mock('../../src/modules/finance/public', () => ({ requestSnapshotRecalculation: async () => ({ queued: true }) }));
+jest.mock('../../src/modules/finance/public', () => ({
+  requestSnapshotRecalculation: async () => ({ queued: true }),
+  reconcileSkippedOrderItemFinance: jest.fn(),
+}));
+jest.mock('../../src/modules/shop/public', () => ({ assertShopIsActive: jest.fn() }));
 jest.mock('../../src/modules/order/services/orderNotification.service', () => ({ notifyAssignedStaff: jest.fn() }));
 jest.mock('../../src/modules/auth/public', () => ({ canAccessScope: jest.fn(() => true) }));
 jest.mock('../../src/modules/production/public', () => ({ syncOrderAddressSnapshot: jest.fn() }));
@@ -18,6 +22,7 @@ const OrderCase = require('../../src/modules/order/models/orderCase.model');
 const OrderItem = require('../../src/modules/order/models/orderItem.model');
 const Workbench = require('../../src/modules/order/models/orderWorkbenchProjection.model');
 const { cancelOrderItem } = require('../../src/modules/order/services/orderItemCancel.service');
+const orderImport = require('../../src/modules/order/services/orderImport.service');
 const OrderTimeline = require('../../src/modules/order/models/orderTimeline.model');
 const orderRepository = require('../../src/modules/order/repositories/order.repository');
 const orderCaseRepository = require('../../src/modules/order/repositories/orderCase.repository');
@@ -156,6 +161,30 @@ describe('Order address and case concurrency persistence', () => {
     expect(await OrderCase.countDocuments({ orderId, status: 'RESOLVED' })).toBe(1);
     expect(await OrderTimeline.countDocuments({ orderId, eventType: 'ORDER_CASE_CANCELLED' })).toBe(3);
     expect(auditPublic.record.mock.calls.filter(([event]) => event.action === 'ORDER_CASE_CANCELLED')).toHaveLength(3);
+  });
+
+  test('an extension reimport with a new line ID leaves a cancelled order and its cases untouched', async () => {
+    const identity = { salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US', externalOrderId: '113-3' };
+    const orderItemId = new mongoose.Types.ObjectId();
+    await Order.collection.updateOne({ _id: orderId }, { $set: { ...identity, status: 'PROCESSING' } });
+    await OrderItem.collection.insertOne({ _id: orderItemId, orderId, shopId, externalItemId: 'original', status: 'NEED_PRODUCTION' });
+    await OrderCase.collection.insertOne({ _id: caseId, orderId, shopId, status: 'OPEN', title: 'Vendor issue' });
+    await cancelOrderItem(String(orderItemId), {}, { permissions: ['ORDERS:WRITE'] });
+    const dto = {
+      ...identity, shopId: String(shopId), source: 'AMAZON_EXTENSION_REPORT', externalStatus: 'UNSHIPPED',
+      items: [{ externalItemId: 'different', asin: 'B0H7QZQX6H', quantity: 1 }],
+    };
+    const skipped = await orderImport.listUnchangedAmazonImportOrders([dto]);
+    expect(skipped.map(entry => String(entry.orderId))).toEqual([String(orderId)]);
+    await expect(orderImport.importExternalOrder(dto)).resolves.toMatchObject({ skipped: true, itemResults: [] });
+    await expect(orderImport.importExternalOrder({ ...dto, source: undefined, importSources: [dto.source] }))
+      .resolves.toMatchObject({ skipped: true, itemResults: [] });
+    expect(await Order.findById(orderId).lean()).toMatchObject({ status: 'CANCELLED', caseStatus: 'NONE' });
+    expect(await OrderItem.find({ orderId }).lean()).toEqual([
+      expect.objectContaining({ externalItemId: 'original', status: 'CANCELLED' }),
+    ]);
+    expect(await OrderCase.countDocuments({ orderId, status: 'OPEN' })).toBe(0);
+    expect(await OrderCase.findById(caseId).lean()).toMatchObject({ status: 'CANCELLED' });
   });
 
   test('case audit failure rolls back cancellation of the item and order', async () => {

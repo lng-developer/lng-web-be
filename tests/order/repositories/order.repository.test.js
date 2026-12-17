@@ -1,6 +1,7 @@
 jest.mock('../../../src/modules/order/models/order.model', () => ({
   aggregate: jest.fn(),
   countDocuments: jest.fn(),
+  find: jest.fn(),
   findOne: jest.fn(),
   findOneAndUpdate: jest.fn(),
 }));
@@ -18,6 +19,13 @@ function listItemsPipeline() {
   const facet = pipeline.find((stage) => stage.$facet);
   return facet ? facet.$facet.items : pipeline;
 }
+
+test('batch import identities include the local order status', async () => {
+  const select = jest.fn().mockReturnValue({ lean: async () => [] });
+  Order.find.mockReturnValueOnce({ select });
+  await repository.listImportIdentities({ salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US', externalOrderIds: ['113-3'] });
+  expect(select).toHaveBeenCalledWith(expect.stringMatching(/\bstatus\b/));
+});
 
 test('external import only writes the version used to decide whether an address is locked', async () => {
   const updatedAt = new Date();
