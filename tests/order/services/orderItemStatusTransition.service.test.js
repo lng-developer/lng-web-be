@@ -201,6 +201,29 @@ describe('orderItemStatusTransition.service', () => {
     expect(result.status).toBe('NEED_PRODUCTION');
   });
 
+  test('allows readiness to advance a new replacement with copied customization', async () => {
+    const item = { _id: orderItemId, orderId, status: 'NEW', replacementOfOrderItemId: '660000000000000000000402' };
+    orderItemRepository.findById.mockResolvedValue(item);
+    orderItemRepository.updateStatus.mockResolvedValue({ ...item, status: 'FULFILLMENT_READY' });
+
+    await expect(service.transitionItemStatus(orderItemId, 'FULFILLMENT_READY', {
+      source: 'ORDER_READINESS',
+    })).resolves.toMatchObject({ status: 'FULFILLMENT_READY' });
+    expect(orderTimelineService.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
+      fromStatus: 'NEW', toStatus: 'FULFILLMENT_READY',
+    }));
+  });
+
+  test.each([
+    ['ORDER_READINESS', null],
+    ['MAPPING', '660000000000000000000402'],
+  ])('rejects a direct NEW to FULFILLMENT_READY transition from %s without a verified replacement', async (source, replacementOfOrderItemId) => {
+    orderItemRepository.findById.mockResolvedValue({ _id: orderItemId, orderId, status: 'NEW', replacementOfOrderItemId });
+    await expect(service.transitionItemStatus(orderItemId, 'FULFILLMENT_READY', { source }))
+      .rejects.toMatchObject({ code: 'CONFLICT_ERROR' });
+    expect(orderItemRepository.updateStatus).not.toHaveBeenCalled();
+  });
+
   test('allows a replacement item with an already-ready plan to enter production', async () => {
     orderItemRepository.findById.mockResolvedValue({
       _id: orderItemId,
