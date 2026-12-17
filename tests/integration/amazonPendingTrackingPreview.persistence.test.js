@@ -311,6 +311,45 @@ test('keeps a known carrier visible and uses only a supported reported service i
   expect(preview.tsv).not.toContain('TRACK5678');
 });
 
+test('shows the date filed for each shipment in its linked Amazon batch, even after vendor dates change', async () => {
+  const db = mongoose.connection.db;
+  const shopId = id();
+  const batchId = id();
+  const otherBatchId = id();
+  const shipment = (status, trackingNumber, fields = {}) => ({
+    _id: id(), vendorSubmissionId: id(), shopId, externalOrderId: 'ORDER-A', status: 'SHIPPED',
+    carrier: 'FedEx Ground', trackingNumber, marketplaceConfirmationStatus: status,
+    marketplaceSubmissionId: batchId, ...fields,
+  });
+  const submitted = shipment('SUBMITTED', 'TRACK111');
+  const confirmed = shipment('CONFIRMED', 'TRACK222', { reportedShippedAt: new Date('2025-12-19T12:00:00Z') });
+  const retry = shipment('FAILED', 'TRACK333', { vendorShipDate: '2025-12-20' });
+  const foreign = shipment('CONFIRMED', 'TRACK444', { marketplaceSubmissionId: otherBatchId });
+  const missing = shipment('CONFIRMED', 'TRACK555');
+  await db.collection('shipments').insertMany([submitted, confirmed, retry, foreign, missing]);
+  await db.collection('amazontrackingsubmissions').insertMany([
+    { _id: batchId, shopId, rows: [
+      { shipmentId: confirmed._id, shipDate: '2025-12-16', shipDateEstimated: true },
+      { shipmentId: submitted._id, shipDate: '2025-12-17' },
+      { shipmentId: retry._id, shipDate: '2025-12-18' },
+    ] },
+    { _id: otherBatchId, shopId: id(), rows: [{ shipmentId: foreign._id, shipDate: '2025-12-09' }] },
+    { _id: id(), shopId, rows: [{ shipmentId: submitted._id, shipDate: '2025-12-01' }] },
+  ]);
+  const query = { shopId: String(shopId), page: 1, limit: 10, filter: 'ALL' };
+  const page = await service.listTrackingOrders({ ...query, includeAmazonPreview: true }, auth);
+  const dates = Object.fromEntries(page.items[0].shipments.map(s => [s.trackingNumber, s.amazonPreview.shipDate]));
+  expect(dates).toEqual({
+    TRACK111: '2025-12-17', TRACK222: '2025-12-16', TRACK333: '2025-12-20', TRACK444: '', TRACK555: '',
+  });
+  const preview = await service.previewSubmission({ ...query, allowBacklogTrackingFallback: true }, auth);
+  expect(preview.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ trackingNumber: 'TRACK111', shipDate: '2025-12-17', shipDateEstimated: false }),
+    expect.objectContaining({ trackingNumber: 'TRACK222', shipDate: '2025-12-16', shipDateEstimated: false }),
+  ]));
+  expect(preview.rowCount).toBe(0);
+});
+
 test('denies tracking list access outside the authorized shop', async () => {
   const query = { shopId: String(id()), page: 1, limit: 10, filter: 'ALL' };
   await expect(service.listTrackingOrders(query, { tokenType: 'EXTENSION' })).rejects.toMatchObject({ statusCode: 403 });
