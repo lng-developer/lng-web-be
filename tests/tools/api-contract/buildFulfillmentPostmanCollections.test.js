@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildFulfillmentPostmanCollections');
 
-const expectedCounts = { design: 33, production: 31, vendorSubmission: 16, shipment: 20, fulfillment: 4 };
+const expectedCounts = { design: 33, production: 31, vendorSubmission: 16, shipment: 24, fulfillment: 4 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('fulfillment Postman collections', () => {
@@ -21,6 +21,7 @@ describe('fulfillment Postman collections', () => {
   test.each([
     ['design', 'POST /api/design/assets'],
     ['production', 'POST /api/production/tasks/:taskId/file-checks/:fileCheckId/scaled-output-file'],
+    ['shipment', 'POST /api/shipments/manual-tracking/xlsx'],
   ])('%s file endpoint uses multipart', (moduleName, routeName) => {
     const upload = requests(buildCollection(moduleName)).find(({ name }) => name === routeName);
     expect(upload.request.body).toMatchObject({ mode: 'formdata' });

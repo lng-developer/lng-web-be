@@ -19646,6 +19646,56 @@
               }
             },
             {
+              "name": "PATCH /api/shipments/:id/manual-tracking",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "PATCH",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/shipments/{{id}}/manual-tracking",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "shipments",
+                    "{{id}}",
+                    "manual-tracking"
+                  ],
+                  "variable": [
+                    {
+                      "key": "id",
+                      "value": "{{id}}"
+                    }
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"carrier\": \"UPS\",\n  \"vendorShipMethod\": \"UPS Ground\",\n  \"trackingNumber\": \"1Z1234567890\",\n  \"expectedUpdatedAt\": \"2025-10-02T18:00:00.000Z\"\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
               "name": "PATCH /api/shipments/:id/marketplace-confirmation",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
@@ -19901,6 +19951,125 @@
                       "key": "token",
                       "value": "{{accessToken}}",
                       "type": "string"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "name": "Manual Tracking",
+          "item": [
+            {
+              "name": "GET /api/shipments/manual-tracking/options",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/shipments/manual-tracking/options",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "shipments",
+                    "manual-tracking",
+                    "options"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/shipments/manual-tracking/preview",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "POST",
+                "header": [
+                  {
+                    "key": "Content-Type",
+                    "value": "application/json"
+                  }
+                ],
+                "url": {
+                  "raw": "{{baseUrl}}/api/shipments/manual-tracking/preview",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "shipments",
+                    "manual-tracking",
+                    "preview"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "raw",
+                  "raw": "{\n  \"rows\": [\n    {\n      \"externalOrderId\": \"111-2222222-3333331\",\n      \"vendorExternalOrderId\": \"PO-1\",\n      \"carrier\": \"UPS\",\n      \"vendorShipMethod\": \"UPS Ground\",\n      \"trackingNumber\": \"1Z1234567890\"\n    }\n  ]\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                }
+              }
+            },
+            {
+              "name": "POST /api/shipments/manual-tracking/xlsx",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/shipments/manual-tracking/xlsx",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "shipments",
+                    "manual-tracking",
+                    "xlsx"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "body": {
+                  "mode": "formdata",
+                  "formdata": [
+                    {
+                      "key": "file",
+                      "type": "file",
+                      "src": []
                     }
                   ]
                 }

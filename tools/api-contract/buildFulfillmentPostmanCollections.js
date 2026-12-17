@@ -53,6 +53,12 @@ const bodyByRoute = {
   'POST /api/vendor-submissions/:id/retry': { reason: 'Vendor credentials refreshed.' },
   'POST /api/vendor-submissions/:id/cancel': { cancelReason: 'Order cancelled before submission.' },
   'PATCH /api/shipments/:id/tracking': { carrier: 'USPS', trackingNumber: '9400111899560000000000', trackingUrl: 'https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899560000000000', note: 'Tracking received from vendor.' },
+  'POST /api/shipments/manual-tracking/preview': {
+    rows: [{ externalOrderId: '111-2222222-3333331', vendorExternalOrderId: 'PO-1', carrier: 'UPS', vendorShipMethod: 'UPS Ground', trackingNumber: '1Z1234567890' }],
+  },
+  'PATCH /api/shipments/:id/manual-tracking': {
+    carrier: 'UPS', vendorShipMethod: 'UPS Ground', trackingNumber: '1Z1234567890', expectedUpdatedAt: '2025-10-02T18:00:00.000Z',
+  },
   'PATCH /api/shipments/:id/status': { status: 'DELIVERED', note: 'Confirmed delivered by carrier.' },
   'PATCH /api/shipments/:id/marketplace-confirmation': { status: 'CONFIRMED', expectedStatus: 'SUBMITTED' },
   'POST /api/shipments/recheck-selected': { shipmentIds: [oid('id')] },
@@ -93,7 +99,11 @@ function requestFor(route) {
     url: { raw: `${oid('baseUrl')}${rendered}${query.length ? `?${query.map(({ key, value }) => `${key}=${value}`).join('&')}` : ''}`, host: [oid('baseUrl')], path: rendered.split('/').filter(Boolean), ...(query.length && { query }), ...(params.length && { variable: params }) },
   };
   if (route.authenticated) request.auth = { type: 'bearer', bearer: [{ key: 'token', value: oid('accessToken'), type: 'string' }] };
-  const isFileUpload = route.method === 'POST' && (route.path === '/api/design/assets' || route.path.endsWith('/scaled-output-file'));
+  const isFileUpload = route.method === 'POST' && (
+    route.path === '/api/design/assets' ||
+    route.path === '/api/shipments/manual-tracking/xlsx' ||
+    route.path.endsWith('/scaled-output-file')
+  );
   if (isFileUpload) request.body = { mode: 'formdata', formdata: [{ key: 'file', type: 'file', src: [] }] };
   else if (Object.hasOwn(bodyByRoute, routeId(route))) {
     request.header.push({ key: 'Content-Type', value: 'application/json' });
