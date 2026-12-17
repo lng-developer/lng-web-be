@@ -40,6 +40,7 @@ const publicPort = {
   summarizeDaily: service.summarizeDaily,
   summarizeQuality: service.summarizeQuality,
   summarizeDailyProfit: service.summarizeDailyProfit,
+  orderProfitabilityBatches: service.orderProfitabilityBatches,
   summarizeOrderProfitability: service.listOrderProfitability,
   importAdsFromFile: financeImportService.importAdsFromFile,
   importMappedAdsFromFile: financeImportService.importMappedAdsFromFile,
