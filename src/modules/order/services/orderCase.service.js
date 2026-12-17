@@ -5,7 +5,7 @@ const { normalizePagination } = require('../../../shared/utils/pagination');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const logger = require('../../../shared/utils/logger');
 const orderAccess = require('./orderAccess.service');
-const { addressValidationStatuses, caseStatuses, orderCaseStatuses } = require('../constants/orderStatuses');
+const { addressValidationStatuses, caseStatuses, orderCaseStatuses, orderStatuses, orderItemStatuses } = require('../constants/orderStatuses');
 const { orderTimelineEventTypes } = require('../constants/orderTimelineEventTypes');
 const { orderTimelineSources } = require('../constants/orderTimelineSources');
 const repository = require('../repositories/orderCase.repository');
@@ -60,17 +60,17 @@ async function emptyCases(query = {}) {
   return { items: [], total: 0, page, limit };
 }
 
-async function loadOrder(orderId) {
+async function loadOrder(orderId, session) {
   assertValidObjectId(orderId, 'orderId');
-  const order = await orderRepository.findById(orderId);
+  const order = await orderRepository.findById(orderId, { session });
   if (!order) throw notFound('Order not found');
   return order;
 }
 
-async function assertOrderItemBelongsToOrder(orderItemId, orderId) {
+async function assertOrderItemBelongsToOrder(orderItemId, orderId, session) {
   if (!orderItemId) return null;
   assertValidObjectId(orderItemId, 'orderItemId');
-  const item = await orderItemRepository.findById(orderItemId);
+  const item = await orderItemRepository.findById(orderItemId, { session });
   if (!item) throw notFound('Order item not found');
   if (String(item.orderId) !== String(orderId)) {
     throw validationError('Order item does not belong to order', { orderId, orderItemId });
@@ -123,7 +123,7 @@ function appendCaseTimeline(orderCase, eventType, authContext = {}, session) {
     orderItemId: orderCase.orderItemId || null,
     shopId: orderCase.shopId,
     eventType,
-    source: orderTimelineSources.USER,
+    source: authContext.system ? orderTimelineSources.SYSTEM : orderTimelineSources.USER,
     actorId: authContext.accountId || null,
     metadata: {
       caseId: String(orderCase._id || orderCase.id),
@@ -151,12 +151,15 @@ async function getOrderCase(caseId, authContext = {}) {
   return toOrderCaseDto(await loadCase(caseId, ORDER_READ_PERMISSION, authContext));
 }
 
-async function createOrderCase(payload = {}, authContext = {}) {
-  const order = await loadOrder(payload.orderId);
-  await orderAccess.assertCanWriteOrder(order, authContext);
-  await assertOrderItemBelongsToOrder(payload.orderItemId, payload.orderId);
-
-  const result = await withOrderOperation(async (session) => {
+async function createOrderCase(payload = {}, authContext = {}, { skipCancelled = false } = {}) {
+  const operation = await withOrderOperation(async (session) => {
+    const order = await loadOrder(payload.orderId, session);
+    await orderAccess.assertCanWriteOrder(order, authContext);
+    const item = await assertOrderItemBelongsToOrder(payload.orderItemId, payload.orderId, session);
+    if (order.status === orderStatuses.CANCELLED || item?.status === orderItemStatuses.CANCELLED) {
+      if (skipCancelled) return null;
+      throw conflict('Cannot open a case for a cancelled order or item');
+    }
     const created = await repository.create({
       orderId: payload.orderId,
       orderItemId: payload.orderItemId || null,
@@ -176,8 +179,10 @@ async function createOrderCase(payload = {}, authContext = {}) {
       shopId: created.shopId, authContext, session,
       metadata: { caseType: created.caseType || null, severity: created.severity || null },
     });
-    return toOrderCaseDto(created);
+    return { order, result: toOrderCaseDto(created) };
   });
+  if (!operation) return null;
+  const { order, result } = operation;
   try {
     await orderProductionRecheckService.recheckProductionForOrder(
       payload.orderId, authContext, 'ORDER_CASE_OPENED', { existingOnly: true },
@@ -206,7 +211,7 @@ async function ensureOpenOrderCase(payload = {}, authContext = {}) {
     severity: payload.severity || 'MEDIUM',
     title: payload.title,
     description: payload.description || null,
-  }, withSystemWrite(authContext));
+  }, withSystemWrite(authContext), { skipCancelled: true });
 }
 
 async function resolveOpenOrderCaseByType(payload = {}, authContext = {}) {
@@ -278,25 +283,49 @@ async function resolveOrderCase(caseId, payload = {}, authContext = {}) {
   return { ...result, productionRecheck };
 }
 
-async function cancelOrderCase(caseId, payload = {}, authContext = {}) {
-  const orderCase = await loadCase(caseId, ORDER_WRITE_PERMISSION, authContext);
-  if (orderCase.status !== orderCaseStatuses.OPEN) throw conflict('Order case is not open');
-  const result = await withOrderOperation(async (session) => {
-    const updated = await repository.update(caseId, {
+async function cancelOpenCases(orderId, cases, cancelReason, authContext, session) {
+  const cancelled = [];
+  for (const row of cases) {
+    const updated = await repository.update(String(row._id || row.id), {
       status: orderCaseStatuses.CANCELLED,
-      cancelReason: payload.cancelReason || null,
+      cancelReason: cancelReason || null,
       cancelledBy: authContext.accountId || null,
       cancelledAt: new Date(),
     }, { session, expectedStatus: orderCaseStatuses.OPEN });
     if (!updated) throw conflict('Order case was already changed');
-    const caseState = await syncOrderCaseStatus(orderCase.orderId, session);
-    await syncWorkbenchCase(orderCase.orderId, caseState.latestCase, caseState.status, session);
-    await appendCaseTimeline({ ...orderCase, ...updated }, orderTimelineEventTypes.ORDER_CASE_CANCELLED, authContext, session);
+    cancelled.push({ ...row, ...updated });
+  }
+  const state = await syncOrderCaseStatus(orderId, session);
+  await syncWorkbenchCase(orderId, state.latestCase, state.status, session);
+  for (const row of cancelled) {
+    await appendCaseTimeline(row, orderTimelineEventTypes.ORDER_CASE_CANCELLED, authContext, session);
     await recordOrderOperation({
-      action: 'ORDER_CASE_CANCELLED', entityType: 'ORDER_CASE', entityId: caseId,
-      shopId: orderCase.shopId, authContext, session,
-      metadata: { cancelReasonProvided: Boolean(payload.cancelReason) },
+      action: 'ORDER_CASE_CANCELLED', entityType: 'ORDER_CASE', entityId: String(row._id || row.id),
+      shopId: row.shopId, authContext, session,
+      metadata: { cancelReasonProvided: Boolean(cancelReason) },
     });
+  }
+  return cancelled;
+}
+
+async function cancelCasesForCancelledItem(item, authContext, session) {
+  if (item.status !== orderItemStatuses.CANCELLED) return;
+  const order = await loadOrder(item.orderId, session);
+  const fullCancellation = order.status === orderStatuses.CANCELLED;
+  const openCases = await repository.listOpenByOrder(item.orderId, { session });
+  const affected = fullCancellation ? openCases
+    : openCases.filter(row => String(row.orderItemId) === String(item._id));
+  if (!affected.length && !(fullCancellation && order.caseStatus === caseStatuses.OPEN)) return;
+
+  // Share the cancellation transaction without rechecking production on cancelled items.
+  await cancelOpenCases(item.orderId, affected, fullCancellation ? 'Order cancelled' : 'Order item cancelled', authContext, session);
+}
+
+async function cancelOrderCase(caseId, payload = {}, authContext = {}) {
+  const orderCase = await loadCase(caseId, ORDER_WRITE_PERMISSION, authContext);
+  if (orderCase.status !== orderCaseStatuses.OPEN) throw conflict('Order case is not open');
+  const result = await withOrderOperation(async (session) => {
+    const [updated] = await cancelOpenCases(orderCase.orderId, [orderCase], payload.cancelReason, authContext, session);
     return toOrderCaseDto(updated);
   });
   await orderNotificationService.notifyAssignedStaff({
@@ -350,5 +379,6 @@ module.exports = {
   updateOrderCase,
   resolveOrderCase,
   cancelOrderCase,
+  cancelCasesForCancelledItem,
   addOrderCaseComment,
 };

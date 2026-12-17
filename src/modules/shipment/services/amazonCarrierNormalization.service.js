@@ -89,7 +89,7 @@ function amazonShipDate(value, now = new Date(), { previewOnly = false } = {}) {
 }
 
 function normalizeForAmazon(
-  { carrier, vendorShipMethod, trackingNumber, reportedShippedAt, vendorShipDate, observedDispatchedAt, firstSeen } = {},
+  { provider, carrier, vendorShipMethod, trackingNumber, reportedShippedAt, vendorShipDate, observedDispatchedAt, firstSeen } = {},
   { now = new Date(), allowBacklogTrackingFallback = false } = {},
 ) {
   const validTracking = validTrackingNumber(trackingNumber);
@@ -106,7 +106,9 @@ function normalizeForAmazon(
   const carrierCode = directCode || AMAZON_SHIPPING_SERVICES[explicitMethod] || inferredCarrier;
   const trackingCarrierMismatch = Boolean(carrierCode && barcodeCarrier && carrierCode !== barcodeCarrier);
   const barcodeMethod = usps?.method || (barcodeCarrier === 'UniUni' ? 'UniUni Standard' : '');
-  const conflictingService = /\b(express|expedited|priority|overnight)\b/.test(service) && !explicitMethod;
+  // TwinklPrint's Priority package does not specify a USPS mail class.
+  const twinklPriority = provider === 'TWINKLPRINT' && service === 'priority' && usps?.method && carrierCode === 'USPS';
+  const conflictingService = !twinklPriority && /\b(express|expedited|priority|overnight)\b/.test(service) && !explicitMethod;
   const fallback = inferredCarrier && !trackingCarrierMismatch && !conflictingService && !explicitMethod ? barcodeMethod : '';
   const shipMethod = explicitMethod || fallback;
   const methodCarrier = AMAZON_SHIPPING_SERVICES[shipMethod];

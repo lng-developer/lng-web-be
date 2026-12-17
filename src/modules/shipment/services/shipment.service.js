@@ -546,8 +546,8 @@ async function recordTrackingRevision(shipment, updated, authContext, session, r
   }
 }
 
-function resolveTrackingService({ trackingNumber, carrier, vendorShipMethod }) {
-  const parsed = normalizeForAmazon({ trackingNumber, carrier, vendorShipMethod }, { allowBacklogTrackingFallback: true });
+function resolveTrackingService(provider, { trackingNumber, carrier, vendorShipMethod }) {
+  const parsed = normalizeForAmazon({ provider, trackingNumber, carrier, vendorShipMethod }, { allowBacklogTrackingFallback: true });
   return { carrier: parsed.carrierCode || carrier, vendorShipMethod: parsed.shipMethod || vendorShipMethod };
 }
 
@@ -569,7 +569,9 @@ async function updateTracking(shipmentId, payload = {}, authContext, poll) {
     shipment.trackingNumber === trackingNumber && shipment.carrier?.toLowerCase() === rawCarrier.toLowerCase()
       ? shipment.vendorShipMethod : null
   );
-  const { carrier, vendorShipMethod } = resolveTrackingService({ trackingNumber, carrier: rawCarrier, vendorShipMethod: rawMethod });
+  const { carrier, vendorShipMethod } = resolveTrackingService(shipment.provider, {
+    trackingNumber, carrier: rawCarrier, vendorShipMethod: rawMethod,
+  });
   const reportedShippedAt = amazonShipDate(payload.reportedShippedAt)
     ? asDateOrNull(payload.reportedShippedAt)
     : (shipment.trackingNumber === trackingNumber ? shipment.reportedShippedAt : null);
@@ -1148,7 +1150,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
       tracking.shipmentStatus || tracking.vendorStatus || tracking.rawStatus,
     );
     const observedDispatchedAt = pending ? pending.observedDispatchedAt : dispatchObservation(tracking);
-    const normalizedTracking = { ...tracking, ...resolveTrackingService(tracking), shipmentStatus, observedDispatchedAt };
+    const normalizedTracking = { ...tracking, ...resolveTrackingService(provider, tracking), shipmentStatus, observedDispatchedAt };
     if (poll && !pending) {
       const shippedAt = asDateOrNull(tracking.shippedAt);
       const saved = await poll.remember({

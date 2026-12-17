@@ -561,7 +561,7 @@ async function findByExternalIdentity({ shopId, salesChannelCode, marketplaceCod
 
 async function listImportIdentities({ salesChannelCode, marketplaceCode, externalOrderIds }) {
   return Order.find({ salesChannelCode, marketplaceCode, externalOrderId: { $in: externalOrderIds } })
-    .select('_id shopId externalOrderId externalStatus shippingAddress addressValidationStatus lastImportedAddressKey externalData.addressValidation.inputKey').lean();
+    .select('_id shopId externalOrderId status externalStatus shippingAddress addressValidationStatus lastImportedAddressKey externalData.addressValidation.inputKey').lean();
 }
 
 async function findByFinanceIdentity({ shopId, salesChannelCode, marketplaceCode, externalOrderId } = {}) {

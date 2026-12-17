@@ -154,6 +154,18 @@ describe('orderCase.service', () => {
     }));
   });
 
+  test.each(['order', 'item'])('blocks new cases and ignores late automatic cases for a cancelled %s', async (target) => {
+    if (target === 'order') orderRepository.findById.mockResolvedValue({ _id: orderId, shopId, status: 'CANCELLED' });
+    else orderItemRepository.findById.mockResolvedValue({ _id: orderItemId, orderId, status: 'CANCELLED' });
+    const payload = { orderId, orderItemId, caseType: 'VENDOR_SUBMISSION', title: 'Late vendor failure' };
+    const auth = { permissions: ['ORDERS:WRITE'] };
+    await expect(service.createOrderCase(payload, auth)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.ensureOpenOrderCase(payload, auth)).resolves.toBeNull();
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(orderProductionRecheckService.recheckProductionForOrder).not.toHaveBeenCalled();
+    expect(orderNotificationService.notifyAssignedStaff).not.toHaveBeenCalled();
+  });
+
   test('ensureOpenOrderCase reuses an existing open case for the same type', async () => {
     repository.findOpenByOrderAndType.mockResolvedValueOnce({
       _id: caseId,

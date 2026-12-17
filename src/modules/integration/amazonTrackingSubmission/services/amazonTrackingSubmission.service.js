@@ -113,6 +113,25 @@ function marketplaceOrderId(shipment, item) {
   return (item?.replacementOfOrderItemId ? item.marketplaceExternalOrderId : shipment.externalOrderId) || '';
 }
 
+async function submittedShipDates(shopId, shipments) {
+  const linked = new Map();
+  for (const row of shipments) {
+    if (row.marketplaceSubmissionId && ['SUBMITTED', 'CONFIRMED'].includes(row.marketplaceConfirmationStatus)) {
+      linked.set(String(row._id), String(row.marketplaceSubmissionId));
+    }
+  }
+  const dates = new Map();
+  if (!linked.size) return dates;
+  const batches = await repository.findShipDatesByIds(shopId, [...new Set(linked.values())]);
+  for (const batch of batches) {
+    for (const row of batch.rows || []) {
+      const shipmentId = String(row.shipmentId);
+      if (linked.get(shipmentId) === String(batch._id)) dates.set(shipmentId, row.shipDate);
+    }
+  }
+  return dates;
+}
+
 async function resolveShipmentRows(shipments, {
   shopId, strict = false, allowBacklogTrackingFallback = false, keepSelectedItems = false,
   orderItemById = null, parallelPreview = false, confirmedHandoffs = [], scheduled = false,
@@ -122,9 +141,10 @@ async function resolveShipmentRows(shipments, {
     row.orderId && row.trackingNumber && !row.reportedShippedAt && !row.observedDispatchedAt
     && row.status === 'SHIPPED' && (!shopId || String(row.shopId) === String(shopId))
     && ['PENDING', 'FAILED'].includes(row.marketplaceConfirmationStatus || 'PENDING')) : [];
-  const [items, estimates] = await Promise.all([
+  const [items, estimates, filedDates] = await Promise.all([
     orderItemById ? [] : findConfirmationItems(shipments, undefined, parallelPreview),
     missingDates.length ? orderPublic.firstTrackingDates(missingDates) : new Map(),
+    !strict && !scheduled ? submittedShipDates(shopId, shipments) : null,
   ]);
   orderItemById ??= new Map(items.map(item => [String(item._id || item.id), item]));
 
@@ -135,9 +155,11 @@ async function resolveShipmentRows(shipments, {
   for (const shipment of shipments) {
     const firstSeen = estimates.get(String(shipment._id));
     const {
-      carrier, carrierCode, carrierName, shipDate, previewDate, shipDateEstimated = false, shipMethod, trackingNumber,
+      carrier, carrierCode, carrierName, shipDate: dispatchDate, previewDate, shipDateEstimated = false, shipMethod, trackingNumber,
       trackingFallbackApplied, trackingCarrierMismatch, carrierMethodMismatch, trackingMethodMismatch,
     } = await shipmentPublic.normalizeTrackingForAmazon(firstSeen ? { ...shipment, firstSeen } : shipment, { allowBacklogTrackingFallback });
+    const filedDate = filedDates?.get(String(shipment._id));
+    const shipDate = filedDate || dispatchDate;
     const isWrongShop = Boolean(shopId && String(shipment.shopId) !== String(shopId));
     const isNotShipped = shipment.status !== 'SHIPPED';
     const confirmationStatus = shipment.marketplaceConfirmationStatus || 'PENDING';
@@ -201,7 +223,7 @@ async function resolveShipmentRows(shipments, {
       isReplacement: Boolean(item?.replacementOfOrderItemId),
       quantity: marketplaceQuantity || null,
       shipDate: shipDate || previewDate || '',
-      shipDateEstimated,
+      shipDateEstimated: !filedDate && shipDateEstimated,
       carrier,
       carrierCode,
       carrierName,

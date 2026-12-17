@@ -94,6 +94,28 @@ describe('Amazon tracking normalization', () => {
   const twinkl = { provider: 'TWINKLPRINT', carrier: 'TWINKLPRINT', vendorShipMethod: 'Standard',
     trackingNumber: '9214490123456700000018', firstSeen: '2026-11-17T01:00:00Z' };
   const fallbackOptions = { ...options, allowBacklogTrackingFallback: true };
+  it.each([
+    ['9214490123456700000018', 'USPS Ground Advantage'],
+    ['9205590000000000000002', 'USPS Priority Mail'],
+  ])('uses the USPS service on %s for the TwinklPrint Priority package', (trackingNumber, shipMethod) => {
+    const row = { ...twinkl, carrier: 'USPS', vendorShipMethod: ' Priority ', trackingNumber };
+    expect(normalizeForAmazon(row, fallbackOptions)).toMatchObject({
+      shipMethod, trackingMethodMismatch: false, trackingFallbackApplied: true, shipDate: '',
+    });
+    expect(normalizeForAmazon(row, options).shipMethod).toBe('');
+  });
+
+  it('keeps carrier, service and barcode checks outside the TwinklPrint Priority exception', () => {
+    const row = { ...twinkl, carrier: 'USPS', vendorShipMethod: 'Priority' };
+    const parse = overrides => normalizeForAmazon({ ...row, ...overrides }, fallbackOptions);
+    expect(parse({ provider: 'MERCHIZE' })).toMatchObject({ shipMethod: '', trackingMethodMismatch: true });
+    expect(parse({ vendorShipMethod: 'Priority Mail' })).toMatchObject({ shipMethod: 'USPS Priority Mail', trackingMethodMismatch: true });
+    expect(parse({ carrier: 'UPS' })).toMatchObject({ shipMethod: '', trackingCarrierMismatch: true });
+    expect(parse({ trackingNumber: '9214490123456700000019' })).toMatchObject({ trackingNumber: '', shipMethod: '' });
+    expect(parse({ trackingNumber: '9299990000000000000009' }).shipMethod).toBe('');
+    expect(parse({ carrier: 'UniUni', trackingNumber: 'UUS6C41260683407764' })).toMatchObject({ shipMethod: '', trackingMethodMismatch: true });
+  });
+
   it.each(['9214490123456700000018', '9235990374015300614928'])(
     'maps TwinklPrint Standard %s without treating a label as dispatch', trackingNumber => {
       const row = { ...twinkl, trackingNumber, vendorShipDate: '2026-11-17' };
