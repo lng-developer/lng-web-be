@@ -7,12 +7,14 @@ const genericTrackingAdapter = require('./services/vendorTrackingAdapters/generi
 const service = () => require('./services/shipment.service');
 
 const publicPort = {
+  findBatchReferences: repository.findBatchReferences,
   trackingSyncPermission: shipmentPermissions.WRITE,
   supportedTrackingProviders: SUPPORTED_TRACKING_PROVIDERS,
   recheckSelectedShipments(...args) {
     return service().recheckSelectedShipments(...args);
   },
   fulfillmentReadSource: {
+    findBatchReferences: repository.findBatchReferences,
     permission: shipmentPermissions.READ,
     collection: repository.fulfillmentCollection,
     externalOrderIdFields: ['$externalOrderId'],
@@ -65,7 +67,9 @@ const publicPort = {
   summarizeAmazonPendingPreview(...args) {
     return service().summarizeAmazonPendingPreview(...args);
   },
-  listTrackingOrders: repository.listTrackingOrders,
+  listTrackingOrders(...args) {
+    return service().listTrackingOrders(...args);
+  },
   updateMarketplaceConfirmation(...args) {
     return service().updateMarketplaceConfirmation(...args);
   },

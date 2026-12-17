@@ -424,6 +424,12 @@ async function getFinanceDailyProfit(query = {}, authContext) {
 
 async function orderProfitabilityQuery(query, authContext) {
   const scopedQuery = applyReportScope(query, authContext, { financeDimensions: true });
+  if (scopedQuery && (query.batchSearch || query.search)) {
+    const batchReferences = query.batchSearch ? await orderPublic.resolveBatchSearch(query.batchSearch)
+      : await orderPublic.resolveSearch(query.search);
+    const orderItemIds = [...new Set(batchReferences.filter(ref => ref.orderItemId).map(ref => String(ref.orderItemId)))];
+    return { ...scopedQuery, orderItemIds, ...(query.batchSearch && { batchReferences }) };
+  }
   if (!scopedQuery || !query.externalOrderId) return scopedQuery;
   const orderItemIds = await orderPublic.findItemIds({ externalOrderId: query.externalOrderId });
   return orderItemIds?.length ? { ...scopedQuery, orderItemIds } : null;
@@ -432,7 +438,7 @@ async function orderProfitabilityQuery(query, authContext) {
 async function getFinanceOrderProfitability(query = {}, authContext) {
   const financeQuery = await orderProfitabilityQuery(query, authContext);
   if (!financeQuery) {
-    return { items: [], pagination: { total: 0, page: query.page || 1, limit: query.limit || 20 }, summaryByCurrency: [] };
+    return { ...(query.batchSearch ? { batchMatched: [] } : {}), items: [], pagination: { total: 0, page: query.page || 1, limit: query.limit || 20 }, summaryByCurrency: [] };
   }
   const result = await financePublic.summarizeOrderProfitability(
     financeQuery,

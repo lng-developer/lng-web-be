@@ -1,5 +1,6 @@
 const { orderItemStatuses, addressValidationStatuses, orderCaseTypes } = require('../constants/orderStatuses');
 const orderQueryService = require('./orderQuery.service');
+const { prepareOrderSearch } = require('./orderSearch.service');
 
 const terminalStatuses = new Set([
   orderItemStatuses.SHIPPED,
@@ -129,6 +130,42 @@ function matchesQuery(exception, query = {}) {
 async function listCustomerExceptions(query = {}, authContext = {}) {
   const page = Number(query.page || 1);
   const limit = Number(query.limit || 20);
+  if (query.batchSearch || query.search) {
+    const { batchSearch, status, ...prepared } = await prepareOrderSearch(query, authContext);
+    const refs = new Map();
+    for (const ref of prepared.searchReferences) {
+      const key = String(ref.orderId);
+      if (!refs.has(key)) refs.set(key, []);
+      refs.get(key).push(ref);
+    }
+    const matched = new Set();
+    const items = [];
+    let total = 0;
+    // Exception reasons depend on shipment/customization reads. Filter before
+    // paging by order, without pulling all candidate details into memory.
+    for (let cursor = 1; ; cursor += 1) {
+      const rows = await orderQueryService.listCustomerExceptionCandidates({
+        ...prepared, page: cursor, limit: 100,
+      }, authContext);
+      for (const row of rows.items) {
+        const exceptions = collectRowExceptions(row).filter(exception => {
+          if (!matchesQuery(exception, query)) return false;
+          const matches = (refs.get(exception.orderId) || []).filter(ref =>
+            !ref.orderItemId || !exception.orderItemId || String(ref.orderItemId) === exception.orderItemId);
+          for (const ref of matches) matched.add(ref.value);
+          return matches.length;
+        });
+        if (!exceptions.length) continue;
+        if (Math.floor(total / limit) === page - 1) items.push(...exceptions);
+        total += 1;
+      }
+      if (!rows.items.length || cursor * 100 >= rows.total) break;
+    }
+    return {
+      items, paginationUnit: 'ORDERS', orderPagination: { total, page, limit },
+      ...(batchSearch && { batchMatched: batchSearch.values.filter(value => matched.has(value)) }),
+    };
+  }
   const workbench = await orderQueryService.listCustomerExceptionCandidates({
     ...query,
     page,

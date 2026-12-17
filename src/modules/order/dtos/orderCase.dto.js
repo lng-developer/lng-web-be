@@ -43,7 +43,10 @@ function toOrderCaseDto(orderCase, { includeComments = true } = {}) {
 }
 
 function toPaginatedOrderCaseDto(result) {
-  return toPaginatedResponse(result, (orderCase) => toOrderCaseDto(orderCase, { includeComments: false }));
+  return {
+    ...toPaginatedResponse(result, (orderCase) => toOrderCaseDto(orderCase, { includeComments: false })),
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
+  };
 }
 
 module.exports = {

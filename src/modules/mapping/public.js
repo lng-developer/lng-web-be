@@ -26,6 +26,7 @@ const publicPort = {
   listRuleHistory: mappingRuleService.listRuleHistory,
   listFulfillmentPlansByOrderItemIds: fulfillmentPlanService.listFulfillmentPlansByOrderItemIds,
   listFulfillmentPlansByListingId: fulfillmentPlanRepository.listByListingId,
+  findVendorReferences: fulfillmentPlanRepository.findVendorReferences,
   relinkFulfillmentPlansForCatalogMerge: fulfillmentPlanRepository.relinkPlansForCatalogMerge,
 };
 

@@ -567,12 +567,12 @@ function updateSubmission(submissions = [], target, patch = {}) {
   });
 }
 
-async function listTasks(query = {}, authContext, { paginate = true, includePriorityTotals = false, includeDesignerTotals = false } = {}) {
+async function listTasks(query = {}, authContext, { paginate = true, includePriorityTotals = false, includeDesignerTotals = false, maxLimit } = {}) {
   const scopedQuery = await applyOrderIdFilter(await applyReadAccessFilter(query, authContext));
   const sortByFileCount = query.sortBy === 'totalFileCount';
   const result = sortByFileCount || !paginate
     ? await repository.list(scopedQuery, { paginate: false })
-    : await repository.list(scopedQuery);
+    : maxLimit ? await repository.list(scopedQuery, { maxLimit }) : await repository.list(scopedQuery);
   if (authContext && !scopedQuery.sellerRequestedByAccountId) {
     await Promise.all(result.items.map((task) => assertCanReadTask(task, authContext)));
   }
@@ -768,6 +768,7 @@ async function listAsinSummary(query = {}, authContext) {
     items = items.slice((result.page - 1) * result.limit, result.page * result.limit);
   }
   return { items,
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
     pagination: { page: result.page, limit: result.limit, total: result.total } };
 }
 
@@ -862,7 +863,7 @@ async function exportPsdTasksXlsx(query = {}, authContext) {
 }
 
 async function exportTasksCsv(query = {}, authContext) {
-  const result = await listTasks({ ...query, page: 1, limit: query.limit || 5000 }, authContext);
+  const result = await listTasks({ ...query, page: 1, limit: query.limit || 5000 }, authContext, { maxLimit: 5000 });
   const headers = [
     'Task ID',
     'Task type',
@@ -964,7 +965,8 @@ async function readDesignFiles(query, authContext, options) {
     ...(designerId ? { assignedDesignerId: designerId } : {}),
   }, authContext);
   if (query.taskType && query.taskType !== scopedQuery.taskType) {
-    return { items: [], total: 0, byRole: {}, submitters: [], ...normalizePagination(query) };
+    return { items: [], total: 0, byRole: {}, submitters: [], ...normalizePagination(query),
+      ...(query.batchSearch && { batchMatched: [] }) };
   }
   const search = String(query.search || '').trim();
   const matchingAssetIds = search ? await mediaPublic.findAssetIdsByOriginalFilename(search, MAX_REPORT_ROWS + 1) : [];
@@ -1056,7 +1058,7 @@ async function listSubmissions(taskId, authContext) {
 }
 
 async function getWorkload(query = {}, authContext) {
-  return repository.getWorkload(await applyReadAccessFilter(query, authContext));
+  return repository.getWorkload(await applyOrderIdFilter(await applyReadAccessFilter(query, authContext)));
 }
 
 async function summarizeTasks(query = {}, authContext) {

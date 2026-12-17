@@ -4,6 +4,7 @@ const publicPort = {
   getListingSummary: catalogService.getListingSummary,
   canReadSellerAsset: catalogService.canReadSellerAsset,
   findListingIdsBySellerCode: require('./repositories/listing.repository').findIdsBySellerCode,
+  findExternalListingIds: require('./repositories/listing.repository').findExternalListingIds,
   ...require('./services/listingImage.service'),
   fillEtsyListingImage: catalogService.fillEtsyListingImage,
   findListingBySku: catalogService.findListingBySku,

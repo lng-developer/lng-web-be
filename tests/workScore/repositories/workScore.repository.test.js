@@ -2,11 +2,13 @@ const mockFind = jest.fn();
 const mockFindOne = jest.fn();
 const mockFindOneAndUpdate = jest.fn();
 const mockCountDocuments = jest.fn();
+const mockDistinct = jest.fn();
 const mockAggregate = jest.fn();
 
 jest.mock('../../../src/modules/workScore/models/workScore.model', () => ({
   aggregate: mockAggregate,
   countDocuments: mockCountDocuments,
+  distinct: mockDistinct,
   find: mockFind,
   findOne: mockFindOne,
   findOneAndUpdate: mockFindOneAndUpdate,
@@ -70,6 +72,22 @@ describe('workScore.repository', () => {
       workerId: new mongoose.Types.ObjectId(workerId),
     }));
     expect(mockCountDocuments).toHaveBeenCalledWith(mockFind.mock.calls[0][0]);
+  });
+
+  test('counts matched batch SKUs across pages under the same worker scope as the summary', async () => {
+    const workerId = '660000000000000000000002';
+    const batchSearch = { field: 'sku', values: ['A.1', 'X'] };
+    mockFind.mockReturnValue({ sort: jest.fn().mockReturnThis(), skip: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockReturnThis(), ...leanResult([]) });
+    mockDistinct.mockResolvedValueOnce(['A.1']);
+    mockAggregate.mockResolvedValueOnce([]);
+    const rows = await repository.list({ workerId, batchSearch, page: 2 });
+    await repository.summarize({ workerId, batchSearch });
+    const match = mockFind.mock.calls[0][0];
+    expect(match['contextSnapshot.sku']).toEqual({ $in: batchSearch.values });
+    expect(mockAggregate.mock.calls[0][0][0].$match).toEqual(match);
+    expect(mockDistinct).toHaveBeenCalledWith('contextSnapshot.sku', match);
+    expect(rows.batchMatched).toEqual(['A.1']);
   });
 
   test('list applies task type and escaped case-insensitive context search', async () => {

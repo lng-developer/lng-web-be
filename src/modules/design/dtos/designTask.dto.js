@@ -300,6 +300,7 @@ function toDesignTaskDto(task, {
 
 function toPaginatedResponse(result = {}) {
   return {
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: (result.items || []).map((task) => toDesignTaskDto(task, result.dtoOptions || {})),
     pagination: {
       total: result.total,

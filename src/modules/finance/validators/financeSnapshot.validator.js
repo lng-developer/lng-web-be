@@ -27,6 +27,7 @@ function validate(schema, payload) {
 }
 
 const listSnapshotsQuerySchema = Joi.object({
+  search: Joi.string().trim().max(255),
   currency: Joi.string().trim().uppercase().length(3),
   groupBy: Joi.string().valid('ORDER', 'ITEM'),
   orderId: objectId,
@@ -122,6 +123,7 @@ const listAdsUnassignedRowsQuerySchema = Joi.object({
 });
 
 const listImportedDataQuerySchema = Joi.object({
+  search: Joi.string().trim().max(255),
   timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   importBatchId: objectId,
   shopId: objectId,

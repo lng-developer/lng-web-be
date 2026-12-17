@@ -1,4 +1,4 @@
-const { stageCandidates, displayStageFilter, applyTabCondition } = require('./orderListFilters');
+const { stageCandidates, displayStageFilter, applyTabCondition, applyOrderReferences, batchMatches, hasOrderSearch } = require('./orderListFilters');
 const mongoose = require('mongoose');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const Order = require('../models/order.model');
@@ -71,6 +71,7 @@ function toObjectId(value) {
 }
 
 function buildFilter({
+  searchReferences,
   stageCandidates: candidatesOnly,
   stageMatch,
   recordId,
@@ -99,6 +100,7 @@ function buildFilter({
   if (stageMatch) filter.$and = [displayStageFilter(stageMatch.stage, stageMatch.ids.map(toObjectId))];
   if (recordId) filter._id = toObjectId(recordId);
   else if (recordIds?.length) filter._id = { $in: recordIds.map(toObjectId) };
+  applyOrderReferences(filter, searchReferences, '_id');
 
   if (shopId) filter.shopId = toObjectId(shopId);
   if (shopIds && shopIds.length > 0) filter.shopId = { $in: shopIds.map(toObjectId) };
@@ -175,11 +177,11 @@ function buildSearchFilter(search) {
   };
 }
 
-function applyTabFilter(filter, tab = orderListTabs.ALL) {
+function applyTabFilter(filter, tab = orderListTabs.ALL, searching = false) {
   const next = { ...filter };
 
   if (tab === orderListTabs.NEW_ORDER) {
-    applyNewOrderWindow(next);
+    if (!searching) applyNewOrderWindow(next);
     mergeStatusFilter(next, activeOrderStatuses);
   }
   if (tab === orderListTabs.NO_COST_CENTER) {
@@ -503,7 +505,7 @@ function matchingStages({ filter, search, employeeCode, itemStatus, vendorId, pr
 }
 
 function listWithTabCountsPipeline({
-  baseFilter, filter, sort, page, limit, vendorId, includeItems = false, currentPsd = false,
+  baseFilter, filter, sort, page, limit, vendorId, includeItems = false, currentPsd = false, searching,
 }) {
   return [
     { $match: baseFilter },
@@ -530,7 +532,7 @@ function listWithTabCountsPipeline({
               as: 'fulfillmentPlans',
             },
           }, { $match: buildVendorFilter(vendorId) }] : []),
-          { $group: tabCountGroupStage({ includeItemStatus: true, currentPsd: true }) },
+          { $group: tabCountGroupStage({ includeItemStatus: true, currentPsd: true, searching }) },
           { $project: { _id: 0 } },
         ],
       },
@@ -682,14 +684,14 @@ function emptyTabCounts() {
   return Object.fromEntries(Object.values(orderListTabs).map((tabName) => [tabName, 0]));
 }
 
-function tabCountGroupStage({ includeItemStatus = false, currentPsd = false } = {}) {
+function tabCountGroupStage({ includeItemStatus = false, currentPsd = false, searching = false } = {}) {
   const cutoff = newOrderCutoff();
   const notCancelled = { $ne: ['$status', orderStatuses.CANCELLED] };
   return {
     _id: null,
     [orderListTabs.ALL]: { $sum: 1 },
     [orderListTabs.NEW_ORDER]: {
-      $sum: { $cond: [{ $and: [{ $gte: ['$orderedAt', cutoff] }, notCancelled] }, 1, 0] },
+      $sum: { $cond: [searching ? notCancelled : { $and: [{ $gte: ['$orderedAt', cutoff] }, notCancelled] }, 1, 0] },
     },
     [orderListTabs.NO_COST_CENTER]: {
       $sum: {
@@ -802,13 +804,15 @@ async function list({
   ...filters
 } = {}) {
   const baseFilter = buildFilter(filters);
-  const filter = applyTabFilter(baseFilter, tab);
+  const searching = search || hasOrderSearch(filters);
+  const filter = applyTabFilter(baseFilter, tab, searching);
   if (tab === orderListTabs.NO_PSD) filter.hasCurrentPsd = false;
   const itemStatus = getItemStatusForTab(tab);
 
-  if (!search && !employeeCode && !itemStatus && includeTabCounts) {
+  if (!search && !filters.batchSearch && !employeeCode && !itemStatus && includeTabCounts) {
     const [result = {}] = await Order.aggregate(listWithTabCountsPipeline({
       baseFilter,
+      searching,
       filter,
       sort: parseSort(sort),
       page,
@@ -832,7 +836,7 @@ async function list({
     ? countByTabs({ ...filters, search, employeeCode, vendorId })
     : countMatching(filter, { search, employeeCode, vendorId, currentPsd: tab === orderListTabs.NO_PSD });
 
-  const [items, countResult] = await Promise.all([
+  const [items, countResult, matched] = await Promise.all([
     Order.aggregate(listPipeline({
       filter,
       sort: parseSort(sort),
@@ -847,11 +851,16 @@ async function list({
       currentPsd: tab === orderListTabs.NO_PSD,
     })),
     countPromise,
+    filters.batchSearch ? Order.aggregate([
+      ...matchingStages({ filter, employeeCode, itemStatus, vendorId, currentPsd: tab === orderListTabs.NO_PSD }),
+      { $project: { _id: 1 } },
+    ]) : [],
   ]);
   const total = includeTabCounts ? countResult[tab] || 0 : countResult;
 
   return {
     ...toPaginatedResult({ items, total, page, limit }),
+    ...batchMatches(filters, matched),
     ...(includeTabCounts ? { tabCounts: countResult } : {}),
   };
 }
@@ -860,7 +869,7 @@ async function listWorkbench(query = {}) {
   const {
     page = 1, limit = 20, tab = orderListTabs.ALL, sort, search, employeeCode, vendorId, ...filters
   } = query;
-  const filter = applyTabFilter(buildFilter(filters), tab);
+  const filter = applyTabFilter(buildFilter(filters), tab, hasOrderSearch(query));
   if (tab === orderListTabs.NO_PSD) filter.hasCurrentPsd = false;
   const itemStatus = query.stage || query.itemStatus || getItemStatusForTab(tab);
   const currentPsd = tab === orderListTabs.NO_PSD;
@@ -894,6 +903,7 @@ async function listWorkbench(query = {}) {
       $facet: {
         items: itemsPipeline.slice(prePagination.length),
         total: [{ $count: 'count' }],
+        ...(query.batchSearch && { matched: [{ $project: { _id: 1 } }] }),
         totalItems: [
           ...(prePagination.some(stage => stage.$lookup?.as === 'items') ? [] : [{
             $lookup: {
@@ -910,6 +920,7 @@ async function listWorkbench(query = {}) {
   ]);
   const totalItems = result.totalItems?.[0]?.count ?? 0;
   return {
+    ...batchMatches(query, result.matched || []),
     ...toPaginatedResult({
       items: result.items || [],
       total: result.total?.[0]?.count || 0,
@@ -922,6 +933,7 @@ async function listWorkbench(query = {}) {
 
 async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, ...filters } = {}) {
   const baseFilter = buildFilter(filters);
+  const searching = search || hasOrderSearch(filters);
   const statusFilter = stage || itemStatus;
   if (!search && !employeeCode) {
     const [result] = await Order.aggregate([
@@ -937,7 +949,7 @@ async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, 
         },
       }, { $match: buildVendorFilter(vendorId) }] : []),
       ...currentPsdStages(),
-      { $group: tabCountGroupStage({ includeItemStatus: true, currentPsd: true }) },
+      { $group: tabCountGroupStage({ includeItemStatus: true, currentPsd: true, searching }) },
       { $project: { _id: 0 } },
     ]);
 
@@ -949,7 +961,7 @@ async function countByTabs({ search, employeeCode, vendorId, stage, itemStatus, 
 
   const tabEntries = Object.values(orderListTabs).map((tabName) => [
     tabName,
-    countMatching(applyTabFilter(baseFilter, tabName), {
+    countMatching(applyTabFilter(baseFilter, tabName, searching), {
       search,
       employeeCode,
       vendorId,

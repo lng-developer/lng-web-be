@@ -89,8 +89,12 @@ function auditAuth(req) {
   };
 }
 
+function searchQuery(req, schema) {
+  return { ...assertValid(schema, req.query), ...(req.batchSearch && { batchSearch: req.batchSearch }) };
+}
+
 async function listOrders(req, res) {
-  const query = assertValid(listOrdersQuerySchema, req.query);
+  const query = searchQuery(req, listOrdersQuerySchema);
   const result = await orderQueryService.listOrders(query, req.auth);
 
   res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderDto(result) });
@@ -107,7 +111,7 @@ async function respondWithOrderWorkbench(req, res, query) {
 }
 
 async function listOrderWorkbench(req, res) {
-  return respondWithOrderWorkbench(req, res, assertValid(listWorkbenchQuerySchema, req.query));
+  return respondWithOrderWorkbench(req, res, searchQuery(req, listWorkbenchQuerySchema));
 }
 
 async function listOrderWorkbenchDetails(req, res) {
@@ -126,7 +130,7 @@ async function rebuildOrderWorkbenchProjection(req, res) {
 }
 
 async function getOrderSummary(req, res) {
-  const query = assertValid(listOrdersQuerySchema, req.query);
+  const query = searchQuery(req, listOrdersQuerySchema);
   const result = await orderQueryService.getOrderSummary(query, req.auth);
 
   res.status(httpStatus.OK).json({ success: true, data: toOrderSummaryDto(result) });
@@ -182,7 +186,7 @@ async function markFulfillmentReady(req, res) {
 }
 
 async function listCustomerExceptions(req, res) {
-  const query = assertValid(customerExceptionsQuerySchema, req.query);
+  const query = searchQuery(req, customerExceptionsQuerySchema);
   const result = await customerExceptionService.listCustomerExceptions(query, req.auth);
 
   res.status(httpStatus.OK).json({ success: true, data: result });
@@ -285,7 +289,7 @@ async function updateOrderItemQuantity(req, res) {
 }
 
 async function listOrderCases(req, res) {
-  const query = assertValid(listOrderCasesQuerySchema, req.query);
+  const query = searchQuery(req, listOrderCasesQuerySchema);
   const result = await orderCaseService.listOrderCases(query, req.auth);
 
   res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderCaseDto(result) });
@@ -351,7 +355,7 @@ async function validateAddress(req, res) {
 }
 
 async function exportOrdersCsv(req, res) {
-  const query = assertValid(exportOrdersQuerySchema, req.query);
+  const query = searchQuery(req, exportOrdersQuerySchema);
   const result = await orderExportService.exportOrdersCsv(query, req.auth);
 
   res

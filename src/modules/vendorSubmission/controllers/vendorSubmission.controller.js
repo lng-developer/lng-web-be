@@ -29,6 +29,7 @@ function auditAuth(req) {
 
 async function listSubmissions(req, res) {
   const query = assertValid(listSubmissionsQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listSubmissions(query, req.auth),
@@ -37,6 +38,7 @@ async function listSubmissions(req, res) {
 
 async function exportSubmissionsCsv(req, res) {
   const query = assertValid(exportSubmissionsQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   const csv = await service.exportSubmissionsCsv(query, req.auth);
   res
     .status(httpStatus.OK)
@@ -107,6 +109,7 @@ async function cancel(req, res) {
 
 async function summarizeSubmissions(req, res) {
   const query = assertValid(summaryQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeSubmissions(query, req.auth),

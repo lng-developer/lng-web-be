@@ -14,6 +14,10 @@ function endOfDay(value) {
   return date;
 }
 
+function scoreField(batchSearch) {
+  return batchSearch.field === 'sku' ? 'contextSnapshot.sku' : 'contextSnapshot.externalOrderId';
+}
+
 function buildMatch(query = {}) {
   const match = query.scoreStatus === 'ALL'
     ? {}
@@ -26,6 +30,7 @@ function buildMatch(query = {}) {
   }
   if (query.taskType) match['contextSnapshot.taskType'] = query.taskType;
   if (query.scaleDifficultyLevel) match['contextSnapshot.scaleDifficultyLevel'] = query.scaleDifficultyLevel;
+  if (query.batchSearch) match[scoreField(query.batchSearch)] = { $in: query.batchSearch.values };
   const search = buildCaseInsensitiveContainsRegex(query.search);
   if (search) {
     match.$or = [
@@ -79,15 +84,16 @@ async function list(query = {}) {
     ? query.sortBy
     : 'scoredAt';
   const direction = query.sortOrder === 'asc' ? 1 : -1;
-  const [items, total] = await Promise.all([
+  const [items, total, batchMatched] = await Promise.all([
     WorkScore.find(match)
       .sort({ [sortBy]: direction, _id: direction })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
     WorkScore.countDocuments(match),
+    query.batchSearch ? WorkScore.distinct(scoreField(query.batchSearch), match) : null,
   ]);
-  return { items, total, page, limit };
+  return { items, total, page, limit, ...(batchMatched && { batchMatched }) };
 }
 
 async function summarize(query = {}) {

@@ -1,4 +1,5 @@
 const express = require('express');
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
 const { reportPermissions } = require('../constants/report.constants');
@@ -43,7 +44,7 @@ router.get(
   asyncHandler(controller.getFinanceDailyProfit),
 );
 
-router.get(
+registerSearchRoute(router,
   '/finance/orders-profitability',
   authPublic.authenticate,
   requireRead,

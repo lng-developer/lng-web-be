@@ -2,6 +2,9 @@ const { getPaginationOffset, toPaginatedResult } = require('../../../shared/util
 const Customer = require('../models/customer.model');
 const CustomerEvent = require('../models/customerEvent.model');
 const CustomerNote = require('../models/customerNote.model');
+const { Types } = require('mongoose');
+
+const customerFields = ['name', 'emailMasked', 'phoneMasked', 'externalBuyerId'];
 
 function compact(filter) {
   return Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== undefined && value !== null && value !== ''));
@@ -15,8 +18,8 @@ function buildCustomerFilter(params = {}) {
     salesChannelCode: params.salesChannelCode,
   });
   if (params.countryCode) filter.countries = params.countryCode;
-  if (params.shopId) filter['shops.shopId'] = params.shopId;
-  if (params.shopIds) filter['shops.shopId'] = { $in: params.shopIds };
+  if (params.shopId) filter['shops.shopId'] = new Types.ObjectId(params.shopId);
+  if (params.shopIds) filter['shops.shopId'] = { $in: params.shopIds.map(id => new Types.ObjectId(id)) };
   if (params.minOrderCount) filter.orderCount = { $gte: Number(params.minOrderCount) };
   if (params.minRevenue) filter.totalRevenueAmount = { $gte: Number(params.minRevenue) };
   if (params.orderedFrom || params.orderedTo) {
@@ -24,7 +27,9 @@ function buildCustomerFilter(params = {}) {
     if (params.orderedFrom) filter.lastOrderAt.$gte = new Date(params.orderedFrom);
     if (params.orderedTo) filter.lastOrderAt.$lte = new Date(params.orderedTo);
   }
-  if (params.search) {
+  if (params.batchSearch) {
+    filter.$or = customerFields.map(field => ({ [field]: { $in: params.batchSearch.values } }));
+  } else if (params.search) {
     const regex = new RegExp(String(params.search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
     filter.$or = [
       { name: regex },
@@ -66,15 +71,26 @@ async function listCustomers(params = {}) {
   const page = Number(params.page || 1);
   const limit = Number(params.limit || 20);
   const filter = buildCustomerFilter(params);
-  const [items, total] = await Promise.all([
+  const [items, total, matched] = await Promise.all([
     Customer.find(filter)
       .sort(sortFor(params.sort))
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
     Customer.countDocuments(filter),
+    params.batchSearch ? Customer.aggregate([
+      { $match: filter },
+      { $project: { values: { $setIntersection: [customerFields.map(field => '$' + field), { $literal: params.batchSearch.values }] } } },
+      { $unwind: '$values' },
+      { $group: { _id: '$values' } },
+    ]) : [],
   ]);
-  return toPaginatedResult({ items, total, page, limit });
+  const result = toPaginatedResult({ items, total, page, limit });
+  if (params.batchSearch) {
+    const found = new Set(matched.map(row => row._id));
+    result.batchMatched = params.batchSearch.values.filter(value => found.has(value));
+  }
+  return result;
 }
 
 async function summarize(params = {}) {

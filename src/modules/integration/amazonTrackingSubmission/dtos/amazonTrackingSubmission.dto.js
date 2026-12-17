@@ -88,8 +88,9 @@ function toPreviewDto(data) {
   };
 }
 
-function toTrackingOrdersDto({ items, total, counts }, previewById) {
+function toTrackingOrdersDto({ items, total, counts, batchMatched }, previewById) {
   return {
+    ...(batchMatched && { batchMatched }),
     items: items.map(order => ({
       key: order._id.external ? `order:${order._id.external}` : `shipment:${toId(order._id.local)}`,
       externalOrderId: order.externalOrderId || '',

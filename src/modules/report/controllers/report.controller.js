@@ -80,6 +80,7 @@ async function getFinanceDailyProfit(req, res) {
 
 async function getFinanceOrderProfitability(req, res) {
   const { format, ...query } = assertValid(financeOrderProfitabilityQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   if (format === 'csv') {
     delete query.page;
     delete query.limit;
