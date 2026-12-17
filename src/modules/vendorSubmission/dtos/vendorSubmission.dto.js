@@ -129,12 +129,33 @@ function toFulfillmentSubmissionDto(submission) {
   return failureDetails.length ? { ...dto, failureDetails } : dto;
 }
 
-function toFulfillmentSubmissionTableDto(submission) {
+function toManualTrackingDetailsDto(submission) {
+  const { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider, orderId, vendorExternalOrderId } = toVendorSubmissionDto(submission);
+  const details = { id, vendorName, vendorId, sku, shopId, orderItemId, status, provider };
+  if (provider === 'MANUAL') return details;
+  const snapshot = submission.payloadSnapshot;
+  return {
+    ...details, orderId, vendorExternalOrderId,
+    payloadSnapshot: {
+      externalOrderId: snapshot?.orderItem?.externalOrderId || snapshot?.orderItemSnapshot?.externalOrderId || snapshot?.externalOrderId,
+      vendorClientOrderId: snapshot?.vendorClientOrderId,
+      fulfillQty: snapshot?.fulfillQty ?? snapshot?.orderItem?.quantity,
+    },
+  };
+}
+
+function toFulfillmentSubmissionTableDto(submission, manualVendorIds) {
   const {
     id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason, failureDetails, awaitingPaymentAmount,
+    sku, vendorId, orderItemId,
   } = toFulfillmentSubmissionDto(submission);
+  const manual = (status === vendorSubmissionStatuses.SUBMITTED && provider === 'MANUAL')
+    || (status === vendorSubmissionStatuses.READY && (!provider || provider === 'MANUAL') && manualVendorIds?.has(vendorId));
   return {
     id, status, provider, vendorName, vendorExternalOrderId, vendorOrderCode, submittedAt, failureReason,
+    ...((manual || (status === vendorSubmissionStatuses.SUBMITTED && vendorId)) && { vendorId }),
+    ...((manual || status === vendorSubmissionStatuses.SUBMITTED) && { sku }),
+    ...(manual && { manual, orderItemId }),
     ...(failureDetails && { failureDetails }),
     ...(awaitingPaymentAmount && { awaitingPaymentAmount }),
   };
@@ -160,6 +181,7 @@ module.exports = {
   stripUnsafe,
   toFulfillmentSubmissionDto,
   toFulfillmentSubmissionTableDto,
+  toManualTrackingDetailsDto,
   toId,
   toPaginatedResponse,
   toPayloadPreviewDto,

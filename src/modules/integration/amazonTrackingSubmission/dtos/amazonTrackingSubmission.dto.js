@@ -100,6 +100,7 @@ function toTrackingOrdersDto({ items, total, counts }, previewById) {
         return {
           id,
           trackingNumber: row.trackingNumber,
+          ...(row.trackingChanged && { trackingChanged: true }),
           carrier: row.carrier || '',
           shippedAt: row.reportedShippedAt || row.vendorShipDate || row.shippedAt || null,
           status: ['CONFIRMED', 'SUBMITTED', 'FAILED'].includes(row.marketplaceConfirmationStatus)

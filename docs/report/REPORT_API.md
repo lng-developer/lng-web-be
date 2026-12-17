@@ -4,7 +4,7 @@ Routes under `/api/reports` require `REPORTS:READ` and aggregate live data throu
 
 Common query filters are `dateFrom`, `dateTo`, `shopId`, `salesChannelCode`, `marketplaceCode`, `sellerEmployeeCode`, and `teamId`. Unsupported filters are stripped by validation.
 
-Send `timeZone=Asia/Ho_Chi_Minh` or `timeZone=America/Los_Angeles` to set the reporting calendar. Finance uses inclusive ISO timestamp bounds and groups by the selected local day, with `Asia/Ho_Chi_Minh` as the default. When a time zone is supplied, Ads uses the local calendar dates of those bounds to select whole marketplace reporting days. Ads values retain their source day.
+Send `timeZone=Asia/Ho_Chi_Minh` or `timeZone=America/Los_Angeles` to set the reporting calendar. Finance uses inclusive ISO timestamp bounds and groups by the selected local day, with `America/Los_Angeles` as the default. Date-only bounds include the full local days. Ads uses the local calendar dates of those bounds to select whole marketplace reporting days. Ads values retain their source day.
 
 ## GET /api/dashboard/overview
 
@@ -39,7 +39,7 @@ Append `--apply` to rebuild matched windows in the selected database. The script
 
 ## GET /api/reports/product-sales
 
-Pass both `dateFrom` and `dateTo` as inclusive ISO timestamps, or pass a calendar month such as `?month=2026-12`. For a calendar month, the report derives the order date bounds from the selected time zone, defaulting to `Asia/Ho_Chi_Minh`. The caller's global or shop report access applies in both cases. Cancelled, refunded and replacement orders and lines are excluded.
+Pass both `dateFrom` and `dateTo` as inclusive ISO timestamps, or pass a calendar month such as `?month=2026-12`. For a calendar month, the report derives the order date bounds from the selected time zone, defaulting to `America/Los_Angeles`. The caller's global or shop report access applies in both cases. Cancelled, refunded and replacement orders and lines are excluded.
 
 Each row contains `type`, `size`, `color`, `units` and `unknownQuantityLines`. Missing attributes are returned as null. Units reflect the original marketplace quantity. Lines with an unknown original quantity contribute to the warning count. Clients can combine attribute filters and sum the matching groups.
 

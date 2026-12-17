@@ -100,7 +100,7 @@ describe('financeSnapshot.repository', () => {
 
     const pipeline = FinanceSnapshot.aggregate.mock.calls.at(-1)[0];
     expect(pipeline.find((stage) => stage.$group).$group._id.date).toEqual({
-      $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: 'Asia/Ho_Chi_Minh' },
+      $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: 'America/Los_Angeles' },
     });
     const group = pipeline.find(stage => stage.$group).$group;
     const project = pipeline.find(stage => stage.$project).$project;
@@ -122,7 +122,7 @@ describe('financeSnapshot.repository', () => {
     const project = pipeline.find((stage) => stage.$project).$project;
 
     expect(group._id.date).toEqual({
-      $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: 'Asia/Ho_Chi_Minh' },
+      $dateToString: { format: '%Y-%m-%d', date: '$orderedAt', timezone: 'America/Los_Angeles' },
     });
 
     expect(group.orderIds).toEqual({ $addToSet: '$orderId' });

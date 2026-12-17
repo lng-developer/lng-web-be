@@ -16,6 +16,7 @@ const orderTimelineService = require('./orderTimeline.service');
 const orderWorkbenchProjectionRepository = require('../repositories/orderWorkbenchProjection.repository');
 const { toOrderWorkbenchRow, unpackWorkbenchItem } = require('../dtos/orderWorkbenchProjection.dto');
 const { toOriginalSku } = require('../dtos/orderItem.dto');
+const { deriveWorkbenchDisplayStatus, isDisplayStage } = require('./orderWorkflow.service');
 const { parseEmployeeCodeFromSku } = require('./orderImport.helpers');
 
 function emptyPaginatedResult(query = {}) {
@@ -61,6 +62,10 @@ function sellerPage(page, code) {
 }
 
 async function listOrders(query = {}, authContext = {}) {
+  if (isDisplayStage(query.stage)) {
+    const resolved = await resolveSourceStage({ ...query, tab: undefined }, authContext);
+    query = { ...resolved, tab: query.tab };
+  }
   const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
   if (sellerEmployeeCode) return sellerPage(await orderRepository.list({ ...query, employeeCode: sellerEmployeeCode }), sellerEmployeeCode);
   if (scopedShopIds === null) {
@@ -112,7 +117,9 @@ async function listWorkbenchOrders(query = {}, authContext = {}) {
 
 async function listWorkbenchProjections(query = {}, authContext = {}) {
   const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
-  if (sellerEmployeeCode) return sellerPage(await orderWorkbenchProjectionRepository.findPage({ ...query, employeeCode: sellerEmployeeCode }), sellerEmployeeCode);
+  if (sellerEmployeeCode) return sellerPage(await orderWorkbenchProjectionRepository.findPage({
+    ...query, employeeCode: sellerEmployeeCode, sellerEmployeeCode,
+  }), sellerEmployeeCode);
   if (scopedShopIds === null) return orderWorkbenchProjectionRepository.findPage(query);
   if (assignedStaffIds?.length) return orderWorkbenchProjectionRepository.findPage({ ...query, assignedStaffIds });
   if (scopedShopIds.length === 0) return emptyPaginatedResult(query);
@@ -130,12 +137,16 @@ async function getOrderSummary(query = {}, authContext = {}) {
     : orderRepository;
   const readSummary = async (summaryQuery) => {
     const startedAt = Date.now();
-    const tabCounts = await summaryRepository.countByTabs(summaryQuery);
+    const resolved = !projectionRead && isDisplayStage(summaryQuery.stage)
+      ? await resolveSourceStage({ ...summaryQuery, tab: undefined }, authContext) : summaryQuery;
+    const tabCounts = await summaryRepository.countByTabs(resolved);
     warnIfSummarySlow(startedAt, { projectionRead });
     return { tabCounts };
   };
   const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
-  if (sellerEmployeeCode) return readSummary({ ...query, employeeCode: sellerEmployeeCode });
+  if (sellerEmployeeCode) return readSummary({
+    ...query, employeeCode: sellerEmployeeCode, ...(projectionRead && query.stage ? { sellerEmployeeCode } : {}),
+  });
   if (scopedShopIds === null) {
     return readSummary(query);
   }
@@ -635,6 +646,30 @@ async function listOrderWorkbench(query = {}, authContext = {}, { includeActualC
       items,
     };
   }
+  const resolved = await resolveSourceStage(query, authContext);
+  return listSourceWorkbench(resolved, authContext, { includeActualCosts, ...telemetry }, startedAt);
+}
+
+// Source reads do not have a workflow projection. Enrich only scoped, active
+// candidates in bounded batches, then apply the matched IDs to the real page.
+async function resolveSourceStage(query, authContext) {
+  if (!isDisplayStage(query.stage)) return query;
+  const { stage, ...base } = query;
+  const ids = [];
+  const limit = 100;
+  for (let page = 1; ; page += 1) {
+    const candidates = await listSourceWorkbench({
+      ...base, stageCandidates: true, view: 'table', sort: '-orderedAt', page, limit,
+    }, authContext, { forceSourceRead: true });
+    for (const { order, items } of candidates.items) {
+      if (deriveWorkbenchDisplayStatus(order, items) === stage) ids.push(order._id || order.id);
+    }
+    if (!candidates.items.length || page * limit >= candidates.total) break;
+  }
+  return { ...base, stageMatch: { stage, ids } };
+}
+
+async function listSourceWorkbench(query, authContext, { includeActualCosts, ...telemetry }, startedAt = Date.now()) {
   const stageDurations = { enrichments: {}, postEnrichments: {} };
   const orderPage = await measureWorkbenchStage(stageDurations, 'orders', () => listWorkbenchOrders(query, authContext));
   const orders = orderPage.items || [];

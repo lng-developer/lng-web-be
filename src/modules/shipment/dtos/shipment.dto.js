@@ -15,6 +15,9 @@ function toShipmentDto(shipment) {
     vendorExternalOrderId: shipment.vendorExternalOrderId || null,
     vendorOrderCode: shipment.vendorOrderCode || null,
     vendorOrderReference: shipment.vendorOrderReference || null,
+    ...((shipment.provider === 'MANUAL' || shipment.awaitingVendorTracking) && { vendorShipMethod: shipment.vendorShipMethod || null }),
+    ...(shipment.awaitingVendorTracking && { awaitingVendorTracking: true }),
+    ...(shipment.trackingChanged && { trackingChanged: true }),
     carrier: shipment.carrier || null,
     trackingNumber: shipment.trackingNumber || null,
     trackingUrl: shipment.trackingUrl || null,
@@ -57,11 +60,39 @@ function toShipmentSummaryDto(shipment) {
   };
 }
 
-function toFulfillmentShipmentTableDto(shipment) {
+function toFulfillmentShipmentTableDto(shipment, parsed) {
   const { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
-    carrier, trackingNumber, status, lastCheckedAt } = toShipmentDto(shipment);
+    carrier, trackingNumber, status, lastCheckedAt, marketplaceConfirmationStatus } = toShipmentDto(shipment);
+  const includeTrackingDetails = provider === 'MANUAL' || shipment.awaitingVendorTracking || shipment.trackingChanged;
+  const pendingLabel = status === 'TRACKING_PENDING' && !trackingNumber && vendorSubmissionId && vendorExternalOrderId
+    && ['PENDING', 'FAILED'].includes(marketplaceConfirmationStatus);
   return { id, shopId, orderItemId, vendorSubmissionId, provider, vendorExternalOrderId,
-    carrier, trackingNumber, status, lastCheckedAt };
+    carrier, trackingNumber, status, lastCheckedAt,
+    ...(parsed && { amazonPreview: {
+      trackingNumber: parsed.trackingNumber || null,
+      carrierCode: parsed.carrierCode || null,
+      shipMethod: parsed.shipMethod || null,
+      shipDate: parsed.shipDate || parsed.previewDate || null,
+      ...(parsed.shipDateEstimated && { shipDateEstimated: true }),
+    } }),
+    ...(shipment.awaitingVendorTracking && { awaitingVendorTracking: true }),
+    ...(shipment.trackingChanged && { trackingChanged: true }),
+    ...((includeTrackingDetails || (status === 'TRACKING_PENDING' && shipment.marketplaceConfirmationStatus))
+      && { marketplaceConfirmationStatus }),
+    ...((includeTrackingDetails || pendingLabel) && { updatedAt: shipment.updatedAt }),
+    ...(includeTrackingDetails && {
+      vendorShipMethod: shipment.vendorShipMethod || null,
+      vendorShipDate: shipment.vendorShipDate || null,
+    }) };
+}
+
+function toManualCandidateDto(shipment, submission) {
+  const { id, shopId, orderItemId, externalOrderId, vendorExternalOrderId, status, trackingNumber, updatedAt } = toShipmentDto(shipment);
+  return {
+    id, shopId, orderItemId, externalOrderId, vendorExternalOrderId, status, trackingNumber, updatedAt,
+    provider: shipment.provider,
+    vendorId: submission?.vendorId || null, vendorName: submission?.vendorName || null, sku: submission?.sku || null,
+  };
 }
 
 function toPaginatedResponse(result = {}) {
@@ -107,6 +138,7 @@ function toWebhookLogPageDto(result = {}) {
 }
 
 module.exports = {
+  toManualCandidateDto,
   toId,
   toPaginatedResponse,
   toShipmentDto,

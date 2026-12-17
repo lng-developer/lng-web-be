@@ -20,7 +20,12 @@ const publicPort = {
     listByIds: repository.findFulfillmentRecords,
     tableSnapshotFields: repository.fulfillmentTableSnapshotFields,
     toDto: toShipmentDto,
-    toTableDto: toFulfillmentShipmentTableDto,
+    toTableDto(shipment) {
+      const parsed = shipment.trackingNumber && publicPort.normalizeTrackingForAmazon(shipment, {
+        allowBacklogTrackingFallback: true,
+      });
+      return toFulfillmentShipmentTableDto(shipment, parsed);
+    },
   },
   ensureFromVendorSubmission(vendorSubmissionId, authContext = {}) {
     return service().createFromVendorSubmission(vendorSubmissionId, {

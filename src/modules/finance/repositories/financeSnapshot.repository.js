@@ -5,7 +5,8 @@ const mongoose = require('mongoose');
 const { isDeepStrictEqual } = require('node:util');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
-const { reportDateKey, resolveReportTimeZone } = require('../../../shared/utils/reportTimeZone');
+const { resolveReportTimeZone } = require('../../../shared/utils/reportTimeZone');
+const { withDateRange } = require('./importDateRange');
 const { BSON } = mongoose.mongo;
 
 function toObjectId(value) {
@@ -401,17 +402,7 @@ function buildAdsFilter(query = {}) {
       return [];
     });
   }
-  if (query.dateFrom || query.dateTo) {
-    filter.reportDate = {};
-    // Ads are stored as marketplace calendar dates encoded in UTC.
-    if (query.dateFrom) filter.reportDate.$gte = query.timeZone
-      ? new Date(`${reportDateKey(query.dateFrom, query.timeZone)}T00:00:00.000Z`)
-      : toDate(query.dateFrom);
-    if (query.dateTo) filter.reportDate.$lte = query.timeZone
-      ? new Date(`${reportDateKey(query.dateTo, query.timeZone)}T23:59:59.999Z`)
-      : toDate(query.dateTo);
-  }
-  return filter;
+  return withDateRange(filter, 'reportDate', query);
 }
 
 async function summarizeAdsByChannel(query = {}) {

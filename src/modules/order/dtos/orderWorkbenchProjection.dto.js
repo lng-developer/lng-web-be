@@ -59,7 +59,10 @@ function toWorkbenchScaledOutputs(production = null) {
 
 function toOrderWorkbenchRow(projection = {}) {
   return {
-    order: projection.order || {},
+    order: {
+      ...projection.order,
+      ...(projection.deliveredAt !== undefined ? { deliveredAt: projection.deliveredAt } : {}),
+    },
     shop: projection.shop || null,
     case: projection.case || null,
     items: (projection.items || []).map(({ orderItemId, ...stored }) => {

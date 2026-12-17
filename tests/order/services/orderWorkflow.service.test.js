@@ -1,6 +1,18 @@
-const { deriveOrderItemWorkflow } = require('../../../src/modules/order/services/orderWorkflow.service');
+const { deriveOrderItemWorkflow, deriveOrderDisplayStatus } = require('../../../src/modules/order/services/orderWorkflow.service');
 
 describe('orderWorkflow.service', () => {
+  test.each([
+    [{ status: 'SHIPPED', deliveredAt: new Date() }, ['SENT_TO_VENDOR'], 'DELIVERED'],
+    [{ status: 'SHIPPED' }, ['NEED_ADDRESS'], 'SHIPPED'],
+    [{ status: 'ON_HOLD' }, ['IN_SCALE'], 'ON_HOLD'],
+    [{ status: 'CANCELLED' }, ['READY_FOR_SCALE'], 'CANCELLED'],
+    [{ status: 'PROCESSING' }, ['TRACKING_PENDING', 'CANCELLED', 'OPEN_CASE'], 'OPEN_CASE'],
+    [{ status: 'PROCESSING' }, ['SHIPPED', 'TRACKING_PENDING'], 'TRACKING_PENDING'],
+    [{ status: 'IMPORTED' }, [], 'IMPORTED'],
+  ])('uses the visible order status for %j and %j', (order, stages, expected) => {
+    expect(deriveOrderDisplayStatus(order, stages)).toBe(expected);
+  });
+
   const readyFacts = {
     item: { status: 'CUSTOMIZATION_PENDING', customizationRawSummary: { hasCustomization: false } },
     order: { addressValidationStatus: 'VALID' },

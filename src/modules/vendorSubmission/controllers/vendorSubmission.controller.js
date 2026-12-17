@@ -5,6 +5,7 @@ const {
   exportSubmissionsQuerySchema,
   listSubmissionsQuerySchema,
   markFailedSchema,
+  markSubmittedSchema,
   reconcileSchema,
   recheckReadyProductionTasksSchema,
   retrySchema,
@@ -81,9 +82,10 @@ async function getPayloadPreview(req, res) {
 }
 
 async function markSubmitted(req, res) {
+  const payload = assertValid(markSubmittedSchema, req.body ?? {});
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.markSubmitted(req.params.id, auditAuth(req)),
+    data: await service.markSubmitted(req.params.id, auditAuth(req), payload),
   });
 }
 
