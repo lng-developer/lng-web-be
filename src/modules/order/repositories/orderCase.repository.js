@@ -46,8 +46,10 @@ async function findOpenByOrderAndType(orderId, caseType) {
   return OrderCase.findOne({ orderId, caseType, status: 'OPEN' }).lean();
 }
 
-async function listOpenByOrder(orderId) {
-  return OrderCase.find({ orderId, status: 'OPEN' }).sort({ createdAt: 1, _id: 1 }).lean();
+async function listOpenByOrder(orderId, { session } = {}) {
+  const query = OrderCase.find({ orderId, status: 'OPEN' }).sort({ createdAt: 1, _id: 1 });
+  if (session) query.session(session);
+  return query.lean();
 }
 
 async function list({ page = 1, limit = 20, ...filters } = {}) {

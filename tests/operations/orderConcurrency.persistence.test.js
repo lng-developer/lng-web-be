@@ -2,6 +2,10 @@ const mongoose = require('mongoose');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 jest.mock('../../src/modules/audit/public', () => ({ record: jest.fn() }));
+jest.mock('../../src/modules/vendorSubmission/public', () => ({ getByOrderItemId: jest.fn() }));
+jest.mock('../../src/modules/shipment/public', () => ({ getShipmentByOrderItem: jest.fn() }));
+jest.mock('../../src/modules/finance/public', () => ({ requestSnapshotRecalculation: async () => ({ queued: true }) }));
+jest.mock('../../src/modules/order/services/orderNotification.service', () => ({ notifyAssignedStaff: jest.fn() }));
 jest.mock('../../src/modules/auth/public', () => ({ canAccessScope: jest.fn(() => true) }));
 jest.mock('../../src/modules/production/public', () => ({ syncOrderAddressSnapshot: jest.fn() }));
 jest.mock('../../src/shared/clients/smartyClient', () => ({ validateUsStreetAddress: jest.fn() }));
@@ -11,6 +15,9 @@ const smartyClient = require('../../src/shared/clients/smartyClient');
 const productionPublic = require('../../src/modules/production/public');
 const Order = require('../../src/modules/order/models/order.model');
 const OrderCase = require('../../src/modules/order/models/orderCase.model');
+const OrderItem = require('../../src/modules/order/models/orderItem.model');
+const Workbench = require('../../src/modules/order/models/orderWorkbenchProjection.model');
+const { cancelOrderItem } = require('../../src/modules/order/services/orderItemCancel.service');
 const OrderTimeline = require('../../src/modules/order/models/orderTimeline.model');
 const orderRepository = require('../../src/modules/order/repositories/order.repository');
 const orderCaseRepository = require('../../src/modules/order/repositories/orderCase.repository');
@@ -51,7 +58,7 @@ describe('Order address and case concurrency persistence', () => {
   beforeEach(async () => {
     jest.restoreAllMocks();
     jest.clearAllMocks();
-    await Promise.all([Order.deleteMany({}), OrderCase.deleteMany({}), OrderTimeline.deleteMany({})]);
+    await Promise.all([Order, OrderItem, Workbench, OrderCase, OrderTimeline].map(model => model.deleteMany({})));
     orderId = new mongoose.Types.ObjectId();
     caseId = new mongoose.Types.ObjectId();
     shopId = new mongoose.Types.ObjectId();
@@ -119,6 +126,49 @@ describe('Order address and case concurrency persistence', () => {
     ].filter(Boolean)).toHaveLength(1);
     expect(await OrderTimeline.countDocuments({ orderId })).toBe(1);
     expect(auditPublic.record).toHaveBeenCalledTimes(1);
+  });
+
+  test('item cancellation preserves unrelated cases until the whole order is cancelled', async () => {
+    const auth = { accountId: String(actorId), permissions: ['ORDERS:WRITE'] };
+    const first = new mongoose.Types.ObjectId();
+    const last = new mongoose.Types.ObjectId();
+    await OrderItem.collection.insertMany([first, last].map(_id => ({
+      _id, orderId, shopId, externalItemId: String(_id), status: 'NEED_PRODUCTION',
+    })));
+    await Workbench.collection.insertOne({
+      orderId, caseStatus: 'OPEN', order: { caseStatus: 'OPEN' }, items: [first, last].map(orderItemId => ({ orderItemId, item: {} })),
+    });
+    await OrderCase.collection.insertMany([first, last, null].map(orderItemId => ({
+      orderId, shopId, orderItemId, status: 'OPEN', caseType: 'VENDOR_SUBMISSION', title: 'Vendor error',
+    })));
+    await OrderCase.collection.insertOne({ orderId, shopId, status: 'RESOLVED', title: 'History' });
+
+    await cancelOrderItem(String(first), {}, auth);
+    expect(await OrderCase.countDocuments({ orderId, status: 'OPEN' })).toBe(2);
+    expect(await OrderCase.findOne({ orderItemId: first }).lean()).toMatchObject({ status: 'CANCELLED', cancelledBy: actorId });
+    expect(await Workbench.findOne({ orderId }).lean()).toMatchObject({ caseStatus: 'OPEN', case: { status: 'OPEN' } });
+
+    await cancelOrderItem(String(last), {}, auth);
+    await cancelOrderItem(String(last), {}, auth);
+    expect(await Order.findById(orderId).lean()).toMatchObject({ status: 'CANCELLED', caseStatus: 'NONE' });
+    expect(await Workbench.findOne({ orderId }).lean()).toMatchObject({ caseStatus: 'NONE', order: { caseStatus: 'NONE' }, case: null });
+    expect(await OrderCase.countDocuments({ orderId, status: 'CANCELLED' })).toBe(3);
+    expect(await OrderCase.countDocuments({ orderId, status: 'RESOLVED' })).toBe(1);
+    expect(await OrderTimeline.countDocuments({ orderId, eventType: 'ORDER_CASE_CANCELLED' })).toBe(3);
+    expect(auditPublic.record.mock.calls.filter(([event]) => event.action === 'ORDER_CASE_CANCELLED')).toHaveLength(3);
+  });
+
+  test('case audit failure rolls back cancellation of the item and order', async () => {
+    const orderItemId = new mongoose.Types.ObjectId();
+    await OrderItem.collection.insertOne({ _id: orderItemId, orderId, shopId, status: 'NEED_PRODUCTION' });
+    await OrderCase.collection.insertOne({ _id: caseId, orderId, shopId, status: 'OPEN', title: 'Review' });
+    auditPublic.record.mockRejectedValueOnce(new Error('audit unavailable'));
+    await expect(cancelOrderItem(String(orderItemId), {}, { permissions: ['ORDERS:WRITE'] }))
+      .rejects.toThrow('audit unavailable');
+    expect(await OrderItem.findById(orderItemId).lean()).toMatchObject({ status: 'NEED_PRODUCTION' });
+    expect(await OrderCase.findById(caseId).lean()).toMatchObject({ status: 'OPEN' });
+    expect(await Order.findById(orderId).lean()).toMatchObject({ caseStatus: 'OPEN' });
+    expect(await OrderTimeline.countDocuments({ orderId })).toBe(0);
   });
 
   test('concurrent resolve and cancel allow one OPEN transition and one evidence set', async () => {

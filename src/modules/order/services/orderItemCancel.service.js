@@ -11,6 +11,7 @@ const orderItemRepository = require('../repositories/orderItem.repository');
 const orderItemStatusTransitionService = require('./orderItemStatusTransition.service');
 const orderTimelineService = require('./orderTimeline.service');
 const orderAccess = require('./orderAccess.service');
+const orderCaseService = require('./orderCase.service');
 const orderNotificationService = require('./orderNotification.service');
 const { recordOrderOperation, withOrderOperation } = require('./orderOperationAudit.service');
 
@@ -38,7 +39,10 @@ async function cancelOrderItem(orderItemId, payload = {}, authContext = {}) {
   const updated = await withOrderOperation(async (session) => {
     const current = await orderItemRepository.findById(orderItemId, { session });
     if (!current) throw notFound('Order item not found');
-    if (current.status === orderItemStatuses.CANCELLED) return current;
+    if (current.status === orderItemStatuses.CANCELLED) {
+      await orderCaseService.cancelCasesForCancelledItem(current, authContext, session);
+      return current;
+    }
 
     const updated = await orderItemStatusTransitionService.transitionItemStatus(
       orderItemId,
@@ -46,6 +50,7 @@ async function cancelOrderItem(orderItemId, payload = {}, authContext = {}) {
       { ...authContext, localOrderCancellation: true, source: authContext.system === true && authContext.source === 'IMPORT' ? orderTimelineSources.IMPORT : orderTimelineSources.USER, session },
     );
 
+    await orderCaseService.cancelCasesForCancelledItem(updated, authContext, session);
     await orderTimelineService.appendTimeline({
       orderId: current.orderId,
       orderItemId,

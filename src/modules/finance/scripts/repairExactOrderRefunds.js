@@ -140,7 +140,7 @@ async function repairExactOrderRefunds({ dryRun = true } = {}) {
       await auditPublic.record({
         actorType: 'SYSTEM', actorSnapshot: {}, action: 'FINANCE_ORDER_REFUND_REPAIRED', entityType: 'REFUND_RECORD',
         entityId: String(candidate.refunds[0]._id), scopeType: 'SHOP', scopeId: String(candidate.refunds[0].shopId), outcome: 'SUCCEEDED',
-        source: 'SYSTEM', metadata: { orderId: String(candidate.order._id || candidate.order.id), itemCount: candidate.itemIds.length, refundCount: candidate.refunds.length, orderCaseId: orderCase.id },
+        source: 'SYSTEM', metadata: { orderId: String(candidate.order._id || candidate.order.id), itemCount: candidate.itemIds.length, refundCount: candidate.refunds.length, orderCaseId: orderCase?.id || null },
         deduplicationKey: `finance-refund-repair:${candidate.refunds.map((refund) => refund._id).join(':')}`,
       });
       summary.repaired.push({ refundIds: candidate.refunds.map((refund) => String(refund._id)), orderId: String(candidate.order._id || candidate.order.id) });
