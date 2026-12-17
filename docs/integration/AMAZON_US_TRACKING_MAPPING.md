@@ -51,6 +51,8 @@ Cột trái là mã hãng xuất ra. Cột phải là tên dịch vụ Portal ch
 
 ## Cách đọc USPS
 
+Với TwinklPrint, `Priority` là tên gói nội bộ. Portal xác định dịch vụ từ mã USPS hợp lệ có trong bảng khi hãng khớp. Tên dịch vụ cụ thể như `Priority Mail` vẫn được đối chiếu với mã trên nhãn.
+
 Portal kiểm tra mã 22 số có đầu 92, 93 hoặc 94, ba số mã dịch vụ và số kiểm tra Mod 10. Với mã định tuyến, Portal chỉ tách `420` và ZIP 5 hoặc 9 số khi phần còn lại hợp lệ. [Cấu trúc theo Publication 199](https://mailomg.com/wp-content/uploads/2026/02/Pub-199_v33_07102025.pdf#page=148).
 
 | Mã dịch vụ ví dụ | Dịch vụ |
