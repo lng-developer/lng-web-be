@@ -654,7 +654,31 @@ async function listOrderProfitability(query = {}) {
   const [result, missing] = await Promise.all([repository.listOrderProfitability(query), missingSnapshotItems(query)]);
   result.items = applyMissingCoverage(result.items, missing, ['orderId', 'currency'], false);
   result.summaryByCurrency = applyMissingCoverage(result.summaryByCurrency || [], missing);
-  const orderItemIds = result.items.flatMap((row) => (row.orderItemIds || []).map(String));
+  return { ...result, items: await hydrateProfitabilityRows(result.items) };
+}
+
+async function* orderProfitabilityBatches(query = {}) {
+  const batchSize = 250;
+  const missing = await missingSnapshotItems(query);
+  const prepare = rows => hydrateProfitabilityRows(applyMissingCoverage(rows, missing, ['orderId', 'currency'], false));
+  const cursor = repository.orderProfitabilityCursor(query, batchSize);
+  let rows = [];
+  try {
+    for await (const row of cursor) {
+      rows.push(row);
+      if (rows.length === batchSize) {
+        yield await prepare(rows);
+        rows = [];
+      }
+    }
+    if (rows.length) yield await prepare(rows);
+  } finally {
+    await cursor.close();
+  }
+}
+
+async function hydrateProfitabilityRows(rows) {
+  const orderItemIds = rows.flatMap((row) => (row.orderItemIds || []).map(String));
   const orderItems = await orderPublic.findItemsByIds(orderItemIds);
   const listingIds = [...new Set(orderItems.map((i) => i.listingId).filter(Boolean).map(String))];
   const listings = listingIds.length ? await catalogPublic.getListingSummariesByIds(listingIds) : [];
@@ -663,7 +687,7 @@ async function listOrderProfitability(query = {}) {
   const externalOrderIdByItemId = new Map(
     orderItems.map((item) => [String(item._id || item.id), item.externalOrderId || null]),
   );
-  const items = result.items.map(({ orderItemIds, orderId, shopId, ...row }) => {
+  return rows.map(({ orderItemIds, orderId, shopId, ...row }) => {
     const thumbnails = (orderItemIds || []).map((id) => {
       const item = itemById.get(String(id));
       if (!item) return null;
@@ -690,7 +714,6 @@ async function listOrderProfitability(query = {}) {
 
     };
   });
-  return { ...result, items };
 }
 
 async function summarizeAdsByChannel(query = {}) {
@@ -1264,5 +1287,6 @@ module.exports = {
   summarizeDaily,
   summarizeQuality,
   summarizeDailyProfit,
+  orderProfitabilityBatches,
   listOrderProfitability,
 };

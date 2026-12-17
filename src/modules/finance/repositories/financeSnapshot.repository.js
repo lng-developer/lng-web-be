@@ -563,8 +563,7 @@ function fulfillmentBreakdownFields() {
   };
 }
 
-async function listOrderProfitability(query = {}) {
-  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
+function orderProfitabilityStages(query) {
   const dateField = `$${profitabilityDateField(query)}`;
   const coverageStages =
     query.costCoverage === 'MISSING'
@@ -572,7 +571,7 @@ async function listOrderProfitability(query = {}) {
       : query.costCoverage === 'COMPLETE'
         ? [{ $match: { missingCostCount: 0 } }]
         : [];
-  const [result = {}] = await FinanceSnapshot.aggregate([
+  const stages = [
     { $match: buildFilter(query) },
     { $set: fulfillmentBreakdownFields() },
     ...canonicalStages(),
@@ -711,9 +710,24 @@ async function listOrderProfitability(query = {}) {
         missingProfitCount: 1,
       },
     },
+  ];
+  const itemStages = [...coverageStages, { $sort: { reportDate: -1, orderId: 1, currency: 1 } }];
+  return { stages, coverageStages, itemStages };
+}
+
+function orderProfitabilityCursor(query, batchSize) {
+  const { stages, itemStages } = orderProfitabilityStages(query);
+  return FinanceSnapshot.aggregate([...stages, ...itemStages]).allowDiskUse(true).cursor({ batchSize });
+}
+
+async function listOrderProfitability(query = {}) {
+  const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
+  const { stages, coverageStages, itemStages } = orderProfitabilityStages(query);
+  const [result = {}] = await FinanceSnapshot.aggregate([
+    ...stages,
     {
       $facet: {
-        items: [...coverageStages, { $sort: { reportDate: -1, orderId: 1, currency: 1 } }, { $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }],
+        items: [...itemStages, { $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }],
         total: [...coverageStages, { $count: 'count' }],
         summaryByCurrency: [
           ...coverageStages,
@@ -1264,6 +1278,7 @@ module.exports = {
   summarizeAdsBySeller,
   summarizeAdsSellerDaily,
   listConfirmedZeroAdsDays,
+  orderProfitabilityCursor,
   listOrderProfitability,
   summarizeDaily,
   summarizeDailyProfit,
