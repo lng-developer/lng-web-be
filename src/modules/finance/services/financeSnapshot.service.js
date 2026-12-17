@@ -1005,6 +1005,43 @@ async function recordFailedRequest(orderItemId, version, error) {
   });
 }
 
+async function releaseVendorCostForRematch(orderItemId, submission, shipped, authContext, session) {
+  const snapshot = await repository.findByOrderItem(orderItemId, { session });
+  if (!snapshot || !session) throw conflictForRematch();
+  financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.WRITE);
+  const { expectedAmount, currency, refundAmount, shipmentId } = shipped;
+  const charge = submission.vendorCost;
+  if (!Number.isSafeInteger(expectedAmount) || !Number.isSafeInteger(refundAmount)
+    || refundAmount < 0 || refundAmount > expectedAmount
+    || snapshot.actualVendorTotalAmount !== expectedAmount || charge?.totalAmount !== expectedAmount
+    || charge.currency !== currency || snapshot.actualVendorCurrency !== currency || snapshot.currency !== currency
+    || (snapshot.shipmentId && String(snapshot.shipmentId) !== shipmentId)
+    || snapshot.actualVendorAllocation?.vendorOrderId !== charge.allocation?.vendorOrderId
+    || snapshot.actualVendorAllocation?.orderItemIds?.length > 1 || charge.allocation?.orderItemIds?.length > 1
+    || ['CANCELLED', 'REFUNDED'].includes(snapshot.financialStatus)) {
+    throw conflictForRematch();
+  }
+
+  const retainedVendorCostAmount = (snapshot.retainedVendorCostAmount || 0) + (expectedAmount - refundAmount);
+  if (!Number.isSafeInteger(retainedVendorCostAmount)) throw conflictForRematch();
+  const reset = {
+    ...vendorCostFields({}), ...calculateCost(null), retainedVendorCostAmount,
+    estimatedCostCurrency: null, costRateVersion: null, costRateEffectiveFrom: null,
+    vendorProductId: null, vendorCostCenterId: null, shipmentId: null, orderItemStatus: 'MAPPING_PENDING',
+  };
+  const canonical = calculateSnapshotFinancials({ ...snapshot, ...reset });
+  const updated = await repository.updateActualVendorCost(orderItemId, {
+    ...reset, ...canonical, grossProfitAmount: canonical.profitBeforeAdsAmount,
+    grossMarginBps: null, calculatedAt: new Date(),
+  }, { session });
+  if (!updated) throw conflictForRematch();
+  return retainedVendorCostAmount;
+}
+
+function conflictForRematch() {
+  return appError('Verify the current single-item vendor charge and refund before rematching', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+}
+
 async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost } = {}) {
   if ((replacesVendorOrderId || previousCost) && typeof persistSource !== 'function') {
     throw appError('Cost reconciliation requires a guarded submission write', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
@@ -1210,6 +1247,7 @@ module.exports = {
   recalculateOrder,
   recalculateOrders,
   recalculateOrderItem,
+  releaseVendorCostForRematch,
   updateActualVendorCost,
   summarizeBySeller,
   dashboardRevisions,

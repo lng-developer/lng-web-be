@@ -17,6 +17,7 @@ const publicPort = {
   recalculateOrder: service.recalculateOrder,
   recalculateOrders: service.recalculateOrders,
   recalculateOrderItem: service.recalculateOrderItem,
+  releaseVendorCostForRematch: service.releaseVendorCostForRematch,
   updateActualVendorCost: service.updateActualVendorCost,
   requestRecalculation: enqueueSnapshotRecalculation,
   requestSnapshotRecalculation: enqueueSnapshotRecalculation,

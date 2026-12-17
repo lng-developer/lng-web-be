@@ -55,6 +55,7 @@ const shipmentSchema = new Schema({
   },
   vendorShipMethod: { type: String, trim: true },
   awaitingVendorTracking: Boolean,
+  vendorRematched: Boolean,
   trackingChanged: Boolean,
   trackingNumber: {
     type: String,

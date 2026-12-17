@@ -1332,7 +1332,7 @@ async function previewVendorCosts(primary) {
 
 async function previewCostForOrderItem(orderItemId) {
   const submission = await repository.findByOrderItemId(orderItemId);
-  if (!submission) return null;
+  if (!submission || submission.status === vendorSubmissionStatuses.CANCELLED) return null;
   const rows = await previewVendorCosts(submission);
   return rows.find(row => row.orderItemId === String(orderItemId)) || null;
 }
