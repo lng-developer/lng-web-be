@@ -753,6 +753,18 @@ function useStableSourceIdentity(payload) {
   return { ...payload, rawReference: { ...rawReference, ...(importKey ? { sourceRowKey: importKey } : {}) } };
 }
 
+async function findTransactionLedgerLineByDedupKey({
+  shopId, salesChannelCode, marketplaceCode, dedupKey,
+}) {
+  return MarketplaceSettlementLedgerLine.findOne({
+    shopId: toObjectId(shopId),
+    salesChannelCode,
+    marketplaceCode,
+    ledgerCategory: 'TRANSACTION',
+    'rawReference.dedupKey': dedupKey,
+  }).select('transactionStatus postedAt expectedReleaseAt deferralReason').lean();
+}
+
 async function upsertLedgerLine(payload) {
   const dedupKey = payload.rawReference?.dedupKey;
   const transaction = payload.ledgerCategory === 'TRANSACTION' && dedupKey;
@@ -1070,6 +1082,7 @@ module.exports = {
   upsertAdsSpend,
   reconcileMissingAdsSpendToZero,
   upsertFeeLine,
+  findTransactionLedgerLineByDedupKey,
   upsertLedgerLine,
   upsertRefundRecord,
   findRefundByExternalId,
