@@ -2,7 +2,7 @@ jest.mock('../../../src/modules/finance/models/adsSpendDaily.model', () => ({ fi
 jest.mock('../../../src/modules/finance/models/financeImportBatch.model', () => ({ findOne: jest.fn(), findOneAndUpdate: jest.fn() }));
 jest.mock('../../../src/modules/finance/models/marketplaceFeeLine.model', () => ({ find: jest.fn(), findOneAndUpdate: jest.fn(), aggregate: jest.fn(), updateMany: jest.fn() }));
 jest.mock('../../../src/modules/finance/models/marketplaceSettlement.model', () => ({ find: jest.fn(), findOneAndUpdate: jest.fn(), countDocuments: jest.fn(), aggregate: jest.fn() }));
-jest.mock('../../../src/modules/finance/models/marketplaceSettlementLedgerLine.model', () => ({ find: jest.fn(), findOneAndUpdate: jest.fn(), countDocuments: jest.fn(), aggregate: jest.fn(), updateMany: jest.fn() }));
+jest.mock('../../../src/modules/finance/models/marketplaceSettlementLedgerLine.model', () => ({ find: jest.fn(), findOne: jest.fn(), findOneAndUpdate: jest.fn(), countDocuments: jest.fn(), aggregate: jest.fn(), updateMany: jest.fn() }));
 jest.mock('../../../src/modules/finance/models/refundRecord.model', () => ({ find: jest.fn(), findOneAndUpdate: jest.fn(), aggregate: jest.fn(), updateMany: jest.fn() }));
 
 const FinanceImportBatch = require('../../../src/modules/finance/models/financeImportBatch.model');
@@ -305,5 +305,27 @@ describe('financeImport.repository', () => {
     expect(result.summaryByCurrency).toEqual([{
       currency: 'USD', settlementCount: 1, totalAmount: 96215, netSettlementAmount: 96215,
     }]);
+  });
+
+  test('looks up existing transaction ledger line by dedup key for downgrade protection', async () => {
+    const existing = { transactionStatus: 'Released', postedAt: new Date('2026-12-18T00:00:00Z') };
+    MarketplaceSettlementLedgerLine.findOne.mockReturnValue({
+      select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(existing) }),
+    });
+
+    const result = await repository.findTransactionLedgerLineByDedupKey({
+      shopId: '660000000000000000140003',
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'US',
+      dedupKey: 'dedup-1',
+    });
+
+    expect(MarketplaceSettlementLedgerLine.findOne).toHaveBeenCalledWith(expect.objectContaining({
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'US',
+      ledgerCategory: 'TRANSACTION',
+      'rawReference.dedupKey': 'dedup-1',
+    }));
+    expect(result).toEqual(existing);
   });
 });
