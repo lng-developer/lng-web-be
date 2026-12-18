@@ -136,6 +136,7 @@ const listImportedDataQuerySchema = Joi.object({
   transactionStatus: Joi.string().trim().max(120),
   externalOrderId: Joi.string().trim().max(120),
   linkStatus: Joi.string().trim().uppercase().valid('LINKED', 'UNLINKED'),
+  groupBy: Joi.string().trim().uppercase().valid('ORDER', 'LINE'),
   settlementId: Joi.string().trim().max(255),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),

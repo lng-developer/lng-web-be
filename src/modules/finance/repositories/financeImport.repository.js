@@ -541,12 +541,133 @@ async function updateSettlementReconciliation(settlementId, reconciliation) {
   return MarketplaceSettlement.findByIdAndUpdate(settlementId, { $set: reconciliation }, { new: true }).lean();
 }
 
+function escapeLedgerRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 async function listSettlementLedgerLines(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const filter = withDateRange(buildScopeFilter(query), 'postedAt', query);
   filter.settlementId = String(query.settlementId);
   filter.ledgerCategory = 'SETTLEMENT_ACTIVITY';
   if (query.linkState === 'UNLINKED') filter.orderItemId = null;
+  if (query.externalOrderId) {
+    filter.externalOrderId = { $regex: escapeLedgerRegex(query.externalOrderId), $options: 'i' };
+  }
+
+  if (query.groupBy === 'ORDER') {
+    const hasOrderExpr = {
+      $and: [
+        { $eq: [{ $type: '$externalOrderId' }, 'string'] },
+        { $not: [{ $in: ['$externalOrderId', ['', '---']] }] },
+      ],
+    };
+    const [groupedResult, summary] = await Promise.all([
+      MarketplaceSettlementLedgerLine.aggregate([
+        { $match: filter },
+        { $sort: { postedAt: -1, _id: -1 } },
+        {
+          $group: {
+            _id: {
+              hasOrder: hasOrderExpr,
+              key: {
+                $cond: [
+                  hasOrderExpr,
+                  { externalOrderId: '$externalOrderId', currency: { $ifNull: ['$currency', 'USD'] } },
+                  '$_id',
+                ],
+              },
+            },
+            firstId: { $first: '$_id' },
+            settlementId: { $first: '$settlementId' },
+            postedAt: { $max: '$postedAt' },
+            rawReference: { $first: '$rawReference' },
+            externalOrderId: { $first: '$externalOrderId' },
+            orderId: { $max: '$orderId' },
+            orderItemId: { $max: '$orderItemId' },
+            currency: { $first: { $ifNull: ['$currency', 'USD'] } },
+            transactionTypes: { $addToSet: '$transactionType' },
+            skus: { $addToSet: '$sku' },
+            amountType: { $first: '$amountType' },
+            amountDescription: { $first: '$amountDescription' },
+            amount: { $sum: { $ifNull: ['$amount', 0] } },
+            lineCount: { $sum: 1 },
+            children: {
+              $push: {
+                _id: '$_id',
+                settlementId: '$settlementId',
+                postedAt: '$postedAt',
+                rawReference: '$rawReference',
+                transactionType: '$transactionType',
+                amountType: '$amountType',
+                amountDescription: '$amountDescription',
+                externalOrderId: '$externalOrderId',
+                orderId: '$orderId',
+                orderItemId: '$orderItemId',
+                sku: '$sku',
+                amount: '$amount',
+                currency: '$currency',
+              },
+            },
+          },
+        },
+        {
+          $project: {
+            _id: {
+              $cond: [
+                '$_id.hasOrder',
+                { $concat: ['settlement-order:', '$externalOrderId', ':', '$currency'] },
+                '$firstId',
+              ],
+            },
+            settlementId: 1,
+            postedAt: 1,
+            rawReference: 1,
+            externalOrderId: 1,
+            orderId: 1,
+            orderItemId: 1,
+            currency: 1,
+            transactionType: {
+              $reduce: {
+                input: { $filter: { input: '$transactionTypes', as: 't', cond: { $and: [{ $ne: ['$$t', null] }, { $ne: ['$$t', ''] }] } } },
+                initialValue: '',
+                in: { $cond: [{ $eq: ['$$value', ''] }, '$$this', { $concat: ['$$value', ' / ', '$$this'] }] },
+              },
+            },
+            sku: {
+              $reduce: {
+                input: { $filter: { input: '$skus', as: 's', cond: { $and: [{ $ne: ['$$s', null] }, { $ne: ['$$s', ''] }] } } },
+                initialValue: '',
+                in: { $cond: [{ $eq: ['$$value', ''] }, '$$this', { $concat: ['$$value', ', ', '$$this'] }] },
+              },
+            },
+            amountType: { $cond: [{ $gt: ['$lineCount', 1] }, 'ORDER_SUMMARY', '$amountType'] },
+            amountDescription: 1,
+            amount: 1,
+            lineCount: 1,
+            children: { $slice: ['$children', 40] },
+          },
+        },
+        {
+          $facet: {
+            items: [
+              { $sort: { postedAt: -1, _id: -1 } },
+              { $skip: getPaginationOffset({ page, limit }) },
+              { $limit: limit },
+            ],
+            total: [{ $count: 'count' }],
+          },
+        },
+      ]),
+      settlementLedgerSummary(filter),
+    ]);
+    const facet = groupedResult?.[0] || { items: [], total: [] };
+    return {
+      ...toPaginatedResult({ items: facet.items || [], total: facet.total?.[0]?.count || 0, page, limit }),
+      summary,
+    };
+  }
+
   const [items, total, summary] = await Promise.all([
     MarketplaceSettlementLedgerLine.find(filter)
       .sort({ postedAt: -1, _id: -1 })
