@@ -368,6 +368,8 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         rawReference: referenceLedgerRaw(payload.rawReference, verifiedLedgerSource),
         transactionType: row.transactionType || null,
         transactionStatus: row.transactionStatus || null,
+        expectedReleaseAt: row.expectedReleaseAt || null,
+        deferralReason: row.deferralReason || null,
         ledgerCategory: 'TRANSACTION',
         amount: row.totalAmount || 0,
         quantityPurchased: row.quantityPurchased || null,
