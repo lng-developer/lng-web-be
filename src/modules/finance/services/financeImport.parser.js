@@ -76,6 +76,9 @@ const transactionHeaderAliases = Object.freeze({
   'total promotional rebates': 'promotional rebates',
   'amazon fees': 'selling fees',
   'total (usd)': 'total',
+  'est. transaction release date': 'expected release date',
+  'release date': 'expected release date',
+  'maturity date': 'expected release date',
 });
 
 function normalizeTransactionHeaders(headers) {
@@ -125,13 +128,17 @@ function sellerEmployeeCodeFrom(value) {
 }
 
 function toTransactionRow(raw, importKey) {
+  const expectedReleaseAt = parseDate(raw['expected release date']);
+  const deferralReason = raw['deferral reason'] || null;
   const row = {
     importKey,
     raw,
     postedAt: parseDate(raw['date/time']),
+    expectedReleaseAt,
+    deferralReason,
     settlementId: raw['settlement id'] || null,
     transactionType: raw.type || null,
-    transactionStatus: raw['transaction status'] || null,
+    transactionStatus: raw['transaction status'] || ((expectedReleaseAt || deferralReason) ? 'Deferred' : null),
     externalOrderId: raw['order id'] || null,
     sku: raw.sku || null,
     description: raw.description || null,

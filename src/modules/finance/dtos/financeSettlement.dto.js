@@ -50,12 +50,21 @@ function toSettlementListDto(result = {}) {
   };
 }
 
+function toSettlementLedgerRowDto(row) {
+  if (!row) return null;
+  const dto = toImportedDataDto(row);
+  if (Array.isArray(dto.children)) {
+    dto.children = dto.children.length > 1 ? dto.children.map(toImportedDataDto) : undefined;
+  }
+  return dto;
+}
+
 function toSettlementDetailDto(result = {}) {
   const ledger = result.ledger || {};
   return {
     settlement: toSettlementDto(result.settlement),
     ledger: {
-      items: (ledger.items || []).map(toImportedDataDto),
+      items: (ledger.items || []).map(toSettlementLedgerRowDto),
       pagination: ledger.pagination || {
         total: ledger.total || 0,
         page: ledger.page || 1,
