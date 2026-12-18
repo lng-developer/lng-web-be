@@ -129,6 +129,38 @@ describe('Production concurrent mutation persistence', () => {
     expect(await qcWorker.processNext()).toBe(false);
   });
 
+  test('resolving the last case dispatches a previously approved task once, after commit', async () => {
+    const orderId = new mongoose.Types.ObjectId();
+    const orderItemId = new mongoose.Types.ObjectId();
+    const shopId = new mongoose.Types.ObjectId();
+    const inputAssetId = new mongoose.Types.ObjectId();
+    mockRecheckInputs({ orderId, orderItemId, shopId, inputAssetId });
+    const { insertedId } = await ProductionTask.collection.insertOne({
+      orderId, orderItemId, shopId, fulfillmentPlanId: new mongoose.Types.ObjectId(),
+      status: 'BLOCKED', blockers: ['OPEN_CASE'], scaleStatus: 'NEED_SCALE', qcStatus: 'NOT_READY',
+      fileChecks: [{
+        slotKey: 'FRONT', required: true, sourceType: 'CUSTOMER_IMAGE', inputAssetId,
+        outputAssetId: new mongoose.Types.ObjectId(), scaleStatus: 'SCALED', qcStatus: 'PASSED', blockers: [],
+      }],
+    });
+    const resolve = () => service.createOrRecheckTaskForOrderItem(String(orderItemId), {
+      system: true, source: 'ORDER_CASE_RESOLVED',
+    });
+    orderPublic.assertMarketplaceAllowsFulfillment
+      .mockResolvedValueOnce({ _id: orderId, caseStatus: 'OPEN' })
+      .mockResolvedValueOnce({ _id: orderId, caseStatus: 'NONE' })
+      .mockResolvedValueOnce({ _id: orderId, caseStatus: 'NONE' });
+
+    expect((await resolve()).status).toBe('BLOCKED');
+    expect(await qcWorker.processNext()).toBe(false);
+    expect((await resolve()).status).toBe('READY_TO_SEND_VENDOR');
+    expect(vendorSubmissionPublic.dispatchAfterQc).not.toHaveBeenCalled();
+    expect(await qcWorker.processNext()).toBe(true);
+    expect(vendorSubmissionPublic.dispatchAfterQc).toHaveBeenCalledWith(String(insertedId), expect.any(Object));
+    await resolve();
+    expect(await qcWorker.processNext()).toBe(false);
+  });
+
   test('rolled back QC leaves no job, lost leases can be reclaimed and stale acknowledgements are ignored', async () => {
     const id = await seedPendingQc();
     auditPublic.record.mockRejectedValueOnce(new Error('audit unavailable'));
