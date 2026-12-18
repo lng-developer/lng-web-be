@@ -1706,6 +1706,10 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
         && item.status !== 'REFUNDED';
       const restartForVendorChange = Boolean(authContext?.restartForVendorChange) || isCancelledRevival;
       const terminal = RECHECK_TERMINAL_STATUSES.has(current.status);
+      const resumeDispatch = config.outboundEnabled && authContext?.source === 'ORDER_CASE_RESOLVED'
+        && current.status === productionTaskStatuses.BLOCKED
+        && current.blockers?.includes(productionBlockers.OPEN_CASE)
+        && initialStatus === productionTaskStatuses.READY_TO_SEND_VENDOR;
       const task = await repository.updateByIdIf(
         toId(current),
         current.updatedAt ? { updatedAt: current.updatedAt } : {},
@@ -1716,6 +1720,7 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
           scaleStatus: initialScaleStatus,
           qcStatus: initialQcStatus,
           blockers: initialBlockers,
+          ...(resumeDispatch && { qcDispatch: { dueAt: new Date(), attempts: 0 } }),
           ...(restartForVendorChange ? {
             assignedDesignUserId: initialStatus === productionTaskStatuses.READY_TO_SEND_VENDOR
               ? current.assignedDesignUserId || null
