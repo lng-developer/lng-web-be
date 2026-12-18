@@ -345,6 +345,32 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         }
       }
     }
+    const incomingStatus = String(row.transactionStatus || '').trim().toUpperCase();
+    if (incomingStatus === 'DEFERRED' && row.dedupKey
+      && typeof repository.findTransactionLedgerLineByDedupKey === 'function') {
+      const existingLedger = await repository.findTransactionLedgerLineByDedupKey({
+        shopId: context.shopId,
+        salesChannelCode: context.salesChannelCode,
+        marketplaceCode: context.marketplaceCode,
+        dedupKey: row.dedupKey,
+      });
+      if (existingLedger) {
+        const existingStatus = String(existingLedger.transactionStatus || '').trim().toUpperCase();
+        const oldDate = existingLedger.postedAt ? new Date(existingLedger.postedAt).getTime() : null;
+        const newDate = row.postedAt ? new Date(row.postedAt).getTime() : null;
+        if (existingStatus === 'RELEASED' && (!oldDate || !newDate || newDate <= oldDate)) {
+          summary.validRows += 1;
+          return;
+        }
+        if (existingStatus !== 'RELEASED' && !row.expectedReleaseAt && existingLedger.expectedReleaseAt) {
+          row = {
+            ...row,
+            expectedReleaseAt: existingLedger.expectedReleaseAt,
+            deferralReason: row.deferralReason || existingLedger.deferralReason || null,
+          };
+        }
+      }
+    }
     const item = await findLinkedItem(row, context);
     if (item?._id || item?.id) summary.affectedOrderItemIds.add(String(item._id || item.id));
     const resolvedOrder = !item ? await resolveTransactionOrder(row, context) : null;
