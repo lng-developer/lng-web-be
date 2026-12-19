@@ -328,4 +328,34 @@ describe('financeImport.repository', () => {
     }));
     expect(result).toEqual(existing);
   });
+
+  test('reports changed=false when upsertFeeLine matches existing amount and allocations', async () => {
+    const existingFee = {
+      feeAmount: 400,
+      totalFeeAmount: 400,
+      orderId: '660000000000000000140001',
+      orderItemId: null,
+      allocationMethod: 'ITEM_VALUE',
+      allocations: [{ orderItemId: '660000000000000000140002', amount: 400 }],
+    };
+    MarketplaceFeeLine.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(existingFee) });
+
+    const unchanged = await repository.upsertFeeLine({
+      shopId: '660000000000000000140003',
+      salesChannelCode: 'AMAZON',
+      marketplaceCode: 'US',
+      sourceRef: 'transactions.csv',
+      orderId: '660000000000000000140001',
+      orderItemId: null,
+      allocationMethod: 'ITEM_VALUE',
+      allocations: [{ orderItemId: '660000000000000000140002', amount: 400 }],
+      feeType: 'SELLING_FEES',
+      feeAmount: 400,
+      totalFeeAmount: 400,
+      rawReference: { importKey: 'transaction:2:SELLING_FEES', dedupKey: 'txn-1:SELLING_FEES' },
+    });
+
+    expect(unchanged.changed).toBe(false);
+    expect(MarketplaceFeeLine.findOneAndUpdate.mock.calls[0][2]).toMatchObject({ returnDocument: 'before' });
+  });
 });

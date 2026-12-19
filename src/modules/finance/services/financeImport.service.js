@@ -372,7 +372,6 @@ async function processTransactionRow(row, context, summary, authContext, verifie
       }
     }
     const item = await findLinkedItem(row, context);
-    if (item?._id || item?.id) summary.affectedOrderItemIds.add(String(item._id || item.id));
     const resolvedOrder = !item ? await resolveTransactionOrder(row, context) : null;
     const plannedFees = feeRows(row).map(([feeType, amount]) => ({
       feeType, amount,
@@ -403,11 +402,12 @@ async function processTransactionRow(row, context, summary, authContext, verifie
       summary.upserted.ledgerLines += 1;
     }
 
+    let feeChanged = false;
     for (const { feeType, amount, allocation: plannedAllocation } of plannedFees) {
       const allocation = order ? plannedAllocation : null;
-      for (const entry of allocation?.allocations || []) summary.affectedOrderItemIds.add(entry.orderItemId);
+      let changed = true;
       if (!context.dryRun) {
-        await repository.upsertFeeLine({
+        const feeResult = await repository.upsertFeeLine({
           ...payload,
           rawReference: {
             importKey: `${row.importKey}:${feeType}`,
@@ -423,8 +423,16 @@ async function processTransactionRow(row, context, summary, authContext, verifie
           taxAmount: 0,
           totalFeeAmount: amount,
         });
+        changed = feeResult?.changed !== false;
         summary.upserted.feeLines += 1;
       }
+      if (changed) {
+        feeChanged = true;
+        for (const entry of allocation?.allocations || []) summary.affectedOrderItemIds.add(entry.orderItemId);
+      }
+    }
+    if ((item?._id || item?.id) && (feeChanged || !plannedFees.length || isRefundRow(row))) {
+      summary.affectedOrderItemIds.add(String(item._id || item.id));
     }
 
     if (isRefundRow(row)) {

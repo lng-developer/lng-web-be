@@ -29,6 +29,7 @@ describe('financeSnapshot.worker', () => {
       opts: { attempts: 3 },
     });
 
+    expect(createWorker).toHaveBeenCalledWith('finance-snapshot-recalculation', expect.any(Function), { concurrency: 10 });
     expect(financeSnapshotService.processLegacyRecalculationJob).toHaveBeenCalledWith('item-1', 'batch-1');
   });
 });

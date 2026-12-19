@@ -1327,4 +1327,21 @@ describe('financeImport.service', () => {
       deferralReason: null,
     }));
   });
+
+  test('skips snapshot recalculation when re-imported transaction fee line is unchanged', async () => {
+    orderPublic.findItemByFinanceIdentity.mockResolvedValueOnce(null);
+    orderPublic.findByExternalIdentity.mockResolvedValueOnce({ _id: orderId });
+    orderPublic.listItemsByOrder.mockResolvedValueOnce([
+      { _id: orderItemId, price: { currency: 'USD', itemPriceAmount: 5000, itemPromotionDiscountAmount: 0 } },
+    ]);
+    repository.upsertFeeLine.mockResolvedValueOnce({ changed: false });
+
+    const result = await service.importTransactions([
+      '"Date","Transaction Status","Transaction type","Order ID","Product Details","Total product charges","Total promotional rebates","Amazon fees","Other","Total (USD)","Est. Transaction Release Date","Deferral Reason"',
+      '"12/16/2026","Deferred","Order Payment","111-2222222-6666666","Sweatshirt","50.00","0.00","-6.00","0.00","44.00","2026-12-30T07:59:59.000Z","Delivery Date Policy"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+
+    expect(result.upserted.feeLines).toBe(1);
+    expect(result.affectedOrderItemIds.size).toBe(0);
+  });
 });
