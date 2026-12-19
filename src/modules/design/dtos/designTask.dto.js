@@ -135,6 +135,7 @@ function toDesignTaskDto(task, {
   detail = false,
   table = false,
   workbench = false,
+  viewerId = null,
   profilesByAccountId = {},
   profilesByEmployeeCode = {},
   shopsById = {},
@@ -289,6 +290,7 @@ function toDesignTaskDto(task, {
       seller: sellerDto, asinType: dto.asinType, thumbnailAsset: dto.thumbnailAsset,
       approvedAssetId: dto.approvedAssetId, scaleFileSummary: dto.scaleFileSummary,
       latestSubmission: dto.latestSubmission && {
+        submittedByMe: Boolean(viewerId) && dto.latestSubmission.submittedBy === String(viewerId),
         note: dto.latestSubmission.note,
         approvedAssetId: dto.latestSubmission.approvedAssetId,
         assets: dto.latestSubmission.assets,

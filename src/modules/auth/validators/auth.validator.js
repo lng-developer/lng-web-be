@@ -195,14 +195,14 @@ const roleCreateSchema = Joi.object({
   code: Joi.string().trim().min(2).max(80).required(),
   name: Joi.string().trim().min(1).max(120).required(),
   description: Joi.string().trim().max(240).allow(null, '').default(null),
-  permissionIds: Joi.array().items(objectIdSchema.required()).unique().default([]),
+  permissionIds: Joi.array().items(objectIdSchema).unique().default([]),
 });
 
 const roleUpdateSchema = Joi.object({
   code: Joi.string().trim().min(2).max(80),
   name: Joi.string().trim().min(1).max(120),
   description: Joi.string().trim().max(240).allow(null, ''),
-  permissionIds: Joi.array().items(objectIdSchema.required()).unique(),
+  permissionIds: Joi.array().items(objectIdSchema).unique(),
 }).min(1);
 
 const rolePermissionSchema = Joi.object({
@@ -213,7 +213,7 @@ const scopedRolePermissionSchema = Joi.object({
   scopeType: Joi.string().valid(...registryScopeTypes).required(),
   scopeId: objectIdSchema.required(),
   roleId: objectIdSchema.required(),
-  permissionIds: Joi.array().items(objectIdSchema.required()).unique().default([]),
+  permissionIds: Joi.array().items(objectIdSchema).unique().default([]),
 });
 
 const permissionCreateSchema = Joi.object({
@@ -228,6 +228,8 @@ const permissionUpdateSchema = Joi.object({
   description: Joi.string().trim().max(240).allow(null, ''),
 }).min(1);
 const extensionTokenCreateSchema = Joi.object({
+  capabilities: Joi.array().items(Joi.string().valid(...require('../middlewares/actionPolicy').extensionCapabilities))
+    .unique().min(1).presence(process.env.ACTION_RBAC_ENABLED === 'true' ? 'required' : 'forbidden'),
   name: Joi.string().trim().min(1).max(120).required(),
   shopId: objectIdSchema.required(),
   environment: Joi.string().valid('local', 'development', 'production').required(),

@@ -130,6 +130,22 @@ function buildScopedAccessStages() {
         as: 'accessAssignments',
       },
     },
+    ...(process.env.ACTION_RBAC_ENABLED === 'true' ? [
+      { $lookup: {
+        from: 'scoperegistries', localField: 'accessAssignments.scopeId', foreignField: 'scopeId',
+        pipeline: [{ $match: { status: 'active' } }, { $project: { scopeType: 1, scopeId: 1 } }],
+        as: 'registeredScopes',
+      } },
+      { $set: { accessAssignments: { $filter: {
+        input: '$accessAssignments', as: 'grant', cond: { $or: [
+          { $in: ['$$grant.scopeType', ['global', 'own']] },
+          { $anyElementTrue: [{ $map: { input: '$registeredScopes', as: 'registered', in: { $and: [
+            { $eq: ['$$registered.scopeType', '$$grant.scopeType'] },
+            { $eq: ['$$registered.scopeId', '$$grant.scopeId'] },
+          ] } } }] },
+        ] },
+      } } } },
+    ] : []),
     {
       $lookup: {
         from: 'roles',
@@ -311,6 +327,8 @@ function buildScopedAccessStages() {
                             },
                             in: {
                               assignmentId: '$$assignment._id',
+                              validFrom: '$$assignment.validFrom',
+                              validUntil: '$$assignment.validUntil',
                               roleId: '$$assignment.roleId',
                               scopeType: '$$assignment.scopeType',
                               scopeId: '$$assignment.scopeId',
@@ -828,7 +846,9 @@ async function findAuthAccountById(accountId, { includePassword = false } = {}) 
     );
     return results[0] || null;
   }
-  const cachedAuthorization = await readCachedAuthorization(accountId);
+  // The pilot always reads current assignments, including activation and expiry boundaries.
+  const useCache = process.env.ACTION_RBAC_ENABLED !== 'true';
+  const cachedAuthorization = useCache && await readCachedAuthorization(accountId);
 
   if (cachedAuthorization) {
     const authState = await findMinimalAuthStateById(accountId);
@@ -840,7 +860,7 @@ async function findAuthAccountById(accountId, { includePassword = false } = {}) 
   );
   const authModel = results[0] || null;
 
-  if (authModel) {
+  if (authModel && useCache) {
     await writeCachedAuthorization(accountId, {
       roles: authModel.roles,
       permissions: authModel.permissions,

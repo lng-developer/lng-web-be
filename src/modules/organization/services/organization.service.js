@@ -108,6 +108,13 @@ async function resolveAccountId(payload) {
   return payload.accountId;
 }
 
+function assertTeamAction(auth, action, team) {
+  if (!auth?.actionRbac) return;
+  const allowed = (team.departmentId && authPublic.canAction(auth, action, { scopeType: 'department', scopeId: team.departmentId }))
+    || (team._id && authPublic.canAction(auth, action, { scopeType: 'team', scopeId: team._id }));
+  if (!allowed) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+}
+
 function assertCanManageTeam(team, actorAuth, memberType) {
   if (!actorAuth) {
     return;
@@ -184,7 +191,7 @@ async function syncTeamAccessAssignment(
   await authPublic.ensureTeamMemberAssignment(accountId, teamId, options);
 }
 
-async function upsertTeamMembership({ accountId, teamId, memberType = teamMemberTypes.MEMBER }, { session } = {}) {
+async function upsertTeamMembership({ accountId, teamId, memberType = teamMemberTypes.MEMBER }, { session, actorAuth } = {}) {
   assertValidObjectId(accountId, 'accountId');
   const team = await assertActiveTeam(teamId);
   if (!Object.values(teamMemberTypes).includes(memberType)) {
@@ -194,6 +201,16 @@ async function upsertTeamMembership({ accountId, teamId, memberType = teamMember
   const existingMembership = await teamMembershipRepository.findActiveByAccountId(accountId, { session });
   const previousTeamId = existingMembership ? String(existingMembership.teamId) : null;
   const moved = Boolean(previousTeamId && previousTeamId !== String(team._id));
+  if (actorAuth?.actionRbac) {
+    if (memberType === teamMemberTypes.LEADER) assertTeamAction(actorAuth, 'TEAM_MEMBERS:ASSIGN_LEADER', team);
+    if (existingMembership) {
+      const previous = moved ? await assertActiveTeam(previousTeamId) : team;
+      if (moved) assertTeamAction(actorAuth, 'TEAM_MEMBERS:REMOVE', previous);
+      if (existingMembership.memberType === teamMemberTypes.LEADER && (moved || memberType !== teamMemberTypes.LEADER)) {
+        assertTeamAction(actorAuth, 'TEAM_MEMBERS:REVOKE_LEADER', previous);
+      }
+    }
+  }
   if (moved) await teamMembershipRepository.deactivateActiveByAccountId(accountId, { session });
 
   const membership = await teamMembershipRepository.upsertActive({
@@ -205,7 +222,15 @@ async function upsertTeamMembership({ accountId, teamId, memberType = teamMember
 }
 
 async function syncTeamMembership(payload, options = {}) {
-  const { membership, moved, team } = await upsertTeamMembership(payload, options);
+  if (options.actorAuth?.actionRbac) {
+    assertTeamAction(options.actorAuth, 'TEAM_MEMBERS:ADD', await assertActiveTeam(payload.teamId));
+  }
+  const { membership, moved, team, previousTeamId } = await upsertTeamMembership(payload, options);
+  if (moved && options.actorAuth?.actionRbac) {
+    await authPublic.deactivateTeamRoleAssignments(payload.accountId, previousTeamId, {
+      session: options.session, authContext: options.actorAuth,
+    });
+  }
   await getHrPublic().syncEmployeeProfileTeam(payload.accountId, membership.teamId, {
     departmentId: team.departmentId,
     session: options.session,
@@ -213,8 +238,17 @@ async function syncTeamMembership(payload, options = {}) {
   return { ...toTeamMemberDto(membership), moved };
 }
 
-async function deactivateTeamMembership(accountId, { session } = {}) {
+async function deactivateTeamMembership(accountId, { session, actorAuth } = {}) {
   assertValidObjectId(accountId, 'accountId');
+  if (actorAuth?.actionRbac) {
+    const existing = await teamMembershipRepository.findActiveByAccountId(accountId, { session });
+    if (existing) {
+      const previous = await assertActiveTeam(existing.teamId);
+      assertTeamAction(actorAuth, 'TEAM_MEMBERS:REMOVE', previous);
+      if (existing.memberType === teamMemberTypes.LEADER) assertTeamAction(actorAuth, 'TEAM_MEMBERS:REVOKE_LEADER', previous);
+      await authPublic.deactivateTeamRoleAssignments(accountId, existing.teamId, { session, authContext: actorAuth });
+    }
+  }
   const membership = await teamMembershipRepository.deactivateActiveByAccountId(accountId, { session });
   await getHrPublic().syncEmployeeProfileTeam(accountId, null, { session });
   return membership;
@@ -385,7 +419,8 @@ async function listAccountOrganizationSummaries(accountIds = []) {
   return organizations.map(toAccountOrganizationDto);
 }
 
-async function createTeam(payload) {
+async function createTeam(payload, { actorAuth } = {}) {
+  assertTeamAction(actorAuth, 'TEAMS:CREATE', { departmentId: payload.departmentId });
   await assertActiveDepartment(payload.departmentId);
 
   try {
@@ -430,8 +465,16 @@ async function getTeam(teamId, { actorAuth } = {}) {
   return toTeamDto(team);
 }
 
-async function updateTeam(teamId, payload) {
+async function updateTeam(teamId, payload, { actorAuth } = {}) {
   assertValidObjectId(teamId, 'teamId');
+  if (actorAuth?.actionRbac) {
+    const current = await teamRepository.findById(teamId);
+    if (!current) throw new AppError('Team not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
+    assertTeamAction(actorAuth, 'TEAMS:UPDATE', current);
+    if (payload.departmentId && String(payload.departmentId) !== String(current.departmentId)) {
+      assertTeamAction(actorAuth, 'TEAMS:UPDATE', { departmentId: payload.departmentId });
+    }
+  }
   const update = { ...payload };
 
   if (update.departmentId) {
@@ -479,7 +522,7 @@ async function addTeamMember(teamId, payload, { actorAuth, httpContext } = {}) {
         accountId,
         teamId: team._id,
         memberType: payload.memberType,
-      }, { session }));
+      }, { session, actorAuth }));
       await getHrPublic().syncEmployeeProfileTeam(accountId, membership.teamId, {
         departmentId: team.departmentId,
         session,
@@ -517,6 +560,9 @@ async function removeTeamMember(teamId, accountId, { actorAuth, httpContext } = 
         throw new AppError('Team membership not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
       }
       assertCanManageTeam(team, actorAuth, existingMembership.memberType);
+      if (existingMembership.memberType === teamMemberTypes.LEADER) {
+        assertTeamAction(actorAuth, 'TEAM_MEMBERS:REVOKE_LEADER', team);
+      }
 
       const membership = await teamMembershipRepository.deactivate(teamId, accountId, { session });
       if (!membership) {

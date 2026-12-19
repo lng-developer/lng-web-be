@@ -64,6 +64,15 @@ const {
 } = require('../../../src/shared/network/safeRemoteFetchStream');
 
 describe('mediaAsset.service', () => {
+  test('attachment requires the upload owner and a matching shop for private uploads', async () => {
+    const auth = { actionRbac: true, accountId: 'u1' };
+    const asset = { shopId: 'A', metadata: { uploadedBy: 'u1' } };
+    await expect(service.assertAttachableAsset(asset, 'A', auth)).resolves.toBeUndefined();
+    await expect(service.assertAttachableAsset(asset, 'B', auth)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.assertAttachableAsset(asset, 'A', { ...auth, accountId: 'u2' }))
+      .rejects.toMatchObject({ statusCode: 403 });
+  });
+
   test('Seller file download needs an owned task reference, not only global media read', async () => {
     const design = require('../../../src/modules/design/public');
     const asset = { _id: '660000000000000000000901', metadata: { source: 'DESIGN_SUBMISSION' } };

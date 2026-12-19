@@ -9,6 +9,7 @@ const logger = require('../../../shared/utils/logger');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const authPublic = require('../../auth/public');
 const mediaPublic = require('../../media/public');
 const orderPublic = require('../../order/public');
 const auditPublic = require('../../audit/public');
@@ -1132,7 +1133,7 @@ async function confirmRefund(orderItemId, authContext, httpContext) {
     title: 'Confirmed customer refund',
     description: 'Finance confirmed a full customer refund. Fulfillment history remains unchanged.',
   }, authContext);
-  await auditPublic.record({ actorType: authContext.accountId ? 'ACCOUNT' : 'SYSTEM', actorAccountId: authContext.accountId || null, actorSnapshot: {}, action: 'FINANCE_REFUND_CONFIRMED', entityType: 'ORDER_ITEM', entityId: String(orderItemId), scopeType: 'SHOP', scopeId: String(item.shopId || ''), outcome: 'SUCCEEDED', source: 'MANUAL', requestId: httpContext?.requestId || null, ipAddress: httpContext?.ipAddress || null, userAgent: httpContext?.userAgent || null, metadata: { allocatedAmount: review.allocatedAmount, expectedCustomerChargeAmount: review.expectedCustomerChargeAmount, refundRecordIds: review.refundRecordIds }, deduplicationKey: `finance-refund-confirmed:${orderItemId}` }, {});
+  await auditPublic.record({ actorType: authContext.accountId ? 'ACCOUNT' : 'SYSTEM', actorAccountId: authContext.accountId || null, actorSnapshot: {}, action: 'FINANCE_REFUND_CONFIRMED', entityType: 'ORDER_ITEM', entityId: String(orderItemId), scopeType: 'SHOP', scopeId: String(item.shopId || ''), outcome: 'SUCCEEDED', source: httpContext ? 'HTTP' : 'SYSTEM', requestId: httpContext?.requestId || null, ipAddress: httpContext?.ipAddress || null, userAgent: httpContext?.userAgent || null, metadata: { allocatedAmount: review.allocatedAmount, expectedCustomerChargeAmount: review.expectedCustomerChargeAmount, refundRecordIds: review.refundRecordIds }, deduplicationKey: `finance-refund-confirmed:${orderItemId}` }, {});
   return { orderItemId: String(orderItemId), status: item.status, orderCaseId: orderCase?.id || null };
 }
 
@@ -1235,8 +1236,14 @@ async function hasCompletedAdsImportSource(sourceRef, authContext = {}) {
   return Boolean(await repository.findCompletedImportBatchBySourceRef(importSourceTypes.ADS, String(sourceRef || '').trim()));
 }
 
-async function hasCompletedSettlementImport(referenceId, authContext = {}) {
-  const shopId = trustedExtensionShopId(authContext);
+async function hasCompletedSettlementImport(referenceId, authContext = {}, requestedShopId) {
+  let shopId = trustedExtensionShopId(authContext);
+  if (authContext.actionRbac && authContext.tokenType !== 'EXTENSION') {
+    const allowed = financeAccess.accessibleShopIds(authContext, financePermissions.WRITE);
+    shopId = requestedShopId || (allowed?.length === 1 ? allowed[0] : null);
+    if (!shopId || (allowed && !allowed.includes(String(shopId)))
+      || !authPublic.canAction(authContext, 'FINANCE_IMPORTS:CHECK_SETTLEMENT', { scopeType: 'shop', scopeId: shopId })) throw forbidden();
+  }
   if (!shopId) throw forbidden();
   assertValidObjectId(shopId, 'shopId');
   return { completed: Boolean(await repository.findCompletedSettlementImport({ shopId, referenceId })) };
@@ -1244,12 +1251,11 @@ async function hasCompletedSettlementImport(referenceId, authContext = {}) {
 
 async function listAdsUnassignedRows(query = {}, authContext = {}) {
   assertGlobalAccess(financePermissions.READ, authContext);
-  const [shopMappingRows, sellerAttributionRows] = await Promise.all([
-    adsUnassignedRowRepository.list(query),
-    query.status === 'RESOLVED'
-      ? Promise.resolve({ items: [], pagination: { total: 0, page: query.page || 1, limit: query.limit || 50 } })
-      : repository.listUnassignedSellerAdsRows(query),
-  ]);
+  // Shop mappings precede seller rows in one paginated result.
+  const { items, total, page, limit } = await adsUnassignedRowRepository.list(query);
+  const sellerAttributionRows = query.status === 'RESOLVED'
+    ? { items: [], total: 0 }
+    : await repository.listUnassignedSellerAdsRows(query, total);
   const sellerItems = sellerAttributionRows.items.map((row) => ({
     ...row,
     _id: `ads-spend:${row._id}`,
@@ -1261,16 +1267,24 @@ async function listAdsUnassignedRows(query = {}, authContext = {}) {
       : 'Campaign or portfolio name has no recognized employee code.',
   }));
   return {
-    items: [...shopMappingRows.items, ...sellerItems].slice(0, query.limit || 50),
-    pagination: {
-      ...shopMappingRows.pagination,
-      total: shopMappingRows.pagination.total + sellerAttributionRows.pagination.total,
-    },
+    items: [...items, ...sellerItems].slice(0, limit),
+    pagination: { page, limit, total: total + sellerAttributionRows.total },
   };
 }
 
+function scopedImportQuery(query, authContext) {
+  if (!authContext?.actionRbac) {
+    assertGlobalAccess(financePermissions.READ, authContext);
+    return query;
+  }
+  const ids = financeAccess.accessibleShopIds(authContext);
+  if (ids === null) return query;
+  if (!ids.length || (query.shopId && !ids.includes(String(query.shopId)))) throw forbidden();
+  return query.shopId ? query : { ...query, shopIds: ids };
+}
+
 async function listImportBatches(query = {}, authContext) {
-  assertGlobalAccess(financePermissions.READ, authContext);
+  query = scopedImportQuery(query, authContext);
   const result = toPaginatedImportResponse(
     await repository.listImportBatches(query),
     toImportBatchDto,
@@ -1280,19 +1294,23 @@ async function listImportBatches(query = {}, authContext) {
 
 async function getImportBatch(batchId, authContext) {
   const extensionShopId = trustedExtensionShopId(authContext);
-  if (!extensionShopId) assertGlobalAccess(financePermissions.READ, authContext);
+  if (!extensionShopId && !authContext?.actionRbac) assertGlobalAccess(financePermissions.READ, authContext);
   assertValidObjectId(batchId, 'batchId');
   const batch = await repository.findImportBatchById(batchId);
   if (!batch) {
     throw appError('Finance import batch not found', httpStatus.NOT_FOUND, errorCodes.RESOURCE_NOT_FOUND);
   }
   if (extensionShopId) assertImportAccess({ shopId: batch.shopId }, authContext);
+  else if (authContext?.actionRbac) {
+    if (!batch.shopId) throw forbidden();
+    scopedImportQuery({ shopId: batch.shopId }, authContext);
+  }
   const result = toImportBatchDto(batch);
   return result;
 }
 
 async function listImportedData(sourceType, query = {}, authContext) {
-  assertGlobalAccess(financePermissions.READ, authContext);
+  query = scopedImportQuery(query, authContext);
   if ((query.batchSearch || query.search) && sourceType !== 'transactions') {
     throw appError('Search is available for transaction rows only', httpStatus.BAD_REQUEST, errorCodes.VALIDATION_ERROR);
   }
@@ -1309,11 +1327,18 @@ async function listImportedData(sourceType, query = {}, authContext) {
 }
 
 async function retryImportBatch(batchId, authContext, httpContext, { failedRowsOnly = false } = {}) {
-  assertGlobalAccess(financePermissions.WRITE, authContext);
+  if (!authContext?.actionRbac) assertGlobalAccess(financePermissions.WRITE, authContext);
   assertValidObjectId(batchId, 'batchId');
   const sourceBatch = await repository.findImportBatchById(batchId);
   if (!sourceBatch) {
     throw appError('Finance import batch not found', httpStatus.NOT_FOUND, errorCodes.RESOURCE_NOT_FOUND);
+  }
+  if (authContext?.actionRbac) {
+    const scope = { scopeType: 'shop', scopeId: sourceBatch.shopId };
+    if (!scope.scopeId || !Object.hasOwn(importSourceTypes, sourceBatch.sourceType)
+      || !authPublic.canAction(authContext, 'FINANCE_IMPORTS:REPROCESS', scope)
+      || !authPublic.canAction(authContext, `FINANCE_IMPORTS:IMPORT_${sourceBatch.sourceType}`, scope)) throw forbidden();
+    assertImportAccess(sourceBatch, authContext);
   }
   let retryRows;
   if (failedRowsOnly) {

@@ -754,7 +754,7 @@ async function recheckReadyProductionTasks(query = {}, authContext) {
 async function getPayloadPreview(submissionId, authContext) {
   const submission = await loadSubmission(submissionId);
   await assertCanReadSubmission(submission, authContext);
-  return toPayloadPreviewDto(submission.payloadSnapshot || {});
+  return toPayloadPreviewDto(submission.payloadSnapshot || {}, authContext, submission.shopId);
 }
 
 async function markSubmitted(submissionId, authContext, payload = {}) {
@@ -1679,6 +1679,31 @@ async function placeTwinklprintOrder(submissionId, { vendorExternalOrderId, expe
   return toVendorSubmissionDto({ ...submission, submittedResponse: response });
 }
 
+// A production recheck can invalidate a READY submission. Verify the whole bundle
+// before claiming it, even when the optional manual selection lock is disabled.
+async function assertDispatchReady(submission, taskIds) {
+  if (!submission.productionTaskId) throw conflict('Production task is required for dispatch');
+  const tasks = await productionPublic.getTasksByOrderId(submission.orderId, { system: true });
+  const byTask = new Map(tasks.map(task => [snapshotId(task), task]));
+  const itemIds = taskIds.map((id) => {
+    const task = byTask.get(id);
+    if (task?.status !== 'READY_TO_SEND_VENDOR' || !task.orderItemId
+      || (id === String(submission.productionTaskId) && String(task.orderItemId) !== String(submission.orderItemId))) {
+      throw conflict('Production task is no longer ready for dispatch');
+    }
+    return String(task.orderItemId);
+  });
+  const items = await orderPublic.findItemsByIds(itemIds, { select: '_id orderId status' });
+  const byItem = new Map(items.map(item => [snapshotId(item), item]));
+  for (const itemId of itemIds) {
+    const item = byItem.get(itemId);
+    if (!item || String(item.orderId) !== String(submission.orderId)
+      || !orderPublic.canTransitionItemStatus(item.status, 'SENT_TO_VENDOR', { source: 'PRODUCTION' }, item)) {
+      throw conflict('Order item is no longer ready for dispatch');
+    }
+  }
+}
+
 async function submitToVendor(submissionId, payload = {}, authContext) {
   const dryRun = payload.dryRun !== false;
   let submission = await loadSubmission(submissionId);
@@ -1771,7 +1796,9 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
     return {
       provider: adapter.provider,
       dryRun: true,
-      payload: stripUnsafe(submitPayload),
+      payload: !authContext?.actionRbac || authPublic.canAction(authContext, 'VENDOR_SUBMISSIONS:PREVIEW_PAYLOAD',
+        { scopeType: 'shop', scopeId: submission.shopId })
+        ? toPayloadPreviewDto(submitPayload, authContext, submission.shopId) : null,
       validation: { ok: true },
     };
   }
@@ -1779,9 +1806,11 @@ async function submitToVendor(submissionId, payload = {}, authContext) {
   const taskIds = [...new Set([
     submission.productionTaskId,
     ...(submission.payloadSnapshot?.bundledTaskIds || []),
+    ...(submission.payloadSnapshot?.bundledItems || []).map(item => item.production?.taskId),
     ...(fulfillmentOrder?.items || submission.payloadSnapshot?.fulfillmentOrder?.items || [])
       .map(item => item.metadata?.productionTaskId),
   ].filter(Boolean).map(String))];
+  await assertDispatchReady(submission, taskIds);
   let claimed = await withCurrentVendorSelection(submission, () => repository.claimReadyForSubmit(submissionId, {
     provider, operationKey, claimedAt: new Date(), taskIds, version: submission.__v,
   }));

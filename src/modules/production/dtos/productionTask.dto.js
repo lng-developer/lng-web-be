@@ -426,7 +426,9 @@ function shippingType(task = {}) {
     || null;
 }
 
-function fulfillName(task = {}) {
+function fulfillName(task = {}, auth) {
+  if (auth?.actionRbac && !require('../../auth/public').canAction(auth, 'ORDERS:READ_PII',
+    { scopeType: 'shop', scopeId: toId(task.shopId) })) return null;
   return task.orderSnapshot?.shippingAddress?.name
     || task.orderSnapshot?.buyer?.name
     || null;
@@ -438,7 +440,7 @@ function mainListingImageUrl(task = {}) {
     || null;
 }
 
-function commonTaskFields(task = {}) {
+function commonTaskFields(task = {}, auth) {
   const salesChannelCode = task.orderItemSnapshot?.salesChannelCode || task.salesChannelCode || null;
   const marketplaceCode = task.orderItemSnapshot?.marketplaceCode || task.marketplaceCode || null;
   const ownerId = toId(task.orderSnapshot?.assignedStaffId || task.orderOwnerUser?.accountId);
@@ -456,7 +458,7 @@ function commonTaskFields(task = {}) {
     orderDate: task.orderSnapshot?.orderedAt || task.createdAt || null,
     shipByDate: task.orderSnapshot?.shipByDate || null,
     shippingType: shippingType(task),
-    fulfillName: fulfillName(task),
+    fulfillName: fulfillName(task, auth),
     mainListingImageUrl: mainListingImage,
     amazonCustomizationPreviewUrl,
     productImageUrl: mainListingImage || amazonCustomizationPreviewUrl || task.listingSnapshot?.previewAssetPreviewUrl || null,
@@ -490,8 +492,15 @@ function csWorkflowFields(task = {}) {
   };
 }
 
-function toProductionTaskDto(task) {
+function visibleTask(task, auth) {
+  if (!task.customizationSnapshot || !auth?.actionRbac || require('../../auth/public').canAction(auth,
+    'CUSTOMIZATIONS:READ', { scopeType: 'shop', scopeId: toId(task.shopId) })) return task;
+  return { ...task, customizationSnapshot: null };
+}
+
+function toProductionTaskDto(task, auth) {
   if (!task) return null;
+  task = visibleTask(task, auth);
   return {
     id: toId(task),
     orderId: toId(task.orderId),
@@ -526,7 +535,7 @@ function toProductionTaskDto(task) {
     sentToVendorAt: task.sentToVendorAt || null,
     vendorSubmissionId: toId(task.vendorSubmissionId),
     vendorSubmission: toVendorSubmissionDto(task.vendorSubmission),
-    ...commonTaskFields(task),
+    ...commonTaskFields(task, auth),
   };
 }
 
@@ -556,8 +565,9 @@ function toProductionTaskTableDto(task, isQcView) {
   };
 }
 
-function toProductionTaskSummaryDto(task) {
+function toProductionTaskSummaryDto(task, auth) {
   if (!task) return null;
+  task = visibleTask(task, auth);
   return {
     id: toId(task),
     orderItemId: toId(task.orderItemId),
@@ -586,12 +596,13 @@ function toProductionTaskSummaryDto(task) {
     readyAt: task.readyAt || null,
     sentToVendorAt: task.sentToVendorAt || null,
     vendorSubmission: toVendorSubmissionDto(task.vendorSubmission),
-    ...commonTaskFields(task),
+    ...commonTaskFields(task, auth),
   };
 }
 
-function toQcTaskSummaryDto(task) {
+function toQcTaskSummaryDto(task, auth) {
   if (!task) return null;
+  task = visibleTask(task, auth);
   const shop = toShopDto(task);
   const assignedDesigner = toUserSummaryDto(task.scaleByUser, task.assignedDesignUserId);
   return {
@@ -617,7 +628,7 @@ function toQcTaskSummaryDto(task) {
     orderDate: task.orderSnapshot?.orderedAt || task.createdAt || null,
     shipByDate: task.orderSnapshot?.shipByDate || null,
     shippingType: shippingType(task),
-    fulfillName: fulfillName(task),
+    fulfillName: fulfillName(task, auth),
     productImageUrl: task.orderItemSnapshot?.productImageUrl
       || task.customizationSnapshot?.listingPreviewImageUrl
       || task.listingSnapshot?.productImageUrl

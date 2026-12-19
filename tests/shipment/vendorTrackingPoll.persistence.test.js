@@ -62,7 +62,7 @@ test('manual label stays off the upload queue and only one concurrent dispatch c
 
   const amazon = require('../../src/modules/integration/amazonTrackingSubmission/services/amazonTrackingSubmission.service');
   const agentId = oid();
-  await dbCollection('extensionagents').insertOne({ _id: agentId, shopId });
+  await dbCollection('extensionagents').insertOne({ _id: agentId, shopId, extensionTokenId: oid(), clientId: String(agentId) });
   const queue = () => amazon.createSubmission({
     agentId: String(agentId), shopId: String(shopId), shipmentIds: [current.id],
   }, { system: true });
@@ -118,7 +118,7 @@ test('a confirmed correction records one revision and only the new code can be q
     status: 'PENDING', trackingChanged: true, amazonPreview: { trackingNumber, isReady: true },
   }] }]);
   const agentId = oid();
-  await dbCollection('extensionagents').insertOne({ _id: agentId, shopId });
+  await dbCollection('extensionagents').insertOne({ _id: agentId, shopId, extensionTokenId: oid(), clientId: String(agentId) });
   await amazon.createSubmission({
     agentId: String(agentId), shopId: String(shopId), shipmentIds: [current.id],
   }, { system: true });
@@ -145,7 +145,7 @@ test('API import remains discoverable, waits for the Amazon result and reopens o
   expect(await check(null)).toMatchObject({ applied: false, reason: 'TRACKING_NOT_FOUND' });
   const amazon = require('../../src/modules/integration/amazonTrackingSubmission/services/amazonTrackingSubmission.service');
   const agentId = oid();
-  await dbCollection('extensionagents').insertOne({ _id: agentId, shopId });
+  await dbCollection('extensionagents').insertOne({ _id: agentId, shopId, extensionTokenId: oid(), clientId: String(agentId) });
   const command = await amazon.createSubmission({
     agentId: String(agentId), shopId: String(shopId), shipmentIds: [current.id],
   }, { system: true });

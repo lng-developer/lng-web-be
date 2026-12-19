@@ -17,6 +17,15 @@ describe('employeeProfile DTO', () => {
     socialInsuranceNumber: 'BHXH-1',
   };
 
+  test('bank read does not grant identity or salary data even on self service', () => {
+    for (const dto of [toEmployeeProfileDto, toEmployeePersonalProfileDto]) {
+      const result = dto(profile, { includeSensitive: ['HR_BANK'] });
+      expect(result.bankAccount).toEqual(profile.bankAccount);
+      expect(result.identityCard).toBeUndefined();
+      expect(result.baseSalary).toBeUndefined();
+    }
+  });
+
   test('omits sensitive fields by default', () => {
     const dto = toEmployeeProfileDto(profile);
 

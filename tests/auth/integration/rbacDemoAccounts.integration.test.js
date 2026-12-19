@@ -2,6 +2,7 @@ const { connectDatabase, disconnectDatabase } = require('../../../src/config/dat
 const Account = require('../../../src/modules/auth/models/account.model');
 const EmployeeProfile = require('../../../src/modules/hr/models/employeeProfile.model');
 const AccessAssignment = require('../../../src/modules/auth/models/accessAssignment.model');
+const ScopedRolePermission = require('../../../src/modules/auth/models/scopedRolePermission.model');
 const Role = require('../../../src/modules/auth/models/role.model');
 const accountRepository = require('../../../src/modules/auth/repositories/account.repository');
 const { canAccessScope } = require('../../../src/modules/auth/middlewares/authorization');
@@ -90,19 +91,27 @@ async function loadDemoAccountByEmail(email) {
 
 describeIfDb('demo RBAC accounts from MongoDB', () => {
   let accounts;
+  let teamLeader;
 
   beforeAll(async () => {
     await connectDatabase();
+    // J2506 has SALES_LEADER. The separate LEADER policy is seeded without an account.
+    const role = await Role.findOne({ code: 'LEADER' }).lean();
+    const rule = await ScopedRolePermission.findOne({ roleId: role._id, scopeType: 'team', scopeId: salesTeamId })
+      .populate('permissions', 'code').lean();
+    teamLeader = { scopes: [{
+      scopeType: rule.scopeType, scopeId: String(rule.scopeId), roles: [role.code],
+      permissions: rule.permissions.map(permission => permission.code),
+    }] };
     accounts = {
       admin: await loadDemoAccount('SUPER_ADMIN'),
       manager: await loadDemoAccount('MANAGER'),
-      leader: await loadDemoAccount('LEADER'),
-      staff: await loadDemoAccount('USER'),
       salesLeader: await loadDemoAccountByEmail('j2506@demo.lng.co'),
       designLeader: await loadDemoAccountByEmail('j2510@demo.lng.co'),
       salesUser: await loadDemoAccountByEmail('j2514@demo.lng.co'),
       csUser: await loadDemoAccountByEmail('j2515@demo.lng.co'),
-      designUser: await loadDemoAccountByEmail('j2523@demo.lng.co'),
+      scaleUser: await loadDemoAccountByEmail('j2523@demo.lng.co'),
+      designUser: await loadDemoAccountByEmail('j2525@demo.lng.co'),
       qcUser: await loadDemoAccountByEmail('j2524@demo.lng.co'),
       shopUser: await loadDemoAccountByEmail('j2531@demo.lng.co'),
       footballScaleUser: await loadDemoAccountByEmail('j2532@demo.lng.co'),
@@ -137,33 +146,34 @@ describeIfDb('demo RBAC accounts from MongoDB', () => {
     )).toBe(true);
   });
 
-  test('leader can manage staff inside own team but cannot manage department membership', () => {
-    expect(accounts.leader.profile.employeeCode).toBe('J2506');
-    expect(accounts.leader.assignment.scopeType).toBe('team');
-    expect(String(accounts.leader.assignment.scopeId)).toBe(salesTeamId);
+  test('team LEADER can manage its own team while SALES_LEADER cannot manage membership', () => {
+    expect(accounts.salesLeader.profile.employeeCode).toBe('J2506');
+    expect(canAccessScope(accounts.salesLeader.auth, 'TEAMS:WRITE', { scopeType: 'team', scopeId: salesTeamId })).toBe(false);
+    expect(accounts.salesLeader.assignment.scopeType).toBe('team');
+    expect(String(accounts.salesLeader.assignment.scopeId)).toBe(salesTeamId);
     expect(canAccessScope(
-      accounts.leader.auth,
+      teamLeader,
       'TEAMS:READ',
       { scopeType: 'team', scopeId: salesTeamId },
     )).toBe(true);
     expect(canAccessScope(
-      accounts.leader.auth,
+      teamLeader,
       'TEAMS:WRITE',
       { scopeType: 'team', scopeId: salesTeamId },
     )).toBe(true);
     expect(canAccessScope(
-      accounts.leader.auth,
+      teamLeader,
       'TEAMS:WRITE',
       { scopeType: 'department', scopeId: operationsDepartmentId },
     )).toBe(false);
   });
 
   test('staff has operational scoped permissions but cannot manage team membership', () => {
-    expect(accounts.staff.profile.employeeCode).toBe('J2514');
-    expect(accounts.staff.assignment.scopeType).toBe('team');
-    expect(String(accounts.staff.assignment.scopeId)).toBe(salesTeamId);
+    expect(accounts.salesUser.profile.employeeCode).toBe('J2514');
+    expect(accounts.salesUser.assignment.scopeType).toBe('team');
+    expect(String(accounts.salesUser.assignment.scopeId)).toBe(salesTeamId);
     expect(canAccessScope(
-      accounts.staff.auth,
+      accounts.salesUser.auth,
       'TEAMS:WRITE',
       { scopeType: 'department', scopeId: operationsDepartmentId },
     )).toBe(false);
@@ -184,12 +194,13 @@ describeIfDb('demo RBAC accounts from MongoDB', () => {
     expect(accounts.designLeader.assignment.scopeType).toBe('team');
     expect(String(accounts.designLeader.assignment.scopeId)).toBe(designTeamId);
 
-    expect(accounts.designUser).toMatchObject({
+    expect(accounts.designUser.roleCode).toBe('DESIGNER');
+    expect(accounts.scaleUser).toMatchObject({
       roleCode: 'SCALE_OPERATOR',
       profile: { employeeCode: 'J2523' },
     });
-    expect(accounts.designUser.assignment.scopeType).toBe('team');
-    expect(String(accounts.designUser.assignment.scopeId)).toBe(designTeamId);
+    expect(accounts.scaleUser.assignment.scopeType).toBe('team');
+    expect(String(accounts.scaleUser.assignment.scopeId)).toBe(designTeamId);
 
     expect(accounts.csUser).toMatchObject({
       roleCode: 'SCALE_LEADER',
@@ -217,6 +228,9 @@ describeIfDb('demo RBAC accounts from MongoDB', () => {
   });
 
   test('design role permissions are layered by role', () => {
+    const scale = accounts.scaleUser.auth.scopes[0].permissions;
+    expect(scale).toContain('PRODUCTION:SCALE_WORK');
+    expect(scale).not.toContain('DESIGN:WORK');
     const designUserScope = accounts.designUser.auth.scopes[0];
     expect(designUserScope.permissions).toContain('DESIGN:WORK');
     expect(designUserScope.permissions).not.toContain('DESIGN:WRITE');
@@ -326,13 +340,13 @@ describeIfDb('demo RBAC accounts from MongoDB', () => {
   });
 
   test('leader sees own team members and cannot read another team members', async () => {
-    const teams = await organizationService.listTeams({}, { actorAuth: accounts.leader.auth });
-    const salesMembers = await organizationService.listTeamMembers(salesTeamId, { actorAuth: accounts.leader.auth });
+    const teams = await organizationService.listTeams({}, { actorAuth: teamLeader });
+    const salesMembers = await organizationService.listTeamMembers(salesTeamId, { actorAuth: teamLeader });
 
     expect(teams.items.map((team) => team.id)).toEqual([salesTeamId]);
     expect(salesMembers.team.id).toBe(salesTeamId);
     await expect(
-      organizationService.listTeamMembers(designTeamId, { actorAuth: accounts.leader.auth }),
+      organizationService.listTeamMembers(designTeamId, { actorAuth: teamLeader }),
     ).rejects.toMatchObject({ statusCode: 403 });
   });
 });

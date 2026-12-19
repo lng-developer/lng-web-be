@@ -2,12 +2,15 @@ const crypto = require('crypto');
 
 jest.mock('../../../src/modules/hr/repositories/calendarPolicy.repository', () => ({
   createHoliday: jest.fn(),
+  insertRotation: jest.fn(),
   deleteRotation: jest.fn(),
   deleteTeamRotations: jest.fn(),
   findApplicable: jest.fn(),
   findHolidayById: jest.fn(),
   findRotationById: jest.fn(),
   isRotationOff: jest.fn(),
+  listHolidays: jest.fn(),
+  listHolidayRange: jest.fn(),
   listRotations: jest.fn(),
   listRotationsForMatrix: jest.fn(),
   softDeleteHoliday: jest.fn(),
@@ -33,6 +36,7 @@ jest.mock('../../../src/modules/audit/public', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  canAction: require('../../../src/modules/auth/services/actionAccess.service').canAction,
   canAccessScope: (authContext, permission, scope) => (
     (authContext.permissions || []).includes(permission)
     || (authContext.scopes || []).some((candidate) => (
@@ -67,6 +71,37 @@ describe('calendar policy service', () => {
       workLocation: { id: 'w1', timezone: 'Asia/Ho_Chi_Minh' },
       __v: 7,
     });
+  });
+
+  test.each(['listHolidays', 'checkHoliday', 'listHolidayRange'])('%s refuses a second, ungranted holiday filter', async method => {
+    const auth = { actionRbac: true, scopes: [{ scopeType: 'department', scopeId: 'd1', permissions: ['HR_CALENDAR:READ'] }] };
+    await expect(service[method]({ departmentId: 'd1', teamId: 't2' }, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.listHolidays).not.toHaveBeenCalled();
+    expect(repository.listHolidayRange).not.toHaveBeenCalled();
+    expect(repository.findApplicable).not.toHaveBeenCalled();
+  });
+
+  test('create without update for this team is insert-only even when another request wins the date', async () => {
+    const auth = {
+      actionRbac: true, permissions: ['HR_CALENDAR:WRITE'],
+      scopes: [{ scopeType: 'team', scopeId: 't2', permissions: ['HR_SATURDAY_ROTATION:UPDATE'] }],
+    };
+    const request = { teamId: 't1', dateKey: '2026-02-07', employeeProfileIds: [] };
+    repository.insertRotation.mockRejectedValueOnce({ code: 11000 });
+    await expect(service.createRotation(request, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.upsertRotation).not.toHaveBeenCalled();
+    expect(auditPublic.record).not.toHaveBeenCalled();
+    repository.upsertRotation.mockImplementationOnce(async rotation => ({ id: 'r1', ...rotation }));
+    await expect(service.createRotation({ ...request, teamId: 't2' }, auth)).resolves.toMatchObject({ id: 'r1' });
+  });
+
+  test('generation preflights a manual replacement before writing any earlier Saturday', async () => {
+    const request = { teamId: 't1', month: 2, year: 2026, customRotations: [{ dateKey: '2026-02-28', employeeProfileIds: [] }] };
+    repository.listRotations.mockResolvedValueOnce({ items: [{ workDateKey: '2026-02-28', source: 'MANUAL' }] });
+    await expect(service.generateRotations(request, { actionRbac: true, permissions: ['HR_CALENDAR:WRITE'] }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.insertRotation).not.toHaveBeenCalled();
+    expect(repository.upsertRotation).not.toHaveBeenCalled();
   });
 
   test('paid applicable holiday wins over Sunday and rotation-off', async () => {

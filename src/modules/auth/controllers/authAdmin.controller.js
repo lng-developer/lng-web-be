@@ -1,3 +1,4 @@
+const { toVisibleAccount } = require('../dtos/visibleAccount.dto');
 const AppError = require('../../../shared/errors/appError');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
@@ -56,7 +57,7 @@ async function listAccounts(req, res) {
   const query = assertValid(listAccountsQuerySchema, req.query);
   const result = await authAdmin.listAccounts(query);
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function createAccount(req, res) {
@@ -75,13 +76,13 @@ async function createAccount(req, res) {
     })),
   }, req.auth, getHttpContext(req));
 
-  res.status(httpStatus.CREATED).json({ success: true, data: result });
+  res.status(httpStatus.CREATED).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function getAccount(req, res) {
   const result = await authAdmin.getAccount(req.params.accountId);
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function updateAccountStatus(req, res) {
@@ -90,14 +91,14 @@ async function updateAccountStatus(req, res) {
     req.params.accountId, payload.status, req.auth, getHttpContext(req),
   );
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function updateAccountOperatingCost(req, res) {
   const result = await authAdmin.updateAccountOperatingCost(
     req.params.accountId, assertValid(accountOperatingCostSchema, req.body), req.auth, getHttpContext(req),
   );
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function updateAccountEmail(req, res) {
@@ -106,7 +107,7 @@ async function updateAccountEmail(req, res) {
     req.params.accountId, payload.email, req.auth, getHttpContext(req),
   );
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function resetAccountPassword(req, res) {
@@ -115,7 +116,7 @@ async function resetAccountPassword(req, res) {
     req.params.accountId, payload.password, req.auth, getHttpContext(req),
   );
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function revokeAccountSessions(req, res) {
@@ -123,13 +124,13 @@ async function revokeAccountSessions(req, res) {
     req.params.accountId, req.auth, getHttpContext(req),
   );
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function archiveAccount(req, res) {
   const result = await authAdmin.archiveAccount(req.params.accountId, req.auth, getHttpContext(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function updateAccountAccess(req, res) {
@@ -141,7 +142,7 @@ async function updateAccountAccess(req, res) {
     validUntil: payload.validUntil,
   }, req.auth, getHttpContext(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function bulkUpdateAccountAccess(req, res) {
@@ -154,7 +155,7 @@ async function bulkUpdateAccountAccess(req, res) {
     validUntil: payload.validUntil,
   }, req.auth, getHttpContext(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function bulkRevokeAccountAccess(req, res) {
@@ -163,7 +164,7 @@ async function bulkRevokeAccountAccess(req, res) {
     accountIds: payload.accountIds,
   }, req.auth, getHttpContext(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: result });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleAccount(result, req.auth) });
 }
 
 async function listAccessAssignments(req, res) {
@@ -337,7 +338,7 @@ async function deleteRole(req, res) {
 
 async function listPermissions(req, res) {
   const query = assertValid(listRbacQuerySchema, req.query);
-  const result = await authAdmin.listPermissions(query);
+  const result = await authAdmin.listPermissions(query, req.auth);
 
   res.status(httpStatus.OK).json({ success: true, data: result });
 }

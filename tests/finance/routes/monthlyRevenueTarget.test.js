@@ -29,6 +29,23 @@ const auth = (context) => JSON.stringify(context);
 
 beforeEach(() => jest.resetAllMocks());
 
+test('action grants separate global target reads and updates from admin role and REPORTS:READ', async () => {
+  const actor = (permissions, roles = []) => auth({
+    actionRbac: true, permissions: ['REPORTS:READ'], actionGrants: { permissions, roles },
+  });
+  const reader = actor(['REVENUE_TARGETS:READ'], ['ADMIN']);
+  const editor = actor(['REVENUE_TARGETS:UPDATE']);
+  const both = actor(['REVENUE_TARGETS:READ', 'REVENUE_TARGETS:UPDATE']);
+  repository.findByMonth.mockResolvedValue(null);
+  repository.upsert.mockResolvedValue({ _id: '2026-12', targetAmount: 3000 });
+  expect((await request(app).get(path).set('X-Test-Auth', reader)).body.data.canEdit).toBe(false);
+  expect((await request(app).get(path).set('X-Test-Auth', both)).body.data.canEdit).toBe(true);
+  expect((await request(app).put(path).set('X-Test-Auth', reader).send({ targetAmount: 3000 })).status).toBe(403);
+  expect((await request(app).get(path).set('X-Test-Auth', editor)).status).toBe(403);
+  expect((await request(app).put(path).set('X-Test-Auth', editor).send({ targetAmount: 3000 })).status).toBe(200);
+  expect(repository.upsert).toHaveBeenCalledTimes(1);
+});
+
 test('returns an unset target as null for the requested month', async () => {
   repository.findByMonth.mockResolvedValue(null);
   const response = await request(app).get(path).set('X-Test-Auth', auth(reportReader));

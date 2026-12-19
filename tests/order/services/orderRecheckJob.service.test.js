@@ -10,6 +10,8 @@ jest.mock('../../../src/modules/order/services/orderRecheckJobQueue.service', ()
 jest.mock('../../../src/modules/mapping/public', () => ({ recheckFulfillmentPlan: jest.fn(), selectFulfillmentPlan: jest.fn() }));
 jest.mock('../../../src/modules/production/public', () => ({ createOrRecheckTaskForOrderItem: jest.fn() }));
 
+const config = require('../../../src/config');
+const authPublic = require('../../../src/modules/auth/public');
 const itemRepository = require('../../../src/modules/order/repositories/orderItem.repository');
 const repository = require('../../../src/modules/order/repositories/orderRecheckJob.repository');
 const queue = require('../../../src/modules/order/services/orderRecheckJobQueue.service');
@@ -24,6 +26,20 @@ describe('orderRecheckJob.service', () => {
   const jobId = '660000000000000000000301';
   const selection = { vendorProductId: '660000000000000000000401', vendorCostCenterId: '660000000000000000000501' };
   const selectionType = 'MANUAL_VENDOR_SELECTION';
+
+  test.each(['MAPPING', 'PRODUCTION', selectionType])('checks %s shop access before reporting a disabled queue', async (type) => {
+    const auth = { actionRbac: true };
+    config.redis.enabled = false;
+    try {
+      authPublic.canAccessScope.mockReturnValueOnce(false);
+      await expect(service.requestRecheckJob(orderItemId, type, auth, selection)).rejects.toMatchObject({ statusCode: 403 });
+      await expect(service.requestRecheckJob(orderItemId, type, auth, selection)).rejects.toMatchObject({ statusCode: 503 });
+      expect(repository.create).not.toHaveBeenCalled();
+      expect(queue.enqueue).not.toHaveBeenCalled();
+    } finally {
+      config.redis.enabled = true;
+    }
+  });
 
   beforeEach(() => {
     jest.clearAllMocks();

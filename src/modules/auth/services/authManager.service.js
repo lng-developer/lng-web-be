@@ -117,7 +117,7 @@ function signAccessToken(authModel) {
       email: context.email,
       tokenVersion: context.tokenVersion,
       roles: context.roles,
-      permissions: context.permissions,
+      ...(process.env.ACTION_RBAC_ENABLED !== 'true' && { permissions: context.permissions }),
     },
     config.auth.jwtAccessSecret,
     {
@@ -152,7 +152,7 @@ function toAuthResponse({ accessToken, refreshToken, authModel }) {
     accessToken,
     refreshToken,
     tokenType: 'Bearer',
-    account: toAccountDto(authModel.account),
+    account: toAccountDto(authModel.account, { self: true }),
     roles: authModel.roles,
     permissions: authModel.permissions,
     scopes: toNonGlobalScopedAccessDto(authModel.scopes),
@@ -206,7 +206,7 @@ async function register(email, password, defaultRoleCode = roleCodes.USER, httpC
     });
 
     return {
-      account: toAccountDto(account),
+      account: toAccountDto(account, { self: true }),
     };
   } catch (error) {
     if (error && error.code === 11000) {

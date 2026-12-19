@@ -14,29 +14,34 @@ async function getOverview(query, context) {
   const current = { dateFrom, dateTo, salesChannelCode };
   const sections = {};
   const result = { asOf: new Date().toISOString(), unavailable: [] };
+  const sectionUser = (code, alias) => user.actionRbac ? auth.projectAction(user, code, [alias]) : user;
   if (permissions.has('ORDERS:READ') || permissions.has('ORDERS:WRITE')) {
-    sections.orderSummary = () => order.getOrderSummary(current, user);
+    const reader = sectionUser('DASHBOARD:READ_ORDERS', 'ORDERS:READ');
+    sections.orderSummary = () => order.getOrderSummary(current, reader);
     if (previousDateFrom) {
       sections.previousOrderSummary = () => order.getOrderSummary({
         dateFrom: previousDateFrom, dateTo: previousDateTo, salesChannelCode,
-      }, user);
+      }, reader);
     }
   }
   if (permissions.has('CATALOG:READ') || permissions.has('CATALOG:WRITE')) {
-    sections.listingSummary = () => catalog.getListingSummary({ salesChannelCode }, user);
+    sections.listingSummary = () => catalog.getListingSummary(
+      { salesChannelCode }, sectionUser('DASHBOARD:READ_LISTINGS', 'CATALOG:READ'),
+    );
   }
   if (permissions.has('REPORTS:READ')) {
-    const data = readFinance(query, user);
-    for (const field of ['dailyProfit', 'sellerRanking']) {
+    const legacy = user.actionRbac ? null : readFinance(query, user);
+    for (const [field, code] of [['dailyProfit', 'DASHBOARD:READ_PROFIT'], ['sellerRanking', 'DASHBOARD:READ_RANKING']]) {
+      if (user.actionRbac && !permissions.has(code)) continue;
       sections[field] = async () => {
-        const rows = await data;
+        const rows = await (legacy || readFinance(query, sectionUser(code, 'REPORTS:READ')));
         if (rows.asOf) result.asOf = rows.asOf;
         if (rows[field].status === 'rejected') throw rows[field].reason;
         return rows[field].value;
       };
     }
-    if (month && report.hasGlobalReportRead(user)) {
-      sections.monthlyTarget = () => finance.getMonthlyRevenueTarget(month, user);
+    if (month && (user.actionRbac ? permissions.has('REVENUE_TARGETS:READ') : report.hasGlobalReportRead(user))) {
+      sections.monthlyTarget = () => finance.getMonthlyRevenueTarget(month, sectionUser('REVENUE_TARGETS:READ', 'REPORTS:READ'));
     }
   }
 

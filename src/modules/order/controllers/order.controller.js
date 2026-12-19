@@ -97,7 +97,7 @@ async function listOrders(req, res) {
   const query = searchQuery(req, listOrdersQuerySchema);
   const result = await orderQueryService.listOrders(query, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderDto(result, req.auth) });
 }
 
 async function respondWithOrderWorkbench(req, res, query) {
@@ -107,7 +107,7 @@ async function respondWithOrderWorkbench(req, res, query) {
     includeActualCosts: true,
   });
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderWorkbenchDto(result, query.view) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderWorkbenchDto(result, query.view, req.auth) });
 }
 
 async function listOrderWorkbench(req, res) {
@@ -140,14 +140,14 @@ async function getOrder(req, res) {
   const { orderId } = assertValid(orderIdParamSchema, req.params);
   const result = await orderQueryService.getOrder(orderId, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result, req.auth) });
 }
 
 async function getExpandedOrder(req, res) {
   const { orderId } = assertValid(orderIdParamSchema, req.params);
   const result = await orderQueryService.getExpandedOrder(orderId, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderExpandedDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderExpandedDto(result, req.auth) });
 }
 
 async function listOrderItems(req, res) {
@@ -221,7 +221,7 @@ async function createReplacementForOrder(req, res) {
   res.status(httpStatus.CREATED).json({
     success: true,
     data: {
-      order: toOrderDto(result.order),
+      order: toOrderDto(result.order, req.auth),
       items: result.items.map(toOrderItemDto),
     },
   });
@@ -246,7 +246,7 @@ async function listOrderTimeline(req, res) {
   const query = assertValid(paginationQuerySchema, req.query);
   const result = await orderQueryService.listOrderTimeline(orderId, query, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderTimelineDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderTimelineDto(result, req.auth) });
 }
 
 async function updateShippingAddress(req, res) {
@@ -254,7 +254,7 @@ async function updateShippingAddress(req, res) {
   const body = assertValid(shippingAddressSchema, req.body);
   const result = await orderAddressValidationService.updateShippingAddress(orderId, body, auditAuth(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result, req.auth) });
 }
 
 async function updateBuyer(req, res) {
@@ -262,7 +262,7 @@ async function updateBuyer(req, res) {
   const body = assertValid(buyerSchema, req.body);
   const result = await orderOperationsService.updateBuyer(orderId, body, auditAuth(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result, req.auth) });
 }
 
 async function updateShippingService(req, res) {
@@ -270,7 +270,7 @@ async function updateShippingService(req, res) {
   const body = assertValid(shippingServiceSchema, req.body);
   const result = await orderOperationsService.updateShippingService(orderId, body, auditAuth(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result, req.auth) });
 }
 
 async function updateOrderItemCsNote(req, res) {
@@ -351,7 +351,7 @@ async function validateAddress(req, res) {
   const { orderId } = assertValid(orderIdParamSchema, req.params);
   const result = await orderAddressValidationService.validateAddressForOrder(orderId, auditAuth(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result, req.auth) });
 }
 
 async function exportOrdersCsv(req, res) {
@@ -372,7 +372,7 @@ async function overrideAddress(req, res) {
 
   res.status(httpStatus.OK).json({
     success: true,
-    data: { ...toOrderDto(result), productionRecheck: result.productionRecheck || null },
+    data: { ...toOrderDto(result, req.auth), productionRecheck: result.productionRecheck || null },
   });
 }
 
@@ -381,7 +381,7 @@ async function assignStaff(req, res) {
   const { assignedStaffIds } = assertValid(assignStaffSchema, req.body);
   const result = await orderAssignmentService.assignStaff(orderId, assignedStaffIds, auditAuth(req));
 
-  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result, req.auth) });
 }
 
 async function listOrderItemTimeline(req, res) {
@@ -389,7 +389,7 @@ async function listOrderItemTimeline(req, res) {
   const query = assertValid(paginationQuerySchema, req.query);
   const result = await orderQueryService.listOrderItemTimeline(orderItemId, query, req.auth);
 
-  res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderTimelineDto(result) });
+  res.status(httpStatus.OK).json({ success: true, data: toPaginatedOrderTimelineDto(result, req.auth) });
 }
 
 module.exports = {

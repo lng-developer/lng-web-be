@@ -79,6 +79,7 @@ const publicPort = {
   storeUploadedFile,
   withAssetLocalReadFile: mediaAssetService.withAssetLocalReadFile,
   assertMediaAssetExists: mediaAssetService.assertMediaAssetExists,
+  assertAttachableAsset: mediaAssetService.assertAttachableAsset,
   assertMediaAssetReady: mediaAssetService.assertMediaAssetReady,
 };
 

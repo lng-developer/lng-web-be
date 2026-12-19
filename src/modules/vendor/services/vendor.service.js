@@ -5,6 +5,7 @@ const catalogPublic = require('../../catalog/public');
 const auditPublic = require('../../audit/public');
 const crypto = require('crypto');
 const logger = require('../../../shared/utils/logger');
+const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const { printMethodValues } = require('../../../shared/constants/printMethods');
 const {
@@ -701,11 +702,17 @@ async function getMerchizeReadCredential(vendorId) {
   return credential;
 }
 
+function vendorRequestFailed(error) {
+  if (error instanceof AppError || error?.code === errorCodes.OUTBOUND_BLOCKED) throw error;
+  // Vendor errors can include URLs with credentials or raw response bodies.
+  throw new AppError('Vendor request failed', 502, true, errorCodes.APP_ERROR);
+}
+
 async function getMerchizeCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
   const adapter = integrationAdapterRegistry.getAdapter('MERCHIZE');
   if (!adapter?.fetchCatalog) throw validationError('Merchize catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getMerchizeReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getMerchizeReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 function parseMerchizeAttributes(attributes = []) {
@@ -867,7 +874,7 @@ async function twinklprintCredential(vendorId) {
 
 async function getTwinklprintCatalog(vendorId, query) {
   const adapter = integrationAdapterRegistry.getAdapter('TWINKLPRINT');
-  return adapter.fetchCatalog({ credential: await twinklprintCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await twinklprintCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 async function syncTwinklprintShipping(productId, catalog, pricing, { apply = false, session } = {}) {
@@ -1003,12 +1010,12 @@ async function getBurgerprintsCatalog(vendorId, query = {}) {
       || normalizeCode(config.adapterKey || config.providerKey) !== 'BURGERPRINTS') {
       throw validationError('Connected BurgerPrints integration is required');
     }
-    return adapter.fetchCatalog({ query });
+    return adapter.fetchCatalog({ query }).catch(vendorRequestFailed);
   }
 
   const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
   if (!credential) throw validationError('Connected BurgerPrints credentials are required');
-  return adapter.fetchCatalog({ credential, query });
+  return adapter.fetchCatalog({ credential, query }).catch(vendorRequestFailed);
 }
 
 async function resolveBurgerprintsCatalogSkus(credential, items) {
@@ -1108,7 +1115,7 @@ async function getMangoteeCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
   const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
   if (!adapter?.fetchCatalog) throw validationError('MangoTee catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getMangoteeReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getMangoteeReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, authContext) {
@@ -1246,7 +1253,7 @@ async function getPrintwayCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
   const adapter = integrationAdapterRegistry.getAdapter('PRINTWAY');
   if (!adapter?.fetchCatalog) throw validationError('Printway catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getPrintwayReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getPrintwayReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 function parsePrintwayAttributes(variant = {}) {
@@ -1587,19 +1594,19 @@ async function getBeefulOrder(vendorId, orderNumber) {
 async function getLenfulCatalog(vendorId, query = {}) {
   const adapter = integrationAdapterRegistry.getAdapter('LENFUL');
   if (!adapter?.fetchCatalog) throw validationError('Lenful catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getLenfulReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getLenfulReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 async function getLenfulTracking(vendorId, externalOrderId) {
   const adapter = integrationAdapterRegistry.getAdapter('LENFUL');
   if (!adapter?.fetchTracking) throw validationError('Lenful tracking adapter is not implemented');
-  return adapter.fetchTracking({ credential: await getLenfulReadCredential(vendorId), externalOrderId });
+  return adapter.fetchTracking({ credential: await getLenfulReadCredential(vendorId), externalOrderId }).catch(vendorRequestFailed);
 }
 
 async function getLenfulOrder(vendorId, orderNumber) {
   const adapter = integrationAdapterRegistry.getAdapter('LENFUL');
   if (!adapter?.fetchOrder) throw validationError('Lenful order adapter is not implemented');
-  const order = await adapter.fetchOrder({ credential: await getLenfulReadCredential(vendorId), orderNumber });
+  const order = await adapter.fetchOrder({ credential: await getLenfulReadCredential(vendorId), orderNumber }).catch(vendorRequestFailed);
   if (!order) throw notFound('Lenful order not found');
   return toLenfulOrderDto(order);
 }
@@ -1609,11 +1616,15 @@ async function getVendorProductionLines(vendorId, providerKey) {
   const adapter = integrationAdapterRegistry.getAdapter(providerKey);
   if (!adapter?.fetchProductionLines) throw validationError('Production line lookup is not supported for this vendor');
   if (!credential) throw validationError('Connected vendor credentials are required');
-  return adapter.fetchProductionLines({ credential });
+  return adapter.fetchProductionLines({ credential }).catch(vendorRequestFailed);
 }
 
-function responseErrorMessage(body, fallback) {
-  return body?.message || body?.error || body?.errors?.[0]?.message || fallback;
+async function readCredentialResponse(request, failureMessage) {
+  const response = await request.catch(vendorRequestFailed);
+  const body = await response.json().catch(() => null);
+  if (response.status >= 500 || (response.ok && !body)) vendorRequestFailed();
+  if (!response.ok || body.success === false) throw conflict(failureMessage);
+  return body;
 }
 
 async function requestCredentialRefresh(config) {
@@ -1624,11 +1635,7 @@ async function requestCredentialRefresh(config) {
     if (!refreshToken) throw validationError('Printway refresh token is not configured');
     const url = new URL(`${baseUrl}/auth/refresh-token`);
     url.searchParams.set('refresh_token', refreshToken);
-    const response = await fetch(url);
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) {
-      throw conflict(responseErrorMessage(body, 'Printway token refresh failed'));
-    }
+    const body = await readCredentialResponse(fetch(url), 'Printway token refresh failed');
     return {
       accessToken: body.access_token || body.accessToken || body.data?.access_token || body.data?.token,
       expiresAt: body.expires_at || body.expiresAt || body.data?.expires_at || null,
@@ -1640,15 +1647,12 @@ async function requestCredentialRefresh(config) {
     const password = decryptSecret(config.passwordEncrypted);
     if (!username || !password) throw validationError('Lenful username/password is not configured');
     const params = new URLSearchParams({ user_name: username, password });
-    const response = await fetch(`${baseUrl}/seller/login`, {
+    const request = fetch(`${baseUrl}/seller/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params,
     });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) {
-      throw conflict(responseErrorMessage(body, 'Lenful login failed'));
-    }
+    const body = await readCredentialResponse(request, 'Lenful login failed');
     return {
       accessToken: body.access_token || body.accessToken || body.token || body.data?.access_token || body.data?.token,
       expiresAt: body.expires_at || body.expiresAt || body.data?.expires_at || null,

@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 jest.mock('../../src/modules/audit/repositories/auditEvent.repository', () => ({
   upsertByDeduplicationKey: jest.fn(),
+  list: jest.fn(),
 }));
 
 const repository = require('../../src/modules/audit/repositories/auditEvent.repository');
@@ -26,6 +27,19 @@ function event(overrides = {}) {
 }
 
 describe('audit event service', () => {
+  test('CSV hides email and IP when the personal data grant belongs to another shop', async () => {
+    const auth = { actionRbac: true, permissions: ['AUDIT:READ', 'AUDIT:EXPORT'], scopes: [
+      { scopeType: 'shop', scopeId: 'shop-A', permissions: ['AUDIT:READ_PERSONAL_DATA'] },
+    ] };
+    repository.list.mockResolvedValue({ items: ['shop-A', 'shop-B'].map(scopeId => event({
+      scopeId, scopeType: 'SHOP', actorEmail: `${scopeId}@example.com`, ipAddress: `ip-${scopeId}`,
+    })) });
+    const csv = await require('../../src/modules/audit/services/auditEvent.service').exportEventsCsv({}, auth);
+    expect(csv).toContain('shop-A@example.com');
+    expect(csv).not.toContain('shop-B@example.com');
+    expect(csv).not.toContain('ip-shop-B');
+  });
+
   beforeEach(() => {
     jest.resetAllMocks();
     repository.upsertByDeduplicationKey.mockImplementation(async (payload) => ({

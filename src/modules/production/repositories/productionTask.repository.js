@@ -1054,7 +1054,7 @@ async function claimQcDispatch(now, leaseUntil, claimId) {
     $set: { 'qcDispatch.dueAt': leaseUntil, 'qcDispatch.claimId': claimId },
     $inc: { 'qcDispatch.attempts': 1 },
   }, { sort: { 'qcDispatch.dueAt': 1 }, returnDocument: 'after', timestamps: false })
-    .select('_id status qcStatus qcBy qcDispatch').lean();
+    .select('_id shopId status qcStatus qcBy qcDispatch').lean();
 }
 
 function finishQcDispatch(taskId, claimId, retryAt) {

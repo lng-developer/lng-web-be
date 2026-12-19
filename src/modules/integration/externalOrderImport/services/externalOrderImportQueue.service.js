@@ -1,5 +1,7 @@
 const { createQueue } = require('../../../../config/queue');
 const config = require('../../../../config');
+const AppError = require('../../../../shared/errors/appError');
+const httpStatus = require('../../../../shared/constants/httpStatus');
 
 const QUEUE_NAME = 'external-order-import';
 let queue;
@@ -9,8 +11,14 @@ function getQueue() {
   return queue;
 }
 
+function assertQueueEnabled() {
+  if (!config.redis.enabled) {
+    throw new AppError('Order import queue is disabled', httpStatus.SERVICE_UNAVAILABLE, true, 'IMPORT_QUEUE_DISABLED');
+  }
+}
+
 async function enqueueImportJob({ jobId }) {
-  if (!config.redis.enabled) throw new Error('Redis queue is disabled');
+  assertQueueEnabled();
   await getQueue().add('import-orders', { jobId }, {
     jobId: `external-order-import-${jobId}`,
     attempts: 3,
@@ -25,4 +33,4 @@ function resetExternalOrderImportQueueForTest() {
   queue = null;
 }
 
-module.exports = { QUEUE_NAME, enqueueImportJob, resetExternalOrderImportQueueForTest };
+module.exports = { QUEUE_NAME, assertQueueEnabled, enqueueImportJob, resetExternalOrderImportQueueForTest };

@@ -1876,13 +1876,13 @@ describe('designTask.service', () => {
 
   test('workbench keeps the visible row actions and batches the shop names', async () => {
     repository.list.mockResolvedValueOnce({ items: [{ ...openTask,
-      submittedAssetIds: [assetId], note: 'legacy submission', approvedAssetId: assetId,
+      submittedAssetIds: [assetId], note: 'legacy submission', approvedAssetId: assetId, submittedBy: accountId,
     }], total: 1, page: 1, limit: 100 });
     shopPublic.findByIds.mockResolvedValueOnce([{ _id: shopId, name: 'Amazon US' }]);
     const { items: [row] } = await service.listTasks({ view: 'workbench' }, { permissions: ['DESIGN:READ'], accountId });
     expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId]);
     expect(row).toMatchObject({ approvedAssetId: assetId, shop: { name: 'Amazon US' },
-      latestSubmission: { note: 'legacy submission', assets: [{ id: assetId }] } });
+      latestSubmission: { note: 'legacy submission', submittedByMe: true, assets: [{ id: assetId }] } });
     expect(row).not.toHaveProperty('history');
     expect(row).not.toHaveProperty('orderContext');
     expect(row.latestSubmission).not.toHaveProperty('submittedBy');

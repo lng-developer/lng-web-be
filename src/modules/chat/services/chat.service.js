@@ -51,19 +51,49 @@ function canAccessShop(authContext = {}, shopId, permissions) {
   ));
 }
 
-function canAccessConversation(conversation, authContext = {}, permissions) {
+const resourceRead = {
+  ORDER: 'ORDERS:READ',
+  ORDER_ITEM: 'ORDERS:READ',
+  PRODUCTION_TASK: 'PRODUCTION:READ',
+  VENDOR_SUBMISSION: 'VENDOR_SUBMISSIONS:READ',
+  SHOP: 'SHOPS:READ_DETAIL',
+  TEAM: 'TEAMS:READ',
+};
+
+function canChat(auth, action, conversation) {
+  const scope = conversation.shopId ? { scopeType: 'shop', scopeId: String(conversation.shopId) } : { scopeType: 'own' };
+  if (!authPublic.canAction(auth, action, scope)) return false;
+  const type = conversation.relatedResource?.id ? conversation.relatedResource.type : conversation.type;
+  if (type === 'DIRECT') return !conversation.relatedResource?.id;
+  const resource = resourceRead[type];
+  if (!resource) return false;
+  if (type === 'TEAM') {
+    return Boolean(conversation.relatedResource?.id)
+      && authPublic.canAction(auth, resource, { scopeType: 'team', scopeId: conversation.relatedResource.id });
+  }
+  return Boolean(conversation.shopId) && authPublic.canAction(auth, resource, scope);
+}
+
+async function visibleIds(auth) {
+  if (!auth.actionRbac) return undefined;
+  const candidates = await conversationRepository.listAccessForAccount(auth.accountId);
+  return candidates.filter(item => canChat(auth, 'CHAT:LIST_CONVERSATIONS', item)).map(item => item._id);
+}
+
+function canAccessConversation(conversation, authContext = {}, permissions, action) {
   if (authContext.isSystem) return true;
   const accountId = String(authContext.accountId || '');
   const participants = (conversation.participantAccountIds || []).map(String);
+  if (authContext.actionRbac) return participants.includes(accountId) && canChat(authContext, action, conversation);
   const isParticipant = participants.length === 0 || participants.includes(accountId);
   return isParticipant && canAccessShop(authContext, conversation.shopId, permissions);
 }
 
-async function loadConversation(conversationId, authContext, permissions) {
+async function loadConversation(conversationId, authContext, permissions, action = 'CHAT:READ_MESSAGES') {
   assertValidObjectId(conversationId, 'conversationId');
   const conversation = await conversationRepository.findById(conversationId);
   if (!conversation) throw notFound('Conversation');
-  if (!canAccessConversation(conversation, authContext, permissions)) throw forbidden();
+  if (!canAccessConversation(conversation, authContext, permissions, action)) throw forbidden();
   return conversation;
 }
 
@@ -77,7 +107,7 @@ async function canReadConversation(conversationId, authContext = {}) {
 }
 
 async function listConversations(query = {}, authContext = {}) {
-  const result = await conversationRepository.listForAccount(authContext.accountId, query);
+  const result = await conversationRepository.listForAccount(authContext.accountId, query, await visibleIds(authContext));
   const states = await messageRepository.summarizeConversationStates(
     result.items.map((conversation) => conversation._id),
     authContext.accountId,
@@ -87,6 +117,8 @@ async function listConversations(query = {}, authContext = {}) {
     items: result.items.map((conversation) => ({
       ...conversation,
       ...states.get(String(conversation._id)),
+      ...(authContext.actionRbac && !canChat(authContext, 'CHAT:READ_MESSAGES', conversation)
+        ? { lastMessagePreview: null, lastMessageSenderAccountId: null } : {}),
     })),
   });
 }
@@ -111,7 +143,8 @@ async function listParticipants(query = {}, authContext = {}, onlineAccountIds =
           fullName: profile?.fullName || null,
           employeeCode: profile?.employeeCode || null,
           avatarUrl: profile?.avatarUrl || null,
-          presence: onlineAccountIds.has(String(account.id)) ? 'ONLINE' : 'OFFLINE',
+          presence: (!authContext.actionRbac || authPublic.canAction(authContext, 'CHAT:READ_PRESENCE'))
+            && onlineAccountIds.has(String(account.id)) ? 'ONLINE' : 'OFFLINE',
         };
       })
       .sort((left, right) => {
@@ -128,11 +161,17 @@ async function createConversation(payload = {}, authContext = {}) {
     authContext.accountId,
     ...(payload.participantAccountIds || []),
   ]);
-  if (payload.shopId && !canAccessShop(authContext, payload.shopId, chatWritablePermissions)) throw forbidden();
+  if (authContext.actionRbac) {
+    if (payload.relatedResource?.id && payload.relatedResource.type !== payload.type) throw forbidden();
+    if (!canChat(authContext, 'CHAT:CREATE_CONVERSATION', payload)) throw forbidden();
+  } else if (payload.shopId && !canAccessShop(authContext, payload.shopId, chatWritablePermissions)) throw forbidden();
   const directKey = payload.type === 'DIRECT' ? directKeyFor(participantAccountIds) : null;
   if (directKey) {
     const existing = await conversationRepository.findByDirectKey(directKey);
-    if (existing) return toConversationDto(existing);
+    if (existing) {
+      if (authContext.actionRbac && !canChat(authContext, 'CHAT:CREATE_CONVERSATION', existing)) throw forbidden();
+      return toConversationDto(authContext.actionRbac ? { ...existing, lastMessagePreview: null } : existing);
+    }
   }
 
   return toConversationDto(await conversationRepository.create({
@@ -172,7 +211,8 @@ async function assetsById(assetIds = []) {
 }
 
 async function sendMessage(conversationId, payload = {}, authContext = {}, options = {}) {
-  const conversation = await loadConversation(conversationId, authContext, chatWritablePermissions);
+  const conversation = await loadConversation(conversationId, authContext, chatWritablePermissions, 'CHAT:SEND_MESSAGE');
+  if (payload.replyToMessageId && authContext.actionRbac && !canChat(authContext, 'CHAT:READ_MESSAGES', conversation)) throw forbidden();
   const idempotencyKey = normalizeIdempotencyKey(options.idempotencyKey);
   if (idempotencyKey) {
     const existing = await messageRepository.findByIdempotencyKey(idempotencyKey);
@@ -220,7 +260,7 @@ async function sendMessage(conversationId, payload = {}, authContext = {}, optio
 }
 
 async function markRead(conversationId, authContext = {}) {
-  await loadConversation(conversationId, authContext, chatReadablePermissions);
+  await loadConversation(conversationId, authContext, chatReadablePermissions, 'CHAT:MARK_READ');
   const readState = await messageRepository.markRead(conversationId, authContext.accountId, new Date());
   const state = {
     conversationId: toId(readState.conversationId),
@@ -232,8 +272,8 @@ async function markRead(conversationId, authContext = {}) {
 }
 
 async function getUnreadCount(authContext = {}) {
-  const conversations = await conversationRepository.listIdsForAccount(authContext.accountId);
-  const states = await messageRepository.summarizeConversationStates(conversations.map((item) => item._id), authContext.accountId);
+  const ids = await visibleIds(authContext) || (await conversationRepository.listIdsForAccount(authContext.accountId)).map((item) => item._id);
+  const states = await messageRepository.summarizeConversationStates(ids, authContext.accountId);
   return { unreadCount: [...states.values()].reduce((total, state) => total + state.unreadCount, 0) };
 }
 

@@ -860,7 +860,8 @@ function statusRows(title, rows = {}) {
 
 async function exportReportCsv(query = {}, authContext) {
   const [daily, sellers, teams, channels, operations, vendors] = await Promise.all([
-    hasGlobalReportRead(authContext) ? getFinanceDailyProfit(query, authContext) : getFinanceDaily(query, authContext),
+    hasGlobalReportRead(authContext) && (!authContext.actionRbac || authContext.permissions.includes('REPORTS:READ_DAILY_PROFIT'))
+      ? getFinanceDailyProfit(query, authContext) : getFinanceDaily(query, authContext),
     getFinanceBySeller(query, authContext),
     getFinanceByTeam(query, authContext),
     getAdsChannelPerformance(query, authContext),

@@ -76,6 +76,8 @@ const importBatchParamsSchema = Joi.object({
   batchId: objectId.required(),
 });
 
+const completedSettlementImportQuerySchema = Joi.object({ shopId: objectId });
+
 const completedSettlementImportParamsSchema = Joi.object({
   referenceId: Joi.string().trim().pattern(/^\d+$/).max(80).required(),
 });
@@ -181,6 +183,7 @@ module.exports = {
   financeImportContextSchema,
   adsShopMappingSchema,
   completedSettlementImportParamsSchema,
+  completedSettlementImportQuerySchema,
   importBatchParamsSchema,
   importedDataParamsSchema,
   listImportBatchesQuerySchema,

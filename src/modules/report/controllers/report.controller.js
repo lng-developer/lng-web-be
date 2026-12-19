@@ -1,3 +1,5 @@
+const auth = require('../../auth/public');
+const { toVisibleReport } = require('../dtos/visibleReport.dto');
 const { pipeline } = require('node:stream/promises');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const service = require('../services/report.service');
@@ -29,53 +31,53 @@ function auditAuth(req) {
 
 async function getFinanceDaily(req, res) {
   const query = assertValid(financeReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getFinanceDaily(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getFinanceDaily(query, auditAuth(req)), req.auth) });
 }
 
 async function getFinanceCoverage(req, res) {
   const query = assertValid(financeReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getFinanceCoverage(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getFinanceCoverage(query, auditAuth(req)), req.auth) });
 }
 
 async function getFilterOptions(req, res) {
-  res.status(httpStatus.OK).json({ success: true, data: await service.getFilterOptions(req.auth) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getFilterOptions(req.auth), req.auth) });
 }
 
 async function getProductSales(req, res) {
   const query = assertValid(productSalesQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getProductSales(query, req.auth) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getProductSales(query, req.auth), req.auth) });
 }
 
 async function getBuyerInsights(req, res) {
   const query = assertValid(baseReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getBuyerInsights(query, req.auth) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getBuyerInsights(query, req.auth), req.auth) });
 }
 
 async function getAdsChannelPerformance(req, res) {
   const query = assertValid(baseReportQuerySchema, req.query);
   res
     .status(httpStatus.OK)
-    .json({ success: true, data: await service.getAdsChannelPerformance(query, auditAuth(req)) });
+    .json({ success: true, data: toVisibleReport(await service.getAdsChannelPerformance(query, auditAuth(req)), req.auth) });
 }
 
 async function getAdsSellerAttribution(req, res) {
   const query = assertValid(baseReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getAdsSellerAttribution(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getAdsSellerAttribution(query, auditAuth(req)), req.auth) });
 }
 
 async function getAdsDaily(req, res) {
   const query = assertValid(baseReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getAdsDaily(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getAdsDaily(query, auditAuth(req)), req.auth) });
 }
 
 async function getAdsSellerDaily(req, res) {
   const query = assertValid(baseReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getAdsSellerDaily(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getAdsSellerDaily(query, auditAuth(req)), req.auth) });
 }
 
 async function getFinanceDailyProfit(req, res) {
   const query = assertValid(financeReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getFinanceDailyProfit(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getFinanceDailyProfit(query, auditAuth(req)), req.auth) });
 }
 
 async function getFinanceOrderProfitability(req, res) {
@@ -84,7 +86,11 @@ async function getFinanceOrderProfitability(req, res) {
   if (format === 'csv') {
     delete query.page;
     delete query.limit;
-    const chunks = await service.exportOrderCostCsv(query, auditAuth(req));
+    const reader = auditAuth(req);
+    const access = reader.actionRbac
+      ? auth.projectAction(reader, 'REPORTS:READ_ORDER_PROFIT+REPORTS:EXPORT+REPORTS:READ_PROFIT', ['REPORTS:READ'])
+      : reader;
+    const chunks = await service.exportOrderCostCsv(query, { ...reader, ...access });
     res.status(httpStatus.OK)
       .set('Content-Type', 'text/csv; charset=utf-8')
       .set('Content-Disposition', 'attachment; filename="order-cost.csv"')
@@ -93,32 +99,32 @@ async function getFinanceOrderProfitability(req, res) {
   }
   res
     .status(httpStatus.OK)
-    .json({ success: true, data: await service.getFinanceOrderProfitability(query, auditAuth(req)) });
+    .json({ success: true, data: toVisibleReport(await service.getFinanceOrderProfitability(query, auditAuth(req)), req.auth) });
 }
 
 async function getFinanceBySeller(req, res) {
   const query = assertValid(financeBySellerQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getFinanceBySeller(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getFinanceBySeller(query, auditAuth(req)), req.auth) });
 }
 
 async function getFinanceSellerDaily(req, res) {
   const query = assertValid(financeReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getFinanceSellerDaily(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getFinanceSellerDaily(query, auditAuth(req)), req.auth) });
 }
 
 async function getFinanceByTeam(req, res) {
   const query = assertValid(financeReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getFinanceByTeam(query, auditAuth(req)) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getFinanceByTeam(query, auditAuth(req)), req.auth) });
 }
 
 async function getVendorPerformance(req, res) {
   const query = assertValid(vendorPerformanceQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getVendorPerformance(query, req.auth) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getVendorPerformance(query, req.auth), req.auth) });
 }
 
 async function getOperationsOverview(req, res) {
   const query = assertValid(baseReportQuerySchema, req.query);
-  res.status(httpStatus.OK).json({ success: true, data: await service.getOperationsOverview(query, req.auth) });
+  res.status(httpStatus.OK).json({ success: true, data: toVisibleReport(await service.getOperationsOverview(query, req.auth), req.auth) });
 }
 
 async function exportReportCsv(req, res) {

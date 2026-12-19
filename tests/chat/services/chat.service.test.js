@@ -1,5 +1,6 @@
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
+  canAction: require('../../../src/modules/auth/services/actionAccess.service').canAction,
   listChatDirectory: jest.fn(),
 }));
 
@@ -23,6 +24,7 @@ jest.mock('../../../src/modules/chat/repositories/conversation.repository', () =
   findByDirectKey: jest.fn(),
   findById: jest.fn(),
   listForAccount: jest.fn(),
+  listAccessForAccount: jest.fn(),
   listIdsForAccount: jest.fn(),
   updateLastMessage: jest.fn(),
 }));
@@ -53,6 +55,27 @@ const assetId = '660000000000000000000004';
 const shopId = '660000000000000000000005';
 
 describe('chat service', () => {
+  test('conversation metadata does not re-expose the sender after preview redaction', async () => {
+    const auth = { accountId, actionRbac: true, permissions: ['CHAT:LIST_CONVERSATIONS'] };
+    const room = { _id: conversationId, type: 'DIRECT', lastMessagePreview: 'restricted', participantAccountIds: [accountId] };
+    conversationRepository.listAccessForAccount.mockResolvedValueOnce([room]);
+    conversationRepository.listForAccount.mockResolvedValueOnce({ items: [room] });
+    messageRepository.summarizeConversationStates.mockResolvedValueOnce(
+      new Map([[conversationId, { lastMessageSenderAccountId: mentionId, unreadCount: 2 }]]),
+    );
+    const result = await service.listConversations({}, auth);
+    expect(result.items[0]).toMatchObject({ lastMessagePreview: null, lastMessageSenderAccountId: null, unreadCount: 2 });
+  });
+
+  test('direct room membership and message grants are independent', async () => {
+    conversationRepository.findById.mockResolvedValue({ type: 'DIRECT', participantAccountIds: [accountId] });
+    const auth = { actionRbac: true, accountId, permissions: ['CHAT:READ_MESSAGES', 'ORDERS:WRITE'] };
+    expect(await service.canReadConversation(conversationId, auth)).toBe(true);
+    await expect(service.sendMessage(conversationId, { body: 'hello' }, auth)).rejects.toMatchObject({ statusCode: 403 });
+    conversationRepository.findById.mockResolvedValue({ type: 'DIRECT', participantAccountIds: [] });
+    expect(await service.canReadConversation(conversationId, auth)).toBe(false);
+  });
+
   test.each([null, { conversationId: 'other' }, { conversationId, deletedAt: new Date() }])('rejects unavailable reply targets before creating or attaching anything: %p', async (target) => {
     messageRepository.findById.mockResolvedValue(target);
     await expect(service.sendMessage(conversationId, { body: 'reply', assetIds: [assetId], replyToMessageId: assetId }, { accountId })).rejects.toMatchObject({ statusCode: 404 });

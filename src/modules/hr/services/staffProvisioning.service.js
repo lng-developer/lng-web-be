@@ -23,10 +23,17 @@ async function provisionStaff(payload, authContext = {}, httpContext) {
     [hrPermissions.EMPLOYEE_WRITE],
   );
 
+  if (authContext.actionRbac) {
+    employeeProfileService.assertCanWriteSensitive(authContext, payload, organization);
+  }
+
   const session = await mongoose.startSession();
   try {
     let result;
     await session.withTransaction(async () => {
+      if (authContext.actionRbac) {
+        await authPublic.assertDelegableAssignments(authContext, payload.assignments || [], session);
+      }
       const account = await authPublic.createProvisionedAccount({
         email: payload.workEmail,
         assignments: payload.assignments,

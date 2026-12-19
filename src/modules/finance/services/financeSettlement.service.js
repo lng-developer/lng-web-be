@@ -48,6 +48,7 @@ async function getSettlement(settlementId, query = {}, authContext = {}) {
   assertSettlementAccess(settlement, scopedQuery);
   const ledger = await repository.listSettlementLedgerLines({
     ...scopedQuery,
+    ...(authContext.actionRbac && { shopIds: [String(settlement.shopId)] }),
     settlementId: settlement.settlementId,
     shopId: settlement.shopId,
     salesChannelCode: settlement.salesChannelCode,

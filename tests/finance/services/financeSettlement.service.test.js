@@ -43,6 +43,14 @@ test('settlement detail is not found outside the caller shop scope', async () =>
     .rejects.toMatchObject({ statusCode: 404 });
 });
 
+test('action detail pins ledger reads to the settlement shop even with multiple grants', async () => {
+  financeAccess.settlementScopedQuery.mockReturnValue({ shopIds: ['shop-a', 'shop-b'] });
+  repository.getSettlement.mockResolvedValue({ _id: 'settlement-1', settlementId: 'shared', shopId: 'shop-b' });
+  repository.listSettlementLedgerLines.mockResolvedValue({ items: [], summary: {} });
+  await service.getSettlement('settlement-1', {}, { actionRbac: true });
+  expect(repository.listSettlementLedgerLines).toHaveBeenCalledWith(expect.objectContaining({ shopIds: ['shop-b'] }));
+});
+
 test('settlement DTO defaults reconciliation state to open', async () => {
   financeAccess.settlementScopedQuery.mockReturnValue({});
   repository.listSettlements.mockResolvedValue({

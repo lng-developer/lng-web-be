@@ -1,4 +1,11 @@
+const AppError = require('../../../../shared/errors/appError');
+const httpStatus = require('../../../../shared/constants/httpStatus');
+
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+function unavailable(code = 'SQL_ATTENDANCE_NOT_CONFIGURED') {
+  return new AppError('Attendance sync is not configured', httpStatus.SERVICE_UNAVAILABLE, true, code);
+}
 
 function safeIdentifier(value, name) {
   if (!IDENTIFIER.test(value)) throw new Error(`${name} is invalid`);
@@ -14,9 +21,7 @@ function resolveEventIdExpression(userColumn, timestampColumn) {
   if (useComposite === 'true' || useComposite === '1') {
     return `CONCAT(CONVERT(nvarchar(100), ${userColumn}), N'_', CONVERT(nvarchar(30), ${timestampColumn}, 120))`;
   }
-  const error = new Error('DB_ATTENDANCE_EVENT_ID_COLUMN must name a stable unique SQL attendance event column');
-  error.code = 'SQL_ATTENDANCE_EVENT_ID_REQUIRED';
-  throw error;
+  throw unavailable('SQL_ATTENDANCE_EVENT_ID_REQUIRED');
 }
 
 function normalizeRows(rows = []) {
@@ -40,6 +45,7 @@ async function fetchPage({ afterTimestamp, afterSourceEventId, limit = 500 }) {
   const timestampColumn = safeIdentifier(process.env.DB_ATTENDANCE_TIMESTAMP_COLUMN || 'CHECKTIME', 'DB_ATTENDANCE_TIMESTAMP_COLUMN');
   const userColumn = safeIdentifier(process.env.DB_ATTENDANCE_USER_COLUMN || 'USERID', 'DB_ATTENDANCE_USER_COLUMN');
   const eventIdExpr = resolveEventIdExpression(userColumn, timestampColumn);
+  if (!process.env.DB_SERVER?.trim()) throw unavailable();
 
   // Lazy require keeps module import side-effect free; the worker is the only production SQL client owner.
   const sql = require('mssql');

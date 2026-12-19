@@ -11,7 +11,7 @@ function sanitizeInputSnapshot(snapshot, includePayrollSettings) {
   return rest;
 }
 
-function toPayrollResultDto(result, capabilities, { teamName = null, departmentName = null, includePayrollSettings = true } = {}) {
+function toPayrollResultDto(result, capabilities, { teamName = null, departmentName = null, includePayrollSettings = true, summaryOnly = false } = {}) {
   if (!result) return null;
   return {
     id: toId(result),
@@ -20,16 +20,16 @@ function toPayrollResultDto(result, capabilities, { teamName = null, departmentN
     employee: result.employeeSnapshot ? { ...result.employeeSnapshot, teamName, departmentName } : null,
     company: result.inputSnapshot?.payrollSettings?.company || null,
     formulaVersion: result.formulaVersion,
-    inputSnapshot: sanitizeInputSnapshot(result.inputSnapshot, includePayrollSettings),
+    inputSnapshot: summaryOnly ? null : sanitizeInputSnapshot(result.inputSnapshot, includePayrollSettings),
     baseSalary: result.inputSnapshot?.compensation?.baseSalary ?? 0,
     standardWorkDays: result.standardWorkDays,
     workUnits: result.workUnits,
     workDays: result.workUnits / (result.inputSnapshot?.payrollSettings?.workUnitScale || WORK_UNIT_SCALE),
     salaryFromWork: result.salaryFromWork,
     overtimePay: result.overtimePay,
-    overtimeBreakdown: result.overtimeBreakdown || [],
+    overtimeBreakdown: summaryOnly ? [] : result.overtimeBreakdown || [],
     totalAllowances: result.totalAllowances,
-    allowanceBreakdown: result.allowanceBreakdown || {},
+    allowanceBreakdown: summaryOnly ? {} : result.allowanceBreakdown || {},
     adjustmentEarnings: result.adjustmentEarnings,
     adjustmentDeductions: result.adjustmentDeductions,
     grossIncome: result.grossIncome,
@@ -47,7 +47,7 @@ function toPayrollResultDto(result, capabilities, { teamName = null, departmentN
   };
 }
 
-function toPayrollRunDto(run, { results, capabilities, teamNamesById, departmentNamesById } = {}) {
+function toPayrollRunDto(run, { results, capabilities, teamNamesById, departmentNamesById, includePayrollSettings = true } = {}) {
   if (!run) return null;
   return {
     id: toId(run),
@@ -63,6 +63,7 @@ function toPayrollRunDto(run, { results, capabilities, teamNamesById, department
     ...(results ? { results: results.map((result) => toPayrollResultDto(result, {
       markPaid: Boolean(capabilities?.markPaid && result.status === 'FINALIZED'),
     }, {
+      includePayrollSettings,
       teamName: teamNamesById?.get(toId(result.employeeSnapshot?.teamId)) || null,
       departmentName: departmentNamesById?.get(toId(result.employeeSnapshot?.departmentId)) || null,
     })) } : {}),

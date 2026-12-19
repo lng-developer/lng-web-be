@@ -1479,6 +1479,31 @@ describe('vendor.service', () => {
       expect.arrayContaining([expect.objectContaining({ sku: 'BASE-0', partnerId: 'p1', printMethod: 'DTF' })]));
   });
 
+  test.each([
+    ['LENFUL', 'getLenfulCatalog', 'fetchCatalog'],
+    ['LENFUL', 'getLenfulOrder', 'fetchOrder'],
+    ['LENFUL', 'getLenfulTracking', 'fetchTracking'],
+    ['MANGOTEE', 'getVendorProductionLines', 'fetchProductionLines'],
+  ])('%s %s maps a failed vendor request to a safe gateway error', async (providerKey, read, method) => {
+    integrationRepository.upsertByVendorAndProvider.mockImplementation(async payload => ({
+      _id: '660000000000000000000814', ...payload,
+    }));
+    await service.updateVendorIntegrationConfig(vendorId, {
+      providerKey, baseUrl: 'https://vendor.test', authType: 'API_KEY', accessToken: 'test-only',
+    });
+    const [config] = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1);
+    integrationRepository.findByVendorId.mockResolvedValue({ ...config, status: 'CONNECTED' });
+    const failed = jest.fn().mockRejectedValue(new Error('private upstream response'));
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ provider: providerKey, [method]: failed });
+    await expect(service[read](vendorId, providerKey)).rejects.toMatchObject({
+      statusCode: 502, message: expect.not.stringContaining('private upstream response'),
+    });
+    expect(failed).toHaveBeenCalledTimes(1);
+    const blocked = Object.assign(new Error('Outbound disabled'), { code: errorCodes.OUTBOUND_BLOCKED });
+    failed.mockRejectedValueOnce(blocked);
+    await expect(service[read](vendorId, providerKey)).rejects.toBe(blocked);
+  });
+
   test('reads Lenful catalog and tracking without refreshing or persisting credentials', async () => {
     let storedConfig;
     integrationRepository.upsertByVendorAndProvider.mockImplementation(async (payload) => {
@@ -1573,6 +1598,19 @@ describe('vendor.service', () => {
       source: 'SYSTEM',
     }), {});
     expect(JSON.stringify(auditPublic.record.mock.calls.at(-1)[0])).not.toContain('lenful-token');
+    global.fetch.mockResolvedValueOnce({
+      ok: false, status: 503, json: async () => ({ message: 'private upstream response' }),
+    });
+    await expect(service.refreshVendorIntegrationCredential('LENFUL')).rejects.toMatchObject({
+      statusCode: 502, message: expect.not.stringContaining('private upstream response'),
+    });
+    global.fetch.mockResolvedValueOnce({
+      ok: false, status: 401, json: async () => ({ message: 'private upstream response' }),
+    });
+    await expect(service.refreshVendorIntegrationCredential('LENFUL')).rejects.toMatchObject({
+      statusCode: 409, message: 'Lenful login failed',
+    });
+    expect(integrationRepository.update).toHaveBeenCalledTimes(1);
   });
 
   test('classifies import product and cost-center changes as system import events', async () => {

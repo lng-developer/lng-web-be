@@ -181,6 +181,12 @@ async function findIds(query = {}) {
   return OrderItem.distinct('_id', buildFilter(query));
 }
 
+async function allItemsBelongToSeller(orderId, employeeCode) {
+  if (!await hasSellerSku(orderId, employeeCode)) return false;
+  const sku = new RegExp('^' + escapeRegex(employeeCode) + '-', 'i');
+  return !await OrderItem.findOne({ orderId: toObjectId(orderId), sku: { $not: sku } }).select('_id').lean();
+}
+
 async function hasSellerSku(orderId, employeeCode) {
   if (!employeeCode) return false;
   return Boolean(await OrderItem.findOne({ orderId: toObjectId(orderId),
@@ -607,9 +613,9 @@ async function summarizeSalesByAsins(asins = []) {
   ]);
 }
 
-async function findIdsBySellerCode(employeeCode) {
+async function findIdsBySellerCode(employeeCode, shopIds) {
   if (!employeeCode) return [];
-  return OrderItem.distinct('_id', sellerSkuFilter(employeeCode));
+  return OrderItem.distinct('_id', { ...sellerSkuFilter(employeeCode), ...(shopIds && { shopId: { $in: shopIds } }) });
 }
 
 function sellerSkuFilter(employeeCode) {
@@ -625,6 +631,7 @@ module.exports = {
   updateQuantity,
   findIdsBySellerCode,
   hasSellerSku,
+  allItemsBelongToSeller,
   attachListingImage,
   create,
   findById,

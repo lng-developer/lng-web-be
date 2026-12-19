@@ -203,7 +203,55 @@ function toOrderFinanceSummaryDto(orderId, snapshots = [], includeGroups = true)
   };
 }
 
+const costAmounts = [
+  'estimatedFulfillmentCostAmount', 'effectiveFulfillmentCostAmount', 'costVarianceAmount',
+  'baseCostAmount', 'totalCostAmount', 'knownCostAmount', 'additionalFulfillmentCostAmount',
+];
+const profitAmounts = [
+  'profitBeforeAdsAmount', 'profitAmount', 'grossProfitAmount', 'grossMarginBps',
+  'marketplaceFeeAmount', 'feeAmount', 'totalDeductionAmount',
+];
+
+function hideAmounts(row, fields) {
+  for (const field of fields) {
+    if (Object.hasOwn(row, field)) row[field] = null;
+  }
+}
+
+// Snapshot pages can be shared by concurrent requests. Never mutate a shared DTO.
+function maskSnapshotAmounts(row, { cost, profit }) {
+  if (profit && cost) return row;
+  const result = { ...row };
+  if (!cost) {
+    hideAmounts(result, costAmounts);
+    if (row.costComponents) result.costComponents = [];
+    if (row.cost) {
+      result.cost = { ...row.cost, costLines: [] };
+      hideAmounts(result.cost, costAmounts);
+    }
+    if (row.actualVendorCost) {
+      result.actualVendorCost = { ...row.actualVendorCost, allocation: null };
+      hideAmounts(result.actualVendorCost, ['baseCostAmount', 'shippingAmount', 'taxAmount', 'totalAmount']);
+    }
+  }
+  // With cost visible, fee and deduction amounts would reconstruct profit.
+  hideAmounts(result, profitAmounts);
+  if (row.margin) result.margin = { ...row.margin, grossProfitAmount: null, grossMarginBps: null };
+  if (row.revenue) result.revenue = { ...row.revenue, feeAmount: null };
+  if (row.orderPnl) {
+    result.orderPnl = { ...row.orderPnl };
+    if (!cost) hideAmounts(result.orderPnl, costAmounts);
+    hideAmounts(result.orderPnl, profitAmounts);
+  }
+  if (row.evidence) result.evidence = {
+    ...row.evidence,
+    sourceReferences: row.evidence.sourceReferences.map(reference => ({ ...reference, amount: null })),
+  };
+  return result;
+}
+
 module.exports = {
+  maskSnapshotAmounts,
   toOrderFinanceRowDto,
   toFinanceSnapshotDto,
   toId,

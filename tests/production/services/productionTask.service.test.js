@@ -71,6 +71,8 @@ jest.mock('../../../src/modules/media/public', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  canAction: jest.fn(),
+  projectAction: jest.fn(),
   canAccessScope: jest.fn(),
   listTeamScopedAccountIds: jest.fn(),
   hasTeamQueueScope: jest.fn(),
@@ -475,6 +477,68 @@ describe('productionTask.service', () => {
         && (grantedScope.permissions || []).includes(permission)
       ))
     ));
+  });
+
+  test('task lookup by order item loads the task and enforces matching shops', async () => {
+    const auth = { actionRbac: true, permissions: ['PRODUCTION:READ'] };
+    authPublic.canAction.mockReturnValue(false);
+    repository.findByOrderItem.mockResolvedValueOnce({ _id: taskId, orderItemId, shopId, status: 'NEED_SCALE' })
+      .mockResolvedValueOnce({ _id: taskId, orderItemId, shopId: 'different' });
+    await expect(service.getTaskByOrderItem(orderItemId, auth)).resolves.toMatchObject({ id: taskId });
+    await expect(service.getTaskByOrderItem(orderItemId, auth)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.getTaskByOrderItem(orderItemId, auth)).resolves.toBeNull();
+  });
+
+  test('production reads do not inherit customization read or require order read', async () => {
+    const auth = { actionRbac: true, permissions: ['PRODUCTION:READ'] };
+    authPublic.canAction.mockReturnValue(false);
+    const task = { _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' };
+    repository.findById.mockResolvedValueOnce(task).mockResolvedValueOnce({
+      ...task, customizationSnapshot: { customerInputs: { texts: [{ value: 'private' }] } },
+    });
+    const missing = await service.getTaskById(taskId, auth);
+    expect(missing.id).toBe(taskId);
+    expect(customizationPublic.listOrderItemCustomizationViews).not.toHaveBeenCalled();
+    const cached = await service.getTaskById(taskId, auth);
+    expect(JSON.stringify(cached)).not.toContain('private');
+  });
+
+  test('production details use a separate shop grant for customization enrichment', async () => {
+    const auth = { actionRbac: true, permissions: ['PRODUCTION:READ'] };
+    const projected = { scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['ORDERS:READ'] }] };
+    authPublic.canAction.mockImplementation((_, action, scope) =>
+      action === 'CUSTOMIZATIONS:READ' && scope.scopeType === 'shop' && scope.scopeId === shopId);
+    authPublic.projectAction.mockReturnValueOnce(projected);
+    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
+    customizationPublic.listOrderItemCustomizationViews.mockResolvedValueOnce([{ orderItemId, status: 'PARSED' }]);
+    const result = await service.getTaskById(taskId, auth);
+    expect(authPublic.projectAction).toHaveBeenCalledWith(auth, 'CUSTOMIZATIONS:READ', ['ORDERS:READ']);
+    expect(customizationPublic.listOrderItemCustomizationViews).toHaveBeenCalledWith([orderItemId], projected);
+    expect(result.customization.status).toBe('PARSED');
+  });
+
+  test('updating CS status cannot remove a CS assignment without the shop assignment grant', async () => {
+    const auth = { actionRbac: true, permissions: ['PRODUCTION:WRITE'] };
+    authPublic.canAction.mockReturnValueOnce(false);
+    repository.findById.mockResolvedValueOnce({
+      _id: taskId, shopId, orderItemId, csStatus: 'IN_PROGRESS', csAssigneeId: designerId,
+    });
+    await expect(service.updateCsStatus(taskId, { csStatus: 'UNASSIGNED' }, auth))
+      .rejects.toMatchObject({ statusCode: 403 });
+    expect(authPublic.canAction).toHaveBeenCalledWith(auth, 'PRODUCTION:ASSIGN_CS', { scopeType: 'shop', scopeId: shopId });
+    expect(repository.updateByIdIf).not.toHaveBeenCalled();
+  });
+
+  test('action RBAC prevents QC across teams or on the reviewer’s own output', async () => {
+    const auth = { accountId: qcUserId, actionRbac: true, scopes: [
+      { scopeType: 'team', scopeId: 'team-a', permissions: ['PRODUCTION:QC_REVIEW'] },
+    ] };
+    authPublic.listTeamScopedAccountIds.mockResolvedValue([qcUserId, designerId]);
+    for (const outputWorkerId of [qcUserId, 'outside-the-team']) {
+      repository.findById.mockResolvedValue({ _id: taskId, shopId, orderItemId, fileChecks: [{ outputWorkerId }] });
+      await expect(service.submitQc(taskId, { decision: 'PASSED' }, auth)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(repository.updateByIdIf).not.toHaveBeenCalled();
   });
 
   test.each([

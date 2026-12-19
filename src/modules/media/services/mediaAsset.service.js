@@ -519,6 +519,28 @@ async function assertAssetReadAccess(asset, authContext = {}) {
   if (ownerType === 'EXTERNAL_ORDER_IMPORT') {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
+  if (authContext.actionRbac && ['MEDIA:READ', 'MEDIA:DOWNLOAD'].includes(authContext.actionPolicy)) {
+    const scope = asset.shopId ? { scopeType: 'shop', scopeId: String(asset.shopId) } : { scopeType: 'global' };
+    const own = authContext.accountId && String(asset.metadata?.uploadedBy) === String(authContext.accountId);
+    const can = code => authPublic.canAction(authContext, code, scope);
+    if (ownerType === 'CHAT' && asset.ownerId) {
+      if (authPublic.canAction(authContext, 'CHAT:READ_MESSAGES')
+        && await require('../../chat/public').canReadConversation(String(asset.ownerId), authContext.actionGrants)) return;
+      throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    }
+    if (!ownerType && own && (!asset.shopId || can(authContext.actionPolicy))) return;
+    if (!can(authContext.actionPolicy)) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    const action = {
+      DESIGN: 'DESIGN:READ', DESIGN_TASK: 'DESIGN:READ',
+      PRODUCTION: 'PRODUCTION:READ', PRODUCTION_TASK: 'PRODUCTION:READ',
+      CATALOG: 'LISTINGS:READ', CATALOG_LISTING: 'LISTINGS:READ', CATALOG_LISTING_VARIANT: 'LISTINGS:READ',
+      CUSTOMIZATION: 'CUSTOMIZATIONS:READ', CUSTOMIZATION_PAYLOAD: 'CUSTOMIZATIONS:READ',
+      ORDER: 'ORDERS:READ', ORDER_ITEM: 'ORDERS:READ', ETSY_LISTING_IMAGE: 'LISTINGS:READ',
+      WORK_SCORE: 'WORK_SCORES:READ',
+    }[ownerType];
+    if (!action || !can(action)) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    if (!authPublic.personalSellerAccountId?.(authContext)) return;
+  }
   if (authPublic.personalSellerAccountId?.(authContext) && (
     ['DESIGN', 'DESIGN_TASK', 'PRODUCTION', 'PRODUCTION_TASK', 'CATALOG', 'CATALOG_LISTING', 'CATALOG_LISTING_VARIANT', 'CUSTOMIZATION', 'CUSTOMIZATION_PAYLOAD'].includes(ownerType)
     || asset.metadata?.source === 'DESIGN_SUBMISSION'
@@ -616,7 +638,7 @@ async function getPublicAssetUrl(assetId, options = {}) {
     const publicBaseUrl = process.env.API_PUBLIC_BASE_URL
       ? String(process.env.API_PUBLIC_BASE_URL).replace(/\/+$/, '')
       : null;
-    if (publicBaseUrl && !asset.metadata?.privateStorage) {
+    if (publicBaseUrl && !asset.metadata?.privateStorage && !authPublic.actionRbacEnabled?.()) {
       return `${publicBaseUrl}/api/media/public/assets/${asset._id || asset.id}/download`;
     }
     const expiresIn = options.expiresIn || (7 * 24 * 3600);
@@ -632,6 +654,11 @@ async function getPublicAssetUrl(assetId, options = {}) {
 
 async function getPublicDownloadUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
+  if (authPublic.actionRbacEnabled?.() && (!asset?.metadata?.published || asset.isDiscarded
+    || asset.discardedAt || asset.ownerType === 'EXTERNAL_ORDER_IMPORT'
+    || (asset.uploadStatus && asset.uploadStatus !== 'READY'))) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   if (!asset || asset.isDiscarded) return null;
   if (asset.metadata?.privateStorage) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
@@ -726,6 +753,24 @@ async function assertMediaAssetExists(assetId) {
   return mediaAsset;
 }
 
+// A known asset ID alone must not turn a private upload into another record's attachment.
+async function assertAttachableAsset(asset, shopId, auth, target = {}) {
+  if (!auth?.actionRbac || auth.system) return;
+  if (asset.discardedAt || (asset.shopId && String(asset.shopId) !== String(shopId))) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
+  const own = auth.accountId && String(asset.metadata?.uploadedBy) === String(auth.accountId);
+  const unbound = !asset.ownerType && !asset.ownerId;
+  const sameTarget = target.ownerId && target.ownerType === asset.ownerType
+    && String(target.ownerId) === String(asset.ownerId);
+  if (own && (unbound || sameTarget)) return;
+  if (unbound || asset.ownerType === 'CHAT' || !authPublic.canAction(auth, 'MEDIA:DOWNLOAD',
+    { scopeType: 'shop', scopeId: shopId })) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
+  await assertAssetReadAccess(asset, { ...auth, actionPolicy: 'MEDIA:DOWNLOAD' });
+}
+
 async function assertMediaAssetReady(assetId) {
   const mediaAsset = await assertMediaAssetExists(assetId);
   if ((mediaAsset.uploadStatus || 'READY') !== 'READY') {
@@ -759,6 +804,7 @@ module.exports = {
   withAssetLocalReadFile,
   withAuthorizedAssetLocalReadFile,
   assertMediaAssetExists,
+  assertAttachableAsset,
   assertMediaAssetReady,
   withReadAccess,
   sanitizeFilename,

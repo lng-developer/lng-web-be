@@ -87,11 +87,14 @@ function toEmployeeProfileDetailDto(profile, {
     updatedAt: profile.updatedAt || null,
   };
 
-  if (includeSensitive) {
+  const allowed = (resource) => includeSensitive === true || (Array.isArray(includeSensitive) && includeSensitive.includes(resource));
+  if (allowed('HR_IDENTITY')) {
     dto.identityCard = profile.identityCard || null;
     dto.taxIdentification = profile.taxIdentification || null;
     dto.socialInsuranceNumber = profile.socialInsuranceNumber || null;
-    dto.bankAccount = profile.bankAccount || null;
+  }
+  if (allowed('HR_BANK')) dto.bankAccount = profile.bankAccount || null;
+  if (allowed('HR_COMPENSATION')) {
     dto.baseCurrency = profile.baseCurrency || 'VND';
     dto.baseSalary = profile.baseSalary ?? 0;
     dto.allowances = profile.allowances || { lunch: 0, fuel: 0, other: 0 };
@@ -102,18 +105,10 @@ function toEmployeeProfileDetailDto(profile, {
   return dto;
 }
 
-function toEmployeePersonalProfileDto(profile, { department = null, team = null } = {}) {
-  const dto = toEmployeeProfileDetailDto(profile, { department, team });
+function toEmployeePersonalProfileDto(profile, { department = null, team = null, includeSensitive = true } = {}) {
+  const dto = toEmployeeProfileDetailDto(profile, { department, team, includeSensitive });
   delete dto.accountId;
   if (dto.avatarAssetId) dto.avatarUrl = '/api/hr/employee-profiles/me/avatar';
-  dto.identityCard = profile.identityCard || null;
-  dto.taxIdentification = profile.taxIdentification || null;
-  dto.socialInsuranceNumber = profile.socialInsuranceNumber || null;
-  dto.bankAccount = profile.bankAccount || null;
-  dto.baseCurrency = profile.baseCurrency || 'VND';
-  dto.baseSalary = profile.baseSalary ?? 0;
-  dto.allowances = profile.allowances || { lunch: 0, fuel: 0, other: 0 };
-  dto.responsibilityAllowance = profile.responsibilityAllowance ?? 0;
   return dto;
 }
 

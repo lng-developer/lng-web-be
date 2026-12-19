@@ -70,6 +70,7 @@ async function listOrders(query = {}, authContext = {}) {
     query = { ...resolved, tab: query.tab };
   }
   const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
+  if (sellerEmployeeCode && scopedShopIds?.length) query = { ...query, shopIds: scopedShopIds };
   if (sellerEmployeeCode) return sellerPage(await orderRepository.list({ ...query, employeeCode: sellerEmployeeCode }), sellerEmployeeCode);
   if (scopedShopIds === null) {
     return orderRepository.list(query);
@@ -95,6 +96,7 @@ async function listOrders(query = {}, authContext = {}) {
 
 async function listWorkbenchOrders(query = {}, authContext = {}) {
   const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
+  if (sellerEmployeeCode && scopedShopIds?.length) query = { ...query, shopIds: scopedShopIds };
   if (sellerEmployeeCode) return sellerPage(await orderRepository.listWorkbench({ ...query, employeeCode: sellerEmployeeCode }), sellerEmployeeCode);
   if (scopedShopIds === null) {
     return orderRepository.listWorkbench(query);
@@ -120,6 +122,7 @@ async function listWorkbenchOrders(query = {}, authContext = {}) {
 
 async function listWorkbenchProjections(query = {}, authContext = {}) {
   const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
+  if (sellerEmployeeCode && scopedShopIds?.length) query = { ...query, shopIds: scopedShopIds };
   if (sellerEmployeeCode) return sellerPage(await orderWorkbenchProjectionRepository.findPage({
     ...query, employeeCode: sellerEmployeeCode, sellerEmployeeCode,
   }), sellerEmployeeCode);
@@ -148,6 +151,7 @@ async function getOrderSummary(query = {}, authContext = {}) {
     return { tabCounts };
   };
   const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
+  if (sellerEmployeeCode && scopedShopIds?.length) query = { ...query, shopIds: scopedShopIds };
   if (sellerEmployeeCode) return readSummary({
     ...query, employeeCode: sellerEmployeeCode, ...(projectionRead && query.stage ? { sellerEmployeeCode } : {}),
   });

@@ -30,6 +30,10 @@ async function authenticateSocket(socket, next) {
     const payload = authPublic.verifyAccessToken(token);
     const authModel = await authPublic.getCurrentAccount(payload.sub, payload.tokenVersion ?? 0);
     socket.authContext = authPublic.buildAuthContext(authModel);
+    if (authPublic.actionRbacEnabled?.()) {
+      socket.authContext.actionRbac = true;
+      socket.data.session = { accountId: payload.sub, tokenVersion: payload.tokenVersion ?? 0, expires: payload.exp };
+    }
     if (socket.authContext.mustChangePassword || socket.authContext.passwordSetupRequired) {
       throw new Error('Account setup required');
     }
@@ -50,6 +54,16 @@ function validate(schema, payload) {
   const { value, error } = schemas.validate(schema, payload);
   if (error) throw error;
   return value;
+}
+
+async function currentContext(socket) {
+  if (!authPublic.actionRbacEnabled?.()) return socket.authContext;
+  const session = socket.data?.session;
+  if (!session || (session.expires && session.expires * 1000 <= Date.now())) throw new Error('Authentication required');
+  const model = await authPublic.getCurrentAccount(session.accountId, session.tokenVersion);
+  const auth = authPublic.buildAuthContext(model);
+  if (auth.mustChangePassword || auth.passwordSetupRequired) throw new Error('Account setup required');
+  return { ...auth, actionRbac: true };
 }
 
 function attachChatSocket(server) {
@@ -77,46 +91,80 @@ function attachChatSocket(server) {
 
   socketMetrics.attachIo(io);
   io.use(authenticateSocket);
+  // A socket may remain in a room after a grant is removed. Resolve the recipient again before emitting.
+  const deliver = async (target, event, payload, allowed, except) => {
+    try {
+      const sockets = await target.fetchSockets();
+      await Promise.all(sockets.filter(s => s.id !== except).map(async (recipient) => {
+        try {
+          if (await allowed(await currentContext(recipient))) recipient.emit(event, payload);
+        } catch (error) {
+          socketMetrics.recordEventFailure(error);
+        }
+      }));
+    } catch (error) {
+      socketMetrics.recordEventFailure(error);
+    }
+  };
   const broadcastCreatedMessage = ({ conversation, message }) => {
     const rooms = [
       ...(conversation?.participantAccountIds || []).map((participantId) => `account:${participantId}`),
       `conversation:${message.conversationId}`,
     ];
+    if (authPublic.actionRbacEnabled?.()) {
+      return deliver(io.in(rooms), 'message.created', { conversation, message },
+        auth => chatService.canReadConversation(message.conversationId, auth));
+    }
     io.to(rooms).emit('message.created', { conversation, message });
   };
   chatEvents.on('message.created', broadcastCreatedMessage);
-  const broadcastRead = (state) => io.to([
-    `account:${state.accountId}`, `conversation:${state.conversationId}`,
-  ]).emit('message.read', state);
+  const broadcastRead = (state) => {
+    const rooms = [`account:${state.accountId}`, `conversation:${state.conversationId}`];
+    if (authPublic.actionRbacEnabled?.()) {
+      return deliver(io.in(rooms), 'message.read', state, auth => chatService.canReadConversation(state.conversationId, auth));
+    }
+    io.to(rooms).emit('message.read', state);
+  };
   chatEvents.on('message.read', broadcastRead);
   const broadcastCreatedNotification = (notification, { relayed = false } = {}) => {
     if (!notification?.recipientAccountId) return;
     // Every API already received worker events over Redis during an overlapping deploy.
     const target = relayed ? io.local : io;
+    if (authPublic.actionRbacEnabled?.()) {
+      return deliver(target.in(`account:${notification.recipientAccountId}`), 'notification.created', notification,
+        auth => String(auth.accountId) === String(notification.recipientAccountId)
+          && authPublic.canAction(auth, 'NOTIFICATIONS:READ_SELF', { scopeType: 'own' }));
+    }
     target.to(`account:${notification.recipientAccountId}`).emit('notification.created', notification);
   };
   notificationPublic.events.on('notification.created', broadcastCreatedNotification);
+  const broadcastPresence = (payload) => {
+    if (authPublic.actionRbacEnabled?.()) {
+      return deliver(io.in('presence'), 'presence.changed', payload, auth => authPublic.canAction(auth, 'CHAT:READ_PRESENCE'));
+    }
+    io.to('presence').emit('presence.changed', payload);
+  };
   io.on('connection', (socket) => {
     const accountId = socket.authContext.accountId;
     socketMetrics.recordConnection(accountId);
     socket.join(`account:${accountId}`);
-    socket.join('presence');
+    if (!socket.authContext.actionRbac || authPublic.canAction(socket.authContext, 'CHAT:READ_PRESENCE')) socket.join('presence');
     const connectedPresence = presenceRegistry.connect(accountId);
     if (connectedPresence) {
-      io.to('presence').emit('presence.changed', { accountId, presence: connectedPresence });
+      broadcastPresence({ accountId, presence: connectedPresence });
     }
 
     socket.on('disconnect', () => {
       socketMetrics.recordDisconnect(accountId);
       const disconnectedPresence = presenceRegistry.disconnect(accountId);
       if (disconnectedPresence) {
-        io.to('presence').emit('presence.changed', { accountId, presence: disconnectedPresence });
+        broadcastPresence({ accountId, presence: disconnectedPresence });
       }
     });
 
     socket.on('conversation.join', async ({ conversationId } = {}, ack) => {
       try {
-        await chatService.listMessages(conversationId, { limit: 1 }, socket.authContext);
+        await chatService.listMessages(conversationId, { limit: 1 }, await currentContext(socket));
         socket.join(`conversation:${conversationId}`);
         if (typeof ack === 'function') ack({ ok: true });
       } catch (error) {
@@ -130,7 +178,7 @@ function attachChatSocket(server) {
         const message = await chatService.sendMessage(
           conversationId,
           validated,
-          socket.authContext,
+          await currentContext(socket),
         );
         if (typeof ack === 'function') ack({ ok: true, message });
       } catch (error) {
@@ -140,15 +188,26 @@ function attachChatSocket(server) {
 
     socket.on('message.read', async ({ conversationId } = {}, ack) => {
       try {
-        const state = await chatService.markRead(conversationId, socket.authContext);
+        const state = await chatService.markRead(conversationId, await currentContext(socket));
         if (typeof ack === 'function') ack({ ok: true, state });
       } catch (error) {
         ackError(ack, error);
       }
     });
 
-    socket.on('typing', ({ conversationId, isTyping } = {}) => {
+    socket.on('typing', async ({ conversationId, isTyping } = {}) => {
       if (!conversationId) return;
+      if (authPublic.actionRbacEnabled?.()) {
+        try {
+          const auth = await currentContext(socket);
+          if (!await chatService.canReadConversation(conversationId, auth)) return;
+          return deliver(io.in(`conversation:${conversationId}`), 'typing',
+            { conversationId, accountId: auth.accountId, isTyping: Boolean(isTyping) },
+            recipient => chatService.canReadConversation(conversationId, recipient), socket.id);
+        } catch (error) {
+          return ackError(null, error);
+        }
+      }
       socket.to(`conversation:${conversationId}`).emit('typing', {
         conversationId,
         accountId: socket.authContext.accountId,

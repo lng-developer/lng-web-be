@@ -18,7 +18,15 @@ async function personalSellerItemIds(auth = {}, permission) {
   const permissions = [...(auth.permissions || []), ...(auth.scopes || []).flatMap(scope => scope.permissions || [])];
   if (!permissions.includes(permission)) return [];
   const code = await personalSellerCode(auth);
-  return code ? orderItemRepository.findIdsBySellerCode(code) : [];
+  if (!code) return [];
+  if (auth.actionRbac && !(auth.permissions || []).includes(permission)) {
+    const grants = (auth.scopes || []).filter(s => s.permissions?.includes(permission));
+    if (!grants.some(s => ['own', 'team'].includes(s.scopeType))) {
+      const shopIds = grants.filter(s => s.scopeType === 'shop' && s.scopeId).map(s => s.scopeId);
+      return shopIds.length ? orderItemRepository.findIdsBySellerCode(code, shopIds) : [];
+    }
+  }
+  return orderItemRepository.findIdsBySellerCode(code);
 }
 
 const ORDER_READ_PERMISSION = 'ORDERS:READ';
@@ -50,7 +58,12 @@ function scopeIncludesPermission(scope = {}, permission) {
     || (permission === ORDER_READ_PERMISSION && permissions.includes(ORDER_WRITE_PERMISSION));
 }
 
-function hasSellerPermission(authContext, permission) {
+function hasSellerPermission(authContext, permission, shopId) {
+  if (authContext.actionRbac && shopId) {
+    return (permission === ORDER_WRITE_PERMISSION ? canWriteShop : canReadShop)(shopId, authContext)
+      || hasOwnOrderPermission(authContext, permission)
+      || getTeamScopeIds(authContext, permission).length > 0;
+  }
   return hasGlobal(authContext, permission)
     || (authContext.scopes || []).some((scope) => scopeIncludesPermission(scope, permission));
 }
@@ -103,7 +116,7 @@ async function canAccessAssignedOrder(order = {}, authContext = {}, permission) 
 
 async function canReadOrder(order = {}, authContext = {}) {
   const sellerCode = await personalSellerCode(authContext);
-  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_READ_PERMISSION)
+  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_READ_PERMISSION, order.shopId)
     && orderItemRepository.hasSellerSku(order._id || order.id, sellerCode);
   if (canReadShop(order.shopId, authContext)) return true;
   return canAccessAssignedOrder(order, authContext, ORDER_READ_PERMISSION);
@@ -111,8 +124,10 @@ async function canReadOrder(order = {}, authContext = {}) {
 
 async function canWriteOrder(order = {}, authContext = {}) {
   const sellerCode = await personalSellerCode(authContext);
-  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_WRITE_PERMISSION)
-    && orderItemRepository.hasSellerSku(order._id || order.id, sellerCode);
+  if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_WRITE_PERMISSION, order.shopId)
+    && (authContext.actionRbac
+      ? orderItemRepository.allItemsBelongToSeller(order._id || order.id, sellerCode)
+      : orderItemRepository.hasSellerSku(order._id || order.id, sellerCode));
   if (canWriteShop(order.shopId, authContext)) return true;
   return canAccessAssignedOrder(order, authContext, ORDER_WRITE_PERMISSION);
 }
@@ -156,10 +171,14 @@ function hasOwnOrderPermission(authContext = {}, permission) {
 
 async function getOrderReadConstraint(authContext = {}) {
   const sellerCode = await personalSellerCode(authContext);
-  if (sellerCode !== undefined) return {
-    shopIds: [], assignedStaffIds: [],
-    sellerEmployeeCode: hasSellerPermission(authContext, ORDER_READ_PERMISSION) ? sellerCode : null,
-  };
+  if (sellerCode !== undefined) {
+    const allowed = sellerCode && hasSellerPermission(authContext, ORDER_READ_PERMISSION);
+    const shopIds = authContext.actionRbac && allowed ? getReadableShopIds(authContext) : [];
+    const personal = !authContext.actionRbac || shopIds === null || shopIds.length
+      || hasOwnOrderPermission(authContext, ORDER_READ_PERMISSION)
+      || getTeamScopeIds(authContext, ORDER_READ_PERMISSION).length;
+    return { shopIds, assignedStaffIds: [], sellerEmployeeCode: allowed && personal ? sellerCode : null };
+  }
   const shopIds = getReadableShopIds(authContext);
   if (shopIds === null || shopIds.length) return { shopIds, assignedStaffIds: null };
 

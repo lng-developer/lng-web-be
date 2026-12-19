@@ -188,13 +188,22 @@ function canApproveRequest(request, authContext) {
 }
 
 function requestCapabilities(request, authContext) {
-  const canApprove = request.status === hrRequestStatuses.PENDING && canApproveRequest(request, authContext);
+  const pending = request.status === hrRequestStatuses.PENDING;
+  const decide = (action) => {
+    if (!authContext.actionRbac) return canApproveRequest(request, authContext);
+    const snapshot = request.requesterSnapshot;
+    return !isRequester(request, authContext) && Boolean(authPublic.canAction(authContext, action, { scopeType: 'global' })
+      || (snapshot?.teamId && authPublic.canAction(authContext, action, { scopeType: 'team', scopeId: snapshot.teamId }))
+      || (snapshot?.departmentId && authPublic.canAction(authContext, action, { scopeType: 'department', scopeId: snapshot.departmentId })));
+  };
+  const self = (action) => pending && isRequester(request, authContext)
+    && (!authContext.actionRbac || authPublic.canAction(authContext, action, { scopeType: 'own' }));
   return {
     view: true,
-    edit: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext),
-    approve: canApprove,
-    reject: canApprove,
-    cancel: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext),
+    edit: self('HR_OVERTIME:UPDATE_SELF'),
+    approve: pending && decide('HR_OVERTIME:APPROVE'),
+    reject: pending && decide('HR_OVERTIME:REJECT'),
+    cancel: self('HR_OVERTIME:CANCEL_SELF'),
   };
 }
 

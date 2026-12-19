@@ -91,7 +91,7 @@ async function ensureSubscription(req, res) {
 
 async function syncConversation(req, res) {
   const conversationId = req.params.conversationId;
-  const result = await teamsSyncService.syncInboundMessagesForConversation({ conversationId });
+  const result = await teamsSyncService.syncInboundMessagesForConversation({ conversationId }, req.auth);
   return res.status(httpStatus.OK).json({
     success: true,
     data: result,

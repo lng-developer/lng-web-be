@@ -201,6 +201,7 @@ const workbenchProjection = {
   referenceAssetIds: { $slice: [{ $ifNull: ['$referenceAssetIds', []] }, 1] },
   // Legacy tasks without versioned submissions store their note and files on the task.
   submittedAssetIds: { $cond: [hasSubmissions, '$$REMOVE', '$submittedAssetIds'] },
+  submittedBy: { $cond: [hasSubmissions, '$$REMOVE', '$submittedBy'] },
   note: { $cond: [hasSubmissions, '$$REMOVE', '$note'] },
   submissions: { $let: {
     vars: { latest: { $reduce: {
@@ -212,7 +213,7 @@ const workbenchProjection = {
     } } },
     in: { $cond: ['$$latest', [{
       version: '$$latest.version', assetIds: '$$latest.assetIds', status: '$$latest.status',
-      approvedAssetId: '$$latest.approvedAssetId', note: '$$latest.note',
+      approvedAssetId: '$$latest.approvedAssetId', note: '$$latest.note', submittedBy: '$$latest.submittedBy',
     }], []] },
   } },
 };

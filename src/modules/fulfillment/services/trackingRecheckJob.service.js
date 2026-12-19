@@ -58,7 +58,11 @@ async function getJob(id, context) {
 async function processJob(job) {
   const { owner, query } = job.data;
   const account = await auth.getCurrentAccount(owner);
-  const context = { ...auth.buildAuthContext(account), source: 'FULFILLMENT_TRACKING_RECHECK' };
+  const current = auth.buildAuthContext(account);
+  const projected = auth.actionRbacEnabled?.()
+    ? auth.projectAction(current, 'SHIPMENTS:LIST+SHIPMENTS:RECHECK+SHIPMENTS:BULK_RECHECK', ['SHIPMENTS:READ', 'SHIPMENTS:WRITE'])
+    : current;
+  const context = { ...projected, source: 'FULFILLMENT_TRACKING_RECHECK' };
   let { selection } = job.data;
   if (!selection) {
     const { rows } = await selectPendingShipments(query, context, false);

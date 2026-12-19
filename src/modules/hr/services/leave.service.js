@@ -184,25 +184,34 @@ function canCancelRequestAccess(request, authContext) {
 }
 
 function requestCapabilities(request, authContext) {
-  const canApprove = request.status === hrRequestStatuses.PENDING && canApproveRequest(request, authContext);
-  let canCancel = request.status === hrRequestStatuses.PENDING && isRequester(request, authContext);
+  const pending = request.status === hrRequestStatuses.PENDING;
+  const decide = (action) => {
+    if (!authContext.actionRbac) return canApproveRequest(request, authContext);
+    const snapshot = request.requesterSnapshot;
+    return !isRequester(request, authContext) && Boolean(authPublic.canAction(authContext, action, { scopeType: 'global' })
+      || (snapshot?.teamId && authPublic.canAction(authContext, action, { scopeType: 'team', scopeId: snapshot.teamId }))
+      || (snapshot?.departmentId && authPublic.canAction(authContext, action, { scopeType: 'department', scopeId: snapshot.departmentId })));
+  };
+  const self = (action) => pending && isRequester(request, authContext)
+    && (!authContext.actionRbac || authPublic.canAction(authContext, action, { scopeType: 'own' }));
+  let canCancel = self('HR_LEAVE:CANCEL_SELF');
   const activeWorkingDates = (request.workingDateSnapshots || [])
     .filter(({ dateKey }) => !(request.refundedDateKeys || []).includes(dateKey));
-  if (request.status === hrRequestStatuses.APPROVED && canApproveRequest(request, authContext)) {
+  if (request.status === hrRequestStatuses.APPROVED && decide('HR_LEAVE:CANCEL') && decide('HR_LEAVE:REFUND')) {
     const firstDate = request.workingDateSnapshots?.[0];
     canCancel = Boolean(firstDate?.scheduleSnapshot?.timezone)
       && localDateKey(new Date(), firstDate.scheduleSnapshot.timezone) < firstDate.dateKey;
   }
   return {
     view: true,
-    edit: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext),
-    approve: canApprove,
-    reject: canApprove,
+    edit: self('HR_LEAVE:UPDATE_SELF'),
+    approve: pending && decide('HR_LEAVE:APPROVE'),
+    reject: pending && decide('HR_LEAVE:REJECT'),
     cancel: canCancel,
-    attach: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext),
+    attach: self('HR_LEAVE:ATTACH_SELF'),
     refund: request.status === hrRequestStatuses.APPROVED
       && request.leaveType === hrLeaveTypes.ANNUAL
-      && canApproveRequest(request, authContext)
+      && decide('HR_LEAVE:REFUND')
       && activeWorkingDates.length > 1,
   };
 }
@@ -588,13 +597,19 @@ async function adjustBalance(profileId, year, leaveType, payload, authContext = 
   return toLeaveBalanceDto(balance);
 }
 
-async function targetProfileIds(profileIds = []) {
-  if (profileIds.length) return [...new Set(profileIds.map(String))];
-  return (await profileRepository.listIds({ status: hrEmployeeStatuses.ACTIVE })).map(toId);
+async function targetProfileIds(profileIds = [], authContext) {
+  const ids = profileIds.length
+    ? [...new Set(profileIds.map(String))]
+    : (await profileRepository.listIds({ status: hrEmployeeStatuses.ACTIVE })).map(toId);
+  if (authContext.actionRbac) {
+    // Validate the entire selection before mutating the first balance.
+    for (const id of ids) await assertCanManageBalance(id, authContext);
+  }
+  return ids;
 }
 
 async function accrueBalances(payload, authContext = {}) {
-  const profileIds = await targetProfileIds(payload.profileIds);
+  const profileIds = await targetProfileIds(payload.profileIds, authContext);
   const items = [];
   for (const profileId of profileIds) {
     const profile = await assertCanManageBalance(profileId, authContext);
@@ -617,7 +632,7 @@ async function accrueBalances(payload, authContext = {}) {
 }
 
 async function resetBalances(payload, authContext = {}) {
-  const profileIds = await targetProfileIds(payload.profileIds);
+  const profileIds = await targetProfileIds(payload.profileIds, authContext);
   const items = [];
   for (const profileId of profileIds) {
     const profile = await assertCanManageBalance(profileId, authContext);
@@ -637,7 +652,7 @@ async function resetBalances(payload, authContext = {}) {
 
 async function carryOverBalances(payload, authContext = {}) {
   if (payload.toYear !== payload.fromYear + 1) throw invalid('toYear must follow fromYear');
-  const profileIds = await targetProfileIds(payload.profileIds);
+  const profileIds = await targetProfileIds(payload.profileIds, authContext);
   const items = [];
   for (const profileId of profileIds) {
     const profile = await assertCanManageBalance(profileId, authContext);
@@ -952,6 +967,13 @@ async function refundRequest(requestId, payload, authContext = {}) {
 
 async function cancelRequest(requestId, payload, authContext = {}) {
   const request = await getRequestOrThrow(requestId);
+  if (authContext.actionRbac) {
+    if (isRequester(request, authContext)) {
+      if (!authPublic.canAction(authContext, 'HR_LEAVE:CANCEL_SELF', { scopeType: 'own' })) throw forbidden();
+    } else {
+      authContext = authPublic.projectAction(authContext, 'HR_LEAVE:CANCEL+HR_LEAVE:REFUND', [hrTimePermissions.LEAVE_APPROVE]);
+    }
+  }
   assertCanCancel(request, authContext);
   if (request.status === hrRequestStatuses.CANCELLED) {
     await recordLeaveAudit(request, authContext.accountId);

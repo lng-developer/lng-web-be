@@ -6,6 +6,7 @@ const importService = require('../services/financeImport.service');
 const {
   financeImportContextSchema,
   completedSettlementImportParamsSchema,
+  completedSettlementImportQuerySchema,
   importBatchParamsSchema,
   importedDataParamsSchema,
   listImportBatchesQuerySchema,
@@ -95,10 +96,12 @@ async function importSettlements(req, res) {
 
 async function hasCompletedSettlementImport(req, res) {
   const { referenceId } = assertValid(completedSettlementImportParamsSchema, req.params);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await importService.hasCompletedSettlementImport(referenceId, req.auth),
-  });
+  const data = req.auth.actionRbac && req.auth.tokenType !== 'EXTENSION'
+    ? await importService.hasCompletedSettlementImport(
+      referenceId, req.auth, assertValid(completedSettlementImportQuerySchema, req.query || {}).shopId,
+    )
+    : await importService.hasCompletedSettlementImport(referenceId, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
 }
 
 async function importAds(req, res) {

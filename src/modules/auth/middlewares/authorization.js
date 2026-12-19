@@ -118,7 +118,8 @@ function authorizePermissions(...requiredPermissions) {
   const normalizedPermissions = normalizeValues(requiredPermissions);
 
   const middleware = function authorizePermissionsMiddleware(req, res, next) {
-    const grantedPermissions = req.auth ? req.auth.permissions || [] : [];
+    const scopedRoute = req.auth?.actionRbac && /^(EXTENSION_TOKENS:|TEAMS:(CREATE|UPDATE)$)/.test(req.auth.actionPolicy);
+    const grantedPermissions = scopedRoute ? getGrantedPermissions(req.auth) : req.auth?.permissions || [];
     const hasAllPermissions = isSuperAdmin(req.auth)
       || normalizedPermissions.every((permission) => grantedPermissions.includes(permission));
 
@@ -179,7 +180,7 @@ function authorizeAnyGlobalPermission(...candidatePermissions) {
     const grantedPermissions = [
       ...(req.auth?.permissions || []),
       ...((req.auth?.scopes || [])
-        .filter((scope) => String(scope.scopeType || '').toLowerCase() !== 'team')
+        .filter((scope) => req.auth.actionRbac || String(scope.scopeType || '').toLowerCase() !== 'team')
         .filter(isScopeActive)
         .flatMap((scope) => scope.permissions || [])),
     ];

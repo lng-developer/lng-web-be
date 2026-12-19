@@ -61,6 +61,8 @@ const {
   enrichScopesWithMetadata,
 } = require('./authAdmin.enrichment');
 
+const { assertDelegableAssignments, assertGlobalReplacement, permissionDelegationCheck } = require('./delegation.service');
+
 function isSuperAdmin(authContext) {
   return (authContext?.roles || []).includes(roleCodes.SUPER_ADMIN);
 }
@@ -243,6 +245,7 @@ async function createAccount({ email, password, assignments = [] }, authContext,
       await ensurePermissionsExist(
         [...customPermissionIds, ...overridePermissionIds], { session, touch: true },
       );
+      await assertDelegableAssignments(authContext, normalizedAssignments, session);
       for (const assignment of normalizedAssignments) {
         await ensureScopeRegistered(
           assignment.scopeType, assignment.scopeId, { session, touch: true },
@@ -545,6 +548,7 @@ async function updateAccountAccess(accountId, {
       if (!roleDocs.some((role) => role.code === roleCodes.SUPER_ADMIN)) {
         await assertCanRemoveGlobalSuperAdmin(accountId, session);
       }
+      await assertGlobalReplacement(authContext, [accountId], roles, customPermissions, session);
       await accessAssignmentRepository.deactivateActiveGlobalByAccount(accountId, { session });
       await accessAssignmentRepository.createMany(
         buildGlobalAssignments(accountId, roles, customPermissions, { validFrom, validUntil }),
@@ -618,6 +622,7 @@ async function bulkUpdateAccountAccess({
         }
       }
 
+      await assertGlobalReplacement(authContext, uniqueAccountIds, roleIds, customPermissions, activeSession);
       for (const id of uniqueAccountIds) {
         await accessAssignmentRepository.deactivateActiveGlobalByAccount(id, { session: activeSession });
       }
@@ -690,6 +695,7 @@ async function bulkRevokeAccountAccess({ accountIds }, authContext, httpContext)
       }
     }
 
+    await assertGlobalReplacement(authContext, uniqueAccountIds, [], [], activeSession);
     for (const id of uniqueAccountIds) {
       await accessAssignmentRepository.deactivateActiveGlobalByAccount(id, { session: activeSession });
     }
@@ -915,6 +921,7 @@ async function createAccessAssignment(payload, authContext, httpContext) {
         throw new AppError('Role not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
       }
       assertCanManageSuperAdmin(authContext, role, scopeType);
+      await assertDelegableAssignments(authContext, [assignmentPayload], session);
       return accessAssignmentRepository.create(assignmentPayload, { session });
     }, (created) => ({
       action: 'ACCESS_ASSIGNMENT_CREATED', entityType: 'AUTH_ACCESS_ASSIGNMENT', entityId: created._id,
@@ -982,6 +989,7 @@ async function updateAccessAssignment(assignmentId, payload, authContext, httpCo
         await ensureScopeRegistered(nextScopeType, nextScopeId, { session, touch: true });
       }
       assertCanManageSuperAdmin(authContext, role, nextScopeType);
+      await assertDelegableAssignments(authContext, [before, { ...before, ...update }], session);
 
       await assertCanRemoveGlobalSuperAdmin(before.accountId, session, {
         beforeAssignment: before,
@@ -1029,6 +1037,7 @@ async function deactivateAccessAssignment(assignmentId, authContext, httpContext
     }
     const role = await roleRepository.findById(before.roleId, { session });
     assertCanManageSuperAdmin(authContext, role, before.scopeType);
+    await assertDelegableAssignments(authContext, [before], session);
     const noOp = before.status === accessAssignmentStatuses.INACTIVE;
     if (!noOp) {
       await assertCanRemoveGlobalSuperAdmin(before.accountId, session, {
@@ -1337,6 +1346,11 @@ async function ensureTeamRoleAssignment(accountId, teamId, desiredRoleCode, repl
     const activeReplaced = await accessAssignmentRepository.findActiveByAccountRoleScope(
       accountId, replacedRole._id, accessScopeTypes.TEAM, teamId, { session },
     );
+    const desired = { accountId, roleId: desiredRole._id, scopeType: accessScopeTypes.TEAM, scopeId: teamId };
+    await assertDelegableAssignments(authContext, [
+      ...(!activeDesired ? [desired] : []),
+      ...(activeReplaced ? [activeReplaced] : []),
+    ], session);
     const assignment = activeDesired || await accessAssignmentRepository.upsertActiveScopedRole({
       accountId,
       roleId: desiredRole._id,
@@ -1384,6 +1398,7 @@ async function deactivateTeamRoleAssignments(accountId, teamId, options = {}) {
       );
       if (assignment) activeAssignments.push(assignment);
     }
+    await assertDelegableAssignments(authContext, activeAssignments, session);
     for (const assignment of activeAssignments) {
       await accessAssignmentRepository.deactivateActiveByAccountRoleScope(
         accountId, assignment.roleId, accessScopeTypes.TEAM, teamId, { session },
@@ -1422,16 +1437,19 @@ async function deleteRole(roleId, authContext, httpContext) {
   return toRoleDto((await enrichRolesWithPermissionDetails([role]))[0]);
 }
 
-async function listPermissions(query = {}) {
+async function listPermissions(query = {}, actor) {
   const result = await permissionRepository.list({
     ...query,
     ...normalizePagination(query),
   });
 
+  const canDelegate = actor?.actionRbac && permissionDelegationCheck(actor, { scopeType: 'global' });
   return toPaginatedResponse({
     ...result,
     items: await enrichPermissionsWithUsage(result.items),
-  }, toPermissionDto);
+  }, permission => toPermissionDto(permission, {
+    globalDelegable: canDelegate ? canDelegate(permission.code) : undefined,
+  }));
 }
 
 async function getPermission(permissionId) {
