@@ -23,4 +23,14 @@ describe('order pipeline Postman collections', () => {
       expect.objectContaining({ key: 'file', type: 'file' }),
     ]));
   });
+
+  test.each(['device-control/poll', 'device-control/renew', 'device-control/finish', 'device-punches'])(
+    '%s uses the attendance device token', (path) => {
+      const { request } = requests(buildCollection('integration'))
+        .find(({ name }) => name === `POST /api/hr/integrations/sql-attendance/${path}`);
+      expect(request.header).toContainEqual({ key: 'X-Device-Token', value: '{{attendanceDeviceToken}}' });
+      expect(request.body.mode).toBe('raw');
+      expect(request.auth).toBeUndefined();
+    },
+  );
 });

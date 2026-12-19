@@ -3,7 +3,7 @@ const path = require('path');
 const { buildRouteInventory } = require('./routeInventory');
 
 const root = path.resolve(__dirname, '../..');
-const modules = ['design', 'production', 'vendorSubmission', 'shipment'];
+const modules = ['design', 'production', 'vendorSubmission', 'shipment', 'fulfillment'];
 const oid = (name) => `{{${name}}}`;
 const variables = [
   ['baseUrl', 'http://localhost:3000'], ['accessToken', ''],
@@ -26,6 +26,7 @@ const bodyByRoute = {
   'PATCH /api/design/tasks/:taskId/start': { note: 'Started working on the PSD.' },
   'PATCH /api/design/tasks/:taskId/submit': { submittedAssetIds: [oid('assetId')], note: 'PSD ready for review.' },
   'PATCH /api/design/tasks/:taskId/approve': { approvedAssetId: oid('assetId') },
+  'PATCH /api/design/tasks/:taskId/psd': { approvedAssetId: oid('assetId') },
   'PATCH /api/design/tasks/:taskId/reject': { rejectReason: 'Please correct the safe print area.' },
   'PATCH /api/design/tasks/:taskId/cancel': { cancelReason: 'Listing is no longer active.' },
   'PATCH /api/design/submission-scores/:scoreId/override': { points: 8, scoreLevel: 'STANDARD', overrideReason: 'Manual review correction.' },
@@ -46,15 +47,25 @@ const bodyByRoute = {
   'PATCH /api/production/tasks/:taskId/sent-to-vendor': { vendorSubmissionId: oid('vendorSubmissionId') },
   'POST /api/vendor-submissions/recheck-ready-production-tasks': { limit: 50 },
   'POST /api/vendor-submissions/:id/submit-to-vendor': { provider: 'PRINTWAY', dryRun: true },
+  'POST /api/vendor-submissions/:id/place': { vendorExternalOrderId: 'TWINKLPRINT-ORDER-001', expectedTotalAmount: 1299 },
   'POST /api/vendor-submissions/:id/reconcile': { outcome: 'REMOTE_FOUND', vendorExternalOrderId: 'VENDOR-ORDER-001', reason: 'Confirmed in vendor dashboard.' },
   'POST /api/vendor-submissions/:id/mark-failed': { failureReason: 'Vendor rejected the payload.' },
   'POST /api/vendor-submissions/:id/retry': { reason: 'Vendor credentials refreshed.' },
   'POST /api/vendor-submissions/:id/cancel': { cancelReason: 'Order cancelled before submission.' },
   'PATCH /api/shipments/:id/tracking': { carrier: 'USPS', trackingNumber: '9400111899560000000000', trackingUrl: 'https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899560000000000', note: 'Tracking received from vendor.' },
+  'POST /api/shipments/manual-tracking/preview': {
+    rows: [{ externalOrderId: '111-2222222-3333331', vendorExternalOrderId: 'PO-1', carrier: 'UPS', vendorShipMethod: 'UPS Ground', trackingNumber: '1Z1234567890' }],
+  },
+  'PATCH /api/shipments/:id/manual-tracking': {
+    carrier: 'UPS', vendorShipMethod: 'UPS Ground', trackingNumber: '1Z1234567890', expectedUpdatedAt: '2025-10-02T18:00:00.000Z',
+  },
   'PATCH /api/shipments/:id/status': { status: 'DELIVERED', note: 'Confirmed delivered by carrier.' },
+  'PATCH /api/shipments/:id/marketplace-confirmation': { status: 'CONFIRMED', expectedStatus: 'SUBMITTED' },
+  'POST /api/shipments/recheck-selected': { shipmentIds: [oid('id')] },
   'POST /api/shipments/vendor-tracking/recheck': { provider: 'PRINTWAY', vendorSubmissionId: oid('vendorSubmissionId') },
   'POST /api/shipments/vendor-tracking/recheck-submitted': { provider: 'PRINTWAY', limit: 50 },
   'POST /api/shipments/vendor-webhooks/:provider': { vendorSubmissionId: oid('vendorSubmissionId'), tracking: { trackingNumber: '9400111899560000000000', carrierName: 'USPS', url: 'https://tools.usps.com/' }, status: 'shipped' },
+  'POST /api/fulfillment/tracking-recheck-jobs': { provider: 'MANGOTEE' },
 };
 
 const queryByRoute = {
@@ -68,22 +79,31 @@ const queryByRoute = {
   'GET /api/production/tasks': { page: '1', limit: '20', sort: '-createdAt' },
   'GET /api/production/tasks/qc/export': { view: 'QC' },
   'GET /api/vendor-submissions': { page: '1', limit: '20' },
+  'GET /api/fulfillment/orders': { page: '1', limit: '20', sort: '-updatedAt' },
+  'GET /api/fulfillment/pending-tracking/shipment-ids': { provider: 'MANGOTEE', page: '1', limit: '20' },
   'GET /api/shipments': { page: '1', limit: '20' },
   'GET /api/shipments/vendor-webhooks/logs': { page: '1', limit: '20' },
 };
 
 function routeId(route) { return `${route.method} ${route.path}`; }
 function requestFor(route) {
-  const params = [...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map((match) => match[1]);
-  const rendered = route.path.replace(/:([A-Za-z0-9_]+)/g, '{{$1}}');
+  const useTrackingJobId = route.path === '/api/fulfillment/tracking-recheck-jobs/:id';
+  const params = [...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map((match) => ({
+    key: match[1], value: oid(useTrackingJobId ? 'trackingRecheckJobId' : match[1]),
+  }));
+  const rendered = params.reduce((urlPath, { key, value }) => urlPath.replace(`:${key}`, value), route.path);
   const query = Object.entries(queryByRoute[routeId(route)] || {}).map(([key, value]) => ({ key, value }));
   const request = {
     description: route.authenticated ? `Bearer token required.${route.permissions.length ? ` Permissions (${route.authorizationMode}): ${route.permissions.join(', ')}.` : ''}` : 'Public endpoint.',
     method: route.method, header: [],
-    url: { raw: `${oid('baseUrl')}${rendered}${query.length ? `?${query.map(({ key, value }) => `${key}=${value}`).join('&')}` : ''}`, host: [oid('baseUrl')], path: rendered.split('/').filter(Boolean), ...(query.length && { query }), ...(params.length && { variable: params.map((key) => ({ key, value: oid(key) })) }) },
+    url: { raw: `${oid('baseUrl')}${rendered}${query.length ? `?${query.map(({ key, value }) => `${key}=${value}`).join('&')}` : ''}`, host: [oid('baseUrl')], path: rendered.split('/').filter(Boolean), ...(query.length && { query }), ...(params.length && { variable: params }) },
   };
   if (route.authenticated) request.auth = { type: 'bearer', bearer: [{ key: 'token', value: oid('accessToken'), type: 'string' }] };
-  const isFileUpload = route.method === 'POST' && (route.path === '/api/design/assets' || route.path.endsWith('/scaled-output-file'));
+  const isFileUpload = route.method === 'POST' && (
+    route.path === '/api/design/assets' ||
+    route.path === '/api/shipments/manual-tracking/xlsx' ||
+    route.path.endsWith('/scaled-output-file')
+  );
   if (isFileUpload) request.body = { mode: 'formdata', formdata: [{ key: 'file', type: 'file', src: [] }] };
   else if (Object.hasOwn(bodyByRoute, routeId(route))) {
     request.header.push({ key: 'Content-Type', value: 'application/json' });
@@ -96,12 +116,13 @@ function requestFor(route) {
 function folder(routePath) { return (routePath.split('/')[3] || 'health').split('-').map((word) => word[0].toUpperCase() + word.slice(1)).join(' '); }
 function buildCollection(moduleName) {
   const groups = new Map();
+  const collectionVariables = moduleName === 'fulfillment' ? [...variables, ['trackingRecheckJobId', '']] : variables;
   for (const route of buildRouteInventory().filter(({ module }) => module === moduleName)) {
     const name = folder(route.path);
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push({ name: routeId(route), request: requestFor(route) });
   }
-  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete fulfillment workflow API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: variables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete fulfillment workflow API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
 }
 
 function main() {

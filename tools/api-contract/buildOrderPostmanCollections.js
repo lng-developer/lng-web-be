@@ -10,6 +10,14 @@ const legacyFiles = {
   integration: 'docs/integration/postman/LNG_Web_BE_External_Order_Import.postman_collection.json',
 };
 const oid = (name) => `{{${name}}}`;
+const devicePath = '/api/hr/integrations/sql-attendance';
+const deviceLease = { id: oid('attendanceRunId'), leaseToken: oid('attendanceLeaseToken') };
+const deviceWorkerBodies = {
+  [`POST ${devicePath}/device-control/poll`]: {},
+  [`POST ${devicePath}/device-control/renew`]: deviceLease,
+  [`POST ${devicePath}/device-control/finish`]: { ...deviceLease, success: true, count: 1 },
+  [`POST ${devicePath}/device-punches`]: { punches: [{ employeeCode: 'J2508', occurredAt: '2026-12-10T01:00:00.000Z' }] },
+};
 const variables = [
   ['baseUrl', 'http://localhost:3000'], ['accessToken', ''],
   ['orderId', '64d000000000000000000001'], ['orderItemId', '64d000000000000000000002'],
@@ -40,6 +48,7 @@ const bodyByRoute = {
   'PATCH /api/orders/items/:orderItemId/quantity': { quantity: 2, expectedQuantity: 1, reason: 'Buyer selected pack 2' },
   'POST /api/orders/items/:orderItemId/mark-fulfillment-ready': {},
   'POST /api/orders/items/:orderItemId/recheck': {},
+  'POST /api/orders/items/:orderItemId/vendor-rematch-recovery': { reason: 'Recover the vendor match after reviewing the order item' },
   'POST /api/orders/items/:orderItemId/replacement': { reason: 'Print defect', quantity: 1 },
   'POST /api/customizations/pending': { orderItemId: oid('orderItemId'), orderId: oid('orderId'), shopId: oid('shopId'), source: 'MANUAL_EXCEL', rawCustomization: { productType: 'Unisex Hoodie', color: 'Black', size: 'L' }, assets: [] },
   'PATCH /api/customizations/:payloadId/failed': { errorCode: 'ASSET_DOWNLOAD_FAILED', errorMessage: 'Source asset could not be downloaded.' },
@@ -51,6 +60,10 @@ const bodyByRoute = {
   'POST /api/customizations/order-items/:orderItemId/extract-zip-images': {},
   'PATCH /api/integration/external-order-imports/issues/:issueId': { status: 'RESOLVED', note: 'Corrected source data and verified the order.' },
   'POST /api/hr/integrations/sql-attendance/sync': { limit: 500 },
+  [`PUT ${devicePath}/device-control/schedule`]: { enabled: false, time: '22:00' },
+  [`POST ${devicePath}/device-control/runs`]: { fromDate: '2026-12-10', toDate: '2026-12-10' },
+  [`POST ${devicePath}/device-control/cancel`]: { id: oid('attendanceRunId') },
+  ...deviceWorkerBodies,
 };
 
 const queryByRoute = {
@@ -59,6 +72,7 @@ const queryByRoute = {
   'GET /api/orders/cases': { page: '1', limit: '20' },
   'GET /api/orders/customer-exceptions': { page: '1', limit: '20' },
   'GET /api/orders/workbench': { page: '1', limit: '20' },
+  'GET /api/orders/workbench/details': { recordIds: oid('orderItemId') },
   'GET /api/customizations': { page: '1', limit: '20', blockedOnly: 'true' },
   'GET /api/customizations/summary': { blockedOnly: 'true' },
   'GET /api/integration/external-order-imports': { page: '1', limit: '20' },
@@ -80,6 +94,7 @@ function oldRequests(moduleName) {
 }
 
 function generatedRequest(route) {
+  const requiresDeviceToken = Object.hasOwn(deviceWorkerBodies, routeId(route));
   const names = [...route.path.matchAll(/:([A-Za-z0-9_]+)/g)].map((match) => match[1]);
   const rendered = route.path.replace(/:([A-Za-z0-9_]+)/g, '{{$1}}');
   const query = Object.entries(queryByRoute[routeId(route)] || {}).map(([key, value]) => ({ key, value }));
@@ -90,6 +105,10 @@ function generatedRequest(route) {
     url: { raw: `${oid('baseUrl')}${rendered}${query.length ? `?${query.map(({ key, value }) => `${key}=${value}`).join('&')}` : ''}`, host: [oid('baseUrl')], path: rendered.split('/').filter(Boolean), ...(query.length && { query }), ...(names.length && { variable: names.map((name) => ({ key: name, value: oid(name) })) }) },
   };
   if (route.authenticated) request.auth = { type: 'bearer', bearer: [{ key: 'token', value: oid('accessToken'), type: 'string' }] };
+  if (requiresDeviceToken) {
+    request.description = 'Attendance device worker token required.';
+    request.header.push({ key: 'X-Device-Token', value: oid('attendanceDeviceToken') });
+  }
   if (route.method === 'POST' && ['/manual-excel', '/etsy-sold-order-items'].some((suffix) => route.path.endsWith(suffix))) {
     request.body = { mode: 'formdata', formdata: [{ key: 'file', type: 'file', src: [] }, { key: 'shopId', value: oid('shopId'), type: 'text' }, { key: 'marketplaceCode', value: 'US', type: 'text' }] };
   } else if (route.method === 'POST' && route.path.endsWith('/etsy-assets')) {
@@ -110,7 +129,10 @@ function buildCollection(moduleName) {
     if (!groups.has(folderName)) groups.set(folderName, []);
     groups.get(folderName).push({ name: routeId(route), request: legacy.get(key(route.method, route.path)) || generatedRequest(route) });
   }
-  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes with frontend-ready path, query, body, auth, and multipart examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: variables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  const collectionVariables = moduleName === 'integration'
+    ? [...variables, ['sha256', ''], ['attendanceDeviceToken', ''], ['attendanceRunId', ''], ['attendanceLeaseToken', '']]
+    : variables;
+  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes with frontend-ready path, query, body, auth, and multipart examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
 }
 
 function main() {

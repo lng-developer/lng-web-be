@@ -16,10 +16,10 @@ jest.mock('../../../src/modules/hr/repositories/attendance.repository', () => ({
   findById: jest.fn(),
   findByProfileAndWorkDate: jest.fn(),
   findByLeaveRequestId: jest.fn(),
-  findOpenByProfile: jest.fn(),
   list: jest.fn(),
   listByProfileIdsAndDateRange: jest.fn(),
   listMatchingProfileIdsByDateRange: jest.fn(),
+  listOpenByProfileAndDateRange: jest.fn(),
   removeById: jest.fn(),
   summarizeByProfileIdsAndDateRange: jest.fn(),
   updateLeaveProjection: jest.fn(),
@@ -148,7 +148,7 @@ describe('attendance service', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     profileRepository.findByAccountId.mockResolvedValue(profile);
-    repository.findOpenByProfile.mockResolvedValue(null);
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([]);
     repository.findByProfileAndWorkDate.mockResolvedValue(null);
     repository.createDaily.mockImplementation(async (payload) => ({ _id: '660000000000000000000010', ...payload }));
     repository.updateLeaveProjection.mockImplementation(async (_id, patch) => ({
@@ -185,26 +185,32 @@ describe('attendance service', () => {
     expect(repository.createDaily).not.toHaveBeenCalled();
   });
 
-  test('rejects check-in while a stale attendance record is still open', async () => {
-    repository.findOpenByProfile.mockResolvedValue({
+  test('allows check-in on a new work date when the previous day has no check-out', async () => {
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([{
       _id: '660000000000000000000011',
       profileId,
-      workDateKey: '2026-07-15',
-      checkInAt: new Date('2026-07-15T01:00:00.000Z'),
+      workDateKey: '2026-07-17',
+      status: 'ERROR',
+      checkInAt: new Date('2026-07-17T01:00:00.000Z'),
       checkOutAt: null,
-    });
+      scheduleSnapshot: savedScheduleSnapshot(),
+    }]);
     resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => (
       workDateKey === '2026-07-18' ? context() : { status: 'SCHEDULE_UNRESOLVED', workDateKey }
     ));
 
     await expect(service.checkIn(auth, { occurredAt: '2026-07-18T01:00:00.000Z' }))
-      .rejects.toMatchObject({ code: 'CONFLICT_ERROR' });
+      .resolves.toMatchObject({ workDateKey: '2026-07-18', source: 'SELF_SERVICE' });
 
-    expect(resolver.resolveWorkContext).not.toHaveBeenCalled();
-    expect(repository.createDaily).not.toHaveBeenCalled();
+    expect(repository.createDaily).toHaveBeenCalledWith(expect.objectContaining({
+      profileId,
+      workDateKey: '2026-07-18',
+    }));
+    expect(repository.closeOpenById).not.toHaveBeenCalled();
   });
 
-  test('creates one self-service daily row with a frozen schedule snapshot', async () => {
+  test.each(['ACTIVE', 'PROBATION'])('creates one self-service daily row with a frozen schedule snapshot for a %s profile', async (status) => {
+    profileRepository.findByAccountId.mockResolvedValue({ ...profile, status });
     resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => (
       workDateKey === '2026-07-18' ? context() : { status: 'SCHEDULE_UNRESOLVED', workDateKey }
     ));
@@ -357,7 +363,7 @@ describe('attendance service', () => {
       units: 1,
       attendanceStatus: 'PAID_LEAVE',
     }];
-    repository.findOpenByProfile.mockResolvedValue({
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([{
       _id: '660000000000000000000031',
       profileId,
       workDateKey: '2026-07-18',
@@ -370,7 +376,7 @@ describe('attendance service', () => {
         plannedEndAt: new Date('2026-07-18T10:00:00.000Z'),
       },
       leaveSegments,
-    });
+    }]);
     repository.closeOpenById.mockImplementation(async (_id, patch) => ({
       _id: '660000000000000000000031',
       profileId,
@@ -417,8 +423,25 @@ describe('attendance service', () => {
     expect(repository.updateLeaveProjection).not.toHaveBeenCalled();
   });
 
-  test('closes only the immediately preceding overnight attendance row', async () => {
-    repository.findOpenByProfile.mockResolvedValue({
+  test.each(['ACTIVE', 'PROBATION'])('closes only the immediately preceding overnight attendance row for a %s profile', async (status) => {
+    profileRepository.findByAccountId.mockResolvedValue({ ...profile, status });
+    const stale = {
+      _id: '660000000000000000000012',
+      profileId,
+      workDateKey: '2026-07-17',
+      checkInAt: new Date('2026-07-17T15:00:00.000Z'),
+      checkOutAt: null,
+      scheduleSnapshot: { timezone: 'Asia/Ho_Chi_Minh', shift: { isOvernight: true, breakMinutes: 0 } },
+    };
+    const future = {
+      _id: '660000000000000000000014',
+      profileId,
+      workDateKey: '2026-07-19',
+      checkInAt: new Date('2026-07-19T01:00:00.000Z'),
+      checkOutAt: null,
+      scheduleSnapshot: savedScheduleSnapshot(),
+    };
+    const overnight = {
       _id: '660000000000000000000011',
       profileId,
       workDateKey: '2026-07-18',
@@ -430,7 +453,8 @@ describe('attendance service', () => {
         plannedEndAt: new Date('2026-07-18T23:00:00.000Z'),
         shift: { isOvernight: true, breakMinutes: 0 },
       },
-    });
+    };
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([future, overnight, stale]);
     repository.closeOpenById.mockImplementation(async (_id, update) => ({
       _id: '660000000000000000000011',
       profileId,
@@ -452,19 +476,13 @@ describe('attendance service', () => {
       entityId: '660000000000000000000011',
     }), {});
 
-    repository.findOpenByProfile.mockResolvedValue({
-      _id: '660000000000000000000012',
-      profileId,
-      workDateKey: '2026-07-17',
-      checkInAt: new Date('2026-07-17T15:00:00.000Z'),
-      scheduleSnapshot: { timezone: 'Asia/Ho_Chi_Minh', shift: { isOvernight: true, breakMinutes: 0 } },
-    });
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([stale]);
     await expect(service.checkOut(auth, { occurredAt: '2026-07-18T23:15:00.000Z' }))
       .rejects.toMatchObject({ code: 'CONFLICT_ERROR' });
   });
 
   test('rejects a concurrent second check-out when the open-row claim is lost', async () => {
-    repository.findOpenByProfile.mockResolvedValue({
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([{
       _id: '660000000000000000000015',
       profileId,
       workDateKey: '2026-07-18',
@@ -476,7 +494,7 @@ describe('attendance service', () => {
         plannedEndAt: new Date('2026-07-18T10:00:00.000Z'),
         shift: { isOvernight: false, breakMinutes: 60 },
       },
-    });
+    }]);
     repository.closeOpenById.mockResolvedValue(null);
 
     await expect(service.checkOut(auth, { occurredAt: '2026-07-18T10:00:00.000Z' }))
@@ -544,7 +562,7 @@ describe('attendance service', () => {
       items: [],
       pagination: { page: 1, limit: 20, total: 0 },
     });
-    repository.findOpenByProfile.mockResolvedValue({
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([{
       _id: '660000000000000000000011',
       profileId,
       workDateKey: '2026-07-18',
@@ -554,7 +572,7 @@ describe('attendance service', () => {
         timezone: 'Asia/Ho_Chi_Minh',
         shift: { isOvernight: true },
       },
-    });
+    }]);
 
     const result = await service.listAttendance({
       own: true,
@@ -563,30 +581,40 @@ describe('attendance service', () => {
     }, auth);
 
     expect(result.capabilities).toEqual({ checkIn: false, checkOut: true });
+    await expect(service.checkIn(auth, { occurredAt: '2026-07-18T23:15:00.000Z' }))
+      .rejects.toMatchObject({ code: 'CONFLICT_ERROR', message: 'An attendance record is already open' });
     expect(resolver.resolveWorkContext).not.toHaveBeenCalled();
   });
 
-  test('does not offer check-in when a stale open attendance record needs correction', async () => {
-    repository.list.mockResolvedValue({
-      items: [],
-      pagination: { page: 1, limit: 20, total: 0 },
-    });
-    repository.findOpenByProfile.mockResolvedValue({
+  test('offers check-in for today and reports the previous day as missing check-out', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-07-18T01:00:00.000Z'));
+    const missingCheckOut = {
       _id: '660000000000000000000011',
       profileId,
-      workDateKey: '2026-07-15',
-      checkInAt: new Date('2026-07-15T01:00:00.000Z'),
+      workDateKey: '2026-07-17',
+      status: 'ERROR',
+      checkInAt: new Date('2026-07-17T01:00:00.000Z'),
       checkOutAt: null,
-      scheduleSnapshot: {
-        timezone: 'Asia/Ho_Chi_Minh',
-        shift: { isOvernight: false },
-      },
+      scheduleSnapshot: savedScheduleSnapshot(),
+    };
+    repository.list.mockResolvedValue({
+      items: [missingCheckOut],
+      pagination: { page: 1, limit: 20, total: 1 },
     });
+    repository.listOpenByProfileAndDateRange.mockResolvedValue([missingCheckOut]);
+    resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => (
+      workDateKey === '2026-07-18' ? context() : { status: 'SCHEDULE_UNRESOLVED', workDateKey }
+    ));
 
     const result = await service.listAttendance({ own: true }, auth);
 
-    expect(result.capabilities).toEqual({ checkIn: false, checkOut: false });
-    expect(resolver.resolveWorkContext).not.toHaveBeenCalled();
+    expect(result.capabilities).toEqual({ checkIn: true, checkOut: false });
+    expect(result.items).toEqual([expect.objectContaining({
+      workDateKey: '2026-07-17',
+      status: 'ERROR',
+      checkInAt: new Date('2026-07-17T01:00:00.000Z'),
+      checkOutAt: null,
+    })]);
   });
 
   test('returns no self-attendance action on a rest day', async () => {
@@ -595,7 +623,6 @@ describe('attendance service', () => {
       items: [],
       pagination: { page: 1, limit: 20, total: 0 },
     });
-    repository.findOpenByProfile.mockResolvedValue(null);
     resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => (
       workDateKey === '2026-07-18'
         ? context({ status: 'REST_DAY', isWorkingDay: false })

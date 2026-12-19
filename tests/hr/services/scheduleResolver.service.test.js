@@ -26,10 +26,10 @@ const { resolveWorkContext, resolveWorkContexts } = require('../../../src/module
 
 const input = { profileId: 'profile-1', workDateKey: '2026-07-18' };
 
-function activeSchedule() {
+function activeSchedule(profileStatus = 'ACTIVE') {
   profileRepository.findById.mockResolvedValue({
     id: 'profile-1',
-    status: 'ACTIVE',
+    status: profileStatus,
     isDeleted: false,
     departmentId: 'department-1',
     teamId: 'team-1',
@@ -69,8 +69,8 @@ describe('schedule resolver service', () => {
     jest.clearAllMocks();
   });
 
-  test('returns SCHEDULE_UNRESOLVED when the profile has no effective assignment', async () => {
-    profileRepository.findById.mockResolvedValue({ id: 'profile-1', status: 'ACTIVE', isDeleted: false });
+  test.each(['ACTIVE', 'PROBATION'])('returns SCHEDULE_UNRESOLVED when a %s profile has no effective assignment', async (status) => {
+    profileRepository.findById.mockResolvedValue({ id: 'profile-1', status, isDeleted: false });
     scheduleRepository.findEffectiveAssignment.mockResolvedValue(null);
 
     await expect(resolveWorkContext(input)).resolves.toEqual({
@@ -184,23 +184,25 @@ describe('schedule resolver service', () => {
     });
   });
 
-  test('reuses static profile, shift, and location reads within one calendar request', async () => {
-    activeSchedule();
+  test.each(['ACTIVE', 'PROBATION'])('resolves daily schedules and reuses static reads for a %s profile', async (status) => {
+    activeSchedule(status);
     const cache = new Map();
 
-    await Promise.all([
+    const [workDay, restDay] = await Promise.all([
       resolveWorkContext({ profileId: 'profile-1', workDateKey: '2026-07-17' }, { cache }),
       resolveWorkContext({ profileId: 'profile-1', workDateKey: '2026-07-18' }, { cache }),
     ]);
 
+    expect(workDay).toMatchObject({ status: 'WORKING_DAY', isWorkingDay: true, shift: { id: 'shift-1' } });
+    expect(restDay).toMatchObject({ status: 'REST_DAY', isWorkingDay: false });
     expect(profileRepository.findById).toHaveBeenCalledTimes(1);
     expect(scheduleRepository.findShiftById).toHaveBeenCalledTimes(1);
     expect(scheduleRepository.findWorkLocationById).toHaveBeenCalledTimes(1);
   });
 
-  test('resolves a personal month from one batch per schedule data source', async () => {
+  test.each(['ACTIVE', 'PROBATION'])('resolves a personal month for a %s profile from one batch per source', async (status) => {
     profileRepository.findById.mockResolvedValue({
-      id: 'profile-1', status: 'ACTIVE', isDeleted: false, departmentId: 'department-1', teamId: 'team-1',
+      id: 'profile-1', status, isDeleted: false, departmentId: 'department-1', teamId: 'team-1',
     });
     scheduleRepository.listAssignmentsEffectiveForProfiles.mockResolvedValue([{
       id: 'assignment-1', profileId: 'profile-1', shiftId: 'shift-1', workLocationId: 'location-1',

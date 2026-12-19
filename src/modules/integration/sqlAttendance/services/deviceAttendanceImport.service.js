@@ -6,7 +6,8 @@ const errorCodes = require('../../../../shared/constants/errorCodes');
 
 async function importDevicePunches(punches, dependencies = {}) {
   const signature = punches.map(({ employeeCode, occurredAt }) => `${employeeCode}:${occurredAt}`).sort().join('|');
-  const sourceBatchId = `device-attendance:${crypto.createHash('sha256').update(signature).digest('hex')}`;
+  // Let a resync recalculate persisted workdays under the revised office sessions.
+  const sourceBatchId = `device-attendance:v4:${crypto.createHash('sha256').update(signature).digest('hex')}`;
   const hr = dependencies.hrPort || hrPublic;
   const result = await hr.importAttendancePunches({
     sourceBatchId,

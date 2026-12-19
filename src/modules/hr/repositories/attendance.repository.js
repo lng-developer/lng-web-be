@@ -79,9 +79,9 @@ async function findByLeaveRequestId(profileId, requestId, { session } = {}) {
     .lean();
 }
 
-async function findOpenByProfile(profileId) {
-  return AttendanceDaily.findOne({
-    profileId,
+async function listOpenByProfileAndDateRange(profileId, dateFrom, dateTo) {
+  return AttendanceDaily.find({
+    ...buildFilter({ profileId, dateFrom, dateTo }),
     checkInAt: { $ne: null },
     checkOutAt: null,
   })
@@ -337,10 +337,10 @@ module.exports = {
   findById,
   findByLeaveRequestId,
   findByProfileAndWorkDate,
-  findOpenByProfile,
   list,
   listByProfileIdsAndDateRange,
   listMatchingProfileIdsByDateRange,
+  listOpenByProfileAndDateRange,
   removeById,
   summarizeByProfileIdsAndDateRange,
   updateLeaveProjection,

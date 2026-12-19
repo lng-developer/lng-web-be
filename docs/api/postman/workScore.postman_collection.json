@@ -53,7 +53,7 @@
         {
           "name": "GET /api/work-scores",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK.",
+            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -108,7 +108,7 @@
         {
           "name": "GET /api/work-scores/:scoreId",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK.",
+            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -311,7 +311,7 @@
         {
           "name": "GET /api/work-scores/summary",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK.",
+            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
             "method": "GET",
             "header": [],
             "url": {

@@ -491,11 +491,36 @@
             "header": [],
             "url": {
               "raw": "{{baseUrl}}/api/design/tasks/asin-summary?page=1&limit=20",
-              "host": ["{{baseUrl}}"],
-              "path": ["api", "design", "tasks", "asin-summary"],
-              "query": [{"key": "page", "value": "1"}, {"key": "limit", "value": "20"}]
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "design",
+                "tasks",
+                "asin-summary"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
             },
-            "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{accessToken}}", "type": "string"}]}
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
           }
         },
         {
@@ -635,6 +660,57 @@
                 "tasks",
                 "{{taskId}}",
                 "approve"
+              ],
+              "variable": [
+                {
+                  "key": "taskId",
+                  "value": "{{taskId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"approvedAssetId\": \"{{assetId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "PATCH /api/design/tasks/:taskId/psd",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): DESIGN:WRITE.",
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/design/tasks/{{taskId}}/psd",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "design",
+                "tasks",
+                "{{taskId}}",
+                "psd"
               ],
               "variable": [
                 {

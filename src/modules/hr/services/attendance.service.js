@@ -18,8 +18,32 @@ const profileRepository = require("../repositories/employeeProfile.repository");
 const repository = require("../repositories/attendance.repository");
 const overtimeRepository = require("../repositories/overtime.repository");
 const scheduleRepository = require("../repositories/schedule.repository");
-const { resolveAttendanceDay } = require("./attendanceResolution.service");
+const { resolveAttendanceDay, workedSessions } = require("./attendanceResolution.service");
 const scheduleResolver = require("./scheduleResolver.service");
+
+const OFFICE_SHIFT = {
+  startTime: "08:00",
+  endTime: "17:30",
+  breakMinutes: 90,
+  morningEndMin: 11 * 60 + 30,
+  afternoonStartMin: 13 * 60,
+};
+const OFFICE_MORNING_MINUTES = OFFICE_SHIFT.morningEndMin - clockMinutes(OFFICE_SHIFT.startTime);
+const OFFICE_AFTERNOON_MINUTES = clockMinutes(OFFICE_SHIFT.endTime) - OFFICE_SHIFT.afternoonStartMin;
+const OFFICE_WORK_MINUTES = OFFICE_MORNING_MINUTES + OFFICE_AFTERNOON_MINUTES;
+
+function clockMinutes(value) {
+  const [hour, minute] = String(value).split(":").map(Number);
+  return hour * 60 + minute;
+}
+
+function isOfficeShift(shift) {
+  return (
+    shift?.startTime === OFFICE_SHIFT.startTime &&
+    shift.endTime === OFFICE_SHIFT.endTime &&
+    shift.breakMinutes === OFFICE_SHIFT.breakMinutes
+  );
+}
 
 function conflict(message) {
   return new AppError(
@@ -169,9 +193,9 @@ function fallbackObjectId() {
 }
 
 function computeDurationMinutes(startTime, endTime, isOvernight) {
-  const [sh, sm] = (startTime || '08:30').split(':').map(Number);
-  const [eh, em] = (endTime || '17:30').split(':').map(Number);
-  const startTotal = (Number.isNaN(sh) ? 8 : sh) * 60 + (Number.isNaN(sm) ? 30 : sm);
+  const [sh, sm] = (startTime || OFFICE_SHIFT.startTime).split(':').map(Number);
+  const [eh, em] = (endTime || OFFICE_SHIFT.endTime).split(':').map(Number);
+  const startTotal = (Number.isNaN(sh) ? 8 : sh) * 60 + (Number.isNaN(sm) ? 0 : sm);
   let endTotal = (Number.isNaN(eh) ? 17 : eh) * 60 + (Number.isNaN(em) ? 30 : em);
   if (isOvernight || endTotal < startTotal) {
     endTotal += 24 * 60;
@@ -182,8 +206,8 @@ function computeDurationMinutes(startTime, endTime, isOvernight) {
 function buildScheduleSnapshot(context = {}) {
   const workDateKey = context.workDateKey || new Date().toISOString().slice(0, 10);
   const timezone = context.workLocation?.timezone || 'Asia/Ho_Chi_Minh';
-  const startTime = context.shift?.startTime || '08:30';
-  const endTime = context.shift?.endTime || '17:30';
+  const startTime = context.shift?.startTime || OFFICE_SHIFT.startTime;
+  const endTime = context.shift?.endTime || OFFICE_SHIFT.endTime;
   const isOvernight = Boolean(context.shift?.isOvernight);
 
   const plannedStartAt = zonedDateTimeToUtc(
@@ -215,7 +239,7 @@ function buildScheduleSnapshot(context = {}) {
       name: context.shift?.name || null,
       startTime,
       endTime,
-      breakMinutes: context.shift?.breakMinutes ?? 0,
+      breakMinutes: context.shift ? (context.shift.breakMinutes ?? 0) : OFFICE_SHIFT.breakMinutes,
       graceMinutes: context.shift?.graceMinutes ?? 0,
       durationMinutes: context.shift?.durationMinutes || computeDurationMinutes(startTime, endTime, isOvernight),
       isOvernight,
@@ -259,8 +283,8 @@ async function resolveOrFallbackScheduleSnapshot(profile, workDateKey) {
   }
 
   const timezone = defaultLocation?.timezone || profile?.workLocation?.timezone || 'Asia/Ho_Chi_Minh';
-  const startTime = defaultShift?.startTime || '08:30';
-  const endTime = defaultShift?.endTime || '17:30';
+  const startTime = defaultShift?.startTime || OFFICE_SHIFT.startTime;
+  const endTime = defaultShift?.endTime || OFFICE_SHIFT.endTime;
   const isOvernight = Boolean(defaultShift?.isOvernight);
   const durationMinutes = defaultShift?.durationMinutes || computeDurationMinutes(startTime, endTime, isOvernight);
 
@@ -290,7 +314,7 @@ async function resolveOrFallbackScheduleSnapshot(profile, workDateKey) {
       name: defaultShift?.name || 'Ca mặc định',
       startTime,
       endTime,
-      breakMinutes: defaultShift?.breakMinutes ?? 60,
+      breakMinutes: defaultShift ? (defaultShift.breakMinutes ?? 60) : OFFICE_SHIFT.breakMinutes,
       graceMinutes: defaultShift?.graceMinutes ?? 0,
       durationMinutes,
       isOvernight,
@@ -299,7 +323,7 @@ async function resolveOrFallbackScheduleSnapshot(profile, workDateKey) {
   };
 }
 
-function workedSchedule(scheduleSnapshot, leaveSegments = []) {
+function workedSchedule(scheduleSnapshot, leaveSegments, officeHours) {
   const leaveUnits = leaveSegments.reduce(
     (total, segment) => total + (segment.units || 0),
     0,
@@ -316,14 +340,14 @@ function workedSchedule(scheduleSnapshot, leaveSegments = []) {
   if (leaveSegments[0].portion === "MORNING") {
     return {
       ...scheduleSnapshot,
-      plannedStartAt: new Date(end.getTime() - workedHalfMinutes * 60000),
+      plannedStartAt: new Date(officeHours?.afternoonStart ?? end.getTime() - workedHalfMinutes * 60000),
       shift: { ...scheduleSnapshot.shift, breakMinutes: 0 },
     };
   }
   if (leaveSegments[0].portion === "AFTERNOON") {
     return {
       ...scheduleSnapshot,
-      plannedEndAt: new Date(start.getTime() + workedHalfMinutes * 60000),
+      plannedEndAt: new Date(officeHours?.morningEnd ?? start.getTime() + workedHalfMinutes * 60000),
       shift: { ...scheduleSnapshot.shift, breakMinutes: 0 },
     };
   }
@@ -336,28 +360,42 @@ function metrics({
   scheduleSnapshot,
   leaveSegments = [],
 }) {
-  const effectiveSchedule = workedSchedule(scheduleSnapshot, leaveSegments);
+  const standardIn = new Date(scheduleSnapshot.plannedStartAt).getTime();
+  const standardOut = new Date(scheduleSnapshot.plannedEndAt).getTime();
+  const officeHours = isOfficeShift(scheduleSnapshot.shift) ? {
+    standardIn,
+    standardOut,
+    morningEnd: standardIn + OFFICE_MORNING_MINUTES * 60000,
+    afternoonStart: standardOut - OFFICE_AFTERNOON_MINUTES * 60000,
+  } : null;
+  const effectiveSchedule = workedSchedule(scheduleSnapshot, leaveSegments, officeHours);
   const graceMinutes = effectiveSchedule.shift?.graceMinutes || 0;
-  const breakMinutes = effectiveSchedule.shift?.breakMinutes || 0;
+  let plannedStart = new Date(effectiveSchedule.plannedStartAt).getTime();
+  let plannedEnd = new Date(effectiveSchedule.plannedEndAt).getTime();
+  const checkIn = checkInAt?.getTime();
+  const checkOut = checkOutAt?.getTime();
+  if (officeHours && !leaveSegments.length && checkInAt && checkOutAt) {
+    const { morning, afternoon } = workedSessions(
+      Math.floor(checkIn / 60000) * 60000,
+      Math.floor(checkOut / 60000) * 60000,
+      officeHours,
+    );
+    if (morning && !afternoon) plannedEnd = officeHours.morningEnd;
+    if (afternoon && !morning) plannedStart = officeHours.afternoonStart;
+  }
   const lateDifference = checkInAt
-    ? Math.floor(
-        (checkInAt.getTime() -
-          new Date(effectiveSchedule.plannedStartAt).getTime()) /
-          60000,
-      )
+    ? Math.floor((checkIn - plannedStart) / 60000)
     : 0;
   const earlyDifference = checkOutAt
-    ? Math.floor(
-        (new Date(effectiveSchedule.plannedEndAt).getTime() -
-          checkOutAt.getTime()) /
-          60000,
-      )
+    ? Math.floor((plannedEnd - checkOut) / 60000)
     : 0;
-  const workedDifference =
-    checkInAt && checkOutAt
-      ? Math.floor((checkOutAt.getTime() - checkInAt.getTime()) / 60000) -
-        breakMinutes
-      : 0;
+  let workedDifference = 0;
+  if (checkInAt && checkOutAt) {
+    const breakMs = officeHours
+      ? Math.max(0, Math.min(checkOut, officeHours.afternoonStart) - Math.max(checkIn, officeHours.morningEnd))
+      : (effectiveSchedule.shift?.breakMinutes || 0) * 60000;
+    workedDifference = Math.floor((checkOut - checkIn - breakMs) / 60000);
+  }
   return {
     lateMinutes: Math.max(0, lateDifference - graceMinutes),
     earlyLeaveMinutes: Math.max(0, earlyDifference),
@@ -378,23 +416,32 @@ function timeInTimezone(instant, timezone) {
 }
 
 function shiftConfig(snapshot) {
-  const parse = (value) => {
-    const [hour, minute] = String(value).split(":").map(Number);
-    return hour * 60 + minute;
-  };
-  const totalMinutes = Math.max(
-    0,
-    (snapshot.shift?.durationMinutes || 0) -
-      (snapshot.shift?.breakMinutes || 0),
-  );
+  const { shift } = snapshot;
+  const officeShift = isOfficeShift(shift);
+  const standardInMin = clockMinutes(shift.startTime);
+  const standardOutMin = clockMinutes(shift.endTime);
+  const durationMinutes = officeShift
+    ? standardOutMin - standardInMin
+    : shift.durationMinutes || 0;
+  const totalMinutes = Math.max(0, durationMinutes - (shift.breakMinutes || 0));
   return {
-    standardInMin: parse(snapshot.shift.startTime),
-    standardOutMin: parse(snapshot.shift.endTime),
-    morningEndMin: 690,
-    afternoonStartMin: 780,
+    standardInMin,
+    standardOutMin,
+    morningEndMin: officeShift ? OFFICE_SHIFT.morningEndMin : 690,
+    afternoonStartMin: officeShift ? OFFICE_SHIFT.afternoonStartMin : 780,
+    fullDayWorkMinutes: officeShift ? totalMinutes : undefined,
     forcedTotalBlocks: Math.max(1, Math.round(totalMinutes / 15)),
     blockMinutes: 15,
   };
+}
+
+function leaveValuesForShift(shift) {
+  return isOfficeShift(shift)
+    ? {
+        morningValue: OFFICE_MORNING_MINUTES / OFFICE_WORK_MINUTES,
+        afternoonValue: OFFICE_AFTERNOON_MINUTES / OFFICE_WORK_MINUTES,
+      }
+    : { morningValue: 0.4375, afternoonValue: 0.5625 };
 }
 
 function leaveInput(segments = []) {
@@ -436,6 +483,9 @@ function attendanceResolution({
   checkOutAt,
   scheduleSnapshot,
   leaveSegments = [],
+  workedMinutes = checkInAt && checkOutAt
+    ? metrics({ checkInAt, checkOutAt, scheduleSnapshot, leaveSegments }).workedMinutes
+    : 0,
   manualStatus,
   manualWorkDayValue,
 }) {
@@ -454,7 +504,7 @@ function attendanceResolution({
       ).getUTCDay() === 0,
     isRotationOff: scheduleSnapshot.calendarStatus === "REST_DAY",
     leave: leaveInput(leaveSegments),
-    leaveValues: { morningValue: 0.4375, afternoonValue: 0.5625 },
+    leaveValues: leaveValuesForShift(scheduleSnapshot.shift),
     shiftConfig: shiftConfig(scheduleSnapshot),
     swipe: {
       checkIn: checkInAt
@@ -463,6 +513,7 @@ function attendanceResolution({
       checkOut: checkOutAt
         ? timeInTimezone(checkOutAt, scheduleSnapshot.timezone)
         : null,
+      workedMinutes,
     },
   });
   if (
@@ -634,6 +685,12 @@ async function importAttendancePunches(payload, dependencies = {}) {
       const checkInAt = instants[0];
       const checkOutAt =
         instants.length > 1 ? instants[instants.length - 1] : null;
+      const computed = metrics({
+        checkInAt,
+        checkOutAt,
+        scheduleSnapshot: snapshot,
+        leaveSegments: existing?.leaveSegments,
+      });
       const resolution = resolveAttendanceDay({
         existingAttendance: existing?.isManualEdited ? existing : null,
         holiday: context.holiday
@@ -649,13 +706,14 @@ async function importAttendancePunches(payload, dependencies = {}) {
           new Date(`${group.workDateKey}T00:00:00.000Z`).getUTCDay() === 0,
         isRotationOff: Boolean(context.isRotationOff),
         leave: leaveInput(existing?.leaveSegments),
-        leaveValues: { morningValue: 0.4375, afternoonValue: 0.5625 },
+        leaveValues: leaveValuesForShift(snapshot.shift),
         shiftConfig: shiftConfig(snapshot),
         swipe: {
           checkIn: timeInTimezone(checkInAt, snapshot.timezone),
           checkOut: checkOutAt
             ? timeInTimezone(checkOutAt, snapshot.timezone)
             : null,
+          workedMinutes: computed.workedMinutes,
         },
       });
       const patch = {
@@ -673,12 +731,7 @@ async function importAttendancePunches(payload, dependencies = {}) {
         sourceBatchIds: [
           ...new Set([...(existing?.sourceBatchIds || []), sourceBatchId]),
         ],
-        ...metrics({
-          checkInAt,
-          checkOutAt,
-          scheduleSnapshot: snapshot,
-          leaveSegments: existing?.leaveSegments,
-        }),
+        ...computed,
       };
       if (existing) {
         const updated = await attendanceRecords.updateImportIfUnchanged(toId(existing), existing.updatedAt, patch);
@@ -799,17 +852,18 @@ function isDuplicateKey(error) {
 async function checkIn(authContext, { occurredAt }) {
   const instant = toDate(occurredAt);
   const profile = await getRequiredSelfProfile(authContext);
-  if (await repository.findOpenByProfile(toId(profile))) {
+  const profileId = toId(profile);
+  if (await findEligibleOpenRecord(profileId, instant)) {
     throw conflict("An attendance record is already open");
   }
-  const context = await resolveContextForInstant(toId(profile), instant);
+  const context = await resolveContextForInstant(profileId, instant);
   if (context.status === "SCHEDULE_UNRESOLVED")
     throw conflict("Effective work schedule is unavailable");
   if (!context.isWorkingDay || context.status !== "WORKING_DAY")
     throw conflict("Check-in is not allowed on this work date");
 
   const existing = await repository.findByProfileAndWorkDate(
-    toId(profile),
+    profileId,
     context.workDateKey,
   );
   if (existing) {
@@ -852,7 +906,7 @@ async function checkIn(authContext, { occurredAt }) {
         record: updated,
         authContext,
         metadata: {
-          profileId: toId(profile),
+          profileId,
           workDateKey: updated.workDateKey,
         },
       });
@@ -876,7 +930,7 @@ async function checkIn(authContext, { occurredAt }) {
     scheduleSnapshot: { ...scheduleSnapshot, workDateKey: context.workDateKey },
   });
   const payload = {
-    profileId: toId(profile),
+    profileId,
     workDateKey: context.workDateKey,
     ...resolutionPatch(resolved),
     checkInAt: instant,
@@ -892,7 +946,7 @@ async function checkIn(authContext, { occurredAt }) {
       action: "HR_ATTENDANCE_CHECKED_IN",
       record: created,
       authContext,
-      metadata: { profileId: toId(profile), workDateKey: created.workDateKey },
+      metadata: { profileId, workDateKey: created.workDateKey },
     });
     return toAttendanceDto(created);
   } catch (error) {
@@ -919,36 +973,24 @@ function isEligibleOpenRecord(record, occurredAt) {
   );
 }
 
+async function findEligibleOpenRecord(profileId, instant) {
+  const utcDateKey = instant.toISOString().slice(0, 10);
+  // Local dates can differ from UTC by a day, and an overnight shift can start a day earlier.
+  const records = await repository.listOpenByProfileAndDateRange(
+    profileId,
+    addDateKey(utcDateKey, -2),
+    addDateKey(utcDateKey, 1),
+  );
+  return records.find((record) => isEligibleOpenRecord(record, instant));
+}
+
 async function selfAttendanceCapabilities(profile, instant = new Date()) {
   const profileId = toId(profile);
-  const openRecord = await repository.findOpenByProfile(profileId);
-  console.log("ATTENDANCE_PROFILE", {
-    profileId,
-    expectedAdminProfileId: "69b12f8e99b2e3b197021d78",
-    openRecord: openRecord
-      ? {
-          id: toId(openRecord),
-          workDateKey: openRecord.workDateKey,
-          checkInAt: openRecord.checkInAt,
-          checkOutAt: openRecord.checkOutAt,
-        }
-      : null,
-  });
-  if (openRecord && isEligibleOpenRecord(openRecord, instant)) {
+  if (await findEligibleOpenRecord(profileId, instant)) {
     return { checkIn: false, checkOut: true };
   }
-  // A stale open record would also make check-in fail. Do not offer an action the API cannot accept.
-  if (openRecord) return { checkIn: false, checkOut: false };
 
   const context = await resolveContextForInstant(profileId, instant);
-  console.log("ATTENDANCE_CONTEXT", {
-    status: context.status,
-    isWorkingDay: context.isWorkingDay,
-    workDateKey: context.workDateKey,
-    shiftId: toId(context.shift),
-    workLocationId: toId(context.workLocation),
-    timezone: context.workLocation?.timezone,
-  });
   if (!context.isWorkingDay || context.status !== "WORKING_DAY") {
     return { checkIn: false, checkOut: false };
   }
@@ -966,8 +1008,8 @@ async function selfAttendanceCapabilities(profile, instant = new Date()) {
 async function checkOut(authContext, { occurredAt }) {
   const instant = toDate(occurredAt);
   const profile = await getRequiredSelfProfile(authContext);
-  const current = await repository.findOpenByProfile(toId(profile));
-  if (!current || !isEligibleOpenRecord(current, instant)) {
+  const current = await findEligibleOpenRecord(toId(profile), instant);
+  if (!current) {
     throw conflict("No eligible open attendance record");
   }
 
@@ -986,6 +1028,7 @@ async function checkOut(authContext, { occurredAt }) {
       workDateKey: current.workDateKey,
     },
     leaveSegments: current.leaveSegments,
+    workedMinutes: computed.workedMinutes,
   });
   const closed = await repository.closeOpenById(toId(current), {
     checkOutAt: instant,
@@ -1458,6 +1501,7 @@ async function adjustAttendance(attendanceId, payload, authContext = {}) {
       workDateKey: current.workDateKey,
     },
     leaveSegments: current.leaveSegments,
+    workedMinutes: after.workedMinutes,
     manualStatus: payload.status,
     manualWorkDayValue: payload.workDayValue,
   });

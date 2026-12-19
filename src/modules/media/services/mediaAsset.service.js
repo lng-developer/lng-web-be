@@ -235,7 +235,8 @@ async function storeAsset({
   }
 
   const originalFilename = sanitizeFilename(filename);
-  const storeDirectUploadLocally = process.env.APP_ENV === 'development' && metadata.source === 'MEDIA_UPLOAD';
+  const storeDirectUploadLocally = process.env.APP_ENV === 'development'
+    && ['MEDIA_UPLOAD', 'HR_AVATAR'].includes(metadata.source);
 
   const isScaledOutput = ownerType === 'PRODUCTION_TASK';
   const isOverCloudinaryLimit = Number(maxBytes) > 10 * 1024 * 1024;
