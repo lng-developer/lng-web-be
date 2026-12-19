@@ -34,12 +34,12 @@ function cleanNulls(payload) {
   return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
 }
 
-function upsert(model, filter, payload, overwrite = false) {
+function upsert(model, filter, payload, overwrite = false, returnDocument = 'after') {
   return model.findOneAndUpdate(
     filter,
     overwrite ? { $set: cleanNulls(payload) } : { $setOnInsert: cleanNulls(payload) },
     {
-      returnDocument: 'after',
+      returnDocument,
       runValidators: true,
       setDefaultsOnInsert: true,
       timestamps: false,
@@ -804,16 +804,35 @@ async function replaceLedgerEvidence(line, rawReference) {
   return result.modifiedCount === 1;
 }
 
+function serializeAllocations(allocations = []) {
+  return (allocations || [])
+    .map((entry) => `${toId(entry.orderItemId)}:${entry.amount}`)
+    .sort()
+    .join(',');
+}
+
+function feeLineChanged(previous, payload) {
+  if (!previous) return true;
+  return (previous.totalFeeAmount ?? 0) !== (payload.totalFeeAmount ?? 0)
+    || (previous.feeAmount ?? 0) !== (payload.feeAmount ?? 0)
+    || toId(previous.orderId) !== toId(payload.orderId)
+    || toId(previous.orderItemId) !== toId(payload.orderItemId)
+    || (previous.allocationMethod || null) !== (payload.allocationMethod || null)
+    || serializeAllocations(previous.allocations) !== serializeAllocations(payload.allocations);
+}
+
 async function upsertFeeLine(payload) {
   const dedupKey = payload.rawReference?.dedupKey;
-  return upsert(MarketplaceFeeLine, {
+  const nextPayload = dedupKey ? useStableSourceIdentity(payload) : payload;
+  const previous = await upsert(MarketplaceFeeLine, {
     shopId: payload.shopId,
     salesChannelCode: payload.salesChannelCode,
     marketplaceCode: payload.marketplaceCode,
     ...(dedupKey
       ? { feeType: payload.feeType, 'rawReference.dedupKey': dedupKey }
       : { sourceRef: payload.sourceRef, 'rawReference.importKey': payload.rawReference?.importKey }),
-  }, dedupKey ? useStableSourceIdentity(payload) : payload, Boolean(dedupKey));
+  }, nextPayload, Boolean(dedupKey), 'before');
+  return { previous, changed: feeLineChanged(previous, nextPayload) };
 }
 
 async function upsertRefundRecord(payload) {

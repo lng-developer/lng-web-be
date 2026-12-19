@@ -1000,7 +1000,7 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
       && (authContext.worker === true || authContext.source === 'MAPPING');
     const checkedAt = new Date();
     const { item, result, changes } = await calculateAndUpsertOrderItem(orderItemId, authContext, session, automatic);
-    const batchIds = claim?.batchIds || (importBatchId ? [importBatchId] : []);
+    const batchIds = claim?.batchIds || [];
     let verifiedBatches = 0;
     if (!claim || await requests.complete(claim, checkedAt, session)) {
       for (const batchId of batchIds) {
@@ -1030,7 +1030,11 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
     return result;
   };
   const item = await loadOrderItem(orderItemId, 'orderId');
-  return withOrderGuard(item.orderId, work);
+  const result = await withOrderGuard(item.orderId, work);
+  if (!durableJob && importBatchId) {
+    await financeImportRepository.markImportBatchRecalculationCompleted(importBatchId, orderItemId);
+  }
+  return result;
 }
 
 async function recordFailedRequest(orderItemId, version, error) {
