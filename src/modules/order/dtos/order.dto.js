@@ -624,13 +624,26 @@ function toWorkbenchTableItem(row, order) {
   };
 }
 
+// Personal seller workbench rows already contain only items matching the seller's SKU prefix.
+// Own and team grants cannot be inferred from a shop-only check on the client.
+function sellerItemAccess(auth, order) {
+  if (!auth?.actionRbac) return null;
+  const authPublic = require('../../auth/public');
+  if (!authPublic.personalSellerAccountId?.(auth)) return null;
+  const permits = (code) => canReadOrderField(auth, order, code)
+    || authPublic.allowedScopes(auth, code).some(({ scopeType }) => scopeType === 'own' || scopeType === 'team');
+  return { read: permits('ORDERS:READ'), editNote: permits('ORDERS:UPDATE_CS_NOTE') };
+}
+
 function toOrderWorkbenchDto(result = {}, view, auth) {
   return {
     ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: (result.items || []).map((row) => {
+      const sellerAccess = sellerItemAccess(auth, row.order);
       const table = view === 'table' || (auth?.actionPolicy === 'ORDERS:LIST'
-        && !canReadOrderField(auth, row.order, 'ORDERS:READ'));
+        && !sellerAccess?.read && !canReadOrderField(auth, row.order, 'ORDERS:READ'));
       const order = table ? toWorkbenchTableOrder(row) : toWorkbenchOrder(row);
+      if (sellerAccess) order.sellerAccess = sellerAccess;
       const items = (row.items || []).map((item) => table
         ? toWorkbenchTableItem(item, row.order) : toWorkbenchItem({ ...item, order: row.order }));
       if (!canReadPii(auth, order)) {

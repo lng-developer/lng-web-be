@@ -1,6 +1,6 @@
 const mongoose = require('mongoose');
 const WorkScore = require('../models/workScore.model');
-const { workScoreStatuses } = require('../constants/workScore.constants');
+const { workScoreSourceTypes, workScoreStatuses } = require('../constants/workScore.constants');
 const { getPaginationOffset, normalizePagination } = require('../../../shared/utils/pagination');
 const { buildCaseInsensitiveContainsRegex } = require('../../../shared/utils/search');
 
@@ -132,4 +132,32 @@ function adjust(id, expectedVersion, patch) {
   ).lean();
 }
 
-module.exports = { adjust, findById, findBySourceKey, list, summarize, upsertSourceScore };
+// Match the complete unique source key. Expose only the current values needed by Design.
+function designScoreLookup() {
+  return {
+    $lookup: {
+      from: WorkScore.collection.name,
+      let: { task: '$taskId', unit: '$submissionId', asset: '$assetId' },
+      pipeline: [
+        { $match: {
+          sourceType: workScoreSourceTypes.DESIGN_SUBMISSION,
+          $expr: { $and: [
+            { $eq: ['$sourceTaskId', '$$task'] },
+            { $eq: ['$sourceUnitId', '$$unit'] },
+            { $eq: ['$assetId', '$$asset'] },
+          ] },
+        } },
+        { $project: {
+          _id: 0, finalPoints: 1, scoreLevel: 1, status: 1, updatedAt: 1,
+          lastChange: { $last: '$adjustments' },
+          lastOverride: { $last: { $filter: {
+            input: '$adjustments', as: 'a', cond: { $eq: ['$$a.type', 'OVERRIDE'] },
+          } } },
+        } },
+      ],
+      as: 'currentScore',
+    },
+  };
+}
+
+module.exports = { adjust, designScoreLookup, findById, findBySourceKey, list, summarize, upsertSourceScore };

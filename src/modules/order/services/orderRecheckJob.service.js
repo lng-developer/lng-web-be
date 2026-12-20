@@ -130,8 +130,11 @@ async function processRecheckJob(jobId) {
   try {
     if (authPublic.actionRbacEnabled?.() && job.requestedBy) {
       const account = await authPublic.getCurrentAccount(job.requestedBy);
-      const projected = authPublic.projectAction(authPublic.buildAuthContext(account), actionsByType[job.type],
-        [permissionsByType[job.type], ...(manual ? ['MAPPING:READ'] : [])]);
+      // Production reads the plan and customization in the recheck scope only.
+      const permissions = [permissionsByType[job.type]];
+      if (manual || job.type === 'PRODUCTION') permissions.push('MAPPING:READ');
+      if (job.type === 'PRODUCTION') permissions.push('ORDERS:READ');
+      const projected = authPublic.projectAction(authPublic.buildAuthContext(account), actionsByType[job.type], permissions);
       assertCanRequest(job.type, job.shopId, projected);
       authContext = { ...projected, source: authContext.source };
     }

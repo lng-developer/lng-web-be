@@ -1,10 +1,12 @@
 const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 jest.mock('../../../src/modules/order/services/orderWorkbenchProjection.service', () => ({
   rebuildOrderWorkbenchProjection: jest.fn(),
 }));
 
+jest.mock('../../../src/modules/hr/public', () => ({ listEmployeeProfilesByEmployeeCodes: jest.fn() }));
+const hrPublic = require('../../../src/modules/hr/public');
 const Order = require('../../../src/modules/order/models/order.model');
 const OrderItem = require('../../../src/modules/order/models/orderItem.model');
 const sellerBackfill = require('../../../src/modules/order/services/orderSellerBackfill.service');
@@ -18,7 +20,7 @@ const scope = { shopId: String(shopId), salesChannelCode: 'AMAZON', marketplaceC
 
 let mongodb;
 beforeAll(async () => {
-  mongodb = await MongoMemoryServer.create();
+  mongodb = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
   await mongoose.connect(mongodb.getUri());
 });
 
@@ -64,7 +66,7 @@ test('pages matching current and original SKU only for eligible orders in scope'
   expect(await sellerBackfill.pageSellerBackfillItems({ ...query, afterId: second.itemId })).toEqual([]);
 });
 
-test('persists only the seller change and provenance, then repairs projection when the job retries', async () => {
+test('updates all SKU assignments atomically and repairs projection on retry', async () => {
   const { itemId, orderId } = await insertItem('J2605-PRODUCT', from, {
     externalData: { originalSku: 'J2522-PRODUCT', platform: { value: 'preserved' } },
   });
@@ -79,8 +81,22 @@ test('persists only the seller change and provenance, then repairs projection wh
     ruleId: String(newId()),
     sourceSeller: 'J2605',
   };
+  const previous = newId();
+  const next = newId();
+  const other = newId();
+  await Order.updateOne({ _id: orderId }, { assignedStaffIds: [previous, other] });
+  const sibling = await OrderItem.findById(itemId).lean();
+  await OrderItem.collection.insertOne({ ...sibling, _id: newId(), externalItemId: '2', sku: 'J2511-OTHER' });
+  hrPublic.listEmployeeProfilesByEmployeeCodes.mockRejectedValueOnce(new Error('HR unavailable'))
+    .mockResolvedValue([{ accountId: next }, { accountId: other }, { accountId: next }]);
+  await expect(sellerBackfill.applySellerBackfillSku(request)).rejects.toThrow('HR unavailable');
+  expect((await OrderItem.findById(itemId).lean()).sku).toBe(request.expectedSku);
+  expect((await Order.findById(orderId).lean()).assignedStaffIds).toEqual([previous, other]);
+  expect(projection.rebuildOrderWorkbenchProjection).not.toHaveBeenCalled();
   projection.rebuildOrderWorkbenchProjection.mockRejectedValueOnce(new Error('projection unavailable'));
   await expect(sellerBackfill.applySellerBackfillSku(request)).rejects.toThrow('projection unavailable');
+  expect(hrPublic.listEmployeeProfilesByEmployeeCodes).toHaveBeenCalledWith(expect.arrayContaining(['J2504', 'J2511']));
+  expect((await Order.findById(orderId).lean()).assignedStaffIds).toEqual([next, other]);
   const saved = await OrderItem.findById(itemId).lean();
   expect(saved).toMatchObject({
     sku: 'J2504-PRODUCT',

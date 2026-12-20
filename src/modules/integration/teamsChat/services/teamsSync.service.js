@@ -36,6 +36,25 @@ function parseResource(resource = '') {
   };
 }
 
+async function linkCurrentAccount(accountId) {
+  const { account } = await authPublic.getCurrentAccount(accountId);
+  if (!account?.microsoftId || !account.email) {
+    throw new AppError('Sign in with Microsoft first', 409, true, errorCodes.CONFLICT_ERROR);
+  }
+  const existing = await teamsUserMappingRepository.findByAccountId(accountId);
+  if (existing?.entraUserId === account.microsoftId) return existing;
+  if (!existing) {
+    try {
+      return await teamsUserMappingRepository.linkVerifiedIdentity({
+        accountId, entraUserId: account.microsoftId, email: account.email,
+      });
+    } catch (err) {
+      if (err.code !== 11000) throw err;
+    }
+  }
+  throw new AppError('Teams account is already linked', 409, true, errorCodes.CONFLICT_ERROR);
+}
+
 async function linkUserWithEntra({ accountId, entraUserId, email, displayName, userType = TEAMS_USER_TYPES.INTERNAL, tenantId = null, refreshToken = null }) {
   const encryptedRefreshToken = refreshToken ? cryptoService.encrypt(refreshToken) : undefined;
   return teamsUserMappingRepository.upsertMapping({
@@ -736,6 +755,7 @@ module.exports = {
   stripHtml,
   parseResource,
   linkUserWithEntra,
+  linkCurrentAccount,
   resolveUserEntraId,
   resolveAccountForEntraUser,
   resolveTeamsChat,

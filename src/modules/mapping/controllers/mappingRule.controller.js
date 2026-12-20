@@ -23,86 +23,41 @@ const {
 } = require('../validators/mappingRule.validator');
 const { assertValid } = require('./requestValidation');
 
-async function listNormalizationRules(req, res) {
-  const query = assertValid(listNormalizationRulesQuerySchema, req.query);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.listNormalizationRules(query, req.auth),
-  });
+// Keep the three permission boundaries while sharing one attribute rule implementation.
+function attributeHandlers(createSchema, updateSchema, filter = {}) {
+  return {
+    async list(req, res) {
+      const query = assertValid(listNormalizationRulesQuerySchema, req.query);
+      const data = await service.listNormalizationRules({ ...query, ...filter }, req.auth);
+      res.status(httpStatus.OK).json({ success: true, data });
+    },
+    async create(req, res) {
+      const payload = assertValid(createSchema, req.body);
+      const data = await service.createNormalizationRule(payload, req.auth);
+      res.status(httpStatus.CREATED).json({ success: true, data });
+    },
+    async update(req, res) {
+      const payload = assertValid(updateSchema, req.body);
+      const data = await service.updateNormalizationRule(req.params.id, payload, req.auth);
+      res.status(httpStatus.OK).json({ success: true, data });
+    },
+  };
 }
 
-async function listSemanticRules(req, res) {
-  const query = assertValid(listNormalizationRulesQuerySchema, req.query);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.listNormalizationRules({ ...query, matchTarget: 'LABEL' }, req.auth),
-  });
-}
-
-async function listValueAliases(req, res) {
-  const query = assertValid(listNormalizationRulesQuerySchema, req.query);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.listNormalizationRules({
-      ...query,
-      hasNormalizedValue: true,
-      matchTarget: 'VALUE',
-    }, req.auth),
-  });
-}
+const {
+  list: listNormalizationRules, create: createNormalizationRule, update: updateNormalizationRule,
+} = attributeHandlers(createNormalizationRuleSchema, updateNormalizationRuleSchema);
+const {
+  list: listSemanticRules, create: createSemanticRule, update: updateSemanticRule,
+} = attributeHandlers(createSemanticRuleSchema, updateSemanticRuleSchema, { matchTarget: 'LABEL' });
+const {
+  list: listValueAliases, create: createValueAlias, update: updateValueAlias,
+} = attributeHandlers(createValueAliasSchema, updateValueAliasSchema, { matchTarget: 'VALUE', hasNormalizedValue: true });
 
 async function getNormalizationRule(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.getNormalizationRule(req.params.id, req.auth),
-  });
-}
-
-async function createNormalizationRule(req, res) {
-  const payload = assertValid(createNormalizationRuleSchema, req.body);
-  res.status(httpStatus.CREATED).json({
-    success: true,
-    data: await service.createNormalizationRule(payload, req.auth),
-  });
-}
-
-async function createSemanticRule(req, res) {
-  const payload = assertValid(createSemanticRuleSchema, req.body);
-  res.status(httpStatus.CREATED).json({
-    success: true,
-    data: await service.createNormalizationRule(payload, req.auth),
-  });
-}
-
-async function createValueAlias(req, res) {
-  const payload = assertValid(createValueAliasSchema, req.body);
-  res.status(httpStatus.CREATED).json({
-    success: true,
-    data: await service.createNormalizationRule(payload, req.auth),
-  });
-}
-
-async function updateNormalizationRule(req, res) {
-  const payload = assertValid(updateNormalizationRuleSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.updateNormalizationRule(req.params.id, payload, req.auth),
-  });
-}
-
-async function updateSemanticRule(req, res) {
-  const payload = assertValid(updateSemanticRuleSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.updateNormalizationRule(req.params.id, payload, req.auth),
-  });
-}
-
-async function updateValueAlias(req, res) {
-  const payload = assertValid(updateValueAliasSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.updateNormalizationRule(req.params.id, payload, req.auth),
   });
 }
 

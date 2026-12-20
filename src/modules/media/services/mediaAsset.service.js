@@ -727,8 +727,27 @@ async function findAssetIdsByOriginalFilename(search, limit) {
   return repository.findIdsByOriginalFilename(normalizeSearchTerm(search), limit);
 }
 
-async function listAssets(query) {
-  return repository.list(query);
+async function canUseAsset(asset, auth, actionPolicy) {
+  if (!authPublic.canAction(auth, actionPolicy)) return false;
+  try {
+    await assertAssetReadAccess(asset, { ...auth, actionPolicy });
+    return true;
+  } catch (error) {
+    if (error.statusCode === httpStatus.FORBIDDEN) return false;
+    throw error;
+  }
+}
+
+async function listAssets(query, auth) {
+  const page = await repository.list(query);
+  if (!auth?.actionRbac) return page;
+  const items = await Promise.all(page.items.map(async (asset) => ({
+    ...asset,
+    canRead: await canUseAsset(asset, auth, 'MEDIA:READ'),
+    canDownload: (!asset.uploadStatus || asset.uploadStatus === 'READY')
+      && await canUseAsset(asset, auth, 'MEDIA:DOWNLOAD'),
+  })));
+  return { ...page, items };
 }
 
 async function readAssetBuffer(assetId) {

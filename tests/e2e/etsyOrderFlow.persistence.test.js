@@ -86,6 +86,31 @@ afterEach(() => {
   }
 });
 
+async function runScopedRecheck(orderItemId, type, { workerScopes } = {}) {
+  const authPort = require('../../src/modules/auth/public');
+  const worker = require('../../src/modules/order/services/orderRecheckJob.service');
+  const route = 'POST /api/' + type.toLowerCase() + '/order-items/:orderItemId/recheck';
+  const [action, legacy] = require('../../src/modules/auth/constants/actionRoutes')[route];
+  const actor = {
+    account: { _id: new mongoose.Types.ObjectId() }, roles: [], permissions: [],
+    scopes: [{ scopeType: 'shop', scopeId: shop._id, permissions: [action] }],
+  };
+  const previous = process.env.ACTION_RBAC_ENABLED;
+  const current = jest.spyOn(authPort, 'getCurrentAccount').mockResolvedValue({ ...actor, scopes: workerScopes ?? actor.scopes });
+  try {
+    process.env.ACTION_RBAC_ENABLED = 'true';
+    const ctx = authPort.projectAction(authPort.buildAuthContext(actor), action, legacy.split('+'));
+    const job = await orderPort.requestRecheckJob(String(orderItemId), type, ctx);
+    const result = await worker.processRecheckJob(job.id);
+    expect(result.status).toBe('COMPLETED');
+    expect(String(current.mock.calls[0][0])).toBe(String(actor.account._id));
+  } finally {
+    current.mockRestore();
+    if (previous === undefined) delete process.env.ACTION_RBAC_ENABLED;
+    else process.env.ACTION_RBAC_ENABLED = previous;
+  }
+}
+
 async function importRows(rows = [fixture.etsyRow()]) {
   const result = await importer.importEtsySoldOrderItems({
     buffer: fixture.csvBuffer(rows), originalFilename: 'synthetic-etsy.csv', mimeType: 'text/csv',
@@ -227,7 +252,7 @@ test('cancelled reimport persists refund and blocks production, including after 
   await expect(production.createOrRecheckTaskForOrderItem(String(item._id), auth)).rejects.toThrow(/cancel|review/i);
 });
 
-test('configured mapping produces a production task with customization; cancellation with work requires review', async () => {
+async function prepareVendorSelection() {
   const row = fixture.etsyRow({ SKU: 'J9999-ORNAMENT-151026-001' });
   await importRows([row]);
   const item = await Item.findOne().lean();
@@ -242,17 +267,48 @@ test('configured mapping produces a production task with customization; cancella
   const vendor = await Vendor.create({ code: 'TEST_VENDOR', name: 'No network vendor', fulfillmentType: 'POD' });
   const product = await VendorProduct.create({ vendorId: vendor._id, productTypeGroupId: group._id, code: 'ORNAMENT', name: 'Test ornament' });
   const cost = await CostCenter.create({ vendorId: vendor._id, vendorProductId: product._id, code: 'TEST_COST', name: 'Test cost', baseCostAmount: 500, currency: 'USD' });
-  const plan = await mapping.selectFulfillmentPlan(String(item._id), { vendorProductId: String(product._id), vendorCostCenterId: String(cost._id) }, auth);
+  const selection = { vendorProductId: String(product._id), vendorCostCenterId: String(cost._id) };
+  return { row, item, variant, task, selection };
+}
+
+test('a scoped production retry recovers an interrupted handoff after mapping without manually marking Ready', async () => {
+  const { item, task, selection } = await prepareVendorSelection();
+  await approvePsd(task.id);
+  const interrupted = jest.spyOn(production, 'createOrRecheckTaskForOrderItem').mockRejectedValueOnce(new Error('Interrupted handoff'));
+  try {
+    await expect(mapping.selectFulfillmentPlan(String(item._id), selection, auth, { waitForSideEffects: true }))
+      .rejects.toThrow('Interrupted handoff');
+  } finally {
+    interrupted.mockRestore();
+  }
+  expect(await ProductionTask.countDocuments({ orderItemId: item._id })).toBe(0);
+  expect((await Item.findById(item._id).lean()).status).toBe('FULFILLMENT_READY');
+  await runScopedRecheck(item._id, 'PRODUCTION');
+  expect((await Item.findById(item._id).lean()).status).toBe('NEED_PRODUCTION');
+  expect((await ProductionTask.findOne({ orderItemId: item._id }).lean()).status).toBe('NEED_SCALE');
+});
+
+test('manual vendor selection automatically starts production and recovers a missing PSD without a Ready action', async () => {
+  const { row, item, variant, task, selection } = await prepareVendorSelection();
+  const plan = await mapping.selectFulfillmentPlan(String(item._id), selection, auth, { waitForSideEffects: true });
   expect(plan.status).toBe('READY');
-  await orderPort.markFulfillmentReady(String(item._id), { system: true, permissions: ['ORDERS:WRITE'] });
-  await production.createOrRecheckTaskForOrderItem(String(item._id), auth);
+  expect((await Item.findById(item._id).lean()).status).toBe('NEED_PRODUCTION');
   const blockedTask = await ProductionTask.findOne({ orderItemId: item._id }).lean();
   expect(blockedTask.status).toBe('BLOCKED');
   expect(blockedTask.blockers).toContain('PSD_MISSING');
+  await runScopedRecheck(item._id, 'MAPPING');
+  expect((await ProductionTask.findById(blockedTask._id).lean()).status).toBe('BLOCKED');
+  // A grant revoked or moved to another shop after enqueue must fail before updating the task.
+  for (const workerScopes of [[], [{ scopeType: 'shop', scopeId: new mongoose.Types.ObjectId(), permissions: ['PRODUCTION:RECHECK'] }]]) {
+    await expect(runScopedRecheck(item._id, 'PRODUCTION', { workerScopes })).rejects.toMatchObject({ statusCode: 403 });
+    expect((await ProductionTask.findById(blockedTask._id).lean()).status).toBe('BLOCKED');
+  }
   await approvePsd(task.id);
-  await production.createOrRecheckTaskForOrderItem(String(item._id), auth);
+  expect((await ProductionTask.findById(blockedTask._id).lean()).status).toBe('NEED_SCALE');
+  await runScopedRecheck(item._id, 'PRODUCTION');
   const productionTask = await ProductionTask.findOne({ orderItemId: item._id }).lean();
-  expect(productionTask).not.toBeNull();
+  expect(productionTask.status).toBe('NEED_SCALE');
+  expect(await ProductionTask.countDocuments({ orderItemId: item._id })).toBe(1);
   expect(productionTask.blockers).not.toContain('PSD_MISSING');
   expect(String(productionTask._id)).toBe(String(blockedTask._id));
   expect(String(productionTask.listingVariantId)).toBe(String(variant._id));

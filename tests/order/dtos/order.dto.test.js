@@ -8,6 +8,23 @@ const {
 } = require('../../../src/modules/order/dtos/order.dto');
 
 describe('order.dto', () => {
+  test.each([
+    ['shop', 'shop-a', true],
+    ['shop', 'shop-b', false],
+    ['team', 'team-a', true],
+    ['own', null, true],
+  ])('shows Seller Note access for the personal seller scope %s %s', (scopeType, scopeId, editNote) => {
+    const auth = {
+      actionRbac: true, actionPolicy: 'ORDERS:LIST', accountId: 'seller', roles: ['SALES'],
+      permissions: ['ORDERS:READ'], scopes: [{ scopeType, scopeId, permissions: ['ORDERS:UPDATE_CS_NOTE'] }],
+    };
+    const rows = { items: [{ order: { shopId: 'shop-a' }, items: [] }] };
+    const [row] = toOrderWorkbenchDto(rows, 'table', auth).items;
+    expect(row.order.sellerAccess).toEqual({ read: true, editNote });
+    expect(toOrderWorkbenchDto(rows, 'table', { ...auth, roles: [] }).items[0].order)
+      .not.toHaveProperty('sellerAccess');
+  });
+
   test('action RBAC redacts PII in every order view outside the granted shop', () => {
     const auth = { actionRbac: true, scopes: [{ scopeType: 'shop', scopeId: 'A', permissions: ['ORDERS:READ_PII'] }] };
     const order = { shopId: 'B', buyer: { name: 'private' }, shippingAddress: { city: 'private' },

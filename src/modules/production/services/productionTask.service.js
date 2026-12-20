@@ -25,7 +25,6 @@ const auditPublic = require('../../audit/public');
 const workScorePublic = require('../../workScore/public');
 const {
   productionBlockers,
-  productionCsStatuses,
   productionPermissions,
   productionQcStatuses,
   productionScaleStatuses,
@@ -269,13 +268,6 @@ function canReadProductionQueue(authContext = {}) {
     || hasTeamQueueScope(authContext);
 }
 
-function isAssignedScaleWorker(task = {}, authContext = {}) {
-  return Boolean(authContext.accountId)
-    && toId(task.csAssigneeId) === String(authContext.accountId)
-    && (hasPermission(authContext, productionPermissions.SCALE_WORK)
-      || hasAnyScopedPermission(authContext, [productionPermissions.SCALE_WORK]));
-}
-
 function getScopedShopIds(authContext = {}, permissions) {
   const requiredPermissions = Array.isArray(permissions) ? permissions : [permissions];
   return [...new Set((authContext.scopes || [])
@@ -315,21 +307,21 @@ async function teamScopedDesignAccountIds(authContext = {}) {
   return authPublic.listTeamScopedAccountIds(authContext, [DESIGN_WORK_PERMISSION, DESIGN_REVIEW_PERMISSION]);
 }
 
-function isAssignedDesigner(task, authContext = {}) {
+function isAssignedScaleWorker(task, authContext = {}) {
+  const permissions = [DESIGN_WORK_PERMISSION, productionPermissions.SCALE_WORK];
   return Boolean(authContext.accountId)
     && toId(task.assignedDesignUserId) === String(authContext.accountId)
-    && (hasPermission(authContext, DESIGN_WORK_PERMISSION)
-      || hasAnyScopedPermission(authContext, [DESIGN_WORK_PERMISSION]));
+    && (hasAnyPermission(authContext, permissions) || hasAnyScopedPermission(authContext, permissions));
 }
 
 function assertCanScaleTask(task, authContext) {
   if (authContext?.actionRbac && !authContext.system) {
     if (SCALE_WORK_PERMISSIONS.some(permission => canAccessScopedShop(authContext, permission, task.shopId))) return;
-    const assigned = isAssignedDesigner(task, authContext) || isAssignedScaleWorker(task, authContext);
+    const assigned = isAssignedScaleWorker(task, authContext);
     if (assigned && authContext.scopes?.some(scope => ['own', 'team'].includes(scope.scopeType))) return;
     throw forbidden();
   }
-  if (isAssignedDesigner(task, authContext) || isAssignedScaleWorker(task, authContext)) return;
+  if (isAssignedScaleWorker(task, authContext)) return;
   assertCanAccessShopAny(task.shopId, SCALE_WORK_PERMISSIONS, authContext);
 }
 
@@ -389,12 +381,9 @@ function emptyTaskSummary() {
     readyToSendVendor: 0,
     addressInvalid: 0,
     failed: 0,
-    csUnassigned: 0,
-    csAssigned: 0,
     byScaleStatus: {},
     byQcStatus: {},
     byAssignmentStatus: {},
-    byCsStatus: {},
     bySalesChannelCode: {},
     blockers: {},
   };
@@ -449,8 +438,8 @@ async function applyReadScope(query, authContext) {
     hasAnyPermission(authContext, [productionPermissions.SCALE_WORK])
     || hasAnyTeamScopedPermission(authContext, [productionPermissions.SCALE_WORK])
   )) {
-    if (query.csAssigneeId && String(query.csAssigneeId) !== String(authContext.accountId)) return null;
-    return { ...query, csAssigneeId: authContext.accountId };
+    if (query.assignedDesignUserId && String(query.assignedDesignUserId) !== String(authContext.accountId)) return null;
+    return { ...query, assignedDesignUserId: authContext.accountId };
   }
 
   if (hasAnyGlobalPermission(authContext, PRODUCTION_QUEUE_READ_PERMISSIONS)) return query;
@@ -527,7 +516,6 @@ function collectProductionUserIds(tasks = []) {
   return unique(tasks.flatMap((task) => [
     toId(task?.assignedDesignUserId),
     toId(task?.qcBy),
-    toId(task?.csAssigneeId),
     toId(task?.orderSnapshot?.assignedStaffId),
   ]));
 }
@@ -584,7 +572,6 @@ async function attachProductionUsers(tasks = []) {
     ...task,
     scaleByUser: profileByAccountId.get(toId(task.assignedDesignUserId)) || null,
     qcByUser: profileByAccountId.get(toId(task.qcBy)) || null,
-    csAssigneeUser: profileByAccountId.get(toId(task.csAssigneeId)) || null,
     orderOwnerUser: profileByAccountId.get(toId(task.orderSnapshot?.assignedStaffId)) || null,
     sellerUser: sellerByEmployeeCode.get(String(parseEmployeeCodeFromSku(task.orderItemSnapshot?.sku)).toUpperCase()) || null,
   } : task));
@@ -1331,8 +1318,8 @@ async function triggerVendorSubmissionForReadyTask(taskId, authContext) {
   }
 }
 
-async function attachVendorSubmissions(tasks = []) {
-  const taskIds = unique(tasks.map(toId));
+async function attachVendorSubmissions(tasks = [], include) {
+  const taskIds = unique((include ? tasks.filter(include) : tasks).map(toId));
   if (!taskIds.length) return tasks;
   try {
     const vendorSubmissionPublic = require('../../vendorSubmission/public');
@@ -1798,10 +1785,6 @@ async function createOrRecheckTaskForOrderItem(orderItemId, authContext, {
           assignedDesignUserId: null,
           assignedAt: null,
           designNote: null,
-          csAssigneeId: null,
-          csAssignedBy: null,
-          csAssignedAt: null,
-          csStatus: productionCsStatuses.UNASSIGNED,
           csNote: item.csNote ?? null,
           qcBy: null,
           qcAt: null,
@@ -2158,7 +2141,7 @@ async function getTasksByOrderId(orderId, authContext) {
 function taskMatchesScopedReadQuery(task = {}, query = {}) {
   if (query.sellerOrderItemIds && !query.sellerOrderItemIds.map(String).includes(toId(task.orderItemId))) return false;
   if (query.qcTeamAccountIds) {
-    const contributors = [task.assignedDesignUserId, task.csAssigneeId,
+    const contributors = [task.assignedDesignUserId,
       ...(task.fileChecks || []).map((check) => check.outputWorkerId)].map(toId).filter(Boolean);
     const canReadQc = contributors.some((id) => query.qcTeamAccountIds.map(String).includes(id))
       || (query.qcReadShopIds || []).map(String).includes(toId(task.shopId));
@@ -2176,10 +2159,6 @@ function taskMatchesScopedReadQuery(task = {}, query = {}) {
     query.assignedDesignUserIds?.length
     && !query.assignedDesignUserIds.map(String).includes(toId(task.assignedDesignUserId))
     && !(query.includeUnassignedDesignUser && !toId(task.assignedDesignUserId))
-  ) return false;
-  if (
-    Object.prototype.hasOwnProperty.call(query, 'csAssigneeId')
-    && toId(task.csAssigneeId) !== String(query.csAssigneeId)
   ) return false;
   if (
     query.scaleQueueOnly
@@ -2201,7 +2180,9 @@ async function canReadTaskById(taskId, authContext = {}) {
 }
 
 async function canReadAssignedTaskInputAsset(assetId, authContext = {}) {
-  if (!assetId || !isAssignedDesigner({ assignedDesignUserId: authContext.accountId }, authContext)) return false;
+  if (!assetId || !authContext.accountId) return false;
+  if (!hasPermission(authContext, DESIGN_WORK_PERMISSION)
+    && !hasAnyScopedPermission(authContext, [DESIGN_WORK_PERMISSION])) return false;
   return Boolean(await repository.findAssignedTaskReferencingInputAsset(assetId, authContext.accountId));
 }
 
@@ -2255,15 +2236,6 @@ function normalizeListQuery(query = {}) {
   if (query.qcBy) {
     assertValidObjectId(query.qcBy, 'qcBy');
     result.qcBy = query.qcBy;
-  }
-  if (query.csUnassigned === true || query.csUnassigned === 'true') {
-    result.csAssigneeId = null;
-  } else if (query.csAssigneeId) {
-    assertValidObjectId(query.csAssigneeId, 'csAssigneeId');
-    result.csAssigneeId = query.csAssigneeId;
-  }
-  if (query.csStatus) {
-    result.csStatus = String(query.csStatus).trim().toUpperCase();
   }
   if (query.sellerCode) result.sellerCode = String(query.sellerCode).trim().toUpperCase();
   if (query.tab) result.tab = String(query.tab).trim().toUpperCase();
@@ -2351,14 +2323,16 @@ async function taskListDtos(rows, authContext, { table, isQcView, forCsv }) {
     attachShops(baseItems),
     attachProductionUsers(baseItems),
     attachListingVariantScaleDifficulties(baseItems),
-    isQcView || table ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems),
+    isQcView ? Promise.resolve(baseItems) : attachVendorSubmissions(baseItems, table
+      ? task => task.status === productionTaskStatuses.READY_TO_SEND_VENDOR
+        && authPublic.canAction(authContext, 'PRODUCTION:MARK_SENT', { scopeType: 'shop', scopeId: task.shopId })
+      : undefined),
   ]);
   const items = baseItems.map((item, index) => ({
     ...item,
     shop: shopItems[index]?.shop ?? item.shop ?? null,
     scaleByUser: userItems[index]?.scaleByUser ?? item.scaleByUser ?? null,
     qcByUser: userItems[index]?.qcByUser ?? item.qcByUser ?? null,
-    csAssigneeUser: userItems[index]?.csAssigneeUser ?? item.csAssigneeUser ?? null,
     orderOwnerUser: userItems[index]?.orderOwnerUser ?? item.orderOwnerUser ?? null,
     sellerUser: userItems[index]?.sellerUser ?? item.sellerUser ?? null,
     listingSnapshot: difficultyItems[index]?.listingSnapshot || item.listingSnapshot,
@@ -2493,7 +2467,7 @@ async function addManualFileCheck(taskId, payload = {}, authContext) {
     }
     const appended = await repository.appendFileCheckIfMutable(taskId, fileCheck, {
       session,
-      ...(isAssignedDesigner(task, authContext) ? { assignedDesignUserId: authContext.accountId } : {}),
+      ...(isAssignedScaleWorker(task, authContext) ? { assignedDesignUserId: authContext.accountId } : {}),
     });
     if (!appended) throw conflict('Production file check changed concurrently');
     const aggregate = aggregateStatus(appended.fileChecks || []);
@@ -2594,7 +2568,7 @@ async function uploadScaledFileForTask(task, fileCheckId, mediaAssetId, authCont
     const changed = await repository.updateFileCheckOutputIfMutable(
       toId(task), fileCheckId, expected, checkPatch, {
         session,
-        ...(isAssignedDesigner(task, authContext) ? { assignedDesignUserId: authContext.accountId } : {}),
+        ...(isAssignedScaleWorker(task, authContext) ? { assignedDesignUserId: authContext.accountId } : {}),
       },
     );
     if (!changed) throw conflict('Scaled output changed concurrently');
@@ -2646,7 +2620,7 @@ async function submitScaleForQc(taskId, authContext = {}) {
   const updated = await commitProductionMutation({
     task,
     filter: { status: task.status, qcStatus: task.qcStatus, fileChecks: task.fileChecks || [],
-      ...(isAssignedDesigner(task, authContext) ? { assignedDesignUserId: authContext.accountId } : {}),
+      ...(isAssignedScaleWorker(task, authContext) ? { assignedDesignUserId: authContext.accountId } : {}),
     },
     patch: { ...aggregate, fileChecks },
     eventType: 'PRODUCTION_SCALE_SUBMITTED_QC',
@@ -2839,76 +2813,6 @@ async function assignDesignTask(taskId, payload = {}, authContext) {
   return toProductionTaskDto(updated, authContext);
 }
 
-async function assignCsTask(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
-  if (authContext?.actionRbac && !authContext.system) {
-    await assertActionAssignment(task, payload.csAssigneeId, authContext, [productionPermissions.WRITE, productionPermissions.SCALE_ASSIGN]);
-    if ('csNote' in payload && !authPublic.canAction(authContext, 'PRODUCTION:UPDATE_CS_NOTE',
-      { scopeType: 'shop', scopeId: task.shopId })) throw forbidden();
-  } else if (!hasAnyTeamScopedPermission(authContext, [productionPermissions.WRITE, productionPermissions.SCALE_ASSIGN])) {
-    assertCanAccessShopAny(task.shopId, [productionPermissions.WRITE, productionPermissions.SCALE_ASSIGN], authContext);
-  }
-  const assigneeId = payload.csAssigneeId || null;
-
-  if (!assigneeId) {
-    const patch = {
-      csAssigneeId: null,
-      csAssignedBy: null,
-      csAssignedAt: null,
-      csStatus: productionCsStatuses.UNASSIGNED,
-    };
-    if (Object.prototype.hasOwnProperty.call(payload, 'csNote')) {
-      patch.csNote = payload.csNote || null;
-    }
-    const noteChanged = Object.prototype.hasOwnProperty.call(payload, 'csNote')
-      && (task.csNote || null) !== (payload.csNote || null);
-    if (!task.csAssigneeId && task.csStatus === productionCsStatuses.UNASSIGNED && !noteChanged) return toProductionTaskDto(task, authContext);
-    const updated = await commitProductionMutation({
-      task,
-      filter: {
-        csAssigneeId: task.csAssigneeId || null,
-        csStatus: task.csStatus,
-        ...(Object.prototype.hasOwnProperty.call(patch, 'csNote') ? { csNote: task.csNote || null } : {}),
-      },
-      patch,
-      eventType: 'PRODUCTION_CS_UNASSIGNED', action: 'PRODUCTION_CS_UNASSIGNED', authContext,
-      changes: { csAssigneeId: { from: toId(task.csAssigneeId), to: null } }, metadata: { noteChanged },
-    });
-    return toProductionTaskDto(updated, authContext);
-  }
-
-  assertValidObjectId(assigneeId, 'csAssigneeId');
-  await assertAssignableAccount(
-    assigneeId,
-    authContext?.actionRbac ? 'PRODUCTION:ATTACH_OUTPUT' : [DESIGN_WORK_PERMISSION, productionPermissions.SCALE_WORK],
-    'Assigned user is not eligible for production CS tasks',
-  );
-  const patch = {
-    csAssigneeId: assigneeId,
-    csAssignedBy: authContext?.accountId || null,
-    csAssignedAt: new Date(),
-    csStatus: productionCsStatuses.ASSIGNED,
-  };
-  if (Object.prototype.hasOwnProperty.call(payload, 'csNote')) {
-    patch.csNote = payload.csNote || null;
-  }
-  const noteChanged = Object.prototype.hasOwnProperty.call(payload, 'csNote')
-    && (task.csNote || null) !== (payload.csNote || null);
-  if (toId(task.csAssigneeId) === assigneeId && !noteChanged) return toProductionTaskDto(task, authContext);
-  const updated = await commitProductionMutation({
-    task,
-    filter: {
-      csAssigneeId: task.csAssigneeId || null,
-      csStatus: task.csStatus,
-      ...(Object.prototype.hasOwnProperty.call(patch, 'csNote') ? { csNote: task.csNote || null } : {}),
-    },
-    patch,
-    eventType: 'PRODUCTION_CS_ASSIGNED', action: 'PRODUCTION_CS_ASSIGNED', authContext,
-    changes: { csAssigneeId: { from: toId(task.csAssigneeId), to: assigneeId } }, metadata: { noteChanged },
-  });
-  return toProductionTaskDto(updated, authContext);
-}
-
 function toBulkAssignFailure(taskId, error) {
   return {
     taskId,
@@ -2928,27 +2832,6 @@ async function bulkAssignDesignTasks(payload = {}, authContext) {
         assignedDesignUserId: payload.assignedDesignUserId,
         ...(Object.prototype.hasOwnProperty.call(payload, 'designNote')
           ? { designNote: payload.designNote }
-          : {}),
-      }, authContext));
-    } catch (error) {
-      failed.push(toBulkAssignFailure(taskId, error));
-    }
-  }
-
-  return { assigned, failed };
-}
-
-async function bulkAssignCsTasks(payload = {}, authContext) {
-  assertValidObjectId(payload.csAssigneeId, 'csAssigneeId');
-  const assigned = [];
-  const failed = [];
-
-  for (const taskId of payload.taskIds || []) {
-    try {
-      assigned.push(await assignCsTask(taskId, {
-        csAssigneeId: payload.csAssigneeId,
-        ...(Object.prototype.hasOwnProperty.call(payload, 'csNote')
-          ? { csNote: payload.csNote }
           : {}),
       }, authContext));
     } catch (error) {
@@ -2991,55 +2874,16 @@ async function updateDesignNote(taskId, payload = {}, authContext) {
   return toProductionTaskDto(updated, authContext);
 }
 
-async function syncCsNoteFromOrderItem(orderItemId, csNote, authContext = {}) {
+async function syncCsNoteFromOrderItem(orderItemId, csNote, authContext = {}, { session } = {}) {
   assertValidObjectId(orderItemId, 'orderItemId');
-  const task = await repository.findByOrderItem(orderItemId);
+  const task = await repository.findByOrderItem(orderItemId, { session });
   if (!task) return null;
 
   const updated = await repository.updateById(task._id || task.id, {
     csNote: csNote || null,
-  });
-  await appendTaskTimeline(task, 'PRODUCTION_CS_NOTE_SYNCED', authContext);
-  return toProductionTaskDto(updated, authContext);
-}
-
-async function updateCsNote(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
-  assertCanAccessShop(task.shopId, productionPermissions.WRITE, authContext);
-  const csNote = payload.csNote || null;
-  if ((task.csNote || null) === csNote) return toProductionTaskDto(task, authContext);
-  const updated = await commitProductionMutation({
-    task, filter: { csNote: task.csNote || null }, patch: { csNote },
-    eventType: 'PRODUCTION_CS_NOTE_UPDATED', action: 'PRODUCTION_CS_NOTE_UPDATED', authContext,
-    metadata: { notePresent: Boolean(payload.csNote) },
-  });
-  return toProductionTaskDto(updated, authContext);
-}
-
-async function updateCsStatus(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
-  assertCanAccessShop(task.shopId, productionPermissions.WRITE, authContext);
-  const csStatus = String(payload.csStatus || '').trim().toUpperCase();
-  if (![productionCsStatuses.UNASSIGNED, productionCsStatuses.ASSIGNED].includes(csStatus) && !task.csAssigneeId) {
-    throw conflict('CS assignee is required before progressing CS status', { csStatus });
-  }
-  const patch = { csStatus };
-  if (csStatus === productionCsStatuses.UNASSIGNED) {
-    // Clearing the assignee here must require the same grant as PATCH /assign-cs.
-    if (authContext?.actionRbac && !authContext.system && task.csAssigneeId
-      && !authPublic.canAction(authContext, 'PRODUCTION:ASSIGN_CS', { scopeType: 'shop', scopeId: task.shopId })) {
-      throw forbidden();
-    }
-    patch.csAssigneeId = null;
-    patch.csAssignedBy = null;
-    patch.csAssignedAt = null;
-  }
-  if (task.csStatus === csStatus) return toProductionTaskDto(task, authContext);
-  const updated = await commitProductionMutation({
-    task, filter: { csStatus: task.csStatus }, patch,
-    eventType: 'PRODUCTION_CS_STATUS_UPDATED', action: 'PRODUCTION_CS_STATUS_UPDATED', authContext,
-    changes: { csStatus: { from: task.csStatus || null, to: csStatus } },
-  });
+  }, { session });
+  if (!updated) throw conflict('Production task changed concurrently');
+  await appendTaskTimeline(task, 'PRODUCTION_CS_NOTE_SYNCED', authContext, session);
   return toProductionTaskDto(updated, authContext);
 }
 
@@ -3085,7 +2929,7 @@ async function submitQc(taskId, payload = {}, authContext) {
     });
     const updated = await commitProductionMutation({
       task, filter: { qcStatus: task.qcStatus || null, fileChecks: task.fileChecks || [],
-        assignedDesignUserId: task.assignedDesignUserId || null, csAssigneeId: task.csAssigneeId || null },
+        assignedDesignUserId: task.assignedDesignUserId || null },
       patch: {
         fileChecks,
         status: productionTaskStatuses.QC_REJECTED,
@@ -3142,7 +2986,7 @@ async function submitQc(taskId, payload = {}, authContext) {
   });
   const updated = await commitProductionMutation({
     task, filter: { qcStatus: task.qcStatus || null, fileChecks: task.fileChecks || [],
-      assignedDesignUserId: task.assignedDesignUserId || null, csAssigneeId: task.csAssigneeId || null },
+      assignedDesignUserId: task.assignedDesignUserId || null },
     patch: {
       fileChecks,
       status: productionTaskStatuses.READY_TO_SEND_VENDOR,
@@ -3523,7 +3367,6 @@ async function listTaskSummariesByOrderItemIds(orderItemIds = [], authContext) {
     shop: withShops[index]?.shop || null,
     scaleByUser: withUsers[index]?.scaleByUser || null,
     qcByUser: withUsers[index]?.qcByUser || null,
-    csAssigneeUser: withUsers[index]?.csAssigneeUser || null,
     orderOwnerUser: withUsers[index]?.orderOwnerUser || null,
     sellerUser: withUsers[index]?.sellerUser || null,
     vendorSubmission: withVendorSubmissions[index]?.vendorSubmission || null,
@@ -3576,33 +3419,12 @@ async function getScaleAssignees(query = {}, authContext) {
   };
 }
 
-async function getCsAssignees(query = {}, authContext) {
-  if (!canReadProductionQueue(authContext)) {
-    throw forbidden();
-  }
-  const profiles = await hrPublic.listAssignableProfiles({
-    search: query.search,
-    limit: Math.min(Number(query.limit || 50), 100),
-    requiredPermission: authContext?.actionRbac ? 'PRODUCTION:ATTACH_OUTPUT' : DESIGN_WORK_PERMISSION,
-  });
-  const designDepartmentProfiles = await filterDesignDepartmentProfiles(profiles || []);
-  return {
-    items: designDepartmentProfiles.map((profile) => ({
-      id: toId(profile.accountId),
-      fullName: profile.fullName || null,
-      employeeCode: profile.employeeCode || null,
-    })),
-  };
-}
-
 const productionTaskService = {
   syncListingDisplayImage: repository.syncListingDisplayImage,
   addManualFileCheck,
   removeFileCheck,
   addManualScaledOutputFile,
-  assignCsTask,
   assignDesignTask,
-  bulkAssignCsTasks,
   bulkAssignDesignTasks,
   bulkPushVendor,
   canReadTaskById,
@@ -3613,7 +3435,6 @@ const productionTaskService = {
   createOrRecheckTaskForOrderItem,
   exportTasksCsv,
   exportQcTasksExcel,
-  getCsAssignees,
   getTaskById,
   getTasksByOrderId,
   getTaskByOrderItem,
@@ -3635,8 +3456,6 @@ const productionTaskService = {
   summarizeQueueCounts,
   submitQc,
   submitScaleForQc,
-  updateCsNote,
-  updateCsStatus,
   updateDesignNote,
   syncCsNoteFromOrderItem,
   syncCustomizationSnapshot,

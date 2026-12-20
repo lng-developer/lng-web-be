@@ -4,6 +4,7 @@ jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
 }));
 
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({
+  hasSellerSku: jest.fn(),
   findById: jest.fn(),
   findByIdWithOrder: jest.fn(),
   listAllByOrder: jest.fn(),
@@ -15,6 +16,7 @@ jest.mock('../../../src/modules/order/services/orderTimeline.service', () => ({
 }));
 
 jest.mock('../../../src/modules/order/services/orderItemStatusTransition.service', () => ({
+  canTransition: jest.requireActual('../../../src/modules/order/services/orderItemStatusTransition.service').canTransition,
   transitionItemStatus: jest.fn(),
 }));
 
@@ -32,6 +34,9 @@ jest.mock('../../../src/modules/mapping/public', () => ({
   listFulfillmentPlansByOrderItemIds: jest.fn(),
 }));
 jest.mock('../../../src/modules/audit/public', () => ({ record: jest.fn() }));
+jest.mock('../../../src/modules/hr/public', () => ({
+  getEmployeeProfileByAccountId: jest.fn().mockResolvedValue({ employeeCode: 'J2502' }),
+}));
 
 const orderRepository = require('../../../src/modules/order/repositories/order.repository');
 const orderItemRepository = require('../../../src/modules/order/repositories/orderItem.repository');
@@ -81,6 +86,23 @@ describe('orderReadiness.service', () => {
     orderTimelineService.appendTimeline.mockResolvedValue({});
   });
 
+  test.each(['NEW', 'IN_PRODUCTION', 'SENT_TO_VENDOR', 'TRACKING_PENDING'])(
+    'does not report ready for a disallowed transition from %s',
+    async (status) => {
+      orderItemRepository.findByIdWithOrder.mockResolvedValue({ order, item: { ...item, status } });
+      const result = await service.getOrderItemReadiness(orderItemId);
+      expect(result.ready).toBe(false);
+      expect(result.blockingReasons).toContain('ITEM_STATUS_BLOCKED');
+    },
+  );
+
+  test('allows a NEW replacement with inherited customization to become ready', async () => {
+    orderItemRepository.findByIdWithOrder.mockResolvedValue({
+      order, item: { ...item, status: 'NEW', replacementOfOrderItemId: '660000000000000000000402' },
+    });
+    expect((await service.getOrderItemReadiness(orderItemId)).ready).toBe(true);
+  });
+
   test('returns ready when address, customization, issues, and item status pass', async () => {
     const result = await service.getOrderItemReadiness(orderItemId);
 
@@ -94,6 +116,19 @@ describe('orderReadiness.service', () => {
       [orderItemId],
       { system: true, source: 'ORDER_READINESS' },
     );
+  });
+
+  test('checks the selected SKU before returning readiness on a mixed-seller order', async () => {
+    const auth = {
+      accountId: 'seller-a', actionRbac: true, roles: ['SALES'], permissions: ['ORDERS:READ'],
+    };
+    orderItemRepository.hasSellerSku.mockResolvedValue(true);
+    orderItemRepository.findByIdWithOrder.mockResolvedValueOnce({ order, item: { ...item, sku: 'J9999-TEST' } });
+    await expect(service.getOrderItemReadiness(orderItemId, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(mappingPublic.listFulfillmentPlansByOrderItemIds).not.toHaveBeenCalled();
+
+    orderItemRepository.findByIdWithOrder.mockResolvedValueOnce({ order, item: { ...item, sku: 'J2502-TEST' } });
+    await expect(service.getOrderItemReadiness(orderItemId, auth)).resolves.toMatchObject({ ready: true });
   });
 
   test('treats an overridden address as ready', async () => {

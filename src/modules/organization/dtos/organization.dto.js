@@ -69,9 +69,10 @@ function toAccountOrganizationDto(organization = {}) {
 }
 
 function toPaginatedResponse(result, mapper) {
+  const { page, limit, total } = result;
   return {
     items: result.items.map(mapper),
-    pagination: result.pagination,
+    pagination: result.pagination ?? { page, limit, total, totalPages: Math.ceil(total / limit) },
   };
 }
 

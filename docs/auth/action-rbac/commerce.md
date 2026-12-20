@@ -47,31 +47,35 @@ Nhóm, mẫu và kho tài sản chung dùng quyền toàn cục. Listing dùng s
 
 | Thao tác · dòng trong `src/modules/mapping/routes/index.js` | Hiện tại | Quyền đề xuất |
 |---|---|---|
-| Tổng hợp, shop được soạn quy tắc, kiểm tra lại hàng loạt · 15–34 | MAPPING R, W, W | `MAPPING:READ_SUMMARY`, `MAPPING:LOOKUP_SHOPS`, `MAPPING:RECHECK_UNMATCHED` |
-| Xem trước, tìm xung đột, lịch sử · 36–55 | MAPPING R | `MAPPING:PREVIEW_RULE`, `MAPPING:CHECK_CONFLICTS`, `MAPPING:READ_HISTORY` |
-| normalization-rules, semantic-rules, value-aliases · 57–139 | MAPPING R hoặc W tùy thao tác | `NORMALIZATION_RULES`, `SEMANTIC_RULES`, `VALUE_ALIASES` có từng bộ quyền riêng bên dưới |
-| vendor-routing-rules, sku-config-rules, sku-normalize-rules · 141–230 | MAPPING R hoặc W tùy thao tác | `VENDOR_ROUTING_RULES`, `SKU_CONFIG_RULES`, `SKU_NORMALIZE_RULES` có từng bộ quyền riêng |
-| Xếp thứ tự, mô phỏng kích hoạt, kích hoạt, xem backfill · 155–160,232–251 | MAPPING W, riêng backfill R/W | `VENDOR_ROUTING_RULES:REORDER`, `SKU_NORMALIZE_RULES:PREVIEW_ACTIVATION`, `SKU_NORMALIZE_RULES:ACTIVATE`, `SKU_NORMALIZE_RULES:READ_BACKFILL` |
-| Xem trước, mục chưa khớp, tra vendor và sản phẩm, tìm ứng viên · 253–300 | MAPPING R | `FULFILLMENT_PLANS:PREVIEW`, `FULFILLMENT_PLANS:LIST_UNMATCHED`, `FULFILLMENT_PLANS:LOOKUP_VENDOR_PRODUCTS`, `FULFILLMENT_PLANS:SEARCH_CANDIDATES` |
-| Resolve, kiểm tra lại, chọn, xem kế hoạch · 302–328 | MAPPING W, riêng xem R | `FULFILLMENT_PLANS:RESOLVE`, `FULFILLMENT_PLANS:RECHECK`, `FULFILLMENT_PLANS:SELECT`, `FULFILLMENT_PLANS:READ` |
+| Shop được soạn quy tắc · 15–20 | MAPPING W | `MAPPING:LOOKUP_SHOPS` |
+| Xem trước, tìm xung đột, lịch sử · 22–41 | MAPPING R | `MAPPING:PREVIEW_RULE`, `MAPPING:CHECK_CONFLICTS`, `MAPPING:READ_HISTORY` |
+| normalization-rules, semantic-rules, value-aliases · 43–125 | MAPPING R hoặc W tùy thao tác | `NORMALIZATION_RULES`, `SEMANTIC_RULES`, `VALUE_ALIASES` có từng bộ quyền riêng bên dưới |
+| vendor-routing-rules, sku-config-rules, sku-normalize-rules · 127–216 | MAPPING R hoặc W tùy thao tác | `VENDOR_ROUTING_RULES`, `SKU_CONFIG_RULES`, `SKU_NORMALIZE_RULES` có từng bộ quyền riêng |
+| Xếp thứ tự, mô phỏng kích hoạt, kích hoạt, xem backfill · 141–146,218–237 | MAPPING W, riêng backfill R/W | `VENDOR_ROUTING_RULES:REORDER`, `SKU_NORMALIZE_RULES:PREVIEW_ACTIVATION`, `SKU_NORMALIZE_RULES:ACTIVATE`, `SKU_NORMALIZE_RULES:READ_BACKFILL` |
+| Xem trước, tra vendor và sản phẩm, tìm ứng viên · 239–279 | MAPPING R | `FULFILLMENT_PLANS:PREVIEW`, `FULFILLMENT_PLANS:LOOKUP_VENDOR_PRODUCTS`, `FULFILLMENT_PLANS:SEARCH_CANDIDATES` |
+| Kiểm tra lại, chọn, xem kế hoạch | MAPPING W, riêng xem R | `FULFILLMENT_PLANS:RECHECK`, `FULFILLMENT_PLANS:SELECT`, `FULFILLMENT_PLANS:READ` |
 
-Mỗi loại quy tắc có bốn quyền riêng. Ví dụ `SKU_CONFIG_RULES:LIST`, `SKU_CONFIG_RULES:READ`, `SKU_CONFIG_RULES:CREATE`, `SKU_CONFIG_RULES:UPDATE`. Kiểm tra theo loại thực lưu, kể cả khi nhiều URL dùng chung `getNormalizationRule`. Preview, xung đột và lịch sử chỉ trả dữ liệu quy tắc được đọc. Giữ yêu cầu toàn cục khi sửa quy tắc chung, kiểm tra cả phạm vi nguồn và đích khi đổi shop. Kế hoạch lấy shop từ order item. Xem `src/modules/mapping/services/mappingRule.service.js:70–82,112–148,425–431,711–743`.
+Vào Orders → No cost center để xem đơn đang hoạt động thiếu cost center. Chọn vendor và kiểm tra lại từng mặt hàng dùng quyền riêng theo shop.
+
+Tab cấu hình cần quyền LIST hoặc CREATE của loại quy tắc tương ứng. Mapping Cost Center gộp ba chế độ với các quyền riêng biệt cho SEMANTIC_RULES, VALUE_ALIASES và NORMALIZATION_RULES. Mỗi loại quy tắc có bốn quyền riêng. Ví dụ `SKU_CONFIG_RULES:LIST`, `SKU_CONFIG_RULES:READ`, `SKU_CONFIG_RULES:CREATE`, `SKU_CONFIG_RULES:UPDATE`. Kiểm tra theo loại thực lưu, kể cả khi nhiều URL dùng chung `getNormalizationRule`. Preview, xung đột và lịch sử chỉ trả dữ liệu quy tắc được đọc. Giữ yêu cầu toàn cục khi sửa quy tắc chung, kiểm tra cả phạm vi nguồn và đích khi đổi shop. Kế hoạch lấy shop từ order item. Xem `src/modules/mapping/services/mappingRule.service.js:70–82,112–148,425–431,711–743`.
 
 **Kiểm thử** người được chọn kế hoạch không chỉnh routing. Người được sửa rule A không kích hoạt, đổi thứ tự hoặc sửa bản toàn cục bằng cách bỏ shop. Không thể mở rule khác loại qua URL alias.
 
 ## Vendor · /vendors
 
-Các route nghiệp vụ hiện dùng `VENDORS:READ` cho GET và `VENDORS:WRITE` cho thao tác còn lại, kiểm tra toàn cục (`src/modules/vendor/routes/index.js:7–8`, `src/modules/auth/middlewares/authorization.js:117–133`). Đề xuất dùng scope `vendor` đã có trong `src/modules/auth/constants/auth.constants.js:42–49` sau khi xác minh đăng ký vendor tại Auth. Chưa xác định được vendor thì từ chối. Tạo vendor mới yêu cầu quyền toàn cục.
+Các quyền vendor được kiểm tra toàn cục. Khi tắt phân quyền theo thao tác, GET dùng `VENDORS:READ` và thao tác ghi dùng `VENDORS:WRITE`. Hai danh sách chọn `/options` và `/products/options` chấp nhận một trong hai quyền này. Danh sách `/migration/product-type-options` yêu cầu `VENDORS:WRITE`.
+
+Khi bật phân quyền theo thao tác, mỗi danh sách chọn yêu cầu một quyền tương ứng trong [ma trận](routes.csv). Ba API này chỉ trả bản ghi đang hoạt động, gồm ID, mã, tên và thông tin nhà cung cấp cần cho thao tác. Quyền chọn không cấp quyền đọc danh sách đầy đủ, giá hay cấu hình tích hợp.
 
 | Thao tác · dòng trong `src/modules/vendor/routes/index.js` | Quyền đề xuất |
 |---|---|
 | Danh sách, tạo, xem, sửa vendor · 14–25,214–225 | `VENDORS:LIST`, `VENDORS:CREATE`, `VENDORS:READ_DETAIL`, `VENDORS:UPDATE` |
 | Sản phẩm · 27–38,95–113 | `VENDOR_PRODUCTS:LIST`, `VENDOR_PRODUCTS:CREATE`, `VENDOR_PRODUCTS:READ`, `VENDOR_PRODUCTS:UPDATE`, `VENDOR_PRODUCTS:CLONE`, `VENDOR_PRODUCTS:SYNC` |
-| CSV, products/catalog-import, catalog-import, products/import · 39–57 | `VENDOR_PRODUCTS:EXPORT`, `VENDOR_PRODUCTS:IMPORT_CATALOG`, `VENDOR_TEMPLATES:IMPORT`, `VENDOR_PRODUCTS:IMPORT` |
+| CSV · products/export.csv, products/import-csv | `VENDOR_PRODUCTS:LIST` + `VENDOR_PRODUCTS:EXPORT` để xuất. `VENDOR_PRODUCTS:IMPORT` để tạo, `VENDOR_PRODUCTS:IMPORT_CATALOG` để cập nhật. Dòng có thay đổi Cost Center cần thêm `VENDOR_COST_CENTERS:IMPORT` khi tạo hoặc `VENDOR_COST_CENTERS:UPDATE` khi sửa. |
 | Migration review và gán nhóm · 58–69 | `VENDOR_MIGRATION:READ`, `VENDOR_MIGRATION:ASSIGN_GROUP` |
 | Cost center · 70–94 | `VENDOR_COST_CENTERS:LIST`, `VENDOR_COST_CENTERS:CREATE`, `VENDOR_COST_CENTERS:IMPORT`, `VENDOR_COST_CENTERS:UPDATE`, `VENDOR_COST_CENTERS:CLONE` |
 | Cấu hình, production lines, cập nhật, thử kết nối, xóa, làm mới thông tin xác thực · 115–150 | `VENDOR_INTEGRATIONS:READ_CONFIG`, `VENDOR_INTEGRATIONS:LIST_LINES`, `VENDOR_INTEGRATIONS:UPDATE_CONFIG`, `VENDOR_INTEGRATIONS:TEST_CONNECTION`, `VENDOR_INTEGRATIONS:DELETE_CONFIG`, `VENDOR_INTEGRATIONS:REFRESH_CREDENTIAL` |
-| Catalog nhà cung cấp và nhập từ xa · 151–200 | `VENDOR_INTEGRATIONS:READ_CATALOG`, `VENDOR_INTEGRATIONS:IMPORT_CATALOG` |
+| Catalog nhà cung cấp và nhập từ xa · 151–200 | Xem cần `VENDOR_INTEGRATIONS:READ_CATALOG`. Đồng bộ cần thêm `VENDOR_INTEGRATIONS:IMPORT_CATALOG`. |
 | Đơn BeeFul, Lenful và tracking Lenful · 154,201–212 | `VENDOR_INTEGRATIONS:READ_ORDER`, `VENDOR_INTEGRATIONS:READ_TRACKING` |
 
 Ràng buộc product, cost center, provider với vendor thật. Đơn ngoài hệ thống cần đối chiếu cả shop liên quan, không cho xem bằng quyền catalog. **Kiểm thử** người nhập sản phẩm không xoay khóa, đọc cấu hình, xem giá vốn hoặc nhập cost center lồng trong file. Không trả bí mật ngay cả khi được đọc cấu hình.

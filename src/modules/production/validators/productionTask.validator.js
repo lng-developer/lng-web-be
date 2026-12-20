@@ -97,7 +97,6 @@ const listTasksQuerySchema = Joi.object({
   status: Joi.any().custom(validateTaskStatus),
   scaleStatus: Joi.any().custom(validateScaleStatus),
   qcStatus: Joi.any().custom(validateQcStatus),
-  csStatus: Joi.string().trim().uppercase().valid('UNASSIGNED', 'ASSIGNED', 'IN_PROGRESS', 'DONE'),
   salesChannelCode: Joi.string().trim().uppercase().valid('AMAZON', 'ETSY'),
   psdReadyOnly: Joi.boolean(),
   scaleDifficultyLevel: Joi.string().trim().uppercase().valid('NORMAL', 'HARD', 'SPECIAL'),
@@ -113,9 +112,7 @@ const listTasksQuerySchema = Joi.object({
   assignedDesignUserId: objectId,
   scaleBy: objectId,
   qcBy: objectId,
-  csAssigneeId: objectId,
   unassigned: Joi.boolean(),
-  csUnassigned: Joi.boolean(),
   shopId: objectId,
   dateFrom: Joi.date().iso(),
   dateTo: Joi.date().iso(),
@@ -171,21 +168,10 @@ const assignDesignTaskSchema = Joi.object({
   designNote: Joi.string().trim().allow('', null),
 });
 
-const assignCsTaskSchema = Joi.object({
-  csAssigneeId: objectId.allow(null, ''),
-  csNote: Joi.string().trim().allow('', null),
-});
-
 const bulkAssignDesignTasksSchema = Joi.object({
   taskIds: Joi.array().items(objectId.required()).min(1).max(100).required(),
   assignedDesignUserId: objectId.required(),
   designNote: Joi.string().trim().allow('', null),
-});
-
-const bulkAssignCsTasksSchema = Joi.object({
-  taskIds: Joi.array().items(objectId.required()).min(1).max(100).required(),
-  csAssigneeId: objectId.allow(null, '').required(),
-  csNote: Joi.string().trim().allow('', null),
 });
 
 const bulkPushVendorSchema = Joi.object({
@@ -200,8 +186,6 @@ const scaleAssigneesQuerySchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100),
 });
 
-const csAssigneesQuerySchema = scaleAssigneesQuerySchema;
-
 const recheckPsdBlockedSchema = Joi.object({
   shopId: objectId,
   limit: Joi.number().integer().min(1).max(25).default(25),
@@ -209,14 +193,6 @@ const recheckPsdBlockedSchema = Joi.object({
 
 const designNoteSchema = Joi.object({
   designNote: Joi.string().trim().allow('', null).required(),
-});
-
-const csNoteSchema = Joi.object({
-  csNote: Joi.string().trim().allow('', null).required(),
-});
-
-const csStatusSchema = Joi.object({
-  csStatus: Joi.string().trim().uppercase().valid('UNASSIGNED', 'ASSIGNED', 'IN_PROGRESS', 'DONE').required(),
 });
 
 const fileDecisionSchema = Joi.object({
@@ -241,13 +217,8 @@ const sentToVendorSchema = Joi.object({
 
 module.exports = {
   assignDesignTaskSchema,
-  assignCsTaskSchema,
-  bulkAssignCsTasksSchema,
   bulkAssignDesignTasksSchema,
   bulkPushVendorSchema,
-  csAssigneesQuerySchema,
-  csNoteSchema,
-  csStatusSchema,
   designNoteSchema,
   fileCheckParamSchema,
   exportTasksQuerySchema,

@@ -15,6 +15,12 @@ jest.mock('../../src/modules/auth/public', () => ({
   hasTeamQueueScope: jest.fn(() => false),
 }));
 
+jest.mock('../../src/modules/organization/public', () => ({
+  listAccountOrganizationSummaries: async (accountIds) => accountIds.map(accountId => ({
+    accountId, department: { status: 'active', code: 'DESIGN' },
+  })),
+}));
+
 jest.mock('../../src/modules/hr/public', () => ({
   getEmployeeProfileByEmployeeCode: jest.fn(),
   listAssignableProfiles: jest.fn(),
@@ -35,6 +41,7 @@ jest.mock('../../src/modules/order/public', () => ({
   findById: jest.fn(),
   findItemById: jest.fn(),
   listItemsByOrder: jest.fn(),
+  canTransitionItemStatus: jest.requireActual('../../src/modules/order/services/orderItemStatusTransition.service').canTransition,
   markFulfillmentReady: jest.fn(),
   markOrderDelivered: jest.fn(),
   transitionItemStatus: jest.fn(),
@@ -709,16 +716,16 @@ describe('order fulfillment E2E contract', () => {
           { assignedDesignUserId: options?.assignedDesignUserId }));
     }
 
-    await productionService.assignCsTask(productionTaskId, {
-      csAssigneeId: scaleWorkerId,
+    await productionService.assignDesignTask(productionTaskId, {
+      assignedDesignUserId: scaleWorkerId,
     }, {
       accountId: scaleLeaderId,
-      permissions: ['PRODUCTION:SCALE_ASSIGN'],
+      permissions: ['DESIGN:REVIEW'],
     });
 
     const scaleAuthContext = {
       accountId: scaleWorkerId,
-      permissions: ['PRODUCTION:SCALE_WORK'],
+      permissions: ['DESIGN:WORK'],
     };
     const qcAuthContext = {
       accountId: qcReviewerId,
@@ -833,6 +840,7 @@ describe('order fulfillment E2E contract', () => {
   }, 60000);
 
   test('delivers the parent order when a sibling is cancelled', async () => {
+    item.status = 'TRACKING_PENDING';
     const cancelledItem = {
       ...item,
       _id: '660000000000000000200013',

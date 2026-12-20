@@ -60,10 +60,10 @@ Multipart upload streams through `media.public.storeAsset()` and stores only the
 
 ## Assignment Lanes
 
-Production has independent scale/design and CS assignments:
+Production assigns scale/design work. The seller is identified per item by SKU.
 
 - scale workers require `DESIGN:WORK` eligibility and work on outputs;
-- CS assignees require `PRODUCTION:WRITE` eligibility and own follow-up notes/status;
+- Seller Note (`csNote`) is updated on the order item and read-only in Production.
 - QC reviewers use `DESIGN:REVIEW` or `PRODUCTION:WRITE`.
 
 Bulk assignment/push operations isolate each task and return successful and failed rows rather than aborting the whole batch.
@@ -87,8 +87,8 @@ Mapping override is blocked after vendor submission. Before that point it cancel
 | Group | Paths |
 |---|---|
 | Queue | `GET /tasks`, `/tasks/summary`, `/tasks/qc/export` |
-| Assignees | `GET /tasks/scale-assignees`, `/tasks/cs-assignees` |
-| Assignment/notes | assign, bulk-assign, claim, design-note, assign-cs, cs-note, cs-status task routes |
+| Assignees | `GET /tasks/scale-assignees` |
+| Assignment/notes | assign, bulk-assign, claim, design-note task routes |
 | Readiness | `GET /order-items/:orderItemId/task`, recheck Order Item/PSD-blocked routes |
 | Files/QC | manual/file-check upload routes and `PATCH /tasks/:taskId/qc` |
 | Vendor handoff | `POST /tasks/bulk-push-vendor`, `PATCH /tasks/:taskId/sent-to-vendor` |

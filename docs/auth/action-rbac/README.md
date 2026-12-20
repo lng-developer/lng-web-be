@@ -4,7 +4,7 @@
 
 | Nhu cầu | Tài liệu |
 |---|---|
-| Tra API hiện nhận quyền gì và sẽ kiểm tra quyền gì | [Ma trận 655 dòng theo method và path](routes.csv) |
+| Tra API hiện nhận quyền gì và sẽ kiểm tra quyền gì | [Ma trận 642 dòng theo method và path](routes.csv) |
 | Quản trị tài khoản, quyền, tiền, báo cáo | [Auth, Finance, Report và Dashboard](core.md) |
 | Đơn hàng, sản xuất, giao vận | [Order, Customization, Design, Production, Media, Vendor Submission, Shipment, Fulfillment](operations.md) |
 | Danh mục, bán hàng và kết nối | [Catalog, Mapping, Vendor, Integration, Shop, Customer](commerce.md) |
@@ -72,7 +72,7 @@ Tham chiếu [OWASP về kiểm soát truy cập](https://cheatsheetseries.owasp
 
 ## 4. Đọc bảng và giới hạn kiểm kê
 
-[CSV](routes.csv) có **655 cặp method và path** gồm 652 tuyến chuẩn và 3 alias vendor webhook. Bảng dùng **507 mã cơ sở đề xuất** sau khi loại trùng, trong đó 20 mã trùng tên với seed. Các quyền bổ sung theo trường, loại payload, kênh socket và thao tác gián tiếp nằm trong tài liệu từng nhóm. Đây là danh sách ứng viên để rà soát theo nghiệp vụ. Chỉ phát hành các mã đã có kiểm tra thực tế. Giao diện quản trị nên nhóm theo tài nguyên, hiển thị mẫu vai trò và cho tìm theo thao tác, tránh yêu cầu chọn hàng trăm ô.
+[CSV](routes.csv) có **642 cặp method và path** gồm 639 tuyến chuẩn và 3 alias vendor webhook. Bảng dùng **494 mã cơ sở đề xuất** sau khi loại trùng, trong đó 19 mã trùng tên với seed. Các quyền bổ sung theo trường, loại payload, kênh socket và thao tác gián tiếp nằm trong tài liệu từng nhóm. Đây là danh sách ứng viên để rà soát theo nghiệp vụ. Chỉ phát hành các mã đã có kiểm tra thực tế. Giao diện quản trị nên nhóm theo tài nguyên, hiển thị mẫu vai trò và cho tìm theo thao tác, tránh yêu cầu chọn hàng trăm ô.
 
 - `current_authenticate_detected` và `current_mode` phản ánh middleware mà công cụ nhận diện. `UNANNOTATED` chỉ nghĩa là không có metadata chuẩn được phát hiện. Ví dụ `/api/system/dashboard` dùng middleware riêng. Cột hiện tại không mô tả hết service.
 - `proposed_base_policy` là điều kiện đầu vào. Dấu `+` cần đủ các quyền, ưu tiên trước `|` biểu thị các nhánh. Phải chọn nhánh khớp payload, loại actor và trường thực sự trả về. Không dùng điều kiện OR làm quyết định cuối cho cả API. `details` trỏ đến quy tắc bổ sung. Với xuất file, luôn cần quyền xuất và quyền xem tập dữ liệu tương ứng trên cùng phạm vi.
@@ -83,7 +83,7 @@ Tham chiếu [OWASP về kiểm soát truy cập](https://cheatsheetseries.owasp
 ## 5. Chuyển đổi và tiêu chí dừng
 
 1. **Lập đường cơ sở.** Chốt danh mục mã và loại scope hợp lệ theo hành động với người phụ trách. So sánh hiệu lực trước và sau theo tài khoản, role, scoped rule, custom, override, thời hạn và loại token. Xuất chênh lệch gồm quyền tăng, mất, đổi scope và nguồn cấp. Không tự bung WRITE thành mọi quyền con. Quyền xuất, dữ liệu nhạy cảm, đặt hàng, cấp quyền và trả lương cần xác nhận riêng. Giữ bằng chứng phiên bản trước chuyển đổi.
-2. **Tách bộ quyền đang chạy khỏi bộ mới.** Dùng phiên bản chính sách và bộ gán thử riêng khi so sánh, kể cả 20 mã trùng tên. Chỉ thêm mã thiếu bằng thao tác chạy lại an toàn. Không chạy lại seed mặc định vì `seedRbac.js:313–356` ghi lại mảng quyền role, và ADMIN đang tham chiếu toàn bộ danh mục. Thay ADMIN bằng danh sách đã duyệt trước khi thêm mã. Không thay đổi quyền thật trong bước so sánh.
+2. **Tách bộ quyền đang chạy khỏi bộ mới.** Dùng phiên bản chính sách và bộ gán thử riêng khi so sánh, kể cả 19 mã trùng tên. Chỉ thêm mã thiếu bằng thao tác chạy lại an toàn. Không chạy lại seed mặc định vì `seedRbac.js:313–356` ghi lại mảng quyền role, và ADMIN đang tham chiếu toàn bộ danh mục. Thay ADMIN bằng danh sách đã duyệt trước khi thêm mã. Không thay đổi quyền thật trong bước so sánh.
 3. **Sửa P0 và chạy song song để đo.** Bổ sung kiểm thử cho các điểm P0, xử lý giới hạn đối tượng ngay tại service. Thử một nhóm CS tại một shop, tính cả hai quyết định nhưng chỉ chính sách đã chọn có hiệu lực. Ghi chênh lệch không chứa PII. Không dùng phép OR giữa chính sách cũ và mới. Triển khai theo hành động cùng mọi đường gọi, gồm UI, GET, POST tìm kiếm, batch, worker, export và alias.
 4. **Thu hồi đúng lúc.** Cache hiện có TTL 300 giây (`src/modules/auth/repositories/account.repository.js:20,434–449,831–849`). Mảng scope kết xuất ở dòng 312–335 không mang mốc hiệu lực. Giới hạn TTL tới mốc thay đổi grant gần nhất, gồm thời điểm bắt đầu và hết hạn của cả global. Đổi phiên bản cache sau thay đổi role, rule, account, assignment hoặc membership. Khi không xác nhận được phiên bản, nạp lại từ nguồn chuẩn hoặc từ chối. Kiểm tra với token cũ và job đã xếp hàng.
 5. **Mở rộng theo nhóm.** Sau CS, xử lý export và tài chính, nhân sự, sản xuất, vendor và tích hợp. Chỉ mở khi mọi quyền tăng đã được duyệt, tác vụ hợp lệ còn chạy, mọi ca âm bị chặn và đối chiếu không còn sai lệch chưa giải thích. Kiểm tra đủ đường truy cập theo các bảng chi tiết. Nếu lỗi, tắt hành động bị ảnh hưởng hoặc quay lại phiên bản quyền đã xác minh, giữ các ràng buộc P0 và thu hồi mới, vô hiệu cache. Gỡ mã cũ sau khi không còn client, job, assignment hoặc rule tham chiếu.

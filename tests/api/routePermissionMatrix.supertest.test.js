@@ -87,7 +87,6 @@ jest.mock('../../src/modules/order/controllers/order.controller', () => ({
   listOrders: makeHandler(200),
   getOrderSummary: makeHandler(200),
   listOrderWorkbench: makeHandler(200),
-  listCustomerExceptions: makeHandler(200),
   listOrderCases: makeHandler(200),
   createOrderCase: makeHandler(201),
   getOrderCase: makeHandler(200),
@@ -96,7 +95,6 @@ jest.mock('../../src/modules/order/controllers/order.controller', () => ({
   cancelOrderCase: makeHandler(200),
   addOrderCaseComment: makeHandler(201),
   listOrderItemTimeline: makeHandler(200),
-  getOrderItemReadiness: makeHandler(200),
   getOrderItem: makeHandler(200),
   getOrderTimeline: makeHandler(200),
   getExpandedOrder: makeHandler(200),
@@ -106,15 +104,13 @@ jest.mock('../../src/modules/order/controllers/order.controller', () => ({
   updateShippingService: makeHandler(200),
   validateAddress: makeHandler(200),
   overrideAddress: makeHandler(200),
-  assignStaff: makeHandler(200),
   getOrder: makeHandler(200),
   createReplacementForItem: makeHandler(201),
   createReplacementForOrder: makeHandler(201),
   getOrder: makeHandler(200),
   cancelOrderItem: makeHandler(200),
   updateOrderItemCsNote: makeHandler(200),
-  recheckOrderItem: makeHandler(200),
-  markFulfillmentReady: makeHandler(200),
+  recoverVendorRematch: makeHandler(200),
 }));
 
 jest.mock('../../src/modules/workScore/controllers/workScore.controller', () => ({
@@ -131,18 +127,14 @@ jest.mock('../../src/modules/production/controllers/productionTask.controller', 
   listTasks: makeHandler(200),
   summarizeTasks: makeHandler(200),
   getScaleAssignees: makeHandler(200),
-  getCsAssignees: makeHandler(200),
   bulkAssignDesignTasks: makeHandler(200),
   bulkPushVendor: makeHandler(200),
   exportQcTasks: makeHandler(200),
   recheckPsdBlockedTasks: makeHandler(200),
   getTaskById: makeHandler(200),
   assignDesignTask: makeHandler(200),
-  assignCsTask: makeHandler(200),
   claimDesignTask: makeHandler(200),
   updateDesignNote: makeHandler(200),
-  updateCsNote: makeHandler(200),
-  updateCsStatus: makeHandler(200),
   getTaskByOrderItem: makeHandler(200),
   recheckTask: makeHandler(200),
   addManualFileCheck: makeHandler(200),
@@ -265,16 +257,16 @@ describe('API permission matrix - order', () => {
     expect(allowed.status).toBe(200);
   });
 
-  test('POST /orders/items/:orderItemId/recheck requires fulfillment permission', async () => {
-    const denied = await order.post('/items/660000000000000000000401/recheck')
+  test('POST /orders/items/:orderItemId/vendor-rematch-recovery requires fulfillment permission', async () => {
+    const denied = await order.post('/items/660000000000000000000401/vendor-rematch-recovery')
       .set('X-Auth-Context', JSON.stringify({ permissions: [orderReadPermission] }));
     expect(denied.status).toBe(403);
 
-    const writeOnly = await order.post('/items/660000000000000000000401/recheck')
+    const writeOnly = await order.post('/items/660000000000000000000401/vendor-rematch-recovery')
       .set('X-Auth-Context', JSON.stringify({ permissions: [orderWritePermission] }));
     expect(writeOnly.status).toBe(403);
 
-    const allowed = await order.post('/items/660000000000000000000401/recheck')
+    const allowed = await order.post('/items/660000000000000000000401/vendor-rematch-recovery')
       .set('X-Auth-Context', JSON.stringify({ permissions: [orderFulfillmentPermission] }));
     expect(allowed.status).toBe(200);
   });
@@ -339,22 +331,22 @@ describe('API permission matrix - production', () => {
     const taskId = '660000000000000000100001';
     const fileCheckId = '660000000000000000100002';
     const mediaAssetId = '660000000000000000000901';
-    const csAssigneeId = '660000000000000000000905';
+    const assignedDesignUserId = '660000000000000000000905';
 
     const scaleWork = await production.patch(`/tasks/${taskId}/file-checks/${fileCheckId}/scaled-output`)
       .set('X-Auth-Context', JSON.stringify({ permissions: [productionScaleWorkPermission] }))
       .send({ mediaAssetId });
     expect(scaleWork.status).toBe(200);
 
-    const scaleWorkCannotAssign = await production.patch(`/tasks/${taskId}/assign-cs`)
+    const scaleWorkCannotAssign = await production.patch(`/tasks/${taskId}/assign`)
       .set('X-Auth-Context', JSON.stringify({ permissions: [productionScaleWorkPermission] }))
-      .send({ csAssigneeId });
+      .send({ assignedDesignUserId });
     expect(scaleWorkCannotAssign.status).toBe(403);
 
-    const scaleLeaderAssigns = await production.patch(`/tasks/${taskId}/assign-cs`)
-      .set('X-Auth-Context', JSON.stringify({ permissions: [productionScaleAssignPermission] }))
-      .send({ csAssigneeId });
-    expect(scaleLeaderAssigns.status).toBe(200);
+    const designLeaderAssigns = await production.patch(`/tasks/${taskId}/assign`)
+      .set('X-Auth-Context', JSON.stringify({ permissions: ['DESIGN:REVIEW'] }))
+      .send({ assignedDesignUserId });
+    expect(designLeaderAssigns.status).toBe(200);
 
     const scaleLeaderCannotReview = await production.patch(`/tasks/${taskId}/qc`)
       .set('X-Auth-Context', JSON.stringify({ permissions: [productionScaleAssignPermission] }))

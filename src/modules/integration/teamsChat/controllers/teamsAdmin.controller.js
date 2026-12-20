@@ -1,3 +1,5 @@
+const AppError = require('../../../../shared/errors/appError');
+const errorCodes = require('../../../../shared/constants/errorCodes');
 const config = require('../../../../config');
 const httpStatus = require('../../../../shared/constants/httpStatus');
 const teamsSyncService = require('../services/teamsSync.service');
@@ -44,15 +46,20 @@ async function completeOAuth(req, res) {
 
 async function linkAccount(req, res) {
   const accountId = req.auth?.accountId || req.authContext?.accountId;
-  const { entraUserId, email, displayName, refreshToken } = req.body;
-
-  const mapping = await teamsSyncService.linkUserWithEntra({
-    accountId,
-    entraUserId,
-    email: email || req.auth?.email || req.authContext?.email,
-    displayName,
-    refreshToken,
-  });
+  const actionRbac = req.auth?.actionRbac || req.authContext?.actionRbac;
+  if (actionRbac && Object.keys(req.body ?? {}).length) {
+    throw new AppError('Teams identity is resolved from the signed-in account', 400, true, errorCodes.VALIDATION_ERROR);
+  }
+  const { entraUserId, email, displayName, refreshToken } = req.body ?? {};
+  const mapping = actionRbac
+    ? await teamsSyncService.linkCurrentAccount(accountId)
+    : await teamsSyncService.linkUserWithEntra({
+      accountId,
+      entraUserId,
+      email: email || req.auth?.email || req.authContext?.email,
+      displayName,
+      refreshToken,
+    });
 
   return res.status(httpStatus.OK).json({
     success: true,

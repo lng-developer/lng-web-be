@@ -17,6 +17,7 @@ const repository = require('../repositories/designSubmissionScore.repository');
 const taskRepository = require('../repositories/designTask.repository');
 const { toScoreDto, toScoreSummaryDto } = require('../dtos/designSubmissionScore.dto');
 const { recordDesignOperation } = require('./designOperationAudit.service');
+const { applyReadAccessFilter } = require('./designTask.service');
 
 const DEFAULT_POINTS_BY_TASK_TYPE = Object.freeze({
   [designTaskTypes.PSD_TEMPLATE]: 3,
@@ -220,6 +221,8 @@ async function voidSubmissionScore(taskId, submissionId, assetId, payload = {}, 
   });
   return toScoreDto({
     ...score,
+    finalPoints: saved.finalPoints,
+    scoreLevel: saved.scoreLevel,
     status: saved.status,
     voidedBy: authContext.accountId || null,
     voidedAt: saved.updatedAt || new Date(),
@@ -227,8 +230,9 @@ async function voidSubmissionScore(taskId, submissionId, assetId, payload = {}, 
   });
 }
 
-async function summarizeScores(query = {}) {
-  return toScoreSummaryDto(await repository.summarize(query));
+async function summarizeScores(query = {}, authContext) {
+  const scopedQuery = await applyReadAccessFilter(query, authContext);
+  return toScoreSummaryDto(await repository.summarize(scopedQuery));
 }
 
 module.exports = {

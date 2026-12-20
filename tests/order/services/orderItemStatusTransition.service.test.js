@@ -38,6 +38,14 @@ describe('orderItemStatusTransition.service', () => {
     expect(orderPublic.canTransitionItemStatus(status, 'SHIPPED', { source: 'SHIPMENT' })).toBe(allowed);
   });
 
+  test.each([
+    ['NEW', true], ['CUSTOMIZATION_PARSED', true], ['MAPPING_PENDING', true],
+    ['FULFILLMENT_PLANNING', true], ['FULFILLMENT_READY', true],
+    ['CUSTOMIZATION_PENDING', false], ['CANCELLED', false], ['SHIPPED', false], ['REFUNDED', false],
+  ])('checks automatic production handoff from %s without a manual Ready step', (status, allowed) => {
+    expect(orderPublic.canTransitionItemStatus(status, 'NEED_PRODUCTION', { source: 'PRODUCTION' })).toBe(allowed);
+  });
+
   test('only a production case hold can move a ready item back to production', () => {
     const hold = { source: 'PRODUCTION', openCase: true };
     expect(service.canTransition('READY_TO_SEND_VENDOR', 'NEED_PRODUCTION', hold)).toBe(true);

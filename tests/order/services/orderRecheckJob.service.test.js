@@ -147,7 +147,7 @@ describe('orderRecheckJob.service', () => {
     expect(type === 'MAPPING' ? productionPublic.createOrRecheckTaskForOrderItem : mappingPublic.recheckFulfillmentPlan).not.toHaveBeenCalled();
     if (type === 'MAPPING') {
       expect(mappingPublic.recheckFulfillmentPlan).toHaveBeenCalledWith(
-        orderItemId, expect.objectContaining({ recordRecheck: true }), expect.objectContaining({ accountId: requestedBy }),
+        orderItemId, expect.objectContaining({ recordRecheck: true, deferSideEffects: true }), expect.objectContaining({ accountId: requestedBy }),
       );
     }
   });

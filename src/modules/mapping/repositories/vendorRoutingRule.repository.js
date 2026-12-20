@@ -64,27 +64,28 @@ function update(id, patch, { session } = {}) {
   }).lean();
 }
 
-function findForScopeVendor(scope = {}, vendorId, { session } = {}) {
-  const filter = {
+function scopeVendorFilter(scope, vendorId) {
+  return {
+    asin: null,
+    configCode: null,
+    normalizedSize: null,
+    normalizedColor: null,
     shopId: scope.shopId || null,
     salesChannelCode: scope.salesChannelCode || null,
     marketplaceCode: scope.marketplaceCode || null,
     productTypeGroupId: scope.productTypeGroupId,
     vendorId,
   };
-  const query = VendorRoutingRule.findOne(filter);
+}
+
+function findForScopeVendor(scope = {}, vendorId, { session } = {}) {
+  const query = VendorRoutingRule.findOne(scopeVendorFilter(scope, vendorId));
   if (session) query.session(session);
   return query.lean();
 }
 
 function upsertForScope(scope = {}, rank = {}, { session } = {}) {
-  const filter = {
-    shopId: scope.shopId || null,
-    salesChannelCode: scope.salesChannelCode || null,
-    marketplaceCode: scope.marketplaceCode || null,
-    productTypeGroupId: scope.productTypeGroupId,
-    vendorId: rank.vendorId,
-  };
+  const filter = scopeVendorFilter(scope, rank.vendorId);
   return VendorRoutingRule.findOneAndUpdate(filter, {
     $set: {
       priority: rank.priority,

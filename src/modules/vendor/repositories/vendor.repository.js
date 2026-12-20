@@ -44,7 +44,8 @@ function listActiveIntegrationBindings(vendorIds) {
       pipeline: [{ $project: { _id: 0, mode: 1, adapterKey: 1, providerKey: 1 } }],
       as: 'integrations',
     } },
-    { $project: { code: 1, providerKey: 1, integrations: 1 } },
+    { $project: { code: 1, name: 1, providerKey: 1, integrations: 1 } },
+    { $sort: { code: 1, _id: 1 } },
   ]);
 }
 

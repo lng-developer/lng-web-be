@@ -107,7 +107,7 @@ Delivery is shipment evidence, not an item status. Items stay `SHIPPED`; Shipmen
 
 ## Fulfillment Readiness
 
-`GET /api/orders/items/:orderItemId/readiness` evaluates the current item without mutating it. `POST .../mark-fulfillment-ready` changes the item to `FULFILLMENT_READY` only when every gate passes.
+The mapping workflow calls `order.public.markFulfillmentReady()` internally. The item moves to `FULFILLMENT_READY` only when every gate passes. There is no manual Ready endpoint.
 
 | Gate | Ready condition |
 |---|---|
@@ -115,9 +115,9 @@ Delivery is shipment evidence, not an item status. Items stay `SHIPPED`; Shipmen
 | Customization | Required customization is ready; non-customized items pass. |
 | Mapping | Fulfillment plan is `READY` or `CONFIRMED`. |
 | Import issues | No open Integration issue blocks the external item. |
-| Item status | Item is not `CANCELLED`, `REFUNDED`, `FAILED`, or `SHIPPED`. |
+| Item status | The item transition is allowed and Etsy cancellation or refund review does not block the order. |
 
-A blocked write returns `409 CONFLICT_ERROR` with the full checklist and stable blocking reasons. A successful write changes item and parent state, timeline, and audit evidence in one order-operation transaction.
+A blocked internal transition raises `CONFLICT_ERROR` with the full checklist and stable blocking reasons. A successful write changes item and parent state, timeline, and audit evidence in one order-operation transaction.
 
 ## Workbench And Read Models
 
@@ -146,7 +146,9 @@ The route check alone is not sufficient because it cannot know the target resour
 
 ## Operator Mutations
 
-Order owns controlled changes to shipping address, buyer snapshot, shipping service, assigned staff, CS notes, address validation, item cancellation, and replacement creation.
+Order owns controlled changes to shipping address, buyer snapshot, shipping service, assigned staff, Seller Notes, address validation, item cancellation, and replacement creation.
+
+Seller Note is edited on the order item using `PATCH /api/orders/items/:orderItemId/cs-note` with `ORDERS:UPDATE_CS_NOTE`. Sellers edit their own SKU items within their permitted scope, including mixed-seller orders. The order item, production task (if present), workbench projection and audit use one transaction. Scale and QC display the note read-only.
 
 Address validation statuses are:
 
@@ -208,10 +210,10 @@ Do not expand the public port merely to avoid placing orchestration in the ownin
 
 | Group | Paths |
 |---|---|
-| Queue and summaries | `GET /`, `/summary`, `/workbench`, `/customer-exceptions` |
+| Queue and summaries | `GET /`, `/summary`, `/workbench` |
 | Detail | `GET /:orderId`, `/:orderId/expanded`, `/:orderId/items`, `/items/:orderItemId` |
-| Readiness and workflow | Item readiness, mark-ready, and recheck endpoints |
-| Operator edits | Shipping address, buyer, shipping service, assignment, and CS note endpoints |
+| Readiness and workflow | Automatic readiness checks and separate mapping and production recheck jobs |
+| Operator edits | Shipping address, buyer, shipping service, assignment, and Seller Note endpoints |
 | Exceptions | Case list/create/detail/update/resolve/cancel/comment endpoints |
 | Recovery | Item cancel and replacement endpoints |
 | Evidence | Order and item timeline endpoints |

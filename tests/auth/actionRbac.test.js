@@ -37,6 +37,34 @@ test('the reviewed authenticated matrix matches every route and fails closed wit
   expect(() => request('GET /api/unknown', { roles: ['SUPER_ADMIN'] })).toThrow('Forbidden');
 });
 
+test.each([
+  ['options', 'VENDOR_PRODUCTS:CLONE', ''],
+  ['options', 'VENDOR_INTEGRATIONS:TEST_CONNECTION', ''],
+  ['products/options', 'VENDOR_COST_CENTERS:LIST', '/products'],
+  ['products/options', 'VENDOR_PRODUCTS:SYNC', '/products'],
+  ['migration/product-type-options', 'VENDOR_MIGRATION:ASSIGN_GROUP', '/migration/review'],
+  ['migration/product-type-options', 'VENDOR_PRODUCTS:CREATE', '/products'],
+])('vendor picker %s allows global %s without expanding list permissions', (path, permission, list) => {
+  const route = 'GET /api/vendors/' + path;
+  const actor = { permissions: [permission] };
+  expect(request(route, actor).permissions).toContain(permission);
+  expect(() => request('GET /api/vendors' + list, actor)).toThrow('Forbidden');
+  expect(() => request(route, { scopes: [{ scopeType: 'vendor', scopeId: 'v', permissions: [permission] }] })).toThrow('Forbidden');
+  expect(() => request(route, { permissions: ['VENDORS:READ'] })).toThrow('Forbidden');
+});
+
+test.each(['beeful', 'burgerprints', 'mangotee', 'merchize', 'printway', 'twinklprint'])(
+  'vendor catalog sync requires both global grants for %s', provider => {
+    const route = 'POST /api/vendors/:vendorId/integration/' + provider + '/catalog/import';
+    const read = 'VENDOR_INTEGRATIONS:READ_CATALOG';
+    const write = 'VENDOR_INTEGRATIONS:IMPORT_CATALOG';
+    for (const permission of [read, write]) {
+      expect(() => request(route, { permissions: [permission] })).toThrow('Forbidden');
+    }
+    expect(() => request(route, { permissions: [read, write] })).not.toThrow();
+  },
+);
+
 function registeredActions() {
   const { router } = require('../../src/modules');
   const keys = [];
@@ -69,6 +97,7 @@ test('Express authentication mounts match the policy keys, including nested inte
   };
   applyActionPolicy(req);
   expect(req.auth.actionPolicy).toBe('SHIPMENTS:READ_WEBHOOK_LOGS');
+  expect(policies['GET /api/vendor-webhooks/logs']).toEqual(policies['GET /api/shipments/vendor-webhooks/logs']);
 });
 
 test('session grants omit legacy aliases, expired and out-of-scope actions', () => {
@@ -78,6 +107,17 @@ test('session grants omit legacy aliases, expired and out-of-scope actions', () 
   });
   expect(data.permissions).toEqual(['ORDERS:LIST']);
   expect(data.scopes).toEqual([shop('a', 'ORDERS:UPDATE_ADDRESS')]);
+});
+
+test('retired production CS grants cannot edit seller notes or assign scale tasks', () => {
+  const old = ['PRODUCTION:ASSIGN_CS', 'PRODUCTION:UPDATE_CS_NOTE', 'PRODUCTION:UPDATE_CS_STATUS'];
+  const actor = { permissions: old, scopes: [shop('a', ...old, 'PRODUCTION:LIST')] };
+  expect(visibleSession(actor)).toMatchObject({ permissions: [], scopes: [shop('a', 'PRODUCTION:LIST')] });
+  for (const code of old) expect(canAction(actor, code)).toBe(false);
+  const note = 'PATCH /api/orders/items/:orderItemId/cs-note';
+  expect(() => request(note, actor)).toThrow('Forbidden');
+  expect(() => request(note, { scopes: [shop('a', 'ORDERS:UPDATE_CS_NOTE')] })).not.toThrow();
+  expect(() => request('PATCH /api/production/tasks/:taskId/assign', actor)).toThrow('Forbidden');
 });
 
 test('legacy rollback leaves the original context untouched', () => {
@@ -104,7 +144,6 @@ test.each([
   ['POST /api/vendor-submissions/from-production-tasks/:productionTaskId', 'VENDOR_SUBMISSIONS:CREATE', ['PRODUCTION:READ']],
   ['POST /api/vendor-submissions/recheck/production-tasks/:productionTaskId', 'VENDOR_SUBMISSIONS:CREATE', ['PRODUCTION:READ']],
   ['POST /api/vendor-submissions/recheck-ready-production-tasks', 'VENDOR_SUBMISSIONS:CREATE+VENDOR_SUBMISSIONS:BULK_CREATE', ['PRODUCTION:READ']],
-  ['POST /api/orders/items/:orderItemId/recheck', 'ORDERS:RECHECK_ITEM', ['MAPPING:WRITE', 'PRODUCTION:WRITE', 'SHIPMENTS:READ']],
   ['POST /api/orders/items/:orderItemId/vendor-rematch-recovery', 'ORDERS:RECOVER_VENDOR_MATCH',
     ['MAPPING:WRITE', 'PRODUCTION:WRITE', 'VENDOR_SUBMISSIONS:WRITE', 'SHIPMENTS:WRITE', 'FINANCE:WRITE']],
 ])('%s adapts internal calls only in the granted shop', (key, grants, aliases) => {
@@ -117,6 +156,19 @@ test.each([
     expect(actor.scopes[0].permissions).not.toContain(alias);
   }
   expect(() => request('GET /api/production/tasks/:taskId', view)).toThrow('Forbidden');
+});
+
+test('mapping and production rechecks require independent grants', () => {
+  const mapping = 'POST /api/mapping/order-items/:orderItemId/recheck';
+  const production = 'POST /api/production/order-items/:orderItemId/recheck';
+  const mappingOnly = { scopes: [shop('a', 'FULFILLMENT_PLANS:RECHECK')] };
+  const productionOnly = { scopes: [shop('a', 'PRODUCTION:RECHECK')] };
+  expect(actionCodes).not.toContain('ORDERS:RECHECK_ITEM');
+  expect(actionCodes).not.toContain('ORDERS:MARK_READY');
+  expect(() => request(mapping, mappingOnly)).not.toThrow();
+  expect(() => request(production, mappingOnly)).toThrow('Forbidden');
+  expect(() => request(production, productionOnly)).not.toThrow();
+  expect(() => request(mapping, productionOnly)).toThrow('Forbidden');
 });
 
 test('AND must intersect within one active scope and may include global grants', () => {
@@ -144,6 +196,19 @@ test('machine credentials are purpose-bound and cannot open user operations', ()
   expect(() => request('GET /api/orders', machine)).toThrow('Forbidden');
 });
 
+test('only an order extension can poll its shop import progress without user grants', () => {
+  const root = 'GET /api/integration/external-order-imports/:jobId';
+  const machine = { tokenType: 'EXTENSION', scopes: [shop('a')], capabilities: ['ORDERS'] };
+  const progress = root + '/progress';
+  expect(request(progress, machine).scopes).toEqual([shop('a', 'ORDERS:READ')]);
+  expect(() => request(progress, { ...machine, capabilities: ['ADS'] })).toThrow('Forbidden');
+  expect(() => request(progress, { ...machine, scopes: [] })).toThrow('Forbidden');
+  expect(() => request(progress, { permissions: ['ORDER_IMPORTS:READ'] })).toThrow('Forbidden');
+  for (const url of [root, root + '/issues', root + '/raw-records']) {
+    expect(() => request(url, machine)).toThrow('Forbidden');
+  }
+});
+
 test('an unrelated local leader role never lifts a seller restriction', () => {
   const actor = { accountId: 'seller', permissions: ['ORDERS:LIST'], scopes: [
     { ...shop('a'), roles: ['SALES'] }, { ...shop('b'), roles: ['SALES_LEADER'] },
@@ -159,4 +224,14 @@ test('account and mixed-scope report fields are projected without changing the s
   expect(rows[0].summary.profitAmount).toBe(2);
   const data = { account: { email: 'a@example.org', operatingCostAmount: 100 }, roles: ['ADMIN'] };
   expect(toVisibleAccount(data, reader)).toEqual({ account: { email: 'a@example.org' }, roles: [] });
+});
+
+test('Teams identity linking is personal, while webhook management remains global', () => {
+  const link = 'TEAMS:LINK_ACCOUNT';
+  const sub = 'TEAMS:ENSURE_SUBSCRIPTION';
+  const auth = { accountId: 'self', scopes: [{ scopeType: 'own', permissions: [link, sub] }] };
+  expect(visibleSession(auth).scopes[0].permissions).toEqual([link]);
+  expect(request('POST /api/integration/teams/link', auth).accountId).toBe('self');
+  expect(() => request('POST /api/integration/teams/subscription', auth)).toThrow();
+  expect(() => request('POST /api/integration/teams/link', { scopes: [shop('test', link)] })).toThrow();
 });

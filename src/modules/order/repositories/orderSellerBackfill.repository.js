@@ -69,7 +69,7 @@ async function pageSellerBackfillItems({ scope = {}, sourceCodes, asin, from, af
 
 async function updateSellerBackfillSku({
   orderItemId, expectedSku, nextSku, originalSku, asin, from, scope = {}, jobId, ruleId, sourceSeller,
-}) {
+}, { session } = {}) {
   const scoped = scopeFilter(scope);
   const parentFilter = orderFilter(scoped, from);
   const filter = {
@@ -77,10 +77,10 @@ async function updateSellerBackfillSku({
     ...scoped,
     ...(asin ? { asin: new RegExp('^' + escapeRegex(asin) + '$', 'i') } : {}),
   };
-  const item = await OrderItem.findOne(filter).select('orderId sku externalData.sellerMapping').lean();
+  const item = await OrderItem.findOne(filter).select('orderId sku externalData.sellerMapping').session(session).lean();
   if (!item) return null;
 
-  const order = await Order.findOne({ _id: item.orderId, ...parentFilter }).select('_id').lean();
+  const order = await Order.findOne({ _id: item.orderId, ...parentFilter }).select('_id').session(session).lean();
   if (!order) return null;
   const existingMarker = item.externalData?.sellerMapping;
   if (item.sku === nextSku && existingMarker?.jobId === String(jobId) && existingMarker.ruleId === String(ruleId)) {
@@ -105,7 +105,7 @@ async function updateSellerBackfillSku({
         ],
       },
     } }],
-    { returnDocument: 'after', updatePipeline: true },
+    { returnDocument: 'after', updatePipeline: true, session },
   ).select('orderId').lean();
 }
 

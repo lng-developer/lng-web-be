@@ -194,10 +194,6 @@
       "value": "64d000000000000000000004"
     },
     {
-      "key": "staffId",
-      "value": "64d000000000000000000006"
-    },
-    {
       "key": "jobId",
       "value": "64d000000000000000000007"
     },
@@ -11559,19 +11555,6 @@
               }
             },
             {
-              "name": "POST /api/mapping/order-items/:orderItemId/resolve",
-              "request": {
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Authorization",
-                    "value": "Bearer {{accessToken}}"
-                  }
-                ],
-                "url": "{{baseUrl}}/api/mapping/order-items/{{orderItemId}}/resolve"
-              }
-            },
-            {
               "name": "POST /api/mapping/order-items/:orderItemId/select",
               "request": {
                 "method": "POST",
@@ -11643,100 +11626,12 @@
                   }
                 }
               }
-            },
-            {
-              "name": "GET /api/mapping/order-items/unmatched",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): MAPPING:READ.",
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/mapping/order-items/unmatched?page=1&limit=20&includePreview=true",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "mapping",
-                    "order-items",
-                    "unmatched"
-                  ],
-                  "query": [
-                    {
-                      "key": "page",
-                      "value": "1"
-                    },
-                    {
-                      "key": "limit",
-                      "value": "20"
-                    },
-                    {
-                      "key": "includePreview",
-                      "value": "true"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                }
-              }
             }
           ]
         },
         {
           "name": "Recheck Unmatched",
-          "item": [
-            {
-              "name": "POST /api/mapping/recheck-unmatched",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/mapping/recheck-unmatched",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "mapping",
-                    "recheck-unmatched"
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"limit\": 10\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
-            }
-          ]
+          "item": []
         },
         {
           "name": "Rule Conflicts",
@@ -12396,43 +12291,7 @@
         },
         {
           "name": "Summary",
-          "item": [
-            {
-              "name": "GET /api/mapping/summary",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): MAPPING:READ.",
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/mapping/summary?limit=50",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "mapping",
-                    "summary"
-                  ],
-                  "query": [
-                    {
-                      "key": "limit",
-                      "value": "50"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                }
-              }
-            }
-          ]
+          "item": []
         },
         {
           "name": "Value Aliases",
@@ -13651,56 +13510,6 @@
               }
             },
             {
-              "name": "PATCH /api/orders/:orderId/assigned-staff",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): ORDERS:ASSIGN.",
-                "method": "PATCH",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/{{orderId}}/assigned-staff",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "{{orderId}}",
-                    "assigned-staff"
-                  ],
-                  "variable": [
-                    {
-                      "key": "orderId",
-                      "value": "{{orderId}}"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"assignedStaffIds\": [\n    \"{{staffId}}\"\n  ]\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
-            },
-            {
               "name": "PATCH /api/orders/:orderId/buyer",
               "request": {
                 "auth": {
@@ -14045,43 +13854,6 @@
                   ]
                 }
               }
-            },
-            {
-              "name": "POST /api/orders/:orderId/workbench-projection/rebuild",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): ORDERS:FULFILL.",
-                "method": "POST",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/{{orderId}}/workbench-projection/rebuild",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "{{orderId}}",
-                    "workbench-projection",
-                    "rebuild"
-                  ],
-                  "variable": [
-                    {
-                      "key": "orderId",
-                      "value": "{{orderId}}"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                }
-              }
             }
           ]
         },
@@ -14397,50 +14169,6 @@
           ]
         },
         {
-          "name": "Customer Exceptions",
-          "item": [
-            {
-              "name": "GET /api/orders/customer-exceptions",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/customer-exceptions?page=1&limit=20",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "customer-exceptions"
-                  ],
-                  "query": [
-                    {
-                      "key": "page",
-                      "value": "1"
-                    },
-                    {
-                      "key": "limit",
-                      "value": "20"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                }
-              }
-            }
-          ]
-        },
-        {
           "name": "Export.csv",
           "item": [
             {
@@ -14651,117 +14379,6 @@
                 "body": {
                   "mode": "raw",
                   "raw": "{\n  \"quantity\": 2,\n  \"expectedQuantity\": 1,\n  \"reason\": \"Buyer selected pack 2\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
-            },
-            {
-              "name": "POST /api/orders/items/:orderItemId/mark-fulfillment-ready",
-              "request": {
-                "method": "POST",
-                "header": [],
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/mark-fulfillment-ready",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "items",
-                    "{{orderItemId}}",
-                    "mark-fulfillment-ready"
-                  ]
-                }
-              }
-            },
-            {
-              "name": "GET /api/orders/items/:orderItemId/readiness",
-              "request": {
-                "method": "GET",
-                "header": [],
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/readiness",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "items",
-                    "{{orderItemId}}",
-                    "readiness"
-                  ]
-                }
-              }
-            },
-            {
-              "name": "POST /api/orders/items/:orderItemId/recheck",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): ORDERS:FULFILL.",
-                "method": "POST",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/recheck",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "orders",
-                    "items",
-                    "{{orderItemId}}",
-                    "recheck"
-                  ],
-                  "variable": [
-                    {
-                      "key": "orderItemId",
-                      "value": "{{orderItemId}}"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "body": {
-                  "mode": "raw",
-                  "raw": "{}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -15600,6 +15217,36 @@
               }
             },
             {
+              "name": "POST /api/production/tasks/_search",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/production/tasks/_search",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "production",
+                    "tasks",
+                    "_search"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
               "name": "GET /api/production/tasks/:taskId",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
@@ -15687,57 +15334,6 @@
               }
             },
             {
-              "name": "PATCH /api/production/tasks/:taskId/assign-cs",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE, PRODUCTION:SCALE_ASSIGN.",
-                "method": "PATCH",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/production/tasks/{{taskId}}/assign-cs",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "production",
-                    "tasks",
-                    "{{taskId}}",
-                    "assign-cs"
-                  ],
-                  "variable": [
-                    {
-                      "key": "taskId",
-                      "value": "{{taskId}}"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"csAssigneeId\": \"{{designerId}}\",\n  \"csNote\": \"Confirm customer request.\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
-            },
-            {
               "name": "PATCH /api/production/tasks/:taskId/claim",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE, DESIGN:WORK.",
@@ -15780,108 +15376,6 @@
                 "body": {
                   "mode": "raw",
                   "raw": "{}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
-            },
-            {
-              "name": "PATCH /api/production/tasks/:taskId/cs-note",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE.",
-                "method": "PATCH",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/production/tasks/{{taskId}}/cs-note",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "production",
-                    "tasks",
-                    "{{taskId}}",
-                    "cs-note"
-                  ],
-                  "variable": [
-                    {
-                      "key": "taskId",
-                      "value": "{{taskId}}"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"csNote\": \"Customer details verified.\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
-            },
-            {
-              "name": "PATCH /api/production/tasks/:taskId/cs-status",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE.",
-                "method": "PATCH",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/production/tasks/{{taskId}}/cs-status",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "production",
-                    "tasks",
-                    "{{taskId}}",
-                    "cs-status"
-                  ],
-                  "variable": [
-                    {
-                      "key": "taskId",
-                      "value": "{{taskId}}"
-                    }
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"csStatus\": \"DONE\"\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -16488,50 +15982,6 @@
               }
             },
             {
-              "name": "PATCH /api/production/tasks/bulk-assign-cs",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE, PRODUCTION:SCALE_ASSIGN.",
-                "method": "PATCH",
-                "header": [
-                  {
-                    "key": "Content-Type",
-                    "value": "application/json"
-                  }
-                ],
-                "url": {
-                  "raw": "{{baseUrl}}/api/production/tasks/bulk-assign-cs",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "production",
-                    "tasks",
-                    "bulk-assign-cs"
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                },
-                "body": {
-                  "mode": "raw",
-                  "raw": "{\n  \"taskIds\": [\n    \"{{taskId}}\"\n  ],\n  \"csAssigneeId\": \"{{designerId}}\",\n  \"csNote\": \"Confirm customer request.\"\n}",
-                  "options": {
-                    "raw": {
-                      "language": "json"
-                    }
-                  }
-                }
-              }
-            },
-            {
               "name": "POST /api/production/tasks/bulk-push-vendor",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): PRODUCTION:WRITE.",
@@ -16576,36 +16026,6 @@
               }
             },
             {
-              "name": "GET /api/production/tasks/cs-assignees",
-              "request": {
-                "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
-                "method": "GET",
-                "header": [],
-                "url": {
-                  "raw": "{{baseUrl}}/api/production/tasks/cs-assignees",
-                  "host": [
-                    "{{baseUrl}}"
-                  ],
-                  "path": [
-                    "api",
-                    "production",
-                    "tasks",
-                    "cs-assignees"
-                  ]
-                },
-                "auth": {
-                  "type": "bearer",
-                  "bearer": [
-                    {
-                      "key": "token",
-                      "value": "{{accessToken}}",
-                      "type": "string"
-                    }
-                  ]
-                }
-              }
-            },
-            {
               "name": "GET /api/production/tasks/export.csv",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
@@ -16621,6 +16041,37 @@
                     "production",
                     "tasks",
                     "export.csv"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/production/tasks/export.csv/_search",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/production/tasks/export.csv/_search",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "production",
+                    "tasks",
+                    "export.csv",
+                    "_search"
                   ]
                 },
                 "auth": {
@@ -16673,6 +16124,38 @@
               }
             },
             {
+              "name": "POST /api/production/tasks/qc/export/_search",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/production/tasks/qc/export/_search",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "production",
+                    "tasks",
+                    "qc",
+                    "export",
+                    "_search"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
               "name": "GET /api/production/tasks/queue-summary",
               "request": {
                 "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
@@ -16688,6 +16171,37 @@
                     "production",
                     "tasks",
                     "queue-summary"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/production/tasks/queue-summary/_search",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/production/tasks/queue-summary/_search",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "production",
+                    "tasks",
+                    "queue-summary",
+                    "_search"
                   ]
                 },
                 "auth": {
@@ -16792,6 +16306,37 @@
                     "production",
                     "tasks",
                     "summary"
+                  ]
+                },
+                "auth": {
+                  "type": "bearer",
+                  "bearer": [
+                    {
+                      "key": "token",
+                      "value": "{{accessToken}}",
+                      "type": "string"
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "name": "POST /api/production/tasks/summary/_search",
+              "request": {
+                "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+                "method": "POST",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/api/production/tasks/summary/_search",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "api",
+                    "production",
+                    "tasks",
+                    "summary",
+                    "_search"
                   ]
                 },
                 "auth": {

@@ -19,16 +19,20 @@ const globalResources = new Set([
   'ACCOUNTS', 'ROLES', 'PERMISSIONS', 'SCOPES', 'SCOPED_ROLES', 'ACCESS_ASSIGNMENTS',
   'SYSTEM', 'WORK_SCORE_RULES', 'HR_PAYROLL_SETTINGS', 'HR_PAYROLL_ADJUSTMENTS',
   'HR_DASHBOARD', 'HR_LOCATIONS', 'HR_SHIFTS', 'ATTENDANCE_SYNC', 'ATTENDANCE_DEVICES',
-  'VENDORS', 'VENDOR_PRODUCTS', 'VENDOR_TEMPLATES', 'VENDOR_INTEGRATIONS', 'VENDOR_MIGRATION',
+  'VENDORS', 'VENDOR_PRODUCTS', 'VENDOR_INTEGRATIONS', 'VENDOR_MIGRATION',
   'VENDOR_COST_CENTERS', 'PRODUCT_GROUPS', 'INTERNAL_TEMPLATES', 'CATALOG_ASSETS', 'REVENUE_TARGETS',
 ]);
 const globalActions = new Set([
-  'SHIPMENTS:READ_SYNC_CONFIG', 'SHIPMENTS:UPDATE_SYNC_CONFIG', 'SHIPMENTS:RUN_SYNC', 'ORDERS:ASSIGN',
+  'SHIPMENTS:READ_SYNC_CONFIG', 'SHIPMENTS:UPDATE_SYNC_CONFIG', 'SHIPMENTS:RUN_SYNC',
   'HR_PAYROLL:LIST_RUNS', 'HR_PAYROLL:READ_RUN', 'HR_PAYROLL:RUN', 'HR_PAYROLL:FINALIZE',
   'HR_PAYROLL:PAY', 'HR_PAYROLL:EMAIL', 'DEPARTMENTS:CREATE', 'DEPARTMENTS:UPDATE',
   'TEAM_MEMBERS:LIST_CANDIDATES', 'CHAT:LIST_PARTICIPANTS', 'CHAT:READ_PRESENCE',
-  'TEAMS:READ_STATUS', 'TEAMS:ENSURE_SUBSCRIPTION', 'TEAMS:LINK_ACCOUNT', 'MEDIA:LIST', 'SHOPS:CREATE',
+  'TEAMS:READ_STATUS', 'TEAMS:ENSURE_SUBSCRIPTION', 'MEDIA:LIST', 'SHOPS:CREATE',
 ]);
+
+function ownOnly(code) {
+  return code.endsWith('_SELF') || code === 'TEAMS:LINK_ACCOUNT';
+}
 
 function globalOnly(code) {
   return globalActions.has(code) || globalResources.has(code.split(':')[0])
@@ -63,7 +67,7 @@ function canAction(context, code, scope) {
   if (isSuperAdmin(auth) || auth.permissions?.includes(code)) return true;
   if (globalOnly(code)) return false;
   return activeScopes(auth).some(grant => (!scope || sameScope(scope, grant))
-    && (!code.endsWith('_SELF') || grant.scopeType === 'own') && grant.permissions?.includes(code));
+    && (!ownOnly(code) || grant.scopeType === 'own') && grant.permissions?.includes(code));
 }
 
 function visibleSession(session) {
@@ -76,7 +80,7 @@ function visibleSession(session) {
     scopes: activeScopes(session).map(scope => ({
       ...scope,
       permissions: (scope.permissions || []).filter(code => actions.has(code) && !globalOnly(code)
-        && (!code.endsWith('_SELF') || scope.scopeType === 'own')),
+        && (!ownOnly(code) || scope.scopeType === 'own')),
     })),
   };
 }

@@ -22,7 +22,7 @@ async function listAssets(req, res) {
   const query = assertValid(schemas.listSchema, req.query);
   res.status(httpStatus.OK).json({
     success: true,
-    data: toMediaAssetListDto(await service.listAssets(query)),
+    data: toMediaAssetListDto(await service.listAssets(query, req.auth)),
   });
 }
 

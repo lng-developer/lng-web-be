@@ -24,6 +24,7 @@ jest.mock('https', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  canAction: jest.fn(),
   personalSellerAccountId: require('../../../src/modules/auth/services/sellerAccess.service').personalSellerAccountId,
   canAccessScope: jest.fn(),
 }));
@@ -839,6 +840,26 @@ describe('mediaAsset.service', () => {
     await service.findAssetIdsByOriginalFilename('master', 5001);
 
     expect(repository.findIdsByOriginalFilename).toHaveBeenCalledWith('master', 5001);
+  });
+
+  test('media list respects owner access, separate download permission and upload status', async () => {
+    const { toMediaAssetListDto } = require('../../../src/modules/media/dtos/mediaAsset.dto');
+    const ready = { _id: 'a', shopId: 'shop-a', ownerType: 'PRODUCTION_TASK', uploadStatus: 'READY' };
+    repository.list.mockResolvedValueOnce({ items: [
+      ready,
+      { ...ready, _id: 'b', shopId: 'shop-b' },
+      { ...ready, _id: 'c', uploadStatus: 'ABORTED' },
+      { ...ready, _id: 'd', ownerType: 'DESIGN_TASK' },
+    ] });
+    authPublic.canAction.mockImplementation((_, code, scope) =>
+      code !== 'DESIGN:READ' && !(code === 'MEDIA:DOWNLOAD' && scope?.scopeId === 'shop-b'));
+    const result = await service.listAssets({}, { actionRbac: true });
+    expect(toMediaAssetListDto(result).items).toMatchObject([
+      { canRead: true, canDownload: true, downloadUrl: '/api/media/assets/a/download' },
+      { canRead: true, canDownload: false, downloadUrl: null },
+      { canRead: true, canDownload: false, downloadUrl: null },
+      { canRead: false, canDownload: false, downloadUrl: null },
+    ]);
   });
 
   test('listAssets delegates validated query to repository', async () => {

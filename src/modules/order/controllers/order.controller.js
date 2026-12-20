@@ -4,17 +4,12 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const orderQueryService = require('../services/orderQuery.service');
 const orderExportService = require('../services/orderExport.service');
 const orderAddressValidationService = require('../services/orderAddressValidation.service');
-const orderReadinessService = require('../services/orderReadiness.service');
-const orderAssignmentService = require('../services/orderAssignment.service');
 const orderOperationsService = require('../services/orderOperations.service');
 const orderItemQuantityService = require('../services/orderItemQuantity.service');
 const orderCaseService = require('../services/orderCase.service');
-const orderItemRecheckService = require('../services/orderItemRecheck.service');
 const orderReplacementService = require('../services/orderReplacement.service');
 const orderItemCancelService = require('../services/orderItemCancel.service');
 const vendorRematchRecoveryService = require('../services/vendorRematchRecovery.service');
-const customerExceptionService = require('../services/customerException.service');
-const orderWorkbenchProjectionService = require('../services/orderWorkbenchProjection.service');
 const orderRecheckJobService = require('../services/orderRecheckJob.service');
 const {
   toOrderDto,
@@ -50,7 +45,6 @@ const {
   overrideAddressSchema,
   shippingAddressSchema,
   shippingServiceSchema,
-  assignStaffSchema,
   orderCaseIdParamSchema,
   listOrderCasesQuerySchema,
   createOrderCaseSchema,
@@ -62,7 +56,6 @@ const {
   cancelOrderItemSchema,
   vendorRematchRecoverySchema,
   addOrderCaseCommentSchema,
-  customerExceptionsQuerySchema,
   validate,
 } = require('../validators/order.validator');
 
@@ -119,16 +112,6 @@ async function listOrderWorkbenchDetails(req, res) {
   return respondWithOrderWorkbench(req, res, { recordIds, page: 1, limit: recordIds.length });
 }
 
-async function rebuildOrderWorkbenchProjection(req, res) {
-  const { orderId } = assertValid(orderIdParamSchema, req.params);
-  const result = await orderWorkbenchProjectionService.rebuildOrderWorkbenchProjection(
-    orderId,
-    auditAuth(req),
-    { source: 'HTTP_ORDER_WORKBENCH_REBUILD' },
-  );
-  res.status(httpStatus.OK).json({ success: true, data: result });
-}
-
 async function getOrderSummary(req, res) {
   const query = searchQuery(req, listOrdersQuerySchema);
   const result = await orderQueryService.getOrderSummary(query, req.auth);
@@ -163,40 +146,6 @@ async function getOrderItem(req, res) {
   const result = await orderQueryService.getOrderItem(orderItemId, req.auth);
 
   res.status(httpStatus.OK).json({ success: true, data: toOrderItemDto(result) });
-}
-
-async function getOrderItemReadiness(req, res) {
-  const { orderItemId } = assertValid(orderItemIdParamSchema, req.params);
-  const result = await orderReadinessService.getOrderItemReadiness(orderItemId, req.auth);
-
-  res.status(httpStatus.OK).json({ success: true, data: result });
-}
-
-async function markFulfillmentReady(req, res) {
-  const { orderItemId } = assertValid(orderItemIdParamSchema, req.params);
-  const result = await orderReadinessService.markFulfillmentReady(orderItemId, auditAuth(req));
-
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: {
-      item: toOrderItemDto(result.item),
-      readiness: result.readiness,
-    },
-  });
-}
-
-async function listCustomerExceptions(req, res) {
-  const query = searchQuery(req, customerExceptionsQuerySchema);
-  const result = await customerExceptionService.listCustomerExceptions(query, req.auth);
-
-  res.status(httpStatus.OK).json({ success: true, data: result });
-}
-
-async function recheckOrderItem(req, res) {
-  const { orderItemId } = assertValid(orderItemIdParamSchema, req.params);
-  const result = await orderItemRecheckService.recheckOrderItem(orderItemId, auditAuth(req));
-
-  res.status(httpStatus.OK).json({ success: true, data: result });
 }
 
 async function getRecheckJob(req, res) {
@@ -376,14 +325,6 @@ async function overrideAddress(req, res) {
   });
 }
 
-async function assignStaff(req, res) {
-  const { orderId } = assertValid(orderIdParamSchema, req.params);
-  const { assignedStaffIds } = assertValid(assignStaffSchema, req.body);
-  const result = await orderAssignmentService.assignStaff(orderId, assignedStaffIds, auditAuth(req));
-
-  res.status(httpStatus.OK).json({ success: true, data: toOrderDto(result, req.auth) });
-}
-
 async function listOrderItemTimeline(req, res) {
   const { orderItemId } = assertValid(orderItemIdParamSchema, req.params);
   const query = assertValid(paginationQuerySchema, req.query);
@@ -398,16 +339,11 @@ module.exports = {
   exportOrdersCsv,
   listOrderWorkbench,
   listOrderWorkbenchDetails,
-  rebuildOrderWorkbenchProjection,
-  listCustomerExceptions,
   getOrderSummary,
   getOrder,
   getExpandedOrder,
   listOrderItems,
   getOrderItem,
-  getOrderItemReadiness,
-  markFulfillmentReady,
-  recheckOrderItem,
   getRecheckJob,
   createReplacementForItem,
   createReplacementForOrder,
@@ -426,7 +362,6 @@ module.exports = {
   addOrderCaseComment,
   validateAddress,
   overrideAddress,
-  assignStaff,
   listOrderTimeline,
   listOrderItemTimeline,
 };

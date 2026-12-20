@@ -195,6 +195,7 @@ const reorderVendorRoutingRulesSchema = Joi.object({
   marketplaceCode: Joi.string().trim().max(40).allow(null, ''),
   productTypeGroupId: objectId.required(),
   vendorRanks: Joi.array().min(1).items(Joi.object({
+    ruleId: objectId,
     vendorId: objectId.required(),
     priority: Joi.number().integer().min(0).required(),
   })).required(),

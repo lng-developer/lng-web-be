@@ -7,7 +7,6 @@ const orderController = require('../controllers/order.controller');
 const router = express.Router();
 const requireOrderRead = authPublic.authorizeAnyPermission('ORDERS:READ', 'ORDERS:WRITE');
 const requireOrderWrite = authPublic.authorizeAnyPermission('ORDERS:WRITE');
-const requireOrderAssignment = authPublic.authorizeAnyPermission('ORDERS:ASSIGN');
 const requireOrderCaseManagement = authPublic.authorizeAnyPermission('ORDERS:CASE_MANAGE');
 const requireOrderFulfillment = authPublic.authorizeAnyPermission('ORDERS:FULFILL');
 
@@ -39,23 +38,11 @@ router.get(
   requireOrderRead,
   asyncHandler(orderController.listOrderWorkbenchDetails),
 );
-router.post(
-  '/:orderId/workbench-projection/rebuild',
-  authPublic.authenticate,
-  requireOrderFulfillment,
-  asyncHandler(orderController.rebuildOrderWorkbenchProjection),
-);
 registerSearchRoute(router,
   '/export.csv',
   authPublic.authenticate,
   requireOrderRead,
   asyncHandler(orderController.exportOrdersCsv),
-);
-registerSearchRoute(router,
-  '/customer-exceptions',
-  authPublic.authenticate,
-  requireOrderRead,
-  asyncHandler(orderController.listCustomerExceptions),
 );
 registerSearchRoute(router,
   '/cases',
@@ -106,28 +93,10 @@ router.get(
   asyncHandler(orderController.listOrderItemTimeline),
 );
 router.get(
-  '/items/:orderItemId/readiness',
-  authPublic.authenticate,
-  requireOrderRead,
-  asyncHandler(orderController.getOrderItemReadiness),
-);
-router.get(
   '/recheck-jobs/:jobId',
   authPublic.authenticate,
   authPublic.authorizeAnyPermission('ORDERS:READ', 'ORDERS:WRITE', 'MAPPING:WRITE'),
   asyncHandler(orderController.getRecheckJob),
-);
-router.post(
-  '/items/:orderItemId/mark-fulfillment-ready',
-  authPublic.authenticate,
-  requireOrderFulfillment,
-  asyncHandler(orderController.markFulfillmentReady),
-);
-router.post(
-  '/items/:orderItemId/recheck',
-  authPublic.authenticate,
-  requireOrderFulfillment,
-  asyncHandler(orderController.recheckOrderItem),
 );
 router.post('/items/:orderItemId/vendor-rematch-recovery', authPublic.authenticate, requireOrderFulfillment, asyncHandler(orderController.recoverVendorRematch));
 router.post(
@@ -213,12 +182,6 @@ router.post(
   authPublic.authenticate,
   requireOrderWrite,
   asyncHandler(orderController.overrideAddress),
-);
-router.patch(
-  '/:orderId/assigned-staff',
-  authPublic.authenticate,
-  requireOrderAssignment,
-  asyncHandler(orderController.assignStaff),
 );
 router.get(
   '/:orderId',

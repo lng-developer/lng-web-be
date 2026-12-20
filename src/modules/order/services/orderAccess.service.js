@@ -5,6 +5,7 @@ const authPublic = require('../../auth/public');
 const organizationPublic = require('../../organization/public');
 const hrPublic = require('../../hr/public');
 const orderItemRepository = require('../repositories/orderItem.repository');
+const { parseEmployeeCodeFromSku } = require('./orderImport.helpers');
 
 async function personalSellerCode(auth = {}) {
   const accountId = authPublic.personalSellerAccountId?.(auth);
@@ -114,8 +115,9 @@ async function canAccessAssignedOrder(order = {}, authContext = {}, permission) 
     && (order.assignedStaffIds || []).some((id) => String(id) === String(authContext.accountId));
 }
 
-async function canReadOrder(order = {}, authContext = {}) {
+async function canReadOrder(order = {}, authContext = {}, item) {
   const sellerCode = await personalSellerCode(authContext);
+  if (sellerCode !== undefined && item && (!sellerCode || parseEmployeeCodeFromSku(item.sku) !== sellerCode)) return false;
   if (sellerCode !== undefined) return hasSellerPermission(authContext, ORDER_READ_PERMISSION, order.shopId)
     && orderItemRepository.hasSellerSku(order._id || order.id, sellerCode);
   if (canReadShop(order.shopId, authContext)) return true;
@@ -132,6 +134,14 @@ async function canWriteOrder(order = {}, authContext = {}) {
   return canAccessAssignedOrder(order, authContext, ORDER_WRITE_PERMISSION);
 }
 
+// A seller may annotate their own item on a mixed order, never another seller's item.
+async function assertCanWriteSellerNote(order, item, authContext = {}) {
+  const code = await personalSellerCode(authContext);
+  if (code === undefined) return assertCanWriteOrder(order, authContext);
+  if (!code || !String(item.sku || '').toUpperCase().startsWith(code + '-')
+    || !hasSellerPermission(authContext, ORDER_WRITE_PERMISSION, order.shopId)) throw forbidden();
+}
+
 function forbidden() {
   return new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
 }
@@ -140,8 +150,8 @@ function assertCanReadShop(shopId, authContext = {}) {
   if (!canReadShop(shopId, authContext)) throw forbidden();
 }
 
-async function assertCanReadOrder(order, authContext = {}) {
-  if (!(await canReadOrder(order, authContext))) throw forbidden();
+async function assertCanReadOrder(order, authContext = {}, item) {
+  if (!(await canReadOrder(order, authContext, item))) throw forbidden();
 }
 
 async function assertCanWriteOrder(order, authContext = {}) {
@@ -204,6 +214,7 @@ module.exports = {
   canWriteShop,
   assertCanReadOrder,
   assertCanWriteOrder,
+  assertCanWriteSellerNote,
   assertCanReadShop,
   assertCanWriteShop,
   getReadableShopIds,

@@ -27,6 +27,11 @@ function toMediaAssetListDto(result) {
     items: result.items.map((asset) => {
       const dto = toMediaAssetDto(asset);
       delete dto.sha256;
+      if (typeof asset.canRead === 'boolean') dto.canRead = asset.canRead;
+      if (typeof asset.canDownload === 'boolean') {
+        dto.canDownload = asset.canDownload;
+        if (!asset.canDownload) dto.downloadUrl = null;
+      }
       return dto;
     }),
     pagination: result.pagination,

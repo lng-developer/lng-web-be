@@ -38,7 +38,7 @@ Bộ dữ liệu local có thêm 26 tài khoản giới hạn bên dưới. Đă
 | `care@rbac.test` | Chăm sóc khách | Shop A | Xem lịch sử và thêm ghi chú. Ẩn danh tính, doanh thu và không cho đổi trạng thái chăm sóc. | [/portal/customers](http://127.0.0.1:5197/portal/customers) |
 | `carelead@rbac.test` | Chăm sóc khách | Shop A | Xem khách và doanh thu, đổi trạng thái chăm sóc. Không thêm ghi chú hoặc cập nhật gộp ghi chú với trạng thái. | [/portal/customers](http://127.0.0.1:5197/portal/customers) |
 | `shopview@rbac.test` | Cửa hàng | Shop A | Xem thông tin cửa hàng A. Không chỉnh sửa shop hoặc mở chi tiết B. | [/portal/shops](http://127.0.0.1:5197/portal/shops) |
-| `mapview@rbac.test` | Mapping | Shop A | Xem tổng hợp và quy tắc chuẩn hóa SKU. Không sửa quy tắc, không đọc danh sách mặt hàng chưa ghép. | [/portal/mapping](http://127.0.0.1:5197/portal/mapping) |
+| `mapview@rbac.test` | Mapping | Shop A | Chỉ xem quy tắc SKU Mapping của shop A. | [/portal/mapping](http://127.0.0.1:5197/portal/mapping) |
 | `extview@rbac.test` | Tích hợp | Shop A | Xem agent và lịch sử lệnh của shop. Agent là dữ liệu mô phỏng. Không phát lệnh hoặc cấp token. | [/portal/extensions/logs](http://127.0.0.1:5197/portal/extensions/logs) |
 | `vendorview@rbac.test` | Nhà cung cấp | Toàn hệ thống | Xem danh sách và thông tin nhà cung cấp. Không xem danh mục sản phẩm hoặc quản lý chuyển đổi. | [/portal/vendors](http://127.0.0.1:5197/portal/vendors) |
 | `staff@rbac.test` | Cá nhân | Bản thân | Xem hồ sơ của mình, điểm của mình, đọc hội thoại tham gia, đánh dấu từng thông báo. Không đọc bảng lương, gửi tin nhắn, đánh dấu tất cả hoặc xem danh sách nhân viên. | [/hr/me/profile](http://127.0.0.1:5197/hr/me/profile) · [/portal/work-scores](http://127.0.0.1:5197/portal/work-scores) · [/portal/chat](http://127.0.0.1:5197/portal/chat) |
@@ -59,7 +59,7 @@ Bộ dữ liệu local có thêm 26 tài khoản giới hạn bên dưới. Đă
 ## Cách hoạt động
 
 - BE bật bằng `ACTION_RBAC_ENABLED=true`. Mặc định tắt. FE dùng cờ `actionRbac` từ login và `/api/auth/me`. Khi đổi chế độ hãy khởi động lại BE và đăng nhập lại FE.
-- [Bảng quyền](routes.csv) liệt kê 655 tổ hợp method và path. 618 dòng dùng xác thực, gồm cả alias. Kiểm tra chi tiết sức khỏe hệ thống yêu cầu thêm `SYSTEM:READ_HEALTH`. Probe công khai chỉ trả trạng thái tối thiểu trong chế độ mới.
+- [Bảng quyền](routes.csv) liệt kê 642 tổ hợp method và path. 605 dòng dùng xác thực, gồm cả alias. Kiểm tra chi tiết sức khỏe hệ thống yêu cầu thêm `SYSTEM:READ_HEALTH`. Probe công khai chỉ trả trạng thái tối thiểu trong chế độ mới.
 - [Policy](../../../src/modules/auth/constants/actionRoutes.js) khai báo quyền cơ sở. Dấu `+` yêu cầu đồng thời trong cùng phạm vi, có tính quyền global. Dấu `|` diễn tả các nhánh. [Middleware](../../../src/modules/auth/middlewares/actionPolicy.js) kiểm tra thêm theo dữ liệu gửi lên. Các quyền tương thích của dịch vụ cũ chỉ tồn tại trong xử lý request đó.
 - Tạo đơn từ nguồn nhập, tạo đơn thay thế, hủy mặt hàng và sửa từng trường có quyền riêng theo API hiện có. Ví dụ `ORDERS:REPLACE_ORDER`, `ORDERS:CANCEL_ITEM`, `ORDERS:UPDATE_ADDRESS`, `ORDERS:UPDATE_QUANTITY` và `ORDERS:UPDATE_CS_NOTE`. Không có API xóa cứng đơn. Quyền cũ `ORDERS:WRITE` không cấp các thao tác này.
 - Trong chế độ mới API đọc lại assignment ở mỗi request, bỏ qua cache Redis của quyền. FE cập nhật khi quay lại cửa sổ và khi nhận 403, không tự gửi lại thao tác ghi. Một số màn hình phụ còn phụ thuộc quyền tra cứu, trạng thái bản ghi hoặc thành viên nhóm. BE đưa ra quyết định cuối cùng.

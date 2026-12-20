@@ -556,6 +556,16 @@ async function reorderVendorRoutingRules(payload = {}, authContext = {}) {
     for (const rank of ranks) {
       await assertActiveVendor(rank.vendorId);
       const before = await routingRepository.findForScopeVendor(scope, rank.vendorId, { session });
+      if (rank.ruleId && (rank.ruleId !== toId(before) || before?.status !== recordStatuses.ACTIVE)) {
+        throw validationError('Routing rule has changed. Refresh and try again.', { field: 'vendorRanks' });
+      }
+      if (authContext.actionRbac && before?.status !== recordStatuses.ACTIVE) {
+        const permission = before ? 'VENDOR_ROUTING_RULES:UPDATE' : 'VENDOR_ROUTING_RULES:CREATE';
+        const target = scope.shopId
+          ? { scopeType: SHOP_SCOPE_TYPE, scopeId: scope.shopId }
+          : { scopeType: 'global' };
+        if (!authPublic.canAction(authContext, permission, target)) throw forbidden();
+      }
       const rule = await routingRepository.upsertForScope(scope, {
         vendorId: rank.vendorId,
         priority: rank.priority,
@@ -575,7 +585,7 @@ async function reorderVendorRoutingRules(payload = {}, authContext = {}) {
     return updated;
   });
   return {
-    items: items.sort((a, b) => (a.priority || 100) - (b.priority || 100)).map(toVendorRoutingRuleDto),
+    items: items.sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100)).map(toVendorRoutingRuleDto),
   };
 }
 

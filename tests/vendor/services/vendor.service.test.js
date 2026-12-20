@@ -7,6 +7,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendor.repository', () => ({
   findByProductAndCode: jest.fn(),
   list: jest.fn(),
   listActive: jest.fn(),
+  listActiveIntegrationBindings: jest.fn(),
   update: jest.fn(),
   deleteById: jest.fn(),
 }));
@@ -75,6 +76,7 @@ jest.mock('../../../src/modules/vendor/repositories/vendorMigrationReview.reposi
 
 jest.mock('../../../src/modules/catalog/public', () => ({
   getProductTypeGroupById: jest.fn(),
+  listActiveProductTypeGroupOptions: jest.fn(),
   findProductTypeGroupByCode: jest.fn(),
 }));
 
@@ -414,7 +416,29 @@ describe('vendor.service', () => {
     });
   });
 
-  test('clones a product and all cost centers to another active vendor', async () => {
+  test('picker responses exclude pricing, metadata and credentials', async () => {
+    const row = { _id: vendorId, code: 'A', name: 'Alpha', metadata: { secret: true }, baseCostAmount: 900 };
+    vendorRepository.listActiveIntegrationBindings.mockResolvedValue([{
+      ...row, integrations: [{ adapterKey: 'BEEFUL' }], providerKey: 'OLD',
+    }]);
+    const option = { id: vendorId, code: 'A', name: 'Alpha' };
+    await expect(service.listVendorOptions()).resolves.toEqual({ items: [{ ...option, providerKey: 'BEEFUL' }] });
+    catalogPublic.listActiveProductTypeGroupOptions.mockResolvedValue([option]);
+    await expect(service.listVendorProductTypeOptions()).resolves.toEqual({ items: [option] });
+    productRepository.list.mockResolvedValue({ items: [
+      { ...row, vendorId: { code: 'BEEFUL' } },
+      { ...row, vendorId: { providerKey: 'MANGOTEE' }, externalProductId: 'remote' },
+    ], total: 102, page: 2, limit: 100 });
+    await expect(service.listVendorProductOptions({ page: 2 })).resolves.toEqual({
+      items: [{ ...option, syncProvider: null }, { ...option, syncProvider: 'MANGOTEE' }],
+      pagination: { total: 102, page: 2, limit: 100 },
+    });
+    expect(productRepository.list).toHaveBeenCalledWith(expect.objectContaining({
+      page: 2, status: 'ACTIVE', activeVendorsOnly: true,
+    }));
+  });
+
+  test('clones to another vendor as inactive variants with no supplier data', async () => {
     productRepository.findById.mockResolvedValue({
       _id: productId,
       vendorId: { _id: vendorId, code: 'OLD', name: 'Old Vendor', status: 'ACTIVE' },
@@ -422,6 +446,8 @@ describe('vendor.service', () => {
       code: 'SHIRT',
       name: 'Shirt',
       externalProductId: 'legacy-product',
+      productUrl: 'https://old.example', mangoteeProductionLineId: 'old-line',
+      unitSurchargeAmount: 100, minProductionDays: 4,
       baseCostAmount: 1000,
       currency: 'USD',
       status: 'ACTIVE',
@@ -431,7 +457,11 @@ describe('vendor.service', () => {
     productRepository.findByCode.mockResolvedValue(null);
     costCenterRepository.listByProduct.mockResolvedValue([{
       code: 'BLACK_L', name: 'Black L', vendorId, vendorProductId: productId,
-      sku: 'SKU-1', status: 'ACTIVE', metadata: { legacyId: 'do-not-copy' },
+      sku: 'SKU-1', vendorSize: 'large', standardSize: 'L', standardColor: 'Black',
+      attributes: { material: 'cotton', production_line: 'old', vendorId: 'old' },
+      status: 'ACTIVE', metadata: { legacyId: 'do-not-copy', vendorSync: { source: 'OLD' } },
+      baseCostAmount: 1000, costRateHistory: [{ version: 1 }], shippingRateTableId: 'old',
+      domesticShipping: { economyAmount: 100 }, shippingRates: [{ method: 'air' }],
     }]);
     productRepository.create.mockResolvedValue({ _id: '660000000000000000000602', vendorId: { _id: '660000000000000000000502' }, code: 'SHIRT-COPY', name: 'Shirt' });
     costCenterRepository.createMany.mockResolvedValue([]);
@@ -444,16 +474,52 @@ describe('vendor.service', () => {
       vendorId: '660000000000000000000502',
       code: 'SHIRT-COPY',
       externalProductId: null,
-      metadata: { source: 'catalog' },
+      status: 'INACTIVE',
+      metadata: {},
     }));
-    expect(costCenterRepository.createMany).toHaveBeenCalledWith([expect.objectContaining({
+    const product = productRepository.create.mock.calls.at(-1)[0];
+    expect(product.baseCostAmount || 0).toBe(0);
+    expect(product.unitSurchargeAmount || 0).toBe(0);
+    expect(product.productUrl).toBeFalsy();
+    expect(product.minProductionDays).toBeFalsy();
+    expect(product.mangoteeProductionLineId).toBeFalsy();
+    expect(costCenterRepository.createMany).toHaveBeenCalledWith([{
       vendorId: '660000000000000000000502',
       vendorProductId: '660000000000000000000602',
       code: 'BLACK_L',
-      status: 'ACTIVE',
+      name: 'Black L', standardSize: 'L', standardColor: 'Black', attributes: { material: 'cotton' },
+      status: 'INACTIVE',
       metadata: {},
-    })]);
+    }]);
     expect(result).toEqual(expect.objectContaining({ code: 'SHIRT-COPY' }));
+  });
+
+  test('same-vendor clone preserves cost fields and original variant status', async () => {
+    const vendor = { _id: vendorId, status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId: vendor, status: 'ACTIVE',
+      name: 'Shirt', code: 'TEE', baseCostAmount: 500, metadata: { source: 'catalog' } });
+    vendorRepository.findById.mockResolvedValue(vendor);
+    productRepository.findByCode.mockResolvedValue(null);
+    productRepository.create.mockResolvedValue({ _id: 'copy' });
+    const fields = { sku: 'SKU', baseCostAmount: 1000, status: 'INACTIVE', costRateHistory: [{ version: 1 }] };
+    costCenterRepository.listByProduct.mockResolvedValue([fields]);
+    await service.cloneVendorProduct(productId, { vendorId }, {});
+    expect(productRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'ACTIVE', baseCostAmount: 500, metadata: { source: 'catalog' },
+    }));
+    expect(costCenterRepository.createMany).toHaveBeenCalledWith([expect.objectContaining(fields)]);
+  });
+
+  test('explicit clone code and name are applied once and a collision is rejected', async () => {
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId: { _id: vendorId, status: 'ACTIVE' }, status: 'ACTIVE' });
+    costCenterRepository.findById.mockResolvedValue({ vendorProductId: productId, code: 'TEE', name: 'Tee' });
+    const payload = { code: 'NEW', name: 'New Tee' };
+    costCenterRepository.findByProductAndCode.mockResolvedValueOnce(null).mockResolvedValueOnce(payload);
+    costCenterRepository.create.mockResolvedValue(payload);
+    await service.cloneVendorCostCenter(productId, costCenterId, {}, payload);
+    expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining(payload));
+    await expect(service.cloneVendorCostCenter(productId, costCenterId, {}, payload)).rejects.toMatchObject({ statusCode: 409 });
+    expect(costCenterRepository.create).toHaveBeenCalledTimes(1);
   });
 
   test('clones one cost center with a unique editable code', async () => {
@@ -739,18 +805,24 @@ describe('vendor.service', () => {
     expect(catalogPublic.getProductTypeGroupById).not.toHaveBeenCalled();
   });
 
-  test('importVendorCatalog updates inactive product and cost center by exported IDs', async () => {
+  const csvAccess = { canCreate: true, canUpdate: true, canCreateCostCenters: true, canUpdateCostCenters: true };
+  const importCsv = (rows, access = csvAccess, options = {}) => service.importVendorProductCsv(
+    { dryRun: false, rows, ...options }, { accountId: '660000000000000000000901' }, access,
+  );
+
+  test('importVendorProductCsv updates inactive product and cost center by exported IDs', async () => {
     productRepository.update.mockResolvedValue({
       _id: productId, vendorId, productTypeGroupId: groupId, code: 'SHIRT', name: 'Updated shirt', status: 'INACTIVE',
     });
     costCenterRepository.findById.mockResolvedValue({
       _id: costCenterId, vendorProductId: productId, vendorId, code: 'SHIRT-BLACK-L', status: 'INACTIVE',
+      __v: 4, baseCostAmount: 1100, domesticShipping: { economyAmount: 400, additionalAmount: 90 },
     });
-    costCenterRepository.update.mockResolvedValue({
+    costCenterRepository.updateIfVersion.mockResolvedValue({
       _id: costCenterId, vendorProductId: productId, code: 'SHIRT-BLACK-L', status: 'INACTIVE',
     });
 
-    const result = await service.importVendorCatalog([{
+    const result = await importCsv([{
       productId,
       productName: 'Updated shirt',
       productStatus: 'INACTIVE',
@@ -759,15 +831,21 @@ describe('vendor.service', () => {
       baseCostAmount: '1400',
       domesticEconomyAmount: '500',
       costCenterStatus: 'INACTIVE',
-    }], { accountId: '660000000000000000000901' });
+    }]);
 
-    expect(result).toEqual({ total: 1, updatedProducts: 1, updatedCostCenters: 1, failed: [] });
+    expect(result).toEqual({
+      total: 1, createdProducts: 0, updatedProducts: 1, createdCostCenters: 0, updatedCostCenters: 1, failed: [],
+    });
     expect(productRepository.update).toHaveBeenCalledWith(productId, expect.objectContaining({
       name: 'Updated shirt', status: 'INACTIVE',
     }));
-    expect(costCenterRepository.update).toHaveBeenCalledWith(costCenterId, expect.objectContaining({
-      name: 'Updated Black L', baseCostAmount: 1400, status: 'INACTIVE',
-      domesticShipping: { economyAmount: 500 },
+    expect(costCenterRepository.updateIfVersion).toHaveBeenCalledWith(costCenterId, 4, expect.objectContaining({
+      name: 'Updated Black L', baseCostAmount: 1400,
+      domesticShipping: { economyAmount: 500, additionalAmount: 90 },
+      costRateHistory: [
+        expect.objectContaining({ version: 1, baseCostAmount: 1100 }),
+        expect.objectContaining({ version: 2, baseCostAmount: 1400 }),
+      ],
     }));
     expect(auditPublic.record).toHaveBeenCalledTimes(1);
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
@@ -776,22 +854,150 @@ describe('vendor.service', () => {
     }), {});
   });
 
-  test('importVendorCatalog skips unchanged rows without writing audit noise', async () => {
+  test('importVendorProductCsv skips unchanged rows without writing audit noise', async () => {
     costCenterRepository.findById.mockResolvedValue({
-      _id: costCenterId, vendorProductId: productId, name: 'Black L', status: 'ACTIVE',
+      _id: costCenterId, vendorProductId: productId, vendorId, code: 'BLACK-L', name: 'Black L', status: 'ACTIVE',
       domesticShipping: { economyAmount: 500 },
     });
 
-    await expect(service.importVendorCatalog([{
+    await expect(importCsv([{
       productId, productName: 'Premium Shirt', productStatus: 'ACTIVE',
       costCenterId, costCenterName: 'Black L', costCenterStatus: 'ACTIVE', domesticEconomyAmount: '500',
-    }], { accountId: '660000000000000000000901' })).resolves.toEqual({
-      total: 1, updatedProducts: 0, updatedCostCenters: 0, failed: [],
+    }], { canUpdate: true })).resolves.toEqual({
+      total: 1, createdProducts: 0, createdCostCenters: 0, updatedProducts: 0, updatedCostCenters: 0, failed: [],
     });
 
     expect(productRepository.update).not.toHaveBeenCalled();
     expect(costCenterRepository.update).not.toHaveBeenCalled();
+    expect(costCenterRepository.updateIfVersion).not.toHaveBeenCalled();
     expect(auditPublic.record).not.toHaveBeenCalled();
+  });
+
+  describe('importVendorProductCsv', () => {
+    const createRow = { vendorCode: 'printway', productCode: 'new', productName: "'+Shirt", productTypeGroupCode: 'shirt' };
+    const existing = { vendorCode: 'PRINTWAY', productCode: 'PREMIUM_SHIRT' };
+    const center = { _id: costCenterId, vendorId, vendorProductId: productId, code: 'BLACK', sku: 'BLACK', baseCostAmount: 600 };
+
+    beforeEach(() => {
+      vendorRepository.findByCode.mockResolvedValue({ _id: vendorId, code: 'PRINTWAY', status: 'ACTIVE' });
+      catalogPublic.findProductTypeGroupByCode.mockResolvedValue({ _id: groupId, status: 'ACTIVE', code: 'SHIRT' });
+      productRepository.findByCode.mockImplementation(({ code }) =>
+        code === 'PREMIUM_SHIRT' ? productRepository.findById(productId) : null);
+      productRepository.create.mockResolvedValue({ _id: productId });
+      costCenterRepository.findById.mockResolvedValue(center);
+      costCenterRepository.findByProductAndCode.mockImplementation(({ code }) => code === 'BLACK' ? center : null);
+      costCenterRepository.create.mockResolvedValue(center);
+      costCenterRepository.update.mockResolvedValue(center);
+    });
+
+    function expectNoWrites() {
+      for (const write of [productRepository.create, productRepository.update, costCenterRepository.create,
+        costCenterRepository.createMany, costCenterRepository.update, costCenterRepository.updateIfVersion, auditPublic.record]) {
+        expect(write).not.toHaveBeenCalled();
+      }
+    }
+
+    test('previews without writes and applies one product with two cost centers, preserving minor units', async () => {
+      const rows = [
+        { ...createRow, costCenterCode: 's', baseCostAmount: '1250', productBaseCostAmount: '700' },
+        { ...createRow, costCenterCode: 'm', sku: 'tee-m', baseCostAmount: '0' },
+      ];
+      const expected = { total: 2, createdProducts: 1, updatedProducts: 0, createdCostCenters: 2, updatedCostCenters: 0, failed: [] };
+      await expect(importCsv(rows, csvAccess, { dryRun: true })).resolves.toEqual(expected);
+      expectNoWrites();
+      await expect(importCsv(rows)).resolves.toEqual(expected);
+      expect(productRepository.create).toHaveBeenCalledTimes(1);
+      expect(productRepository.create).toHaveBeenCalledWith(expect.objectContaining({
+        code: 'NEW', name: '+Shirt', vendorId, productTypeGroupId: groupId, baseCostAmount: 700,
+      }));
+      expect(costCenterRepository.createMany).toHaveBeenCalledWith([
+        expect.objectContaining({ code: 'S', vendorId, vendorProductId: productId, baseCostAmount: 1250 }),
+        expect.objectContaining({ code: 'M', sku: 'TEE-M', baseCostAmount: 0 }),
+      ]);
+    });
+
+    test('matches mixed ID/code references once per product and changes only the intended records', async () => {
+      costCenterRepository.listByProduct.mockResolvedValueOnce([center]);
+      const rows = [
+        { productId, productName: 'New name', costCenterId, sku: 'new-sku' },
+        { ...existing, productName: 'Premium Shirt', costCenterCode: 'WHITE' },
+      ];
+      await expect(importCsv(rows)).resolves.toEqual({
+        total: 2, createdProducts: 0, updatedProducts: 1, createdCostCenters: 1, updatedCostCenters: 1, failed: [],
+      });
+      expect(costCenterRepository.listByProduct).toHaveBeenCalledWith(productId);
+      expect(productRepository.update).toHaveBeenCalledWith(productId, { name: 'New name' });
+      expect(costCenterRepository.update).toHaveBeenCalledWith(costCenterId, { sku: 'NEW-SKU' });
+      expect(costCenterRepository.create).toHaveBeenCalledWith(expect.objectContaining({ code: 'WHITE' }));
+    });
+
+    test('rejects a repeated cost center referenced once by ID and once by code', async () => {
+      costCenterRepository.listByProduct.mockResolvedValueOnce([center]);
+      const result = await importCsv([{ productId, costCenterId }, { ...existing, costCenterCode: 'black' }]);
+      expect(result.failed).toEqual([expect.stringContaining('Row 3: Duplicate')]);
+      expectNoWrites();
+    });
+
+    test('adds a cost center to an unchanged product without update permission', async () => {
+      await expect(importCsv([{ productCode: existing.productCode, productName: 'Premium Shirt', costCenterCode: 'NEW' }],
+        { canCreate: true, canCreateCostCenters: true }, { vendorId }))
+        .resolves.toMatchObject({ createdCostCenters: 1, updatedProducts: 0, failed: [] });
+      expect(productRepository.update).not.toHaveBeenCalled();
+    });
+
+    test('rechecks the current database and permissions on apply even if the preview allowed creation', async () => {
+      const rows = [{ ...existing, productName: 'Overwrite' }];
+      productRepository.findByCode.mockResolvedValueOnce(null);
+      await expect(importCsv(rows, { canCreate: true }, { dryRun: true })).resolves.toMatchObject({ createdProducts: 1, failed: [] });
+      await expect(importCsv(rows, { canCreate: true })).rejects.toMatchObject({ statusCode: 403 });
+      expectNoWrites();
+    });
+
+    test.each([
+      [[createRow], { canUpdate: true }],
+      [[{ ...existing, costCenterCode: 'BLACK', sku: 'change' }], { canUpdate: true }],
+      [[{ ...existing, costCenterCode: 'BLACK', sku: 'change' }], { canCreate: true, canUpdateCostCenters: true }],
+      [[{ ...existing, costCenterCode: 'NEW' }], { canCreate: true }],
+      [[{ ...existing, costCenterCode: 'NEW' }], { canUpdate: true, canCreateCostCenters: true }],
+      [[createRow, { productId, productName: 'Change' }], { canCreate: true }],
+    ])('checks create/update permissions for each operation %#', async (rows, access) => {
+      const preview = await importCsv(rows, access, { dryRun: true });
+      expect(preview.failed).toEqual([expect.stringMatching(/Row \d+: .*permission/i)]);
+      await expect(importCsv(rows, access)).rejects.toMatchObject({ statusCode: 403 });
+      expectNoWrites();
+    });
+
+    test.each([
+      [{ productId, vendorCode: 'OTHER' }],
+      [{ productId, productCode: 'OTHER' }],
+      [{ productId, costCenterId, costCenterCode: 'OTHER' }],
+      [{ ...existing, costCenterCode: 'black', baseCostAmount: '12.50' }],
+      [{ ...existing, costCenterCode: 'black', printMethod: 'invalid' }],
+      [{ ...existing, sku: 'without-a-code' }],
+      [{ ...existing, productTypeGroupId: vendorId, productTypeGroupCode: 'shirt' }],
+      [{ ...existing, minProductionDays: '5', maxProductionDays: '1' }],
+      [{ ...existing, prodctName: 'typo' }],
+      [{ productCode: 'no-vendor' }],
+      [{ vendorCode: 'PRINTWAY', productCode: 'NO-NAME' }],
+    ])('rejects an invalid later row without partial writes %#', async (bad) => {
+      const result = await importCsv([createRow, bad]);
+      expect(result.failed).toEqual([expect.stringContaining('Row 3:')]);
+      expectNoWrites();
+    });
+
+    test('rejects a selected vendor mismatch and a center belonging to another product', async () => {
+      costCenterRepository.findById.mockResolvedValue({ ...center, vendorProductId: groupId });
+      expect((await importCsv([{ productId, costCenterId }])).failed).toHaveLength(1);
+      expect((await importCsv([createRow], csvAccess, { vendorId: groupId })).failed).toHaveLength(1);
+      expectNoWrites();
+    });
+
+    test('reports a conflict when a concurrent cost change invalidates a versioned rate update', async () => {
+      costCenterRepository.updateIfVersion.mockResolvedValueOnce(null);
+      await expect(importCsv([{ productId, costCenterId, baseCostAmount: '1200' }]))
+        .rejects.toMatchObject({ statusCode: 409 });
+      expect(costCenterRepository.update).not.toHaveBeenCalled();
+    });
   });
 
   test('assignVendorMigrationProductTypeGroup requires an active group and audits the assignment', async () => {

@@ -474,21 +474,9 @@ function commonTaskFields(task = {}, auth) {
 function assignmentUserFields(task = {}) {
   const assignedDesigner = toUserSummaryDto(task.scaleByUser, task.assignedDesignUserId);
   const qcUser = toUserSummaryDto(task.qcByUser, task.qcBy);
-  const csAssignee = toUserSummaryDto(task.csAssigneeUser, task.csAssigneeId);
   return {
     ...(assignedDesigner ? { assignedDesigner } : {}),
     ...(qcUser ? { qcUser } : {}),
-    ...(csAssignee ? { csAssignee } : {}),
-  };
-}
-
-function csWorkflowFields(task = {}) {
-  return {
-    csAssigneeId: toId(task.csAssigneeId),
-    csAssignedBy: toId(task.csAssignedBy),
-    csAssignedAt: task.csAssignedAt || null,
-    csStatus: task.csStatus || 'UNASSIGNED',
-    csNote: task.csNote || null,
   };
 }
 
@@ -527,7 +515,7 @@ function toProductionTaskDto(task, auth) {
     assignedAt: task.assignedAt || null,
     designNote: task.designNote || null,
     designAssignmentStatus: designAssignmentStatus(task),
-    ...csWorkflowFields(task),
+    csNote: task.csNote || null,
     qcBy: toId(task.qcBy),
     ...assignmentUserFields(task),
     qcAt: task.qcAt || null,
@@ -547,6 +535,9 @@ function toProductionTaskTableDto(task, isQcView) {
     qcStatus: task.qcStatus,
     ...(!isQcView && {
       designType: task.designType || null,
+      ...(task.vendorSubmission?.status === 'SUBMITTED' && {
+        vendorSubmission: { id: toId(task.vendorSubmission), status: task.vendorSubmission.status },
+      }),
       scaleContext: { use: { listing: { scaleDifficulty: task.listingSnapshot?.scaleDifficulty || null } } },
     }),
     shopId: toId(task.shopId),
@@ -592,7 +583,7 @@ function toProductionTaskSummaryDto(task, auth) {
     assignedAt: task.assignedAt || null,
     designNote: task.designNote || null,
     designAssignmentStatus: designAssignmentStatus(task),
-    ...csWorkflowFields(task),
+    csNote: task.csNote || null,
     readyAt: task.readyAt || null,
     sentToVendorAt: task.sentToVendorAt || null,
     vendorSubmission: toVendorSubmissionDto(task.vendorSubmission),
@@ -619,7 +610,6 @@ function toQcTaskSummaryDto(task, auth) {
     fulfillQty: task.fulfillQty,
     qcPreviewFileChecks: (task.fileChecks || []).map(toQcFileCheckDto),
     assignedDesignUserId: toId(task.assignedDesignUserId),
-    csAssigneeId: toId(task.csAssigneeId),
     ...(assignedDesigner ? { assignedDesigner } : {}),
     designNote: task.designNote || null,
     csNote: task.csNote || null,

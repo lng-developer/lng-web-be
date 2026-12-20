@@ -34,10 +34,6 @@
       "value": "64d000000000000000000005"
     },
     {
-      "key": "staffId",
-      "value": "64d000000000000000000006"
-    },
-    {
       "key": "jobId",
       "value": "64d000000000000000000007"
     },
@@ -175,56 +171,6 @@
                 "orders",
                 "{{orderId}}"
               ]
-            }
-          }
-        },
-        {
-          "name": "PATCH /api/orders/:orderId/assigned-staff",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): ORDERS:ASSIGN.",
-            "method": "PATCH",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/{{orderId}}/assigned-staff",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "{{orderId}}",
-                "assigned-staff"
-              ],
-              "variable": [
-                {
-                  "key": "orderId",
-                  "value": "{{orderId}}"
-                }
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"assignedStaffIds\": [\n    \"{{staffId}}\"\n  ]\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
             }
           }
         },
@@ -573,43 +519,6 @@
               ]
             }
           }
-        },
-        {
-          "name": "POST /api/orders/:orderId/workbench-projection/rebuild",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): ORDERS:FULFILL.",
-            "method": "POST",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/{{orderId}}/workbench-projection/rebuild",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "{{orderId}}",
-                "workbench-projection",
-                "rebuild"
-              ],
-              "variable": [
-                {
-                  "key": "orderId",
-                  "value": "{{orderId}}"
-                }
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
         }
       ]
     },
@@ -925,50 +834,6 @@
       ]
     },
     {
-      "name": "Customer Exceptions",
-      "item": [
-        {
-          "name": "GET /api/orders/customer-exceptions",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): ORDERS:READ, ORDERS:WRITE.",
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/customer-exceptions?page=1&limit=20",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "customer-exceptions"
-              ],
-              "query": [
-                {
-                  "key": "page",
-                  "value": "1"
-                },
-                {
-                  "key": "limit",
-                  "value": "20"
-                }
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        }
-      ]
-    },
-    {
       "name": "Export.csv",
       "item": [
         {
@@ -1179,117 +1044,6 @@
             "body": {
               "mode": "raw",
               "raw": "{\n  \"quantity\": 2,\n  \"expectedQuantity\": 1,\n  \"reason\": \"Buyer selected pack 2\"\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          }
-        },
-        {
-          "name": "POST /api/orders/items/:orderItemId/mark-fulfillment-ready",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/mark-fulfillment-ready",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "items",
-                "{{orderItemId}}",
-                "mark-fulfillment-ready"
-              ]
-            }
-          }
-        },
-        {
-          "name": "GET /api/orders/items/:orderItemId/readiness",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/readiness",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "items",
-                "{{orderItemId}}",
-                "readiness"
-              ]
-            }
-          }
-        },
-        {
-          "name": "POST /api/orders/items/:orderItemId/recheck",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): ORDERS:FULFILL.",
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/recheck",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "items",
-                "{{orderItemId}}",
-                "recheck"
-              ],
-              "variable": [
-                {
-                  "key": "orderItemId",
-                  "value": "{{orderItemId}}"
-                }
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{}",
               "options": {
                 "raw": {
                   "language": "json"

@@ -14,7 +14,7 @@ const variables = [
   ['baseUrl', 'http://localhost:3000'], ['accessToken', ''],
   ['orderId', '64d000000000000000000001'], ['orderItemId', '64d000000000000000000002'],
   ['caseId', '64d000000000000000000003'], ['payloadId', '64d000000000000000000004'],
-  ['shopId', '64d000000000000000000005'], ['staffId', '64d000000000000000000006'],
+  ['shopId', '64d000000000000000000005'],
   ['jobId', '64d000000000000000000007'], ['issueId', '64d000000000000000000008'],
   ['orderCaseId', '64d000000000000000000009'], ['rawRecordId', '64d00000000000000000000a'],
   ['marketplaceCode', 'US'], ['etsyMarketplaceCode', 'US'],
@@ -24,7 +24,6 @@ const variables = [
 
 const bodyByRoute = {
   'POST /api/integration/external-order-imports/:jobId/etsy-customization-manifest': { entries: [{ externalOrderId: '123', externalItemId: '456', assets: [{ mediaAssetId: '64d000000000000000000011' }] }] },
-  'PATCH /api/orders/:orderId/assigned-staff': { assignedStaffIds: [oid('staffId')] },
   'PATCH /api/orders/:orderId/buyer': { name: 'Jane Customer', emailMasked: 'j***@example.com' },
   'POST /api/orders/:orderId/replacement': { reason: 'Damaged item', items: [{ orderItemId: oid('orderItemId'), quantity: 1 }] },
   'PATCH /api/orders/:orderId/shipping-address': { name: 'Jane Customer', addressLine1: '123 Main Street', city: 'Austin', stateOrProvinceCode: 'TX', postalCode: '78701', countryCode: 'US' },
@@ -38,8 +37,6 @@ const bodyByRoute = {
   'POST /api/orders/items/:orderItemId/cancel': { reason: 'Customer requested cancellation' },
   'PATCH /api/orders/items/:orderItemId/cs-note': { csNote: 'Confirmed personalization details with customer.' },
   'PATCH /api/orders/items/:orderItemId/quantity': { quantity: 2, expectedQuantity: 1, reason: 'Buyer selected pack 2' },
-  'POST /api/orders/items/:orderItemId/mark-fulfillment-ready': {},
-  'POST /api/orders/items/:orderItemId/recheck': {},
   'POST /api/orders/items/:orderItemId/replacement': { reason: 'Print defect', quantity: 1 },
   'POST /api/customizations/pending': { orderItemId: oid('orderItemId'), orderId: oid('orderId'), shopId: oid('shopId'), source: 'MANUAL_EXCEL', rawCustomization: { productType: 'Unisex Hoodie', color: 'Black', size: 'L' }, assets: [] },
   'PATCH /api/customizations/:payloadId/failed': { errorCode: 'ASSET_DOWNLOAD_FAILED', errorMessage: 'Source asset could not be downloaded.' },
@@ -57,7 +54,6 @@ const queryByRoute = {
   'GET /api/orders': { page: '1', limit: '20', sort: '-orderedAt' },
   'GET /api/orders/:orderId/items': { page: '1', limit: '20' },
   'GET /api/orders/cases': { page: '1', limit: '20' },
-  'GET /api/orders/customer-exceptions': { page: '1', limit: '20' },
   'GET /api/orders/workbench': { page: '1', limit: '20' },
   'GET /api/customizations': { page: '1', limit: '20', blockedOnly: 'true' },
   'GET /api/customizations/summary': { blockedOnly: 'true' },

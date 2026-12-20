@@ -6,26 +6,44 @@ Khi xuất dữ liệu, cần cả quyền xuất và quyền liệt kê tương
 
 ## 1. Order · /orders
 
-Nguồn `src/modules/order/routes/index.js:8-227`. R là `ORDERS:READ` hoặc `ORDERS:WRITE`. W là `ORDERS:WRITE`.
+Nguồn `src/modules/order/routes/index.js`. R là `ORDERS:READ` hoặc `ORDERS:WRITE`. W là `ORDERS:WRITE`.
 
 | Thao tác | Hiện tại | Đề xuất |
 |---|---|---|
 | Danh sách, summary, workbench | R | `ORDERS:LIST` |
 | Chi tiết, expanded, items, workbench/details | R | `ORDERS:READ`. Chỉ hiện thông tin người mua và địa chỉ khi có thêm `ORDERS:READ_PII` |
-| Timeline đơn/item, readiness, customer-exceptions | R | `ORDERS:READ_TIMELINE`, `ORDERS:READ_READINESS`, `ORDERS:READ_CUSTOMER_EXCEPTIONS` |
+| Timeline đơn/item | R | `ORDERS:READ_TIMELINE` |
 | export.csv | R | `ORDERS:EXPORT` và quyền đọc tương ứng với cột, kể cả PII |
 | Buyer, shipping-address, shipping-service | W | `ORDERS:UPDATE_BUYER`, `ORDERS:UPDATE_ADDRESS`, `ORDERS:UPDATE_SHIPPING_SERVICE` |
 | Validate-address, override-address | W | `ORDERS:VALIDATE_ADDRESS`, `ORDERS:OVERRIDE_ADDRESS` |
-| Quantity, cs-note, assigned-staff | W, W, `ORDERS:ASSIGN` | `ORDERS:UPDATE_QUANTITY`, `ORDERS:UPDATE_CS_NOTE`, `ORDERS:ASSIGN` |
+| Quantity, Seller Note (cs-note) | W | `ORDERS:UPDATE_QUANTITY`, `ORDERS:UPDATE_CS_NOTE` |
 | Đọc case, thêm comment | R, W | `ORDER_CASES:READ`, `ORDER_CASES:COMMENT` |
 | Tạo, sửa, resolve, cancel case | `ORDERS:CASE_MANAGE` | `ORDER_CASES:CREATE`, `ORDER_CASES:UPDATE`, `ORDER_CASES:RESOLVE`, `ORDER_CASES:CANCEL` |
 | Replacement item, replacement cả đơn, hủy item | `ORDERS:CASE_MANAGE` | `ORDERS:REPLACE_ITEM`, `ORDERS:REPLACE_ORDER`, `ORDERS:CANCEL_ITEM` |
-| Mark ready, recheck item, vendor-rematch-recovery, rebuild projection | `ORDERS:FULFILL` | `ORDERS:MARK_READY`, `ORDERS:RECHECK_ITEM`, `ORDERS:RECOVER_VENDOR_MATCH`, `ORDERS:REBUILD_PROJECTION` |
+| Vendor-rematch-recovery | `ORDERS:FULFILL` | `ORDERS:RECOVER_VENDOR_MATCH` |
 | Đọc recheck job | R hoặc `MAPPING:WRITE` | `ORDERS:READ_RECHECK_JOB` theo shop và người yêu cầu |
 
 **Điểm cần sửa trước.** `src/modules/auth/middlewares/authorization.js:14-25,156-172` gom quyền ở các scope đang hiệu lực. Tuy nhiên `src/modules/order/services/orderCase.service.js:82-89,151-155,238-240` lại kiểm tra quyền ghi đơn. Cần truyền đúng hành động đến bộ kiểm tra đơn gốc thay vì yêu cầu thêm W. Ca âm quan trọng là có CASE_MANAGE ở shop A và W ở shop B nhưng không được resolve case B. Ca dương là chỉ có RESOLVE ở B vẫn giải quyết được case B, chỉ nhận lại kết quả tối thiểu.
 
-Áp dụng cùng điều kiện cho danh sách, thống kê, xuất và ghi theo ID. Bảo toàn giới hạn theo SKU của seller, nhân viên được giao và thành viên team trong `src/modules/order/services/orderAccess.service.js:53-119,157-177`. Đơn có nhiều seller không để lộ item khác. Thao tác tác động cả đơn cần quyền trên toàn đơn. Giữ ASSIGN global và kiểm tra người nhận theo quy tắc hiện tại ở `src/modules/order/services/orderAssignment.service.js:25-55` cho tới khi có quy tắc hẹp hơn. Job người dùng phải kiểm lại quyền lúc chạy vì `src/modules/order/services/orderRecheckJob.service.js:102-116` có nhánh dựng ngữ cảnh hệ thống.
+Áp dụng cùng điều kiện cho danh sách, thống kê, xuất và ghi theo ID. Bảo toàn giới hạn theo SKU của seller, nhân viên được giao và thành viên team trong `src/modules/order/services/orderAccess.service.js:53-119,157-177`. Đơn có nhiều seller không để lộ item khác. Thao tác tác động cả đơn cần quyền trên toàn đơn. Khi nhập đơn, hệ thống lấy mã seller từ SKU từng mặt hàng và lưu các tài khoản khớp hồ sơ nhân viên. Nếu không khớp, kiểm tra SKU và hồ sơ trước khi chạy lại đối soát seller. Việc dựng lại dữ liệu hiển thị được xử lý nội bộ.
+
+### Đánh giá thao tác trên màn hình đơn hàng
+
+Khi đổi SKU qua mapping, hệ thống cập nhật SKU và danh sách tài khoản của toàn đơn trong cùng giao dịch. Mã không có hồ sơ tương ứng không đóng góp tài khoản. Nếu truy vấn HR gặp lỗi, giao dịch được hoàn tác. Khi chạy lại job sau lỗi dựng dữ liệu hiển thị, hệ thống đọc lại SKU hiện tại của tất cả mặt hàng.
+
+| Thao tác | Quyết định và lý do |
+|---|---|
+| Gán seller thủ công, dựng lại màn hình | Đã bỏ nút và API công khai. Import và cập nhật SKU chịu trách nhiệm gán seller. Hệ thống tự dựng lại dữ liệu khi cần. |
+| Xem chi tiết, lịch sử, tải CSV | Giữ riêng quyền xem, xuất và đọc thông tin cá nhân. |
+| Sửa thông tin khách, địa chỉ, vận chuyển, số lượng, ghi chú | Giữ quyền độc lập cho từng trường nghiệp vụ. Tách quyền kiểm tra địa chỉ và quyền cho phép bỏ qua lỗi. |
+| Quản lý case | Giữ riêng quyền đọc, bình luận, tạo, sửa, giải quyết và hủy. |
+| Replace, Cancel | Giữ riêng tạo đơn thay thế từng mặt hàng, thay thế cả đơn và hủy mặt hàng. Hủy nội bộ không tự hủy ở nhà cung cấp. |
+| Recheck mapping | Dùng `FULFILLMENT_PLANS:RECHECK` để tính lại phương án sau khi sửa SKU, listing hoặc cấu hình vendor. Tác vụ này không yêu cầu tạo task sản xuất. |
+| Recheck production | Dùng `PRODUCTION:RECHECK` khi mapping đã READY và cần tạo hoặc xử lý lại task. Quyền này độc lập với quyền kiểm tra mapping. |
+| Chuyển sang FULFILLMENT_READY | BE kiểm tra điều kiện trong luồng mapping và tự chuyển trạng thái khi đủ điều kiện. Không có thao tác thủ công hay quyền riêng. |
+| Khôi phục mapping sau khi gửi vendor | Chỉ nên cấp cho người xử lý ngoại lệ vì có thể ảnh hưởng đơn đã gửi. |
+
+Job người dùng phải kiểm lại quyền lúc chạy vì `src/modules/order/services/orderRecheckJob.service.js:102-116` có nhánh dựng ngữ cảnh hệ thống.
 
 ## 2. Customization · /customizations
 
@@ -64,11 +82,11 @@ Nguồn `src/modules/production/routes/index.js:27-41,47-248`. W là `PRODUCTION
 
 | Thao tác | Hiện tại | Đề xuất |
 |---|---|---|
-| Tasks và summary, queue-summary, chi tiết theo task/item, assignees scale/CS | R | `PRODUCTION:LIST`, `PRODUCTION:READ_QUEUE`, `PRODUCTION:READ`, `PRODUCTION:LIST_ASSIGNEES` |
+| Tasks và summary, queue-summary, chi tiết theo task/item, assignees scale | R | `PRODUCTION:LIST`, `PRODUCTION:READ_QUEUE`, `PRODUCTION:READ`, `PRODUCTION:LIST_ASSIGNEES` |
 | Export CSV, QC export | R | `PRODUCTION:EXPORT`, `PRODUCTION:EXPORT_QC` |
-| Assign design, assign CS, bulk từng loại | W hoặc tương ứng `DESIGN:REVIEW`, `PRODUCTION:SCALE_ASSIGN` | `PRODUCTION:ASSIGN_DESIGN`, `PRODUCTION:ASSIGN_CS`. Lô cần thêm `PRODUCTION:BULK_ASSIGN` |
+| Assign design, bulk assign design | W hoặc `DESIGN:REVIEW` | `PRODUCTION:ASSIGN_DESIGN`. Lô cần thêm `PRODUCTION:BULK_ASSIGN` |
 | Claim | W hoặc `DESIGN:WORK` | `PRODUCTION:CLAIM` |
-| Design-note, cs-note, cs-status | W | `PRODUCTION:UPDATE_DESIGN_NOTE`, `PRODUCTION:UPDATE_CS_NOTE`, `PRODUCTION:UPDATE_CS_STATUS` |
+| Design-note | W | `PRODUCTION:UPDATE_DESIGN_NOTE` |
 | Recheck item, recheck PSD blocked | W | `PRODUCTION:RECHECK`, `PRODUCTION:RECHECK_BLOCKED_PSD` |
 | Thêm, xóa file check, gắn output qua file/asset, nộp QC | W, `PRODUCTION:SCALE_WORK` hoặc `DESIGN:WORK` | `PRODUCTION:ADD_FILE_CHECK`, `PRODUCTION:REMOVE_FILE_CHECK`, `PRODUCTION:ATTACH_OUTPUT`, `PRODUCTION:SUBMIT_QC`. Tạo check kèm output cần cả hai quyền |
 | QC pass, reject | W hoặc `PRODUCTION:QC_REVIEW` | `PRODUCTION:PASS_QC`, `PRODUCTION:REJECT_QC` theo từng quyết định, kể cả từng file |

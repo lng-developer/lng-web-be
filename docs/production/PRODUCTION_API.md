@@ -2,14 +2,13 @@
 
 Base path: `/api/production`
 
-Production owns the scale/QC workbench. FE should treat `ProductionTask` as the source of truth for scale output, QC, CS handling, vendor readiness, and vendor submission visibility.
+Production owns the scale/QC workbench. FE should treat `ProductionTask` as the source of truth for scale output, QC, vendor readiness, and vendor submission visibility.
 
 ## Auth
 
 - Read routes require `PRODUCTION:READ`, `PRODUCTION:WRITE`, `DESIGN:WORK`, or `DESIGN:REVIEW`.
 - Scale work routes require `PRODUCTION:WRITE` or `DESIGN:WORK`.
 - QC routes require `PRODUCTION:WRITE` or `DESIGN:REVIEW`.
-- CS assignment routes require `PRODUCTION:WRITE`.
 
 ## List Tasks
 
@@ -24,7 +23,6 @@ Query:
 | `status` | Production status. |
 | `scaleStatus` | Scale status. |
 | `qcStatus` | QC status. |
-| `csStatus` | `UNASSIGNED`, `ASSIGNED`, `IN_PROGRESS`, `DONE`. |
 | `salesChannelCode` | `AMAZON` or `ETSY`. |
 | `blocker` | Filter by blocker code, for example `PSD_MISSING`. |
 | `designAssignmentStatus` | `UNASSIGNED`, `ASSIGNED`, `OUTPUT_UPLOADED`. |
@@ -38,9 +36,7 @@ Query:
 | `assignedDesignUserId` | Scale designer account id. Applied to the task list, queue counts, and exports within the caller's read scope. |
 | `scaleBy` | Alias-style scale designer filter. |
 | `qcBy` | QC reviewer account id. |
-| `csAssigneeId` | CS account id. |
 | `unassigned` | Boolean design unassigned filter. |
-| `csUnassigned` | Boolean CS unassigned filter. |
 | `shopId` | Shop id. |
 | `dateFrom`, `dateTo` | Created date range. |
 | `assignedAtFrom`, `assignedAtTo` | Assignment date range. |
@@ -119,8 +115,7 @@ Response item fields FE should use:
   ],
   "assignedDesigner": { "id": "...", "fullName": "Nguyen Thu Trang", "employeeCode": "J11032026" },
   "qcUser": { "id": "...", "fullName": "Nguyen Manh Hung", "employeeCode": "J2444" },
-  "csAssignee": { "id": "...", "fullName": "CS User", "employeeCode": "CS001" },
-  "csStatus": "ASSIGNED",
+  "csNote": "Please check personalization",
   "vendorSubmission": { "id": "...", "status": "FAILED", "failureReason": "..." }
 }
 ```
@@ -147,7 +142,7 @@ Do not render duplicate legacy aliases as separate people. Prefer:
 
 - `assignedDesigner` for scale designer.
 - `qcUser` for QC reviewer.
-- `csAssignee` for CS handler.
+- `csNote` shows the read-only Seller Note from the order item.
 
 ## Summary
 
@@ -155,7 +150,7 @@ Do not render duplicate legacy aliases as separate people. Prefer:
 GET /api/production/tasks/summary
 ```
 
-Accepts the same filters as list except pagination. Response includes operational counts, including CS counts:
+Accepts the same filters as list except pagination. Response includes operational counts.
 
 ```json
 {
@@ -168,28 +163,14 @@ Accepts the same filters as list except pagination. Response includes operationa
     "readyToSendVendor": 1,
     "sentToVendor": 0,
     "addressInvalid": 1,
-    "failed": 1,
-    "csUnassigned": 6,
-    "csAssigned": 4,
-    "byCsStatus": { "UNASSIGNED": 6, "ASSIGNED": 3, "IN_PROGRESS": 1, "DONE": 0 }
+    "failed": 1
   }
 }
 ```
 
 ## Assignees
 
-Production has two separate assignment lanes on the same task:
-
-| Endpoint | Purpose | Eligibility | Used by |
-| --- | --- | --- | --- |
-| `GET /api/production/tasks/scale-assignees` | Pick the designer/scale user who will create or upload scale output files. | Account must be assignable with `DESIGN:WORK`. | `PATCH /api/production/tasks/:taskId/assign` |
-| `GET /api/production/tasks/cs-assignees` | Pick the CS/operator who follows up production issues for the task. | Account must be assignable with `PRODUCTION:WRITE`. | `PATCH /api/production/tasks/:taskId/assign-cs` |
-
-One production task can have both a scale assignee and a CS assignee. They are
-not duplicates:
-
-- `assignedDesigner` / `assignedDesignUserId`: owns scale/design output work.
-- `csAssignee` / `csAssigneeId`: owns CS follow-up, notes, and CS status.
+The designer (`assignedDesignUserId`) handles scale output. The seller is identified per item by SKU.
 
 ### GET `/api/production/tasks/scale-assignees`
 
@@ -209,25 +190,7 @@ Returns accounts eligible for scale design assignment:
 }
 ```
 
-### GET `/api/production/tasks/cs-assignees`
-
-Query:
-
-- `search`
-- `limit`
-
-Returns accounts eligible for CS assignment:
-
-```json
-{
-  "success": true,
-  "data": {
-    "items": [{ "id": "accountId", "fullName": "CS User", "employeeCode": "CS001" }]
-  }
-}
-```
-
-## Assignment And CS
+## Scale assignment
 
 ### PATCH `/api/production/tasks/:taskId/assign`
 
@@ -268,36 +231,9 @@ Body:
 }
 ```
 
-### PATCH `/api/production/tasks/:taskId/assign-cs`
+### Seller Note
 
-Assign or unassign CS.
-
-```json
-{
-  "csAssigneeId": "accountId",
-  "csNote": "Need address follow-up"
-}
-```
-
-Use `csAssigneeId: null` to unassign.
-
-### PATCH `/api/production/tasks/:taskId/cs-note`
-
-```json
-{
-  "csNote": "Customer confirmed address"
-}
-```
-
-### PATCH `/api/production/tasks/:taskId/cs-status`
-
-```json
-{
-  "csStatus": "IN_PROGRESS"
-}
-```
-
-Allowed values: `UNASSIGNED`, `ASSIGNED`, `IN_PROGRESS`, `DONE`.
+Edit `csNote` only through `PATCH /api/orders/items/:orderItemId/cs-note` with `ORDERS:UPDATE_CS_NOTE`. The order module synchronizes the note to the production task.
 
 ## Scale Output Upload Flow
 

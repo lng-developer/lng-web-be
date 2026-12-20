@@ -2049,6 +2049,7 @@ async function canReadSellerAsset(assetId, authContext) {
 }
 
 module.exports = {
+  applyReadAccessFilter,
   replacePsdTaskAsset,
   listAsinSummary,
   canReadSellerAsset,

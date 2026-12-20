@@ -292,6 +292,15 @@ describe('organizationService', () => {
     expect(result.items[0]).toMatchObject({ id: teamId });
   });
 
+  test('preserves the flat pagination returned by the department and team repositories', async () => {
+    const page = { items: [], total: 103, limit: 100, page: 3 };
+    departmentRepository.list.mockResolvedValue(page);
+    teamRepository.list.mockResolvedValue(page);
+    const pagination = { total: 103, limit: 100, page: 3, totalPages: 2 };
+    expect((await organizationService.listDepartments({ page: 3 })).pagination).toEqual(pagination);
+    expect((await organizationService.listTeams({ page: 3 })).pagination).toEqual(pagination);
+  });
+
   test('listTeams includes active member counts for every returned team', async () => {
     teamRepository.list.mockResolvedValue({
       items: [{ _id: teamId, name: 'Sales Team', code: 'SALES', departmentId, status: 'active' }],
