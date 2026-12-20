@@ -29,6 +29,11 @@ const listCashFlowQuerySchema = Joi.object({
   dateFrom: Joi.date().iso(),
   dateTo: Joi.date().iso().min(Joi.ref('dateFrom')),
   status: Joi.string().valid('LINKED', 'UNLINKED', 'NEEDS_REVIEW'),
+  sourceKind: Joi.string().trim().uppercase().valid('TRANSACTION', 'SETTLEMENT_ACTIVITY', 'FEE'),
+  transactionStatus: Joi.string().trim().uppercase().valid('DEFERRED', 'RELEASED'),
+  externalOrderId: Joi.string().trim().max(120),
+  releaseDate: Joi.string().trim().pattern(/^(?:\d{4}-\d{2}-\d{2}|UNSCHEDULED)$/),
+  groupBy: Joi.string().trim().uppercase().valid('ORDER', 'LINE'),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
 });

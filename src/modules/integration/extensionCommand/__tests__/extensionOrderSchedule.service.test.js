@@ -199,7 +199,11 @@ describe('extension finance schedules', () => {
 
     expect(repository.requestFinanceScheduleNow).toHaveBeenCalledWith('schedule-1', now);
     expect(repository.createCommand).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'IMPORT_TRANSACTIONS', dateFrom: '2026-09-06', dateTo: '2026-09-08', activeOrderKey: 'agent-1',
+      type: 'IMPORT_TRANSACTIONS',
+      dateFrom: '2026-09-06',
+      dateTo: '2026-09-08',
+      deferredDateFrom: '2026-08-10',
+      activeOrderKey: 'agent-1',
     }));
   });
 

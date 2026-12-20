@@ -26,7 +26,7 @@ async function processSnapshotJob(job) {
 }
 
 function startFinanceSnapshotWorker() {
-  return createWorker(QUEUE_NAME, processSnapshotJob, { concurrency: 3 });
+  return createWorker(QUEUE_NAME, processSnapshotJob, { concurrency: 10 });
 }
 
 module.exports = { startFinanceSnapshotWorker };

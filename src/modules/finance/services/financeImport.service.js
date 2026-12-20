@@ -346,8 +346,33 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         }
       }
     }
+    const incomingStatus = String(row.transactionStatus || '').trim().toUpperCase();
+    if (incomingStatus === 'DEFERRED' && row.dedupKey
+      && typeof repository.findTransactionLedgerLineByDedupKey === 'function') {
+      const existingLedger = await repository.findTransactionLedgerLineByDedupKey({
+        shopId: context.shopId,
+        salesChannelCode: context.salesChannelCode,
+        marketplaceCode: context.marketplaceCode,
+        dedupKey: row.dedupKey,
+      });
+      if (existingLedger) {
+        const existingStatus = String(existingLedger.transactionStatus || '').trim().toUpperCase();
+        const oldDate = existingLedger.postedAt ? new Date(existingLedger.postedAt).getTime() : null;
+        const newDate = row.postedAt ? new Date(row.postedAt).getTime() : null;
+        if (existingStatus === 'RELEASED' && (!oldDate || !newDate || newDate <= oldDate)) {
+          summary.validRows += 1;
+          return;
+        }
+        if (existingStatus !== 'RELEASED' && !row.expectedReleaseAt && existingLedger.expectedReleaseAt) {
+          row = {
+            ...row,
+            expectedReleaseAt: existingLedger.expectedReleaseAt,
+            deferralReason: row.deferralReason || existingLedger.deferralReason || null,
+          };
+        }
+      }
+    }
     const item = await findLinkedItem(row, context);
-    if (item?._id || item?.id) summary.affectedOrderItemIds.add(String(item._id || item.id));
     const resolvedOrder = !item ? await resolveTransactionOrder(row, context) : null;
     const plannedFees = feeRows(row).map(([feeType, amount]) => ({
       feeType, amount,
@@ -369,6 +394,8 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         rawReference: referenceLedgerRaw(payload.rawReference, verifiedLedgerSource),
         transactionType: row.transactionType || null,
         transactionStatus: row.transactionStatus || null,
+        expectedReleaseAt: row.expectedReleaseAt || null,
+        deferralReason: row.deferralReason || null,
         ledgerCategory: 'TRANSACTION',
         amount: row.totalAmount || 0,
         quantityPurchased: row.quantityPurchased || null,
@@ -376,11 +403,12 @@ async function processTransactionRow(row, context, summary, authContext, verifie
       summary.upserted.ledgerLines += 1;
     }
 
+    let feeChanged = false;
     for (const { feeType, amount, allocation: plannedAllocation } of plannedFees) {
       const allocation = order ? plannedAllocation : null;
-      for (const entry of allocation?.allocations || []) summary.affectedOrderItemIds.add(entry.orderItemId);
+      let changed = true;
       if (!context.dryRun) {
-        await repository.upsertFeeLine({
+        const feeResult = await repository.upsertFeeLine({
           ...payload,
           rawReference: {
             importKey: `${row.importKey}:${feeType}`,
@@ -396,8 +424,16 @@ async function processTransactionRow(row, context, summary, authContext, verifie
           taxAmount: 0,
           totalFeeAmount: amount,
         });
+        changed = feeResult?.changed !== false;
         summary.upserted.feeLines += 1;
       }
+      if (changed) {
+        feeChanged = true;
+        for (const entry of allocation?.allocations || []) summary.affectedOrderItemIds.add(entry.orderItemId);
+      }
+    }
+    if ((item?._id || item?.id) && (feeChanged || !plannedFees.length || isRefundRow(row))) {
+      summary.affectedOrderItemIds.add(String(item._id || item.id));
     }
 
     if (isRefundRow(row)) {

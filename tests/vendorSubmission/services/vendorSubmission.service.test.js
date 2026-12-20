@@ -1180,6 +1180,15 @@ describe('vendorSubmission.service', () => {
       merchizeImport: { receiptId: 'receipt-a', stage: 'PENDING' },
     }));
     expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+  });
+
+  test('opens a review case when Merchize accepts an import without a receipt', async () => {
+    submitRegistry.getAdapter().submitPayload.mockResolvedValue({ importPending: true, response: { success: true } });
+    await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+      .resolves.toMatchObject({ status: 'NEEDS_REVIEW' });
+    expectReviewCase();
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
   });
 
   test.each([false, true])('handles a late import error without touching a changed manual link (changed=%s)', async (changed) => {
@@ -1939,17 +1948,20 @@ describe('vendorSubmission.service', () => {
     expect(adapter.submitPayload).not.toHaveBeenCalled();
   });
 
-  test('remote-found reconciliation marks bundle siblings submitted with the same client ID', async () => {
+  test.each(['NONE', 'OPEN'])('remote-found reconciliation records the full bundle while case status is %s', async caseStatus => {
     const siblingId = '660000000000000000120088';
     const primary = { ...submission, provider: 'MANGOTEE', status: 'NEEDS_REVIEW', payloadSnapshot: {
       ...submission.payloadSnapshot, vendorClientOrderId: '113-ORDER-R2', bundledSubmissionIds: [submissionId, siblingId],
     } };
+    orderPublic.findById.mockResolvedValue({ _id: orderId, caseStatus });
     repository.findById.mockResolvedValueOnce(primary).mockResolvedValueOnce({ ...submission, _id: siblingId });
     repository.transitionStatus.mockImplementation(async (id, _from, patch) => ({ ...(id === submissionId ? primary : submission), _id: id, ...patch }));
     await service.reconcile(submissionId, { outcome: 'REMOTE_FOUND', vendorExternalOrderId: '113-ORDER-R2' }, { system: true });
     expect(repository.transitionStatus).toHaveBeenCalledWith(siblingId, expect.any(Array), expect.objectContaining({
       status: 'SUBMITTED', vendorExternalOrderId: '113-ORDER-R2', payloadSnapshot: expect.objectContaining({ vendorClientOrderId: '113-ORDER-R2' }),
     }));
+    expect(productionPublic.markSentToVendor).toHaveBeenCalledTimes(caseStatus === 'OPEN' ? 0 : 2);
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
   });
 
   test.each(['MANGOTEE', 'PRINTWAY', 'BURGERPRINTS', 'MERCHIZE', 'LNG_GROUP', 'MERCHFOX', 'LENFUL', 'TWINKLPRINT'])('%s gateway timeout requires reconciliation instead of a new retry ID', async (provider) => {
@@ -2050,6 +2062,14 @@ describe('vendorSubmission.service', () => {
     );
   });
 
+  function expectReviewCase() {
+    expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith(expect.objectContaining({
+      orderId, orderItemId, caseType: 'VENDOR_SUBMISSION', severity: 'HIGH',
+      title: expect.stringMatching(/review/i),
+      description: expect.stringContaining(submissionId),
+    }), expect.objectContaining({ system: true, source: 'VENDOR_SUBMISSION' }));
+  }
+
   test('redelivery after the vendor accepted but the connection dropped never posts twice', async () => {
     const remote = jest.fn().mockRejectedValueOnce(Object.assign(new Error('lost reply'), { code: 'ECONNRESET' }));
     submitRegistry.getAdapter.mockReturnValue({
@@ -2062,17 +2082,34 @@ describe('vendorSubmission.service', () => {
     });
     await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true })).rejects.toThrow('lost reply');
     expect(status).toBe('NEEDS_REVIEW');
+    expectReviewCase();
+    orderPublic.ensureOpenOrderCase.mockClear();
     repository.findQcDispatchState.mockResolvedValue({ ...submission, status });
+    repository.findById.mockResolvedValue({ ...submission, status });
     await service.dispatchAfterQc(productionTaskId, { system: true });
+    expectReviewCase();
     expect(remote).toHaveBeenCalledTimes(1);
+    expect(repository.claimReadyForSubmit).toHaveBeenCalledTimes(1);
+  });
+
+  test('a ready sibling cannot resend a bundle awaiting reconciliation after case resolution', async () => {
+    repository.findQcDispatchState.mockResolvedValue({ ...submission, _id: 'sibling', status: 'READY' });
+    repository.findClaimedBundleOwner.mockResolvedValue({ _id: submissionId, status: 'NEEDS_REVIEW' });
+    repository.findById.mockResolvedValue({ ...submission, status: 'NEEDS_REVIEW' });
+    await service.dispatchAfterQc(productionTaskId, { system: true, source: 'PRODUCTION_QC_DISPATCH' });
+    expectReviewCase();
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
   });
 
   test('a worker crash during an external send parks the expired claim for reconciliation', async () => {
     const claimedAt = new Date(Date.now() - 3600000);
     repository.findQcDispatchState.mockResolvedValue({ ...submission, status: 'SUBMITTING', submitClaimedAt: claimedAt });
     repository.quarantineStaleClaim.mockResolvedValue({ modifiedCount: 1 });
+    repository.findById.mockResolvedValue({ ...submission, status: 'NEEDS_REVIEW' });
     await service.dispatchAfterQc(productionTaskId, { system: true });
     expect(repository.quarantineStaleClaim).toHaveBeenCalledWith(submissionId, claimedAt, expect.any(Date));
+    expectReviewCase();
     expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
   });
 
@@ -2084,6 +2121,7 @@ describe('vendorSubmission.service', () => {
     await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true, source: 'PRODUCTION_QC_DISPATCH' }))
       .rejects.toThrow('missing vendor receipt');
     expect(repository.transitionStatus).toHaveBeenLastCalledWith(submissionId, ['SUBMITTING'], expect.objectContaining({ status: 'NEEDS_REVIEW' }));
+    expectReviewCase();
   });
 
   test('a retryable failure before the first POST releases the claim', async () => {
@@ -2167,6 +2205,26 @@ describe('vendorSubmission.service', () => {
     }));
     expect(productionPublic.markSentToVendor).toHaveBeenCalled();
     expect(result.status).toBe('SUBMITTED');
+  });
+
+  test('a remote order reconciled during an open case completes handoff after resolution without a new POST', async () => {
+    const reviewed = { ...submission, provider: 'MANGOTEE', status: 'NEEDS_REVIEW' };
+    const found = { ...reviewed, status: 'SUBMITTED', vendorExternalOrderId: 'remote-order' };
+    repository.findById.mockResolvedValueOnce(reviewed).mockResolvedValue(found);
+    repository.transitionStatus.mockResolvedValueOnce(found);
+    orderPublic.findById.mockResolvedValueOnce({ _id: orderId, caseStatus: 'OPEN' });
+    await expect(service.reconcile(submissionId, {
+      outcome: 'REMOTE_FOUND', vendorExternalOrderId: found.vendorExternalOrderId,
+    }, { system: true })).resolves.toMatchObject({ status: 'SUBMITTED' });
+    expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
+    expect(shipmentPublic.ensureFromVendorSubmission).not.toHaveBeenCalled();
+
+    repository.findQcDispatchState.mockResolvedValue(found);
+    await service.dispatchAfterQc(productionTaskId, { system: true, source: 'PRODUCTION_QC_DISPATCH' });
+    expect(productionPublic.markSentToVendor).toHaveBeenCalledTimes(1);
+    expect(shipmentPublic.ensureFromVendorSubmission).toHaveBeenCalledTimes(1);
+    expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+    expect(submitRegistry.getAdapter).not.toHaveBeenCalled();
   });
 
   test('reconciles a confirmed missing remote order back to ready without posting', async () => {
@@ -2315,7 +2373,8 @@ describe('vendorSubmission.service', () => {
       status: 'NEEDS_REVIEW',
     }));
     expect(productionPublic.markSentToVendor).not.toHaveBeenCalled();
-    expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+    expectReviewCase();
+    expect(JSON.stringify(orderPublic.ensureOpenOrderCase.mock.calls)).not.toContain('socket hang up');
   });
 
   test('does not repost a submission that is already submitted', async () => {

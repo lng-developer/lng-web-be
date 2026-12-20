@@ -38,6 +38,7 @@ jest.mock('../../../src/modules/finance/repositories/financeImport.repository', 
   linkLedgerRowToOrderItem: jest.fn(),
   upsertAdsSpend: jest.fn(),
   upsertFeeLine: jest.fn(),
+  findTransactionLedgerLineByDedupKey: jest.fn(),
   upsertLedgerLine: jest.fn(),
   upsertRefundRecord: jest.fn(),
   findRefundByExternalId: jest.fn(),
@@ -1331,5 +1332,79 @@ describe('financeImport.service', () => {
     } finally {
       fs.rmSync(directory, { recursive: true, force: true });
     }
+  });
+
+  test('skips stale deferred order payment when existing transaction ledger line is already released', async () => {
+    repository.findTransactionLedgerLineByDedupKey.mockResolvedValueOnce({
+      transactionStatus: 'Released',
+      postedAt: new Date('2026-12-18T00:00:00.000Z'),
+      expectedReleaseAt: null,
+      deferralReason: null,
+    });
+
+    const result = await service.importTransactions([
+      '"Date","Transaction Status","Transaction type","Order ID","Product Details","Total product charges","Total promotional rebates","Amazon fees","Other","Total (USD)","Est. Transaction Release Date","Deferral Reason"',
+      '"12/10/2026","Deferred","Order Payment","111-2222222-3333333","Sweatshirt","50.00","0.00","-6.00","0.00","44.00","2026-12-20T07:59:59.000Z","Delivery Date Policy"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+
+    expect(result.validRows).toBe(1);
+    expect(result.upserted.ledgerLines).toBe(0);
+    expect(result.upserted.feeLines).toBe(0);
+    expect(repository.upsertLedgerLine).not.toHaveBeenCalled();
+    expect(repository.upsertFeeLine).not.toHaveBeenCalled();
+  });
+
+  test('preserves expectedReleaseAt and deferralReason when legacy deferred CSV omits release date', async () => {
+    const existingRelease = new Date('2026-12-30T07:59:59.000Z');
+    repository.findTransactionLedgerLineByDedupKey.mockResolvedValueOnce({
+      transactionStatus: 'Deferred',
+      postedAt: new Date('2026-12-16T00:00:00.000Z'),
+      expectedReleaseAt: existingRelease,
+      deferralReason: 'Delivery Date Policy',
+    });
+
+    const result = await service.importTransactions([
+      '"Date","Transaction Status","Transaction type","Order ID","Product Details","Total product charges","Total promotional rebates","Amazon fees","Other","Total (USD)"',
+      '"12/16/2026","Deferred","Order Payment","111-2222222-4444444","Sweatshirt","50.00","0.00","-6.00","0.00","44.00"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+
+    expect(result.upserted.ledgerLines).toBe(1);
+    expect(repository.upsertLedgerLine).toHaveBeenCalledWith(expect.objectContaining({
+      transactionStatus: 'Deferred',
+      expectedReleaseAt: existingRelease,
+      deferralReason: 'Delivery Date Policy',
+    }));
+  });
+
+  test('clears expectedReleaseAt and deferralReason when order payment transitions to released', async () => {
+    const result = await service.importTransactions([
+      '"Date","Transaction Status","Transaction type","Order ID","Product Details","Total product charges","Total promotional rebates","Amazon fees","Other","Total (USD)","Est. Transaction Release Date","Deferral Reason"',
+      '"12/18/2026","Released","Order Payment","111-2222222-5555555","Sweatshirt","50.00","0.00","-6.00","0.00","44.00","",""',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+
+    expect(result.upserted.ledgerLines).toBe(1);
+    expect(repository.findTransactionLedgerLineByDedupKey).not.toHaveBeenCalled();
+    expect(repository.upsertLedgerLine).toHaveBeenCalledWith(expect.objectContaining({
+      transactionStatus: 'Released',
+      expectedReleaseAt: null,
+      deferralReason: null,
+    }));
+  });
+
+  test('skips snapshot recalculation when re-imported transaction fee line is unchanged', async () => {
+    orderPublic.findItemByFinanceIdentity.mockResolvedValueOnce(null);
+    orderPublic.findByExternalIdentity.mockResolvedValueOnce({ _id: orderId });
+    orderPublic.listItemsByOrder.mockResolvedValueOnce([
+      { _id: orderItemId, price: { currency: 'USD', itemPriceAmount: 5000, itemPromotionDiscountAmount: 0 } },
+    ]);
+    repository.upsertFeeLine.mockResolvedValueOnce({ changed: false });
+
+    const result = await service.importTransactions([
+      '"Date","Transaction Status","Transaction type","Order ID","Product Details","Total product charges","Total promotional rebates","Amazon fees","Other","Total (USD)","Est. Transaction Release Date","Deferral Reason"',
+      '"12/16/2026","Deferred","Order Payment","111-2222222-6666666","Sweatshirt","50.00","0.00","-6.00","0.00","44.00","2026-12-30T07:59:59.000Z","Delivery Date Policy"',
+    ].join('\n'), { ...context, dryRun: false }, { permissions: ['FINANCE:WRITE'] });
+
+    expect(result.upserted.feeLines).toBe(1);
+    expect(result.affectedOrderItemIds.size).toBe(0);
   });
 });
