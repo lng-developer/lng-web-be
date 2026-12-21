@@ -40,7 +40,6 @@ test('skips documentation-only changes and targets runtime edits accompanied by 
   assert.equal(classify([docs]), 'docs');
   assert.equal(classify([
     ['M', 'tools/api-contract/buildAggregatePostmanCollection.js'],
-    ['M', 'tests/tools/api-contract/buildOperationsPostmanCollections.test.js'],
   ]), 'docs');
   assert.equal(classify([['M', 'tests/tools/api-contract/routeInventory.test.js']]), 'targeted');
   assert.equal(classify([docs, ['M', 'src/modules/mapping/services/mappingRule.service.js']]), 'targeted');

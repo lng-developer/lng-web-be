@@ -5,8 +5,6 @@ scope=full
 ignore='[/\\]tests[/\\]hr[/\\]scripts[/\\]hrCutoverTools\.test\.js$'
 if [[ -n "${BASE_SHA:-}" ]]; then
   scope=$(node .github/scripts/draft-test-scope.cjs "$BASE_SHA")
-  postman_pattern=$(node .github/scripts/draft-test-scope.cjs --postman-ignore-pattern)
-  ignore+="|$postman_pattern"
 fi
 echo "System test scope: $scope"
 if [[ "$scope" == docs ]]; then
