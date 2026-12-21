@@ -319,6 +319,7 @@ describe('vendor.service', () => {
     const query = { scope: 'selection', size: 'L', color: 'Blue' };
     const first = await service.getVendorProductOptions(productId, query);
     expect(first.stockRefreshing).toBe(true);
+    expect(first.outOfStock).toBeUndefined();
     expect(first.candidates.map(row => row.sku)).toEqual(['FIRST', 'SECOND']);
     await new Promise(resolve => setImmediate(resolve));
     completeStock(new Set(['FIRST']));
@@ -327,6 +328,16 @@ describe('vendor.service', () => {
     const refreshed = await service.getVendorProductOptions(productId, query);
     expect(refreshed.stockRefreshing).toBeUndefined();
     expect(refreshed.candidates.map(row => row.sku)).toEqual(['SECOND']);
+    expect(refreshed.outOfStock).toBeUndefined();
+
+    costCenterRepository.listOptionsByProduct.mockResolvedValueOnce([
+      { _id: costCenterId, sku: 'FIRST', standardSize: 'L', standardColor: 'Blue' },
+    ]);
+    await expect(service.getVendorProductOptions(productId, query)).resolves.toMatchObject({
+      candidates: [], outOfStock: true,
+    });
+    costCenterRepository.listOptionsByProduct.mockResolvedValueOnce([]);
+    expect((await service.getVendorProductOptions(productId, query)).outOfStock).toBeUndefined();
     expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
   });
 
