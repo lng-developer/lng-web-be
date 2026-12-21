@@ -17,7 +17,7 @@ describe('vendorCostCenter.repository', () => {
   test('filters dimensions and search by available SKUs before grouping and pagination', async () => {
     const productId = '660000000000000000000601';
     const aggregate = jest.spyOn(VendorCostCenter, 'aggregate').mockResolvedValue([]);
-    await repository.listOptionDimensionsByProduct(productId, ['BLUE']);
+    await repository.listOptionDimensionsByProduct(productId, { skus: ['BLUE'] });
     expect(aggregate.mock.calls[0][0][0].$match.sku).toEqual({ $in: ['BLUE'] });
     await repository.search({ q: 'TEE', stockFilters: [{ productId, skus: ['BLUE'] }] });
     const match = aggregate.mock.calls[1][0][0].$match;
