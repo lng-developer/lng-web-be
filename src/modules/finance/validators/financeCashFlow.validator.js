@@ -38,4 +38,23 @@ const listCashFlowQuerySchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100),
 });
 
-module.exports = { listCashFlowQuerySchema, validate };
+const forecastQuerySchema = Joi.object({
+  shopId: objectId.lowercase(),
+  marketplaceCode: Joi.string().trim().uppercase().alphanum().max(20),
+  currency: Joi.string().trim().uppercase().pattern(/^[A-Z]{3}$/),
+  timeZone: listCashFlowQuerySchema.extract('timeZone'),
+  externalOrderId: listCashFlowQuerySchema.extract('externalOrderId'),
+  groupBy: listCashFlowQuerySchema.extract('groupBy'),
+  page: listCashFlowQuerySchema.extract('page'),
+  limit: listCashFlowQuerySchema.extract('limit'),
+  releaseDate: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).custom((date, helpers) => {
+    const ms = Date.parse(date);
+    return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(date) ? date : helpers.error('string.isoDate');
+  }),
+  bucket: Joi.string().valid('DEFERRED', 'DAYS_7', 'DAYS_14', 'DAYS_30', 'WEEK_1', 'WEEK_2',
+    'DAYS_15_TO_30', 'LATER', 'OVERDUE', 'UNSCHEDULED', 'REVIEW', 'CONFLICT'),
+  reason: Joi.string().valid('OUTSIDE_WINDOW', 'AFTER_WINDOW', 'MISSING_IN_WINDOW',
+    'POSSIBLE_RELEASE', 'AMBIGUOUS_RELEASE', 'CONFLICT'),
+});
+
+module.exports = { listCashFlowQuerySchema, forecastQuerySchema, validate };

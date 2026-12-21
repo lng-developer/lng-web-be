@@ -7,11 +7,13 @@ const service = require('../../../src/modules/finance/services/financeSnapshot.s
 const importService = require('../../../src/modules/finance/services/financeImport.service');
 const settlementService = require('../../../src/modules/finance/services/financeSettlement.service');
 const cashFlowService = require('../../../src/modules/finance/services/financeCashFlow.service');
+const forecastService = require('../../../src/modules/finance/services/financeForecast.service');
 
 jest.mock('../../../src/modules/finance/services/financeSnapshot.service');
 jest.mock('../../../src/modules/finance/services/financeImport.service');
 jest.mock('../../../src/modules/finance/services/financeSettlement.service');
 jest.mock('../../../src/modules/finance/services/financeCashFlow.service');
+jest.mock('../../../src/modules/finance/services/financeForecast.service');
 
 jest.mock('../../../src/modules/auth/public', () => {
   const AppError = require('../../../src/shared/errors/appError');
@@ -98,6 +100,26 @@ describe('finance routes', () => {
     expect(cashFlowService.getCashFlow).toHaveBeenCalledWith(
       { status: 'UNLINKED', page: 2, limit: 20 },
       expect.objectContaining({ permissions: ['FINANCE:READ'], source: 'HTTP' }),
+    );
+  });
+
+  test('GET /cash-flow/forecast scopes and validates drill-down queries independently of posted dates', async () => {
+    const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['FINANCE:READ'] }) };
+    const get = (params, auth) => request(createServer(), {
+      method: 'GET', path: `/cash-flow/forecast?${params}`, headers: auth,
+    });
+    expect((await get('')).statusCode).toBe(403);
+    for (const params of ['bucket=ALL', 'timeZone=UTC', 'reason=bogus', 'limit=101', 'shopId=bad', 'releaseDate=2026-02-30']) {
+      expect((await get(params, headers)).statusCode).toBe(400);
+    }
+    expect(forecastService.getForecast).not.toHaveBeenCalled();
+    forecastService.getForecast.mockResolvedValue({ items: [] });
+    const res = await get('releaseDate=2026-12-20&limit=1&dateFrom=2026-12-18&shopIds=bad&currency=usd', headers);
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.items).toEqual([]);
+    expect(forecastService.getForecast).toHaveBeenCalledWith(
+      { releaseDate: '2026-12-20', limit: 1, currency: 'USD' },
+      expect.objectContaining({ permissions: ['FINANCE:READ'] }),
     );
   });
 

@@ -1,6 +1,7 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
 const cashFlowService = require('../services/financeCashFlow.service');
-const { listCashFlowQuerySchema } = require('../validators/financeCashFlow.validator');
+const forecastService = require('../services/financeForecast.service');
+const { listCashFlowQuerySchema, forecastQuerySchema } = require('../validators/financeCashFlow.validator');
 const { assertValid } = require('./requestValidation');
 
 async function list(req, res) {
@@ -13,4 +14,10 @@ async function list(req, res) {
   res.status(httpStatus.OK).json({ success: true, data });
 }
 
-module.exports = { list };
+async function forecast(req, res) {
+  const query = assertValid(forecastQuerySchema, req.query);
+  const data = await forecastService.getForecast(query, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
+module.exports = { list, forecast };

@@ -165,6 +165,13 @@ router.get(
   asyncHandler(cashFlowController.list),
 );
 
+router.get(
+  '/cash-flow/forecast',
+  authPublic.authenticate,
+  requireRead,
+  asyncHandler(cashFlowController.forecast),
+);
+
 registerSearchRoute(router,
   '/imported-data/:sourceType',
   authPublic.authenticate,

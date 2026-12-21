@@ -17,6 +17,20 @@ const importedDataSources = Object.freeze({
 
 const transactionFeeTypes = Object.freeze(['SELLING_FEES', 'FBA_FEES', 'OTHER_TRANSACTION_FEES']);
 
+function listForecastEvidence(batch) {
+  return MarketplaceSettlementLedgerLine.find({
+    shopId: batch.shopId, salesChannelCode: 'AMAZON', marketplaceCode: batch.marketplaceCode, currency: 'USD',
+    importBatchId: batch._id, ledgerCategory: 'TRANSACTION',
+  }).select('rawReference -_id').limit(batch.processedRows + 1).lean();
+}
+
+function listForecastBatches(shopIds, batchIds) {
+  return FinanceImportBatch.find({
+    shopId: { $in: shopIds }, _id: { $in: batchIds }, salesChannelCode: 'AMAZON',
+    sourceType: 'TRANSACTIONS', dryRun: false,
+  }).select('shopId marketplaceCode sourceAssetId contentHash sourceRef status processedRows validRows skippedRows errorCount').lean();
+}
+
 function toObjectId(value) {
   if (!value) return null;
   if (value instanceof mongoose.Types.ObjectId) return value;
@@ -1076,6 +1090,8 @@ module.exports = {
   findImportBatchByContentHash,
   findImportBatchByIdempotency,
   findImportBatchById,
+  listForecastBatches,
+  listForecastEvidence,
   findCompletedImportBatchBySourceRef,
   findCompletedSettlementImport,
   listSourceReferencesByOrderItem,
