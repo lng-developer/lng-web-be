@@ -22,6 +22,14 @@ function skippedImportArchiveKey(jobId, sha256) {
   return `archives/${database}/externalorderrawrecords/skipped/${jobId}/${sha256}.bson.gz`;
 }
 
+function trackingReportKey(submissionId, sha256) {
+  if (!/^[a-f0-9]{24}$/.test(submissionId) || !/^[a-f0-9]{64}$/.test(sha256)) {
+    throw new Error('Invalid tracking report reference');
+  }
+  const environment = process.env.APP_ENV === 'production' ? 'production' : 'development';
+  return `archives/${environment}/amazon-tracking/${submissionId}/${sha256}.txt`;
+}
+
 function isAllowedUpload(file = {}) {
   const extension = path.extname(file.originalname || '').toLowerCase();
   const mimeType = String(file.mimetype || '').toLowerCase();
@@ -61,6 +69,16 @@ const publicPort = {
   getPublicAssetUrl: mediaAssetService.getPublicAssetUrl,
   getPublicDownloadUrl: mediaAssetService.getPublicDownloadUrl,
   getStorageProvider: mediaAssetService.getStorageProvider,
+  storeTrackingReport(submissionId, sha256, body) {
+    return require('./services/wasabiStorage.service').putObject({
+      key: trackingReportKey(submissionId, sha256), body, contentType: 'text/plain', contentLength: body.length,
+    });
+  },
+  readTrackingReport(submissionId, { sha256, size }) {
+    return require('./services/wasabiStorage.service').readObjectRange({
+      key: trackingReportKey(submissionId, sha256), start: 0, end: size - 1,
+    });
+  },
   storeSkippedImportArchive(jobId, sha256, body) {
     return require('./services/wasabiStorage.service').putObject({
       key: skippedImportArchiveKey(jobId, sha256), body, contentType: 'application/gzip', contentLength: body.length,

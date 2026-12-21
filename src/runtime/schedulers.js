@@ -26,6 +26,8 @@ const {
 
 async function startSchedulers(registerStop) {
   if (!config.backgroundJobsEnabled) return;
+  const { startTrackingReportScheduler } = require('../modules/integration/amazonTrackingSubmission/services/trackingReportScheduler.service');
+  registerStop(startTrackingReportScheduler());
   const orderPublic = require('../modules/order/public');
   const mappingPublic = require('../modules/mapping/public');
   const hrPublic = require('../modules/hr/public');
