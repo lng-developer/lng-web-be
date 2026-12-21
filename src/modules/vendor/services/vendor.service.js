@@ -2610,6 +2610,8 @@ async function getVendorProductOptions(productId, {
   const availableRows = filterAvailableVendorCostCenters(product.vendorId, costCenters, { product, orderedAt, waitForStock: !scopedSelection });
   const stockRefreshing = scopedSelection && Boolean(burgerprintsStock.get(stockVendorId)?.refresh);
   const availableCostCenters = await availableRows;
+  const outOfStock = scopedSelection && burgerprints && !stockRefreshing
+    && costCenters.length > 0 && availableCostCenters.length === 0;
   const rows = availableCostCenters.map((row) => ({
     ...row,
     standardSize: row.standardSize || row.vendorSize || null,
@@ -2654,6 +2656,7 @@ async function getVendorProductOptions(productId, {
     candidates: (selectionComplete ? matchingRows : []).map(toCandidate),
     allCandidates: rows.map(toCandidate),
     ...(stockRefreshing ? { stockRefreshing } : {}),
+    ...(outOfStock ? { outOfStock } : {}),
   };
 }
 
