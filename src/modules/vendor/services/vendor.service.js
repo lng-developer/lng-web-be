@@ -2577,29 +2577,37 @@ async function getVendorProductOptions(productId, {
 } = {}) {
   const unique = (values) => [...new Set(values.filter(Boolean))].sort();
   const product = await assertActiveVendorProduct(productId);
+  const burgerprints = isBurgerprintsVendor(product.vendorId);
+  const stockVendorId = burgerprints ? String(product.vendorId._id || product.vendorId.id || '') : '';
   if (scope === 'dimensions') {
-    const skus = isTwinklprintVendor(product.vendorId) ? await twinklprintAvailableSkus(product) : undefined;
-    const combinations = isBeefulVendor(product.vendorId)
-      ? await costCenterRepository.listOptionDimensionsByProduct(productId,
-        await availableBeefulSkus(product.vendorId._id || product.vendorId.id), true)
-      : await costCenterRepository.listOptionDimensionsByProduct(productId, skus);
-    if (isBurgerprintsVendor(product.vendorId) && combinations.length) {
-      void getBurgerprintsOutOfStockSkus(String(product.vendorId._id || product.vendorId.id));
+    const filters = {};
+    if (isTwinklprintVendor(product.vendorId)) filters.skus = await twinklprintAvailableSkus(product);
+    if (isBeefulVendor(product.vendorId)) {
+      filters.skus = await availableBeefulSkus(product.vendorId._id || product.vendorId.id);
+      filters.requirePrice = true;
     }
+    if (burgerprints) filters.includeSkus = true;
+    const [groups, unavailable] = await Promise.all([
+      costCenterRepository.listOptionDimensionsByProduct(productId, filters),
+      stockVendorId ? getBurgerprintsOutOfStockSkus(stockVendorId) : null,
+    ]);
+    // A size/color remains selectable if any facility can fulfill it.
+    const combinations = burgerprints ? groups
+      .filter(({ skus }) => !unavailable || skus.some(sku => !unavailable.has(normalizeCode(sku))))
+      .map(({ size, color }) => ({ size, color })) : groups;
     const sizes = unique(combinations.map((row) => row.size));
     const colors = unique(combinations.map((row) => row.color));
     return {
       dimensions: { hasSize: Boolean(sizes.length), hasColor: Boolean(colors.length) },
       options: { sizes, colors },
       combinations,
+      ...(groups.length && !combinations.length ? { outOfStock: true } : {}),
       candidates: [],
     };
   }
 
   const scopedSelection = scope === 'selection';
-  const burgerprints = isBurgerprintsVendor(product.vendorId);
   const withHistory = (burgerprints || isBeefulVendor(product.vendorId)) && Boolean(orderedAt);
-  const stockVendorId = burgerprints ? String(product.vendorId._id || product.vendorId.id || '') : '';
   // Full options still wait for stock, so start that lookup alongside the quote read.
   if (!scopedSelection && stockVendorId) void getBurgerprintsOutOfStockSkus(stockVendorId);
   const costCenters = await costCenterRepository.listOptionsByProduct(productId, {
