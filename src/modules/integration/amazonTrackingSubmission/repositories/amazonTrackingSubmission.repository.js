@@ -29,19 +29,20 @@ function withTransaction(operation) {
 
 async function updateById(id, patch, { expectedStatus, session, reportLease = null } = {}) {
   return AmazonTrackingSubmission.findOneAndUpdate(
-    { _id: id, 'reportJob.nextAttemptAt': reportLease, ...(expectedStatus && { status: expectedStatus }) },
-    { $set: patch, ...(reportLease && { $unset: { 'reportJob.processingReport': 1, 'reportJob.feedHistory': 1 } }) },
+    { _id: id, 'reportJob.nextAttemptAt': reportLease, ...(!reportLease && { 'reportFile.sha256': null }),
+      ...(expectedStatus && { status: expectedStatus }) },
+    { $set: patch },
     { returnDocument: 'after', runValidators: true, ...(session && { session }) },
   ).lean();
 }
 
-async function receiveReport(submission, { processingReport, feedHistory }) {
+async function receiveReport(submission, reportFile) {
   return AmazonTrackingSubmission.findOneAndUpdate({
     _id: submission._id, commandId: submission.commandId, agentId: submission.agentId,
     amazonBatchId: submission.amazonBatchId, status: 'WAITING_AMAZON',
-    'reportJob.nextAttemptAt': null, 'result.processingReport': null,
+    'reportFile.sha256': null, 'result.processingReport': null,
   }, {
-    $set: { reportJob: { processingReport, feedHistory, nextAttemptAt: new Date() } },
+    $set: { reportFile, 'reportJob.nextAttemptAt': new Date() },
   }, { returnDocument: 'after', writeConcern: { w: 'majority' } }).lean();
 }
 

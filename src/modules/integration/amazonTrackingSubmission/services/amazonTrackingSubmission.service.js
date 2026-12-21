@@ -794,21 +794,47 @@ async function recordAmazonBatch(commandId, submissionId, body, authContext) {
   return toSubmissionDto(updated);
 }
 
-async function receiveReport(command, submission, result) {
-  const { amazonBatchId, processingReport } = result;
-  if (!processingReport?.trim() || /^\s*</.test(processingReport)) throw badRequest('Expected a processing report file');
-  if (!amazonBatchId || amazonBatchId !== submission.amazonBatchId || String(command.agentId) !== String(submission.agentId)) {
+async function receiveReport(commandId, submissionId, body, authContext, file) {
+  const agent = await assertExtensionAgent(authContext, body.clientId);
+  const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
+  let submission = await repository.findById(submissionId);
+  if (!submission || String(submission.commandId) !== String(commandId)) throw notFound('Submission not found for command');
+  if (command.type !== extensionCommandTypes.UPLOAD_TRACKING || !body.amazonBatchId
+    || body.amazonBatchId !== submission.amazonBatchId || String(command.agentId) !== String(submission.agentId)) {
     throw conflict('Tracking report does not match the recorded Amazon batch');
   }
-  const savedReport = row => row?.reportJob?.processingReport || row?.result?.processingReport;
-  if (!savedReport(submission) && command.status === extensionCommandStatuses.WAITING_AMAZON) {
-    submission = await repository.receiveReport(submission, result) || await repository.findById(submission._id);
+  const bytes = file?.buffer;
+  if (!bytes?.length || bytes.includes(0) || /^\s*(?:<|$)/.test(bytes.toString('utf8', 0, 512))) {
+    throw badRequest('Expected a processing report file');
+  }
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (!submission.reportFile?.sha256 && command.status === extensionCommandStatuses.WAITING_AMAZON
+    && submission.status === amazonTrackingSubmissionStatuses.WAITING_AMAZON) {
+    await require('../../../media/public').storeTrackingReport(submissionId, sha256, bytes);
+    submission = await repository.receiveReport(submission, {
+      sha256, size: bytes.length, filename: file.originalname.slice(0, 255),
+    }) || await repository.findById(submissionId);
   }
   // A lost HTTP response may cause the same file to arrive again after processing.
-  if (submission?.amazonBatchId !== amazonBatchId || savedReport(submission) !== processingReport) {
+  if (submission?.amazonBatchId !== body.amazonBatchId || submission.reportFile?.sha256 !== sha256) {
     throw conflict('Tracking report changed or is not ready for receipt');
   }
   return toReportReceiptDto(submission);
+}
+
+async function readReportFile(submission) {
+  const bytes = await require('../../../media/public').readTrackingReport(String(submission._id), submission.reportFile);
+  if (crypto.createHash('sha256').update(bytes).digest('hex') !== submission.reportFile.sha256) {
+    throw new Error('Tracking report checksum mismatch');
+  }
+  return bytes.toString('utf8');
+}
+
+async function withReportFile(submission) {
+  if (!submission.reportFile?.sha256 || !terminalStatuses.includes(submission.status)) return submission;
+  const processingReport = await readReportFile(submission);
+  const diagnostics = submission.result?.parseFailed ? submission.result.diagnostics : [processingReport.slice(0, 2000)];
+  return { ...submission, result: { ...submission.result, processingReport, diagnostics } };
 }
 
 async function markTerminal(commandId, submissionId, body, authContext) {
@@ -816,7 +842,6 @@ async function markTerminal(commandId, submissionId, body, authContext) {
   const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
   const submission = await repository.findById(submissionId);
   if (!submission || String(submission.commandId) !== String(commandId)) throw notFound('Submission not found for command');
-  if (body.result?.receiveOnly) return receiveReport(command, submission, body.result);
   if (submission.reportJob?.nextAttemptAt) throw conflict('Tracking report is already being processed');
   return applyTrackingResult(commandId, command, submission, body);
 }
@@ -832,7 +857,8 @@ async function processPendingReports() {
       || (command.status !== extensionCommandStatuses.WAITING_AMAZON && command.status !== submission.status)) {
       throw conflict('Tracking report command changed');
     }
-    await applyTrackingResult(submission.commandId, command, submission, { result: submission.reportJob });
+    const processingReport = await readReportFile(submission);
+    await applyTrackingResult(submission.commandId, command, submission, { result: { processingReport } });
     await repository.finishReport(submission);
   }
 }
@@ -907,7 +933,8 @@ async function applyTrackingResult(commandId, command, submission, body) {
     const updated = await repository.updateById(submissionId, {
       status,
       completedAt: new Date(),
-      result: parseFailed ? { importedCount: 0, failedCount: 0, parseFailed, processingReport, diagnostics: [errorMessage] }
+      result: parseFailed ? { importedCount: 0, failedCount: 0, parseFailed, diagnostics: [errorMessage] }
+        : submission.reportFile?.sha256 ? { importedCount, failedCount }
         : { importedCount, failedCount, diagnostics, processingReport },
       errorMessage,
     }, { expectedStatus: submission.status, reportLease: submission.reportJob?.nextAttemptAt });
@@ -915,6 +942,9 @@ async function applyTrackingResult(commandId, command, submission, body) {
     if (!submission || !terminalStatuses.includes(submission.status)) throw conflict('Tracking submission changed; retry the result callback');
   }
 
+  if (submission.reportFile?.sha256) {
+    submission = { ...submission, result: { ...submission.result, processingReport: body.result.processingReport } };
+  }
   const { importedCount, failedCount, rows, outcomes } = getAmazonTrackingOutcomes(submission);
   const { confirmed, failed } = getShipmentOutcomes(submission, rows, outcomes);
   if (!submission.result?.processingReport && importedCount === submission.rowCount && failedCount === 0
@@ -1002,14 +1032,14 @@ async function getSubmission(submissionId, authContext) {
     throw conflict('Recreate this tracking draft with explicit shipping details before downloading.');
   }
   await assertStoredMarketplaceQuantities(submission);
-  return toSubmissionDetailDto(submission);
+  return toSubmissionDetailDto(await withReportFile(submission));
 }
 
 async function getCommandTrackingResult(commandId, authContext) {
   const submission = await repository.findByCommandId(commandId);
   if (!submission) return null;
   if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: String(submission.shopId) })) throw forbidden();
-  return toCommandTrackingResultDto(submission, getAmazonTrackingOutcomes(submission));
+  return toCommandTrackingResultDto(submission, getAmazonTrackingOutcomes(await withReportFile(submission)));
 }
 
 async function failSubmissionByCommandId(commandId, errorMessage) {
@@ -1039,6 +1069,7 @@ module.exports = {
   markSubmitted,
   markWaiting,
   recordAmazonBatch,
+  receiveReport,
   markTerminal,
   processPendingReports,
   listSubmissions,

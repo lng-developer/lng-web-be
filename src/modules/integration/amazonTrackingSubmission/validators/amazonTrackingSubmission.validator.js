@@ -71,8 +71,6 @@ const terminalBodySchema = leasePayloadBodySchema.keys({
     failedCount: Joi.number().integer().min(0).default(0),
     diagnostics: Joi.array().items(Joi.string()).default([]),
     processingReport: Joi.string().allow('', null).optional(),
-    receiveOnly: Joi.boolean().strict(),
-    amazonBatchId: Joi.string().trim(),
     feedHistory: Joi.string().max(16 * 1024),
   }).unknown(true).default(),
 }).or('status', 'result.processingReport', 'result.feedHistory', {

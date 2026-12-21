@@ -89,10 +89,16 @@ async function recordAmazonBatch(req, res) {
   res.status(httpStatus.OK).json({ success: true, data });
 }
 
+async function receiveReport(req, res) {
+  const body = assertValid(recordBatchBodySchema, req.body);
+  const data = await service.receiveReport(req.params.commandId, req.params.submissionId, body, req.auth, req.file);
+  res.status(httpStatus.ACCEPTED).json({ success: true, data });
+}
+
 async function markTerminal(req, res) {
   const body = assertValid(terminalBodySchema, req.body);
   const data = await service.markTerminal(req.params.commandId, req.params.submissionId, body, req.auth);
-  res.status(data.status === 'REPORT_RECEIVED' ? httpStatus.ACCEPTED : httpStatus.OK).json({ success: true, data });
+  res.status(httpStatus.OK).json({ success: true, data });
 }
 
 module.exports = {
@@ -107,5 +113,6 @@ module.exports = {
   markSubmitted,
   markWaiting,
   recordAmazonBatch,
+  receiveReport,
   markTerminal,
 };

@@ -42,11 +42,8 @@ const amazonTrackingSubmissionSchema = new mongoose.Schema({
     index: true,
   },
   amazonBatchId: { type: String, default: null },
-  reportJob: {
-    processingReport: String,
-    feedHistory: String,
-    nextAttemptAt: Date,
-  },
+  reportFile: { filename: String, sha256: String, size: Number },
+  reportJob: { nextAttemptAt: Date },
   manualStatus: { type: String, enum: ['SUCCEEDED', 'FAILED', null], default: null },
   result: {
     importedCount: { type: Number, default: 0 },
