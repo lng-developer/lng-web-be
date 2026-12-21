@@ -1,5 +1,7 @@
 const mongoose = require('mongoose');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
+const config = require('../../src/config');
+const orderPublic = require('../../src/modules/order/public');
 const shipments = require('../../src/modules/shipment/repositories/shipment.repository');
 const polls = require('../../src/modules/shipment/repositories/vendorTrackingPoll.repository');
 const shipmentService = require('../../src/modules/shipment/services/shipment.service');
@@ -71,6 +73,44 @@ test('manual label stays off the upload queue and only one concurrent dispatch c
   expect(await shipments.findById(current.id)).toMatchObject({ marketplaceConfirmationStatus: 'SUBMITTED' });
   await expect(queue()).rejects.toMatchObject({ statusCode: 409 });
   expect(await dbCollection('extensioncommands').countDocuments({ agentId })).toBe(1);
+});
+
+test('with audit off a confirmed provisional correction requires history and rolls back on history failure', async () => {
+  const { current, input, auth, dbCollection, orderItemId } = await createManualShipment('111-2222222-3333377', 'LNG_GROUP');
+  const shipDate = '2025-02-02';
+  await shipmentService.updateManualTracking(current.id, { ...input, shipDate, expectedUpdatedAt: current.updatedAt }, auth);
+  await shipments.updateMarketplaceConfirmation([current.id], { status: 'CONFIRMED', confirmedAt: new Date() });
+  const before = await shipments.findById(current.id);
+  const trackingNumber = '1Z1234567892';
+  const note = 'Vendor reissued the label';
+  const correct = () => shipmentService.updateManualTracking(current.id, {
+    ...input, trackingNumber, shipDate, note, expectedUpdatedAt: before.updatedAt, replace: true, reopenConfirmed: true,
+  }, auth);
+  const previous = config.auditEventsEnabled;
+  const history = jest.spyOn(orderPublic, 'appendTimelineOnce').mockRejectedValueOnce(new Error('history unavailable'));
+  try {
+    config.auditEventsEnabled = false;
+    await expect(correct()).rejects.toThrow('history unavailable');
+    expect(await shipments.findById(current.id)).toMatchObject({
+      trackingNumber: input.trackingNumber, marketplaceConfirmationStatus: 'CONFIRMED', updatedAt: before.updatedAt,
+    });
+    await correct();
+    expect(await shipments.findById(current.id)).toMatchObject({
+      trackingNumber, marketplaceConfirmationStatus: 'PENDING', trackingChanged: true, awaitingVendorTracking: true,
+    });
+    expect(await dbCollection('ordertimelines').find({
+      orderItemId, eventType: 'TRACKING_AVAILABLE', 'metadata.trackingNumber': trackingNumber,
+    }).toArray()).toMatchObject([{
+      actorId: new mongoose.Types.ObjectId(auth.accountId), createdAt: expect.any(Date),
+      metadata: { previousTrackingNumber: input.trackingNumber, reason: note, carrier: input.carrier },
+    }]);
+    expect(await dbCollection('auditevents').countDocuments({
+      entityId: current.id, 'changes.marketplaceConfirmationStatus.from': 'CONFIRMED',
+    })).toBe(0);
+  } finally {
+    history.mockRestore();
+    config.auditEventsEnabled = previous;
+  }
 });
 
 test('a confirmed correction records one revision and only the new code can be queued again', async () => {

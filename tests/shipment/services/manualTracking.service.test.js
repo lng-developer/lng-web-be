@@ -17,7 +17,6 @@ const submission = require('../../../src/modules/vendorSubmission/public');
 const order = require('../../../src/modules/order/public');
 const audit = require('../../../src/modules/audit/public');
 const service = require('../../../src/modules/shipment/services/shipment.service');
-const config = require('../../../src/config');
 const { normalizeForAmazon } = require('../../../src/modules/shipment/services/amazonCarrierNormalization.service');
 
 const id = '618000000000000000000001';
@@ -187,16 +186,8 @@ test('confirmed corrections require a different tracking number, replacement con
   expect(repository.updateManualTracking).not.toHaveBeenCalled();
 });
 
-test('confirmed corrections require auditing and never log a racing write', async () => {
+test('a confirmed correction that loses a concurrent write never records a revision', async () => {
   repository.findById.mockResolvedValue(confirmed);
-  const previous = config.auditEventsEnabled;
-  try {
-    config.auditEventsEnabled = false;
-    await expect(save(correction)).rejects.toMatchObject({ statusCode: 503 });
-    expect(repository.updateManualTracking).not.toHaveBeenCalled();
-  } finally {
-    config.auditEventsEnabled = previous;
-  }
   repository.updateManualTracking.mockResolvedValueOnce(null);
   await expect(save(correction)).rejects.toMatchObject({ statusCode: 409 });
   expect(audit.record).not.toHaveBeenCalled();
