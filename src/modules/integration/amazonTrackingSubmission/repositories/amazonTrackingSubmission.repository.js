@@ -27,12 +27,37 @@ function withTransaction(operation) {
   return AmazonTrackingSubmission.db.transaction(operation);
 }
 
-async function updateById(id, patch, { expectedStatus, session } = {}) {
+async function updateById(id, patch, { expectedStatus, session, reportLease = null } = {}) {
   return AmazonTrackingSubmission.findOneAndUpdate(
-    { _id: id, ...(expectedStatus && { status: expectedStatus }) },
-    { $set: patch },
+    { _id: id, 'reportJob.nextAttemptAt': reportLease, ...(expectedStatus && { status: expectedStatus }) },
+    { $set: patch, ...(reportLease && { $unset: { 'reportJob.processingReport': 1, 'reportJob.feedHistory': 1 } }) },
     { returnDocument: 'after', runValidators: true, ...(session && { session }) },
   ).lean();
+}
+
+async function receiveReport(submission, { processingReport, feedHistory }) {
+  return AmazonTrackingSubmission.findOneAndUpdate({
+    _id: submission._id, commandId: submission.commandId, agentId: submission.agentId,
+    amazonBatchId: submission.amazonBatchId, status: 'WAITING_AMAZON',
+    'reportJob.nextAttemptAt': null, 'result.processingReport': null,
+  }, {
+    $set: { reportJob: { processingReport, feedHistory, nextAttemptAt: new Date() } },
+  }, { returnDocument: 'after', writeConcern: { w: 'majority' } }).lean();
+}
+
+function claimReport(now, retryAt) {
+  return AmazonTrackingSubmission.findOneAndUpdate(
+    { 'reportJob.nextAttemptAt': { $lte: now } },
+    { $set: { 'reportJob.nextAttemptAt': retryAt } },
+    { sort: { 'reportJob.nextAttemptAt': 1 }, returnDocument: 'after' },
+  ).lean();
+}
+
+function finishReport(submission) {
+  return AmazonTrackingSubmission.updateOne(
+    { _id: submission._id, 'reportJob.nextAttemptAt': submission.reportJob.nextAttemptAt },
+    { $unset: { reportJob: 1 } },
+  );
 }
 
 async function updateManualStatus(id, updatedAt, manualStatus) {
@@ -44,7 +69,7 @@ async function listSubmissions({ shopIds, page, limit }) {
   const filter = { ...(shopIds ? { shopId: { $in: shopIds } } : {}) };
   const [items, total] = await Promise.all([
     AmazonTrackingSubmission.find(filter)
-      .select('-rows -tsv')
+      .select('-rows -tsv -reportJob')
       .sort({ createdAt: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
@@ -55,6 +80,9 @@ async function listSubmissions({ shopIds, page, limit }) {
 }
 
 module.exports = {
+  receiveReport,
+  claimReport,
+  finishReport,
   withTransaction,
   create,
   findById,

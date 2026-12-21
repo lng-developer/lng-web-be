@@ -92,7 +92,7 @@ async function recordAmazonBatch(req, res) {
 async function markTerminal(req, res) {
   const body = assertValid(terminalBodySchema, req.body);
   const data = await service.markTerminal(req.params.commandId, req.params.submissionId, body, req.auth);
-  res.status(httpStatus.OK).json({ success: true, data });
+  res.status(data.status === 'REPORT_RECEIVED' ? httpStatus.ACCEPTED : httpStatus.OK).json({ success: true, data });
 }
 
 module.exports = {
