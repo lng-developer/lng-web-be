@@ -543,9 +543,6 @@ async function prepareManualTracking(shipment, payload) {
     if (!payload.note?.trim() || patch.trackingNumber.toUpperCase() === shipment.trackingNumber.trim().toUpperCase()) {
       throw validationError('A correction requires a reason and a different tracking number');
     }
-    if (config.auditEventsEnabled === false) {
-      throw appError('Tracking corrections require audit logging', httpStatus.SERVICE_UNAVAILABLE, errorCodes.APP_ERROR);
-    }
     patch.trackingChanged = true;
     patch.marketplaceConfirmationStatus = 'PENDING';
     patch.marketplaceConfirmedAt = null;
