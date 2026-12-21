@@ -4,7 +4,9 @@ Open work in progress with `gh pr create --draft --base develop`. Opening, reope
 
 Opening a PR as ready, marking a draft ready for review (`gh pr ready PR_NUMBER`), reopening a ready PR or pushing another commit to it triggers the checks for its target branch. A normal release from `develop` to `main` keeps the fast `release-source` check. The only other allowed source for `main` is a same-repository `hotfix/<name>` branch.
 
-Ready PRs into `develop` select related Jest suites for module and test source edits. Documentation-only changes skip core Jest. If the change includes a deletion, shared code, configuration or an unknown path, or if Jest finds no related tests for a source change, CI runs the full system suite.
+For local verification, follow [test selection](../AGENTS.md#testing-and-verification). A green final PR with the correct artifact does not require another full local run.
+
+Ready PRs into `develop` select related Jest suites for module and test source edits. Targeted runs omit `tests/tools/` unless those tests changed. Documentation and contributor guide edits alone skip core Jest. Deletions of runtime files, shared code, configuration, unknown paths and empty related-test selections trigger the full system suite.
 
 Ready PRs into `develop` split the selected Jest suites across two jobs and run the Windows PowerShell test and startup smoke. The green PR run creates the source artifact. Before deploying develop, `verify-pr-ci` requires the successful jobs and an artifact whose tree exactly matches the merge.
 

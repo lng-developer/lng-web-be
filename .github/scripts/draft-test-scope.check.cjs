@@ -6,7 +6,7 @@ test('targets only ordinary module and test source edits', () => {
   assert.equal(classify([['M', 'src/modules/finance/services/example.js'], ['A', 'tests/finance/example.test.js']]), 'targeted');
 });
 test('fails closed for deletions, shared code, configuration and unknown files', () => {
-  for (const change of [['D', 'src/modules/order/a.js'], ['M', 'src/shared/utils/a.js'], ['M', 'package-lock.json'], ['M', '.github/workflows/develop.yml'], ['M', 'README.md']]) {
+  for (const change of [['D', 'src/modules/order/a.js'], ['M', 'src/shared/utils/a.js'], ['M', 'package-lock.json'], ['M', '.github/workflows/develop.yml'], ['M', 'unknown.js']]) {
     assert.equal(classify([change]), 'full');
   }
   assert.equal(classify([]), 'full');
@@ -36,6 +36,10 @@ test('classifies a real committed git diff and fails closed on an invalid base',
 });
 
 test('skips documentation-only changes and targets runtime edits accompanied by generated docs', () => {
+  for (const path of ['AGENTS.md', 'README.md', 'CONTRIBUTING.md', '.github/CI.md', '.github/PULL_REQUEST_TEMPLATE.md']) {
+    assert.equal(classify([['M', path]]), 'docs');
+    assert.equal(classify([['M', path], ['M', 'src/modules/finance/services/example.js']]), 'targeted');
+  }
   const docs = ['M', 'docs/api/postman/mapping.postman_collection.json'];
   assert.equal(classify([docs]), 'docs');
   assert.equal(classify([
@@ -44,4 +48,14 @@ test('skips documentation-only changes and targets runtime edits accompanied by 
   assert.equal(classify([['M', 'tests/tools/api-contract/routeInventory.test.js']]), 'targeted');
   assert.equal(classify([docs, ['M', 'src/modules/mapping/services/mappingRule.service.js']]), 'targeted');
   assert.equal(classify([docs, ['M', 'src/config/index.js']]), 'full');
+});
+
+test('module selection includes both test locations and rejects empty or invalid scopes', () => {
+  const { modulePaths } = require('./test-modules.cjs');
+  assert.deepEqual(modulePaths(['order', 'integration', 'order']), [
+    'tests/order/', 'src/modules/order/', 'tests/integration/', 'src/modules/integration/',
+  ]);
+  for (const names of [[], ['missingModule'], ['finance', '../tools'], ['.*']]) {
+    assert.throws(() => modulePaths(names));
+  }
 });

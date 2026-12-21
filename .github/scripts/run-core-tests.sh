@@ -15,7 +15,11 @@ configured_ignores=$(node -p 'require("./package.json").jest.testPathIgnorePatte
 mapfile -t ignore_patterns <<< "$configured_ignores"
 args=(--maxWorkers=2 --silent --testPathIgnorePatterns "${ignore_patterns[@]}" "$ignore")
 if [[ "$scope" == targeted ]]; then
-  paths=$(npx jest "${args[@]}" --changedSince="$BASE_SHA" --listTests)
+  selection=("${args[@]}")
+  if git diff --quiet "$BASE_SHA" HEAD -- tests/tools/; then
+    selection+=('[/\\]tests[/\\]tools[/\\]')
+  fi
+  paths=$(npx jest "${selection[@]}" --changedSince="$BASE_SHA" --listTests)
   if [[ -n "$paths" ]]; then
     mapfile -t tests <<< "$paths"
     npx jest "${args[@]}" "$@" --passWithNoTests --runTestsByPath "${tests[@]}"

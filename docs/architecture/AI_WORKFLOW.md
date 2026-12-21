@@ -64,16 +64,7 @@ Before any DB mutation:
 
 ## Verification Expectations
 
-Use the narrowest meaningful verification:
-
-```bash
-node -c path/to/file.js
-npm run test:architecture -- --runInBand
-npm run test:auth -- --runInBand
-npm run test:organization -- --runInBand
-npm run test:shop -- --runInBand
-npm test -- --runInBand
-```
+Follow [Testing and Verification](../../AGENTS.md#testing-and-verification). For a single change, start with its regression test. Use `npm run test:modules -- finance` or pass multiple affected module names. Include consumer and boundary checks when a contract changes. Avoid unrelated tools and duplicate full runs after green CI.
 
 ## Review Expectations
 

@@ -1,11 +1,12 @@
 const { execFileSync } = require('node:child_process');
 
+const guides = new Set(['AGENTS.md', 'README.md', 'CONTRIBUTING.md', '.github/CI.md', '.github/PULL_REQUEST_TEMPLATE.md']);
 const postmanGenerators = /^tools\/api-contract\/build[^/]*PostmanCollections?\.js$/;
 
 function classify(changes) {
   if (!changes.length) return 'full';
   const systemChanges = changes.filter(([, file]) =>
-    !file.startsWith('docs/') && !postmanGenerators.test(file));
+    !file.startsWith('docs/') && !guides.has(file) && !postmanGenerators.test(file));
   if (!systemChanges.length) return 'docs';
   return systemChanges.every(([status, file]) => ['A', 'M'].includes(status)
     && /^(src\/modules\/|tests\/)/.test(file) && /\.[cm]?js$/.test(file)) ? 'targeted' : 'full';
