@@ -10,7 +10,7 @@ jest.mock('../../../src/modules/vendor/public', () => ({}));
 jest.mock('../../../src/modules/notification/public', () => ({}));
 jest.mock('../../../src/modules/audit/public', () => ({ record: jest.fn() }));
 jest.mock('../../../src/modules/shipment/repositories/shipment.repository', () => ({
-  findById: jest.fn(), withTrackingWrite: jest.fn(), updateManualTracking: jest.fn(), findManualCandidates: jest.fn(),
+  findTrackingOwners: jest.fn(), findById: jest.fn(), withTrackingWrite: jest.fn(), updateManualTracking: jest.fn(), findManualCandidates: jest.fn(),
 }));
 const repository = require('../../../src/modules/shipment/repositories/shipment.repository');
 const submission = require('../../../src/modules/vendorSubmission/public');
@@ -48,6 +48,7 @@ const apiDetails = {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  repository.findTrackingOwners.mockResolvedValue([]);
   order.findItemById.mockResolvedValue({ status: 'TRACKING_PENDING' });
   order.findOrdersByIds.mockResolvedValue([{ _id: 'order1', orderedAt: new Date('2025-10-01') }]);
   order.assertMarketplaceAllowsFulfillment.mockResolvedValue({ orderedAt: new Date('2025-10-01') });
@@ -247,4 +248,67 @@ test('does not expose items outside write scopes or submission metadata without 
   expect(repository.findManualCandidates).not.toHaveBeenCalled();
   const result = await preview([row], { permissions: ['SHIPMENTS:WRITE'] });
   expect(result.items[0].candidates[0].sku).toBeNull();
+});
+
+function packageItems(patch = {}) {
+  const members = [1, 2, 3, 4].map(i => ({
+    ...apiShipment, ...patch, _id: id.slice(0, -1) + i, vendorSubmissionId: 'sub' + i, orderItemId: 'item' + i,
+  }));
+  const sources = members.map(x => ({ ...apiDetails, id: x.vendorSubmissionId, orderItemId: x.orderItemId }));
+  repository.findManualCandidates.mockResolvedValue(members);
+  repository.findById.mockImplementation(async key => members.find(x => x._id === key));
+  submission.listManualTrackingDetails.mockImplementation(async keys => sources.filter(x => keys.includes(x.id)));
+  return members;
+}
+
+const packageRow = { ...label, externalOrderId: 'US-1' };
+const siblings = members => members.slice(1).map(x => ({ id: x._id, expectedUpdatedAt: updatedAt }));
+
+test('one spreadsheet row previews and writes four items in a single transaction', async () => {
+  const members = packageItems();
+  const { items } = await preview([packageRow]);
+  expect(items[0]).toMatchObject({ issue: null, grouped: true });
+  expect(items[0].candidates).toHaveLength(4);
+  await save({ additionalShipments: siblings(members) });
+  expect(repository.withTrackingWrite).toHaveBeenCalledTimes(1);
+  expect(repository.updateManualTracking).toHaveBeenCalledTimes(4);
+  for (const m of members) expect(repository.updateManualTracking).toHaveBeenCalledWith(m, expect.objectContaining(label), session);
+});
+
+test('an explicit import correction keeps all provisional codes out of auto upload', async () => {
+  const members = packageItems({ ...label, awaitingVendorTracking: true, status: 'SHIPPED', marketplaceConfirmationStatus: 'PENDING' });
+  const row = { ...packageRow, trackingNumber: correction.trackingNumber, shipDate: correction.shipDate };
+  expect((await preview([row])).items[0].issue).toBe('LOCKED');
+  const result = await service.previewManualTracking({ rows: [row], replaceExisting: true }, auth);
+  expect(result.items[0]).toMatchObject({ issue: null, grouped: true, replace: true });
+  await save({ ...correction, reopenConfirmed: false, importReplacement: true, additionalShipments: siblings(members) });
+  expect(repository.updateManualTracking).toHaveBeenCalledTimes(4);
+  for (const m of members) expect(repository.updateManualTracking).toHaveBeenCalledWith(m, expect.objectContaining({
+    trackingNumber: correction.trackingNumber, trackingChanged: true, marketplaceConfirmationStatus: 'PENDING',
+  }), session);
+});
+
+test.each([{ orderId: 'other' }, { trackingNumber: 'OTHER' }, { marketplaceConfirmationStatus: 'SUBMITTED' },
+  { status: 'DELIVERED' }, { updatedAt: new Date(0) }])('never partially writes a stale or split group %j', async patch => {
+  const members = packageItems();
+  Object.assign(members[3], patch);
+  await expect(save({ additionalShipments: siblings(members) })).rejects.toMatchObject({ statusCode: 409 });
+  expect(repository.updateManualTracking).not.toHaveBeenCalled();
+});
+
+test('does not combine split packages and flags every overlapping spreadsheet row', async () => {
+  const members = packageItems();
+  const overlap = await preview([packageRow, { ...packageRow, shipmentId: members[2]._id }]);
+  expect(overlap.items.map(x => x.issue)).toEqual(['DUPLICATE', 'DUPLICATE']);
+  members[3].trackingNumber = 'OTHER';
+  expect((await preview([packageRow])).items[0].issue).toBe('AMBIGUOUS');
+});
+
+test('confirmed imports ask to reopen and flag a number used by another order without disclosing its ID', async () => {
+  repository.findManualCandidates.mockResolvedValue([confirmed]);
+  repository.findTrackingOwners.mockResolvedValue([{ shopId: 'shop1', orderId: 'other', trackingNumber: correction.trackingNumber }]);
+  const row = { ...packageRow, trackingNumber: correction.trackingNumber, shipDate: correction.shipDate };
+  const { items } = await service.previewManualTracking({ rows: [row], replaceExisting: true }, auth);
+  expect(items[0]).toMatchObject({ issue: null, replace: true, reopenConfirmed: true, trackingInUse: true });
+  expect(JSON.stringify(items)).not.toContain('other');
 });

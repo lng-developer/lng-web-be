@@ -491,8 +491,15 @@ async function findManualCandidates({ shopIds, sellerOrderItemIds, rows }) {
     ...(shopIds && { shopId: { $in: shopIds } }),
     ...(sellerOrderItemIds && { orderItemId: { $in: sellerOrderItemIds } }),
     $or: matches,
-  }).select('provider vendorSubmissionId orderId orderItemId shopId externalOrderId vendorExternalOrderId status marketplaceConfirmationStatus trackingNumber updatedAt')
+  }).select('provider vendorSubmissionId orderId orderItemId shopId externalOrderId vendorExternalOrderId status marketplaceConfirmationStatus trackingNumber updatedAt awaitingVendorTracking vendorShipMethod vendorShipDate carrier')
     .limit(501).lean();
+}
+
+async function findTrackingOwners(shopIds, trackingNumbers, sellerOrderItemIds) {
+  return Shipment.find({
+    shopId: { $in: shopIds }, trackingNumber: { $in: trackingNumbers }, status: { $ne: shipmentStatuses.CANCELLED },
+    ...(sellerOrderItemIds && { orderItemId: { $in: sellerOrderItemIds } }),
+  }).select('shopId orderId trackingNumber').lean();
 }
 
 async function updateManualTracking(current, patch, session) {
@@ -501,7 +508,7 @@ async function updateManualTracking(current, patch, session) {
     ...(current.provider !== 'MANUAL' && current.trackingNumber && { awaitingVendorTracking: true }),
     status: current.status, trackingNumber: current.trackingNumber || null,
     marketplaceConfirmationStatus: patch.marketplaceConfirmationStatus === 'PENDING'
-      ? 'CONFIRMED' : { $in: [null, '', 'PENDING', 'FAILED'] },
+      ? current.marketplaceConfirmationStatus || null : { $in: [null, '', 'PENDING', 'FAILED'] },
   }, { $set: patch, $inc: { __v: 1 } }, { returnDocument: 'after', runValidators: true, session }).lean();
 }
 
@@ -628,6 +635,7 @@ module.exports = {
   findBatchReferences,
   reconcileVendorTracking,
   findManualCandidates,
+  findTrackingOwners,
   updateManualTracking,
   fulfillmentTableSnapshotFields,
   withTrackingWrite,

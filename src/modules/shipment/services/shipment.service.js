@@ -470,7 +470,7 @@ async function createFromVendorSubmission(vendorSubmissionId, authContext, poll)
   }
 }
 
-async function previewManualTracking({ rows, shopId }, authContext) {
+async function previewManualTracking({ rows, shopId, replaceExisting }, authContext) {
   if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
   const permission = shipmentPermissions.WRITE;
   let shopIds;
@@ -482,38 +482,64 @@ async function previewManualTracking({ rows, shopId }, authContext) {
     if (!shopIds.length) throw forbidden();
   }
   const sellerOrderItemIds = await orderPublic.personalSellerItemIds(authContext, permission);
-  return manualTracking.preview({ rows, shopIds, sellerOrderItemIds }, authContext);
+  return manualTracking.preview({ rows, shopIds, sellerOrderItemIds, replaceExisting }, authContext);
 }
 
 async function updateManualTracking(shipmentId, payload, authContext) {
   if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
-  const shipment = await loadShipment(shipmentId);
-  assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  const targets = [{ id: shipmentId, expectedUpdatedAt: payload.expectedUpdatedAt }, ...(payload.additionalShipments || [])];
   const ids = await orderPublic.personalSellerItemIds(authContext, shipmentPermissions.WRITE);
-  if (ids && !ids.map(String).includes(String(shipment.orderItemId))) throw forbidden();
+  const allowed = ids && new Set(ids.map(String));
+  const entries = [];
+  for (const target of targets) {
+    const shipment = await loadShipment(target.id);
+    assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+    if (allowed && !allowed.has(String(shipment.orderItemId))) throw forbidden();
+    entries.push(await prepareManualTracking(shipment, { ...payload, expectedUpdatedAt: target.expectedUpdatedAt }));
+  }
+  if (entries.length > 1 && !manualTracking.samePackage(entries)) {
+    throw conflict('Shipments do not belong to the same package. Refresh and review tracking.');
+  }
+  return repository.withTrackingWrite(async session => {
+    let first;
+    for (const { shipment, submission, patch, correction } of entries) {
+      const guard = guardedVendorTrackingWrite(submission, { write: mutate => mutate(session) });
+      await guard.write(async () => {
+        const updated = await repository.updateManualTracking(shipment, patch, session);
+        if (!updated) throw conflict('Shipment changed. Refresh and review tracking.');
+        await recordTrackingRevision(shipment, updated, authContext, session, correction, payload.note);
+        first ||= toShipmentDto(updated);
+      });
+    }
+    return first;
+  });
+}
+
+async function prepareManualTracking(shipment, payload) {
   const reopen = payload.reopenConfirmed === true;
   const locked = reopen
     ? shipment.marketplaceConfirmationStatus !== 'CONFIRMED' || shipment.status !== 'SHIPPED' || !shipment.trackingNumber?.trim()
     : manualTracking.isLocked(shipment);
   const provisional = shipment.provider !== 'MANUAL';
-  if (locked
+  if (locked || (payload.importReplacement && !manualTracking.canReplace(shipment))
     || (provisional && !shipment.awaitingVendorTracking && (shipment.trackingNumber || shipment.status !== 'TRACKING_PENDING'))
     || Number(shipment.updatedAt) !== Number(payload.expectedUpdatedAt)
     || (shipment.trackingNumber && payload.replace !== true)
     || (shipment.status === 'SHIPPED' && !payload.shipDate)) {
     throw conflict('Shipment changed or cannot be edited. Refresh and review tracking.');
   }
-  const submission = provisional
+  const submission = provisional || payload.additionalShipments
     ? (await vendorSubmissionPublic.listManualTrackingDetails([shipment.vendorSubmissionId]))[0]
     : { id: shipment.vendorSubmissionId, provider: shipment.provider, vendorExternalOrderId: shipment.vendorExternalOrderId };
-  if (provisional && !manualTracking.matchesSubmission(shipment, submission)) {
+  if ((provisional || payload.additionalShipments) && !manualTracking.matchesSubmission(shipment, submission)) {
     throw conflict('Vendor submission is no longer eligible for tracking');
   }
   const order = await orderPublic.assertMarketplaceAllowsFulfillment(shipment.orderId, shipment.orderItemId);
   const { patch, issue } = manualTracking.normalizeManualTracking(payload, order.orderedAt);
   if (issue) throw validationError('Invalid manual tracking', { reason: issue });
   if (provisional) patch.awaitingVendorTracking = true;
-  if (reopen) {
+  const correction = reopen || payload.importReplacement === true;
+  if (correction) {
     if (!payload.note?.trim() || patch.trackingNumber.toUpperCase() === shipment.trackingNumber.trim().toUpperCase()) {
       throw validationError('A correction requires a reason and a different tracking number');
     }
@@ -523,12 +549,9 @@ async function updateManualTracking(shipmentId, payload, authContext) {
     patch.marketplaceSubmissionId = null;
   } else if (payload.note !== undefined) patch.note = payload.note || null;
   if (shipment.trackingNumber !== patch.trackingNumber) patch.trackingUrl = null;
-  return guardedVendorTrackingWrite(submission).write(async session => {
-    const updated = await repository.updateManualTracking(shipment, patch, session);
-    if (!updated) throw conflict('Shipment changed. Refresh and review tracking.');
-    await recordTrackingRevision(shipment, updated, authContext, session, reopen, payload.note);
-    return toShipmentDto(updated);
-  });
+  return { shipment, patch, correction, submission: provisional ? submission : {
+    ...submission, vendorExternalOrderId: shipment.vendorExternalOrderId,
+  } };
 }
 
 async function recordTrackingRevision(shipment, updated, authContext, session, reopen, note) {
