@@ -21,6 +21,7 @@ const bodyByRoute = {
   'PATCH /api/production/tasks/:taskId/file-checks/:fileCheckId/scaled-output-asset': { mediaAssetId: oid('assetId') },
   'POST /api/design/tasks': { listingId: oid('listingId'), taskType: 'IDEA', brief: 'Create a new personalized hoodie design.', expectedOutputs: ['PSD_TEMPLATE', 'MOCKUP'], priority: 'NORMAL' },
   'POST /api/design/tasks/from-listings/:listingId/variants/:variantId/psd-template': {},
+  'PATCH /api/design/tasks/:taskId': { revision: 0, brief: 'Use a blue ocean illustration on the white mug.' },
   'PATCH /api/design/tasks/bulk-assign': { taskIds: [oid('taskId')], assignedDesignerId: oid('designerId') },
   'PATCH /api/design/tasks/:taskId/assign': { assignedDesignerId: oid('designerId'), note: 'Assigned from design workbench.' },
   'PATCH /api/design/tasks/:taskId/start': { note: 'Started working on the PSD.' },
