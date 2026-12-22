@@ -591,8 +591,8 @@ async function updateById(taskId, patch, expected = {}) {
   ).lean();
 }
 
-function listApprovedForWorkScore(limit) {
-  return DesignTask.find({ status: designTaskStatuses.APPROVED, approvedAssetId: { $ne: null } })
+function listApprovedForWorkScore(limit, designTaskId) {
+  return DesignTask.find({ ...(designTaskId && { _id: designTaskId }), status: designTaskStatuses.APPROVED, approvedAssetId: { $ne: null } })
     .sort({ _id: 1 }).limit(limit).lean();
 }
 

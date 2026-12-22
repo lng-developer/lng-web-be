@@ -180,6 +180,21 @@ const createIdeaSchema = strict({
 }).fork(['title', 'brief', 'productTypeGroupId', 'requestedOutputs'], field => field.required());
 const editIdeaSchema = strict({ revision, ...ideaFields }).min(2);
 
+const ideaActions = {
+  assign: strict({ revision, assignedDesignerId: objectId.required() }),
+  start: strict({ revision }),
+  submit: strict({
+    revision,
+    outputs: Joi.array().items(strict({
+      kind: Joi.string().valid(...ideaOutputKinds).required(), assetId: objectId.lowercase().required(),
+    })).unique('assetId').min(1).required(),
+    note: Joi.string().trim().max(1000).allow(null, ''),
+  }),
+  approve: strict({ revision, submissionId: objectId.required(), approvedAssetId: objectId.required() }),
+  reject: strict({ revision, submissionId: objectId.required(), rejectReason: Joi.string().trim().min(1).max(1000).required() }),
+  cancel: strict({ revision, cancelReason: Joi.string().trim().min(1).max(1000).required() }),
+};
+
 const assignTaskSchema = Joi.object({
   assignedDesignerId: objectId.required(),
   note: Joi.string().trim().max(1000).allow(null, ''),
@@ -317,7 +332,7 @@ const voidSubmissionScoreSchema = Joi.object({
 });
 
 module.exports = {
-  ideaUploadSchema,
+  ideaUploadSchema, ideaActions,
   createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
   designBatchSchema,
   asinSummaryQuerySchema,

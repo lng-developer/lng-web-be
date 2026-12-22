@@ -25,6 +25,7 @@ const {
 const scoreRepository = require('../repositories/designSubmissionScore.repository');
 const repository = require('../repositories/designTask.repository');
 const idea = require('./ideaTask.service');
+const { designScoreInput } = require('./designWorkScore.service');
 const { recordDesignOperation } = require('./designOperationAudit.service');
 const designNotificationService = require('./designNotification.service');
 const { toDesignTaskDto, toId, toPaginatedResponse, toAsinSummaryDto } = require('../dtos/designTask.dto');
@@ -912,22 +913,13 @@ async function exportTasksCsv(query = {}, authContext) {
   };
 }
 
-async function listWorkScoreCandidates({ limit = 100 } = {}) {
-  const tasks = await repository.listApprovedForWorkScore(limit);
+async function listWorkScoreCandidates({ limit = 100, designTaskId } = {}) {
+  if (designTaskId) assertValidObjectId(designTaskId, 'designTaskId');
+  const tasks = await repository.listApprovedForWorkScore(limit, designTaskId);
   return tasks.flatMap((task) => getSubmissions(task)
     .filter((submission) => submission.status === designTaskSubmissionStatuses.APPROVED
       && submission.approvedAssetId && submission.submittedBy)
-    .map((submission) => ({
-      designTaskId: toId(task),
-      submissionId: toId(submission),
-      assetId: toId(submission.approvedAssetId),
-      shopId: toId(task.shopId),
-      workerId: toId(submission.submittedBy),
-      taskType: task.taskType,
-      priority: task.priority,
-      contextSnapshot: { taskType: task.taskType, priority: task.priority, ...(task.listingSnapshot || {}) },
-      scoredAt: submission.approvedAt || task.approvedAt,
-    })));
+    .map(submission => designScoreInput(task, submission)));
 }
 
 async function withAssetFilenameFilter(query = {}) {
@@ -1421,7 +1413,9 @@ async function recheckProductionAfterPsdApproval(task, authContext = {}) {
 }
 
 async function assignTask(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
+  const task = await loadTask(taskId, { allowIdea: true });
+  if (task.ideaScope === 'TEAM') return idea.transition(task, 'ASSIGN', payload, authContext);
+  if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
   assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
   assertStatus(task, [designTaskStatuses.REQUESTED, designTaskStatuses.OPEN, designTaskStatuses.ASSIGNED], 'assigned');
   if (task.status === designTaskStatuses.ASSIGNED
@@ -1514,7 +1508,9 @@ async function bulkAssignTasks(payload = {}, authContext) {
 }
 
 async function startTask(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
+  const task = await loadTask(taskId, { allowIdea: true });
+  if (task.ideaScope === 'TEAM') return idea.transition(task, 'START', payload, authContext);
+  if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
   assertCanWorkTask(task, authContext);
   assertStatus(task, [designTaskStatuses.ASSIGNED], 'started');
   const updated = await repository.updateById(taskId, {
@@ -1538,7 +1534,9 @@ async function startTask(taskId, payload = {}, authContext) {
 }
 
 async function submitTask(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
+  const task = await loadTask(taskId, { allowIdea: true });
+  if (task.ideaScope === 'TEAM') return idea.transition(task, 'SUBMIT', payload, authContext);
+  if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
   assertCanWorkTask(task, authContext);
   assertStatus(task, [designTaskStatuses.IN_PROGRESS, designTaskStatuses.REJECTED], 'submitted');
   const submittedAssetIds = uniqueIds(payload.submittedAssetIds);
@@ -1626,7 +1624,9 @@ async function replacePsdTaskAsset(taskId, payload = {}, authContext = {}) {
 }
 
 async function approveTask(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
+  const task = await loadTask(taskId, { allowIdea: true });
+  if (task.ideaScope === 'TEAM') return idea.transition(task, 'APPROVE', payload, authContext);
+  if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
   await assertCanReviewTask(task, authContext);
   assertStatus(task, [designTaskStatuses.SUBMITTED], 'approved');
   const approvedAssetId = String(payload.approvedAssetId || '');
@@ -1686,19 +1686,7 @@ async function approveTask(taskId, payload = {}, authContext) {
   if (updatedSubmission?.status === designTaskSubmissionStatuses.APPROVED) {
     try {
       await workScorePublic.recordDesignSubmissionScore({
-        designTaskId: toId(updated._id || updated.id),
-        submissionId: toId(updatedSubmission._id || updatedSubmission.id),
-        assetId: toId(updatedSubmission.approvedAssetId),
-        shopId: toId(updated.shopId),
-        workerId: toId(updatedSubmission.submittedBy),
-        taskType: updated.taskType,
-        priority: updated.priority,
-        contextSnapshot: {
-          taskType: updated.taskType,
-          priority: updated.priority,
-          listingId: toId(updated.listingId),
-          ...(updated.listingSnapshot || {}),
-        },
+        ...designScoreInput(updated, updatedSubmission),
         scoredBy: authContext?.accountId || null,
         scoredAt: approvedAt,
       });
@@ -1800,7 +1788,9 @@ async function resolveActivePsdTaskForListing(listingId, assetId, authContext = 
 async function rejectTask(taskId, payload = {}, authContext) {
   const rejectReason = String(payload.rejectReason || '').trim();
   if (!rejectReason) throw validationError('rejectReason is required');
-  const task = await loadTask(taskId);
+  const task = await loadTask(taskId, { allowIdea: true });
+  if (task.ideaScope === 'TEAM') return idea.transition(task, 'REJECT', payload, authContext);
+  if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
   await assertCanReviewTask(task, authContext);
   assertStatus(task, [designTaskStatuses.SUBMITTED], 'rejected');
   const submissions = getSubmissions(task);
@@ -1938,7 +1928,9 @@ async function removeSubmission(taskId, submissionId, authContext) {
 }
 
 async function cancelTask(taskId, payload = {}, authContext) {
-  const task = await loadTask(taskId);
+  const task = await loadTask(taskId, { allowIdea: true });
+  if (task.ideaScope === 'TEAM') return idea.transition(task, 'CANCEL', payload, authContext);
+  if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
   assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
   assertStatus(task, [
     designTaskStatuses.OPEN,

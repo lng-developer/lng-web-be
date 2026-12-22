@@ -7,6 +7,10 @@ const hr = require('../../hr/public');
 const media = require('../../media/public');
 const organization = require('../../organization/public');
 const repository = require('../repositories/designTask.repository');
+const workScore = require('../../workScore/public');
+const logger = require('../../../shared/utils/logger');
+const { designScoreInput } = require('./designWorkScore.service');
+const { notifyAccount } = require('./designNotification.service');
 const { designPermissions: P } = require('../constants/design.constants');
 const { toId, toIdeaDto } = require('../dtos/designTask.dto');
 const { recordDesignOperation } = require('./designOperationAudit.service');
@@ -177,4 +181,96 @@ async function assignees({ designTeamId, search }, auth) {
   })) };
 }
 
-module.exports = { canReadIdeaAsset, assertOutput, assertReference, filterOptions, getIdeaOptions, scopedQuery, list, detail, create, edit, assignees };
+async function checkOutputs(task, outputs, uploader) {
+  const kinds = new Set(outputs.map(file => file.kind));
+  if (kinds.size !== task.requestedOutputs.length || !task.requestedOutputs.every(kind => kinds.has(kind))) {
+    throw invalid('Provide files for all requested output types');
+  }
+  if (new Set(outputs.map(file => String(file.assetId))).size !== outputs.length) throw invalid('Duplicate output asset');
+  await Promise.all(outputs.map(file => media.assertIdeaAssetReady(toId(file.assetId), {
+    purpose: 'IDEA_OUTPUT', accountId: String(uploader), taskId: toId(task), kind: file.kind,
+  })));
+}
+
+async function transitionPatch(task, action, payload, actorId) {
+  const now = new Date();
+  if (action === 'ASSIGN') {
+    const { assignedDesignerId } = payload;
+    const designers = await eligibleDesigners(toId(task.designTeamId), { accountId: assignedDesignerId });
+    if (!designers.length) throw invalid('Designer is not eligible for this team');
+    return { assignedDesignerId, assignedAt: now, status: 'ASSIGNED' };
+  }
+  if (action === 'START') return { status: 'IN_PROGRESS', startedAt: now };
+  if (action === 'CANCEL') {
+    if (!payload.cancelReason?.trim()) throw invalid('Cancellation reason is required');
+    return { status: 'CANCELLED', cancelledAt: now, cancelledBy: actorId, cancelReason: payload.cancelReason };
+  }
+  const { submissions } = task;
+  if (action === 'SUBMIT') {
+    const { outputs, note } = payload;
+    await checkOutputs(task, outputs, actorId);
+    const assetIds = outputs.map(file => file.assetId);
+    const fields = { submittedAt: now, submittedBy: actorId, status: 'SUBMITTED', note: note || null };
+    return {
+      ...fields, submittedAssetIds: assetIds, rejectReason: null, rejectedBy: null, rejectedAt: null,
+      submissions: [...submissions, { ...fields, assetIds, outputs, version: submissions.length + 1 }],
+    };
+  }
+  const current = submissions.at(-1);
+  if (current?.status !== 'SUBMITTED' || toId(current) !== payload.submissionId) throw stale();
+  if (toId(current.submittedBy) === String(actorId)) throw forbidden();
+  let review;
+  if (action === 'APPROVE') {
+    if (!current.assetIds.map(String).includes(payload.approvedAssetId)) throw invalid('Select an asset from the latest submission');
+    await checkOutputs(task, current.outputs, current.submittedBy);
+    review = { status: 'APPROVED', approvedBy: actorId, approvedAt: now, approvedAssetId: payload.approvedAssetId };
+  } else {
+    review = { status: 'REJECTED', rejectedBy: actorId, rejectedAt: now, rejectReason: payload.rejectReason };
+  }
+  return { ...review, submissions: [...submissions.slice(0, -1), { ...current, ...review }] };
+}
+
+async function notifyTransition(task, previous, actorAccountId) {
+  const notify = (recipientAccountId, event, title) => notifyAccount({
+    recipientAccountId, actorAccountId, task, type: 'DESIGN_TASK_' + event,
+    title, message: task.title, deduplicationScope: String(task.revision),
+  });
+  const recipients = [];
+  if (task.status === 'ASSIGNED') {
+    recipients.push(notify(task.assignedDesignerId, 'ASSIGNED', 'Idea assigned'));
+    if (previous.assignedDesignerId && toId(task.assignedDesignerId) !== toId(previous.assignedDesignerId)) {
+      recipients.push(notify(previous.assignedDesignerId, 'REASSIGNED', 'Idea reassigned'));
+    }
+  }
+  if (task.status === 'REJECTED') recipients.push(notify(task.assignedDesignerId, 'REJECTED', 'Idea needs revisions'));
+  if (task.status === 'APPROVED') recipients.push(notify(task.requestedByAccountId, 'APPROVED', 'Idea approved'));
+  if (task.status === 'CANCELLED') {
+    for (const recipient of unique([task.assignedDesignerId, task.requestedByAccountId])) {
+      recipients.push(notify(recipient, 'CANCELLED', 'Idea cancelled'));
+    }
+  }
+  await Promise.all(recipients).catch(error => logger.warn('Idea notification failed', { taskId: toId(task), error }));
+}
+
+async function transition(task, action, payload, auth) {
+  const scope = await assertAction(task, auth, action, payload.revision);
+  const patch = await transitionPatch(task, action, payload, auth.accountId);
+  const updated = await save(task, auth, action, patch, payload.rejectReason || payload.cancelReason);
+  const warnings = [];
+  if (action === 'APPROVE') {
+    try {
+      await workScore.recordDesignSubmissionScore({
+        ...designScoreInput(updated, updated.submissions.at(-1)), scoredBy: auth.accountId,
+      });
+    } catch (error) {
+      logger.error('design_work_score_creation_failed', { taskId: toId(updated), error });
+      warnings.push({ code: 'SCORE_CREATION_FAILED' });
+    }
+  }
+  await notifyTransition(updated, task, auth.accountId);
+  const dto = await detail(updated, auth, scope);
+  if (warnings.length) dto.warnings = warnings;
+  return dto;
+}
+
+module.exports = { transition, canReadIdeaAsset, assertOutput, assertReference, filterOptions, getIdeaOptions, scopedQuery, list, detail, create, edit, assignees };

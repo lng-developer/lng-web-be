@@ -3,7 +3,7 @@ const service = require('../services/designTask.service');
 const mediaPublic = require('../../media/public');
 const scoreService = require('../services/designSubmissionScore.service');
 const {
-  ideaUploadSchema, createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
+  ideaUploadSchema, ideaActions, createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
   asinSummaryQuerySchema,
   approveTaskSchema,
   assigneesQuerySchema,
@@ -177,7 +177,7 @@ async function createPsdTemplateTaskFromListingVariant(req, res) {
 }
 
 async function assignTask(req, res) {
-  const payload = assertValid(assignTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.assign : assignTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.assignTask(req.params.taskId, payload, req.auth),
@@ -193,7 +193,7 @@ async function bulkAssignTasks(req, res) {
 }
 
 async function startTask(req, res) {
-  const payload = assertValid(noteOnlySchema, req.body || {});
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.start : noteOnlySchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.startTask(req.params.taskId, payload, req.auth),
@@ -201,7 +201,7 @@ async function startTask(req, res) {
 }
 
 async function submitTask(req, res) {
-  const payload = assertValid(submitTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.submit : submitTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.submitTask(req.params.taskId, payload, req.auth),
@@ -217,7 +217,7 @@ async function replacePsdTaskAsset(req, res) {
 }
 
 async function approveTask(req, res) {
-  const payload = assertValid(approveTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.approve : approveTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.approveTask(req.params.taskId, payload, req.auth),
@@ -225,7 +225,7 @@ async function approveTask(req, res) {
 }
 
 async function rejectTask(req, res) {
-  const payload = assertValid(rejectTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.reject : rejectTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.rejectTask(req.params.taskId, payload, req.auth),
@@ -248,7 +248,7 @@ async function deleteTask(req, res) {
 }
 
 async function cancelTask(req, res) {
-  const payload = assertValid(cancelTaskSchema, req.body || {});
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.cancel : cancelTaskSchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.cancelTask(req.params.taskId, payload, req.auth),
