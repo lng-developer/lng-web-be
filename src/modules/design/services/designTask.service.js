@@ -2033,6 +2033,8 @@ async function canReadApprovedPsdAsset(assetId, authContext = {}) {
     const query = await applyReadAccessFilter({ taskType: designTaskTypes.PSD_TEMPLATE }, authContext);
     const task = await repository.findApprovedPsdTaskByAsset(assetId, query);
     if (!task) return false;
+    // Seller ownership narrows task visibility but cannot replace the media grant for its scope.
+    if (authPublic.personalSellerAccountId?.(authContext)) await assertActionTask(task, authContext);
     await assertCanReadTask(task, authContext);
     return true;
   } catch (error) {

@@ -471,7 +471,10 @@ describe('organizationService', () => {
       });
 
     hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
-      { accountId: leaderAccountId, employeeCode: 'J2501', fullName: 'Lan Nguyen', id: 'profile-1' },
+      {
+        accountId: leaderAccountId, employeeCode: 'J2501', fullName: 'Lan Nguyen', id: 'profile-1',
+        avatarUrl: '/api/hr/employee-profiles/profile-1/avatar',
+      },
       { accountId: memberAccountId, employeeCode: 'J2502', fullName: 'Minh Tran', id: 'profile-2' },
     ]);
 
@@ -484,6 +487,7 @@ describe('organizationService', () => {
       accountId: leaderAccountId,
       employeeCode: 'J2501',
       fullName: 'Lan Nguyen',
+      avatarUrl: '/api/hr/employee-profiles/profile-1/avatar',
       email: 'leader@example.com',
       memberType: teamMemberTypes.LEADER,
     });
@@ -491,9 +495,49 @@ describe('organizationService', () => {
       accountId: memberAccountId,
       employeeCode: 'J2502',
       fullName: 'Minh Tran',
+      avatarUrl: null,
       email: 'member@example.com',
       memberType: teamMemberTypes.MEMBER,
     });
+  });
+
+  test('unavailable members remain removable in the directory but cannot act as leaders or be assigned', async () => {
+    teamRepository.findById.mockResolvedValue({ _id: teamId, departmentId, status: organizationStatuses.ACTIVE });
+    teamMembershipRepository.listActiveByTeam.mockResolvedValue([
+      { accountId: leaderAccountId, teamId, memberType: teamMemberTypes.LEADER },
+      { accountId: memberAccountId, teamId, memberType: teamMemberTypes.MEMBER },
+    ]);
+    authPublic.getCurrentAccount.mockImplementation(async (id) => {
+      if (id === leaderAccountId) throw Object.assign(new Error('Authentication required'), { code: 'AUTHENTICATION_ERROR' });
+      return { account: { email: 'member@example.com' }, roles: ['OPERATOR'] };
+    });
+    hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
+      { accountId: leaderAccountId, fullName: 'Former leader' },
+    ]);
+
+    await expect(organizationService.listTeamMembers(teamId, { actorAuth })).resolves.toMatchObject({
+      leaders: [{
+        accountId: leaderAccountId, fullName: 'Former leader', accountActive: false,
+        roles: [], permissions: [], email: null,
+      }],
+      members: [{ accountId: memberAccountId, accountActive: true, email: 'member@example.com' }],
+    });
+    await expect(organizationService.listTeamMembers(teamId)).resolves.toMatchObject({
+      leaders: [], members: [{ accountId: memberAccountId }],
+    });
+    await expect(organizationService.addTeamMember(teamId, {
+      accountId: leaderAccountId, memberType: teamMemberTypes.MEMBER,
+    }, { actorAuth })).rejects.toMatchObject({ code: 'RESOURCE_NOT_FOUND' });
+    expect(teamMembershipRepository.upsertActive).not.toHaveBeenCalled();
+  });
+
+  test('listTeamMembers propagates unexpected account lookup failures', async () => {
+    teamRepository.findById.mockResolvedValue({ _id: teamId, departmentId, status: organizationStatuses.ACTIVE });
+    teamMembershipRepository.listActiveByTeam.mockResolvedValue([
+      { accountId: memberAccountId, teamId, memberType: teamMemberTypes.MEMBER },
+    ]);
+    authPublic.getCurrentAccount.mockRejectedValueOnce(new Error('Database unavailable'));
+    await expect(organizationService.listTeamMembers(teamId, { actorAuth })).rejects.toThrow('Database unavailable');
   });
 
   test('listTeamMemberAccess returns only active account access data without profile enrichment', async () => {

@@ -90,18 +90,23 @@ async function assertActiveTeam(teamId) {
   return team;
 }
 
-async function assertActiveAccount(accountId) {
+async function findActiveAccount(accountId) {
   assertValidObjectId(accountId, 'accountId');
 
   try {
     return await authPublic.getCurrentAccount(accountId);
   } catch (error) {
-    if (error && error.code === errorCodes.AUTHENTICATION_ERROR) {
-      throw new AppError('Account not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
-    }
-
+    if (error?.code === errorCodes.AUTHENTICATION_ERROR) return null;
     throw error;
   }
+}
+
+async function assertActiveAccount(accountId) {
+  const account = await findActiveAccount(accountId);
+  if (!account) {
+    throw new AppError('Account not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
+  }
+  return account;
 }
 
 async function resolveAccountId(payload) {
@@ -599,15 +604,17 @@ async function listTeamMembers(teamId, { actorAuth } = {}) {
   const memberships = await teamMembershipRepository.listActiveByTeam(team._id);
   const accountIds = memberships.map((membership) => String(membership.accountId));
   const [authModels, profiles] = await Promise.all([
-    Promise.all(memberships.map((membership) => assertActiveAccount(membership.accountId))),
+    Promise.all(memberships.map((membership) => findActiveAccount(membership.accountId))),
     getHrPublic().listEmployeeProfilesByAccountIds(accountIds),
   ]);
   const profilesByAccountId = new Map(profiles.map((profile) => [String(profile.accountId), profile]));
+  // The directory must allow cleanup of orphaned memberships. Internal callers
+  // use these lists for access and approvals, so only return active accounts there.
   const members = memberships.map((membership, index) => toTeamMemberDto(
     membership,
     authModels[index],
     profilesByAccountId.get(String(membership.accountId)),
-  ));
+  )).filter((member) => actorAuth || member.accountActive);
 
   return {
     team: toTeamDto(team),

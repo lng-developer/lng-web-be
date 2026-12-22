@@ -24,6 +24,7 @@ jest.mock('https', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  projectAction: require('../../../src/modules/auth/services/actionAccess.service').projectAction,
   canAction: jest.fn(),
   personalSellerAccountId: require('../../../src/modules/auth/services/sellerAccess.service').personalSellerAccountId,
   canAccessScope: jest.fn(),
@@ -523,6 +524,32 @@ describe('mediaAsset.service', () => {
       https.get.mockReset();
       environment.restore();
     }
+  });
+
+  test.each(['MEDIA:READ', 'MEDIA:DOWNLOAD'])('checks %s and DESIGN:READ together on the approved PSD task', async (actionPolicy) => {
+    const design = require('../../../src/modules/design/public');
+    const asset = { _id: 'asset', assetPurpose: 'PSD_TEMPLATE', uploadStatus: 'READY' };
+    repository.findById.mockResolvedValue(asset);
+    const shop = (scopeId, permissions) => ({ scopeType: 'shop', scopeId, permissions });
+    const auth = { actionRbac: true, actionPolicy, accountId: 'reader',
+      scopes: [shop('a', [actionPolicy]), shop('b', ['DESIGN:READ'])] };
+    await expect(service.getAuthorizedAsset(asset._id, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(design.canReadApprovedPsdAsset).not.toHaveBeenCalled();
+
+    const grants = { ...auth, permissions: ['DESIGN:READ'] };
+    design.canReadApprovedPsdAsset.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(service.getAuthorizedAsset(asset._id, grants)).resolves.toEqual(asset);
+    expect(design.canReadApprovedPsdAsset).toHaveBeenCalledWith(asset._id, expect.objectContaining({
+      actionPolicy: actionPolicy + '+DESIGN:READ',
+      scopes: [shop('a', [actionPolicy, 'DESIGN:READ'])],
+    }));
+    await expect(service.getAuthorizedAsset(asset._id, grants)).rejects.toMatchObject({ statusCode: 403 });
+    for (const overrides of [{ ownerId: 'other' }, { shopId: 'b' }, { uploadStatus: 'PENDING' },
+      { assetPurpose: 'OTHER' }, { discardedAt: new Date() }, { isDiscarded: true }]) {
+      repository.findById.mockResolvedValueOnce({ ...asset, ...overrides });
+      await expect(service.getAuthorizedAsset(asset._id, grants)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(design.canReadApprovedPsdAsset).toHaveBeenCalledTimes(2);
   });
 
   test('only delegates ready ownerless PSD templates to the approved design task check', async () => {

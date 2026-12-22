@@ -31,18 +31,19 @@ function toTeamDto(team) {
   };
 }
 
-function toTeamMemberDto(membership, authModel = {}, profile = {}) {
-  const account = authModel.account || {};
-
+function toTeamMemberDto(membership, authModel, profile = {}) {
   return {
     accountId: String(membership.accountId),
+    accountActive: Boolean(authModel?.account),
     profileId: profile.id || null,
+    avatarUrl: authModel?.account && profile.avatarUrl === `/api/hr/employee-profiles/${profile.id}/avatar`
+      ? profile.avatarUrl : null,
     employeeCode: profile.employeeCode || null,
     fullName: profile.fullName || null,
-    email: account.email || null,
+    email: authModel?.account?.email || null,
     memberType: membership.memberType,
-    roles: authModel.roles || [],
-    permissions: authModel.permissions || [],
+    roles: authModel?.roles || [],
+    permissions: authModel?.permissions || [],
   };
 }
 

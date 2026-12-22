@@ -516,6 +516,9 @@ async function canReadProductionTaskAsset(asset, authContext = {}) {
 
 async function assertAssetReadAccess(asset, authContext = {}) {
   const ownerType = String(asset.ownerType || '').toUpperCase();
+  // Older PSD uploads carry no owner or shop. Only the approved task can establish scope.
+  const unboundPsd = !ownerType && !asset.ownerId && !asset.shopId && asset.assetPurpose === 'PSD_TEMPLATE'
+    && asset.uploadStatus === 'READY' && !asset.discardedAt && !asset.isDiscarded;
   if (ownerType === 'EXTERNAL_ORDER_IMPORT') {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
@@ -529,6 +532,12 @@ async function assertAssetReadAccess(asset, authContext = {}) {
       throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
     }
     if (!ownerType && own && (!asset.shopId || can(authContext.actionPolicy))) return;
+    if (unboundPsd) {
+      const design = require('../../design/public');
+      const access = authPublic.projectAction(authContext, authContext.actionPolicy + '+DESIGN:READ');
+      if (await design.canReadApprovedPsdAsset(toId(asset._id), access)) return;
+      throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    }
     if (!can(authContext.actionPolicy)) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
     const action = {
       DESIGN: 'DESIGN:READ', DESIGN_TASK: 'DESIGN:READ',
@@ -588,9 +597,7 @@ async function assertAssetReadAccess(asset, authContext = {}) {
     authPublic.canAccessScope(authContext, permission, scope)
   ));
   if (allowed) return;
-  // Legacy PSD uploads may have no owner even after the design task was approved.
-  if (!ownerType && !asset.ownerId && !asset.shopId && asset.assetPurpose === 'PSD_TEMPLATE'
-    && asset.uploadStatus === 'READY' && !asset.discardedAt) {
+  if (unboundPsd) {
     const design = require('../../design/public');
     if (await design.canReadApprovedPsdAsset(toId(asset._id), authContext)) return;
   }
