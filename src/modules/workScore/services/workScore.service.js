@@ -248,7 +248,7 @@ function hasGlobal(auth = {}, permission) {
 
 function scopedShopIds(auth = {}, permission) {
   return [...new Set((auth.scopes || [])
-    .filter((scope) => String(scope.scopeType).toLowerCase() === 'shop')
+    .filter((scope) => String(scope.scopeType).toLowerCase() === 'shop' && scope.scopeId && authPublic.isScopeActive(scope))
     .filter((scope) => (scope.permissions || []).includes(permission))
     .map((scope) => String(scope.scopeId)))];
 }
@@ -262,29 +262,37 @@ function ideaTeamIds(auth) {
 
 function hasTeamScope(auth = {}, permission) {
   return (auth.scopes || []).some((scope) => (
-    String(scope.scopeType).toLowerCase() === 'team'
+    String(scope.scopeType).toLowerCase() === 'team' && scope.scopeId && authPublic.isScopeActive(scope)
     && (scope.permissions || []).includes(permission)
   ));
+}
+
+const selfPermissions = ['DESIGN:WORK', 'PRODUCTION:SCALE_WORK', 'PRODUCTION:READ'];
+
+function canReadOwnScores(auth) {
+  return selfPermissions.some(permission => hasTeamScope(auth, permission)
+    || authPublic.canAccessScope(auth, permission, { scopeType: 'own', scopeId: auth.accountId }));
 }
 
 async function buildReadQuery(query = {}, auth = {}) {
   if (hasGlobal(auth, 'WORK_SCORES:READ') || hasGlobal(auth, 'WORK_SCORES:ADJUST')) return { ...query };
   const scoreTeams = ideaTeamIds(auth);
-  if (scoreTeams.length) {
-    const workerIds = await authPublic.listTeamScopedAccountIds(auth, 'WORK_SCORES:READ');
-    return { ...query, scoreTeams, workerIds };
-  }
   const managerShopIds = [...new Set([
     ...scopedShopIds(auth, 'WORK_SCORES:READ'),
     ...scopedShopIds(auth, 'WORK_SCORES:ADJUST'),
   ])];
-  const selfPermissions = ['DESIGN:WORK', 'PRODUCTION:SCALE_WORK', 'PRODUCTION:READ'];
-  const hasSelfGlobalOrTeam = selfPermissions.some((perm) => hasGlobal(auth, perm) || hasTeamScope(auth, perm));
+  const allOwn = Boolean(auth.accountId && canReadOwnScores(auth));
   const selfShopIds = [...new Set(selfPermissions.flatMap((perm) => scopedShopIds(auth, perm)))];
-  const selfRead = hasSelfGlobalOrTeam || selfShopIds.length > 0;
-  const shopIds = managerShopIds.length
-    ? managerShopIds
-    : (hasSelfGlobalOrTeam ? null : selfShopIds);
+  const selfRead = allOwn || (auth.accountId && selfShopIds.length > 0);
+  if (scoreTeams.length || (managerShopIds.length && selfRead)) {
+    const workerIds = scoreTeams.length ? await authPublic.listTeamScopedAccountIds(auth, 'WORK_SCORES:READ') : [];
+    return {
+      ...query, scoreTeams, workerIds,
+      ...(managerShopIds.length ? { managerShopIds } : {}),
+      ...(selfRead ? { selfId: auth.accountId, ...(!allOwn ? { selfShopIds } : {}) } : {}),
+    };
+  }
+  const shopIds = managerShopIds.length ? managerShopIds : (allOwn ? null : selfShopIds);
   if (!managerShopIds.length && !selfRead) forbidden();
   if (query.shopId && shopIds && !shopIds.includes(String(query.shopId))) forbidden();
   return {
@@ -301,13 +309,12 @@ function assertRowAccess(score, auth, permission, allowSelf = false) {
     if (teamId && authPublic.canAccessScope(auth, permission, { scopeType: 'team', scopeId: teamId })) return;
     if (allowSelf && teamId && authPublic.canAccessScope(auth, 'WORK_SCORES:ADJUST', { scopeType: 'team', scopeId: teamId })) return;
     if (allowSelf && String(score.workerId) === String(auth.accountId)
-      && ['DESIGN:WORK', 'PRODUCTION:SCALE_WORK', 'PRODUCTION:READ'].some(p => hasGlobal(auth, p) || hasTeamScope(auth, p))) return;
+      && canReadOwnScores(auth)) return;
     forbidden();
   }
   if (authPublic.canAccessScope(auth, permission, { scopeType: 'shop', scopeId: score.shopId })) return;
   if (allowSelf && String(score.workerId) === String(auth.accountId)) {
-    const selfPermissions = ['DESIGN:WORK', 'PRODUCTION:SCALE_WORK', 'PRODUCTION:READ'];
-    if (selfPermissions.some((perm) => hasGlobal(auth, perm) || authPublic.canAccessScope(auth, perm, { scopeType: 'shop', scopeId: score.shopId }))) {
+    if (canReadOwnScores(auth) || selfPermissions.some(perm => authPublic.canAccessScope(auth, perm, { scopeType: 'shop', scopeId: score.shopId }))) {
       return;
     }
   }
@@ -329,7 +336,8 @@ async function summarizeScores(query = {}, auth = {}) {
 async function getScore(scoreId, auth = {}) {
   const score = await repository.findById(scoreId);
   if (!score) fail('Work score not found', httpStatus.NOT_FOUND, errorCodes.RESOURCE_NOT_FOUND);
-  if (!score.shopId && hasGlobal(auth, 'WORK_SCORES:ADJUST')) return score;
+  if (hasGlobal(auth, 'WORK_SCORES:ADJUST') || (score.shopId
+    && authPublic.canAccessScope(auth, 'WORK_SCORES:ADJUST', { scopeType: 'shop', scopeId: score.shopId }))) return score;
   if (score.shopId && hasTeamScope(auth, 'WORK_SCORES:READ')) {
     const workerIds = await authPublic.listTeamScopedAccountIds(auth, 'WORK_SCORES:READ');
     if (workerIds.includes(String(score.workerId))) return score;

@@ -26,10 +26,16 @@ function buildMatch(query = {}) {
   if (query.shopIds) match.shopId = { $in: query.shopIds.map(toObjectId) };
   if (query.scoreTeams) {
     // Idea scores belong to the original design team even when the worker transfers.
-    match.$and = [{ $or: [
+    const scopes = [
       { shopId: { $ne: null }, workerId: { $in: query.workerIds.map(toObjectId) } },
       { shopId: null, 'contextSnapshot.ideaScope': 'TEAM', 'contextSnapshot.designTeamId': { $in: query.scoreTeams } },
-    ] }];
+    ];
+    if (query.managerShopIds) scopes.push({ shopId: { $in: query.managerShopIds.map(toObjectId) } });
+    if (query.selfId) scopes.push({
+      workerId: toObjectId(query.selfId),
+      ...(query.selfShopIds ? { shopId: { $in: query.selfShopIds.map(toObjectId) } } : {}),
+    });
+    match.$and = [{ $or: scopes }];
   } else if (query.workerIds) match.workerId = { $in: query.workerIds.map(toObjectId) };
   for (const field of ['workerId', 'sourceTaskId', 'sourceType', 'scoreLevel']) {
     if (query[field]) match[field] = ['workerId', 'sourceTaskId'].includes(field) ? toObjectId(query[field]) : query[field];

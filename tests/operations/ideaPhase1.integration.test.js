@@ -73,11 +73,16 @@ beforeAll(async () => {
     const account = await Account.create({ email: name + '@example.test', ...credentials });
     accounts[name] = account.id;
     await Assignment.create({ roleId: models.find(row => row.code === role).id, accountId: account.id,
-      scopeType: 'team', scopeId: team.id });
+      scopeType: name === 'artist' ? 'own' : 'team', scopeId: name === 'artist' ? null : team.id });
     await Membership.create({ teamId: team.id, accountId: account.id });
     await Profile.create({ teamId: team.id, departmentId: dept.id, accountId: account.id, fullName: name,
       employeeCode: name, status: 'ACTIVE', isProfileUpdated: true });
   }
+  // A designer with a second, shop-scoped reporting role must retain their own shopless scores.
+  const reporting = await Role.create({ code: 'REPORTER', name: 'Reporter',
+    permissions: [permissions.find(row => row.code === 'WORK_SCORES:READ').id] });
+  await Assignment.create({ accountId: accounts.artist, roleId: reporting.id, scopeType: 'shop',
+    scopeId: new mongoose.Types.ObjectId() });
   await migrateIdeaPermissions({ apply: true, expectedDatabase: 'idea_phase1_test' });
   for (const name of Object.keys(actors)) {
     const login = await request(app).post('/api/auth/login').send({ email: name + '@example.test', password }).expect(200);
@@ -144,11 +149,50 @@ test('real RBAC, teams, product, private files and scoring from request to V2 ap
   expect(scores.items).toHaveLength(1);
   expect(scores.items[0]).toMatchObject({ shopId: null, workerId: accounts.artist, finalPoints: 2, sourceUnitId: v2.submissionId });
   expect((await get('artist', '/work-scores/' + scores.items[0].id)).finalPoints).toBe(2);
+  expect((await get('artist', '/work-scores/summary')).totalPoints).toBe(2);
+  expect((await get('artist', '/work-scores?workerId=' + accounts.colleague)).items).toHaveLength(0);
   expect((await get('lead', '/work-scores/summary')).totalPoints).toBe(2);
   expect((await get('colleague', '/work-scores/summary')).totalPoints).toBe(0);
   await expect(backfillWorkScores({ designTaskId: first.id, dryRun: false })).resolves.toMatchObject({ skipped: 1 });
   expect(await WorkScore.countDocuments()).toBe(1);
   for (const name of ['listings', 'internaltemplates', 'productiontasks', 'vendorsubmissions', 'fulfillmentplans']) {
     expect(await mongoose.connection.db.collection(name).countDocuments()).toBe(0);
+  }
+});
+
+test('approval survives a score outage, and losing design membership revokes access to the file', async () => {
+  const task = (await api('seller', 'post', '/design/tasks').send({ ...brief, requestedOutputs: ['PNG'] }).expect(201)).body.data;
+  const url = '/design/tasks/' + task.id;
+  const step = async (name, action, revision, payload = {}) =>
+    (await api(name, 'patch', url + '/' + action).send({ revision, ...payload }).expect(200)).body.data;
+  await step('lead', 'assign', 0, { assignedDesignerId: accounts.artist });
+  await step('artist', 'start', 1);
+  const assetId = await upload('artist', task.id);
+  const submission = await step('artist', 'submit', 2, { outputs: [{ kind: 'PNG', assetId }] });
+  const scoring = jest.spyOn(require('../../src/modules/workScore/public'), 'recordDesignSubmissionScore')
+    .mockRejectedValueOnce(new Error('simulated score outage'));
+  try {
+    const approved = await step('qc', 'approve', 3, { submissionId: submission.latestSubmission.id, approvedAssetId: assetId });
+    expect(approved).toMatchObject({ status: 'APPROVED', warnings: [{ code: 'SCORE_CREATION_FAILED' }] });
+  } finally {
+    scoring.mockRestore();
+  }
+  const options = { designTaskId: task.id };
+  await expect(backfillWorkScores(options)).resolves.toMatchObject({ eligible: 1, created: 0 });
+  expect(await WorkScore.countDocuments({ sourceTaskId: task.id })).toBe(0);
+  await expect(backfillWorkScores({ ...options, dryRun: false })).resolves.toMatchObject({ created: 1, failed: 0 });
+  await expect(backfillWorkScores({ ...options, dryRun: false })).resolves.toMatchObject({ skipped: 1 });
+  expect(await WorkScore.countDocuments({ sourceTaskId: task.id })).toBe(1);
+
+  const media = '/media/assets/' + assetId + '/download';
+  await api('artist', 'get', media).expect(200);
+  const member = { teamId: brief.designTeamId, accountId: accounts.artist };
+  await Membership.updateOne(member, { status: 'inactive' });
+  try {
+    await api('artist', 'get', url).expect(403);
+    await api('artist', 'get', media).expect(403);
+    await api('seller', 'get', media).expect(200);
+  } finally {
+    await Membership.updateOne(member, { status: 'active' });
   }
 });

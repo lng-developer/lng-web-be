@@ -58,7 +58,9 @@ PSD helper creation is idempotent: it returns the existing active PSD task and a
 
 Run `node src/modules/design/scripts/migrateActiveDesignTaskIndex.js` for a read-only report. Check the database name, existing indexes, conflicts, anomalies and planned changes. A BLOCKED result requires review of the unknown index. With approval, `--apply` creates the listing-only unique index and team lookup indexes before retiring known obsolete uniqueness constraints. Run the report again and confirm UP_TO_DATE. If concurrent creation fails, retain the old index and schedule a maintenance window before retrying. Do not use syncIndexes.
 
-Deploy compatible readers everywhere before enabling creation on a shared database. Apply the scoped permission delta separately. A rollback must retain readers that exclude team Ideas from listing queues. Restoring the old unique index would prevent multiple active Ideas without listings. Reconcile a failed score through the Work Score backfill script with `--design-task-id` and the approved task ID. Inspect the dry run before applying.
+Deploy compatible readers everywhere before enabling creation on a shared database. Run `node src/modules/auth/scripts/migrateIdeaPermissions.js` to preview the permission delta. After approval, add `--apply --database=<verified-name>` and confirm a second preview reports zero changes. Rerun the preview for newly assigned Sales leaders on new teams. Assignment-level overrides stay unchanged and require separate review. Refresh sessions after applying grants.
+
+A rollback must retain readers that exclude team Ideas from listing queues. Restoring the old unique index would prevent multiple active Ideas without listings. Reconcile a failed score through the Work Score backfill script with `--design-task-id` and the approved task ID. Inspect the dry run before applying.
 
 ## Listing Task State Machine
 

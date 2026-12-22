@@ -14,7 +14,7 @@ const {
   verifyPassword,
   generateRandomToken,
 } = require('../../../shared/utils/crypto');
-const { canAccessScope } = require('../middlewares/authorization');
+const { canAccessScope, isScopeActive } = require('../middlewares/authorization');
 const accountRepository = require('../repositories/account.repository');
 const roleRepository = require('../repositories/role.repository');
 const accessAssignmentRepository = require('../repositories/accessAssignment.repository');
@@ -1013,7 +1013,12 @@ async function filterAssignableAccountIds(accountIds = [], requiredPermission, r
   const permission = String(requiredPermission).trim().toUpperCase();
   const models = await Promise.all(active.map((account) => accountRepository.findAuthAccountById(account._id)));
   return models.flatMap((model, index) => {
-    if (requiredScope) return canAccessScope(model, permission, requiredScope) ? [String(active[index]._id)] : [];
+    if (requiredScope) {
+      const accountId = String(active[index]._id);
+      const allowed = canAccessScope(model, permission, requiredScope)
+        || (requiredScope.includeOwn && canAccessScope(model, permission, { scopeType: 'own', scopeId: accountId }));
+      return allowed ? [accountId] : [];
+    }
     const permissions = [
       ...(model?.permissions || []),
       ...(model?.scopes || []).flatMap((scope) => scope.permissions || []),
@@ -1035,7 +1040,7 @@ function teamScopesWithAny(authContext = {}, permissions = []) {
   const required = normalizeList(permissions);
   return (authContext.scopes || []).filter((scope) => (
     String(scope.scopeType || '').toLowerCase() === accessScopeTypes.TEAM
-    && scope.scopeId
+    && scope.scopeId && isScopeActive(scope)
     && required.some((permission) => (scope.permissions || []).includes(permission))
   ));
 }

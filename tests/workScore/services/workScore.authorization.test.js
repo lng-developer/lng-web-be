@@ -132,3 +132,18 @@ test('team adjustment is confined to the actual design team of the shopless scor
   await expect(adjust(shopOne)).rejects.toMatchObject({ statusCode: 403 });
   await expect(adjust(shopTwo)).resolves.toMatchObject({ finalPoints: 4 });
 });
+
+test('own workers keep personal scores alongside a shop grant while expired scopes grant nothing', async () => {
+  const own = { scopeType: 'own', scopeId: null, permissions: ['DESIGN:WORK'] };
+  const shop = { scopeType: 'shop', scopeId: shopOne, permissions: ['WORK_SCORES:READ'] };
+  const auth = { accountId: worker, scopes: [own, shop] };
+  const score = { shopId: null, workerId: worker, contextSnapshot: { ideaScope: 'TEAM', designTeamId: shopTwo } };
+  mockRepository.findById.mockResolvedValue(score);
+  await expect(service.getScore('one', auth)).resolves.toEqual(score);
+  await service.summarizeScores({}, auth);
+  expect(mockRepository.summarize).toHaveBeenCalledWith(expect.objectContaining({ managerShopIds: [shopOne], selfId: worker }));
+  const expired = scopes => ({ accountId: worker, scopes: scopes.map(s => ({ ...s, validUntil: '2020-01-01' })) });
+  const team = { ...own, scopeType: 'team', scopeId: shopTwo };
+  await expect(service.listScores({}, expired([own, shop, team]))).rejects.toMatchObject({ statusCode: 403 });
+  await expect(service.getScore('one', expired([team]))).rejects.toMatchObject({ statusCode: 403 });
+});

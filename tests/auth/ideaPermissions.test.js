@@ -37,6 +37,10 @@ test('team candidate eligibility uses scoped grants, not another team', async ()
   await expect(eligible(team)).resolves.toEqual([account.id]);
   await expect(eligible(id())).resolves.toEqual([]);
   await expect(auth.filterAssignableAccountIds([account.id], work.code)).resolves.toEqual([account.id]);
+  await Assignment.create({ accountId: account.id, roleId: role.id, scopeType: 'own', scopeId: null });
+  await expect(eligible(id())).resolves.toEqual([]);
+  await expect(auth.filterAssignableAccountIds([account.id], work.code,
+    { scopeType: 'team', scopeId: id(), includeOwn: true })).resolves.toEqual([account.id]);
 });
 
 test('permission delta is dry by default, scoped, additive, repeatable and respects assignment overrides', async () => {
