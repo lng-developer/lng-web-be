@@ -10,7 +10,7 @@ const team = (id, ...permissions) => ({ scopeType: 'team', scopeId: id, permissi
 const auth = (accountId, ...scopes) => ({ accountId, scopes });
 const seller = auth('seller', team('sales', 'DESIGN:IDEA_REQUEST'));
 const designer = auth('worker', team('design', 'DESIGN:WORK', 'DESIGN:READ'));
-const membership = id => ({ team: { id, name: id, status: 'ACTIVE' } });
+const membership = id => ({ team: { id, name: id, status: 'active' } });
 beforeEach(() => {
   organization.listAccountOrganizationSummaries.mockImplementation(async ([id]) =>
     [membership(id === 'worker' ? 'design' : 'sales')]);

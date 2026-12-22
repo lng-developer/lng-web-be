@@ -57,8 +57,25 @@ function matchResult(batchSearch, matches = []) {
   return { batchMatched: batchSearch.values.filter(value => visible.has(value)) };
 }
 
+function ideaAccessFilter(scope = {}) {
+  if (scope.allDesign) return {};
+  const grants = [];
+  if (scope.requesterId) grants.push({ requestedByAccountId: toObjectId(scope.requesterId) });
+  if (scope.ownerTeamIds?.length) grants.push({ ownerTeamId: { $in: scope.ownerTeamIds.map(toObjectId) } });
+  if (scope.designTeamIds?.length) grants.push({ designTeamId: { $in: scope.designTeamIds.map(toObjectId) } });
+  if (scope.workerId && scope.workerTeamIds?.length) grants.push({
+    assignedDesignerId: toObjectId(scope.workerId), designTeamId: { $in: scope.workerTeamIds.map(toObjectId) },
+  });
+  return grants.length ? { $and: [{ $or: grants }] } : emptyFilter();
+}
+
 function buildFilter(query = {}) {
-  const filter = {};
+  const teamIdea = query.ideaScope === 'TEAM' && query.taskType === designTaskTypes.IDEA;
+  const filter = teamIdea
+    ? { ideaScope: 'TEAM', ...ideaAccessFilter(query.ideaAccess) }
+    : { ideaScope: { $ne: 'TEAM' } };
+  if (teamIdea && query.ownerTeamId) filter.ownerTeamId = toObjectId(query.ownerTeamId);
+  if (teamIdea && query.designTeamId) filter.designTeamId = toObjectId(query.designTeamId);
   if (query.sellerRequestedByAccountId) filter.$and = [{ $or: [
     { requestedByAccountId: toObjectId(query.sellerRequestedByAccountId) },
     { listingId: { $in: (query.sellerListingIds || []).map(toObjectId) } },
@@ -108,6 +125,12 @@ function buildFilter(query = {}) {
     if (query.dateTo) filter.createdAt.$lte = new Date(query.dateTo);
   }
   const normalizedSearch = normalizeSearchTerm(query.search, { maxLength: 255 });
+  if (teamIdea && normalizedSearch) {
+    const pattern = new RegExp(escapeRegex(normalizedSearch), 'i');
+    filter.$or = [{ title: pattern }, { brief: pattern }];
+    if (mongoose.isObjectIdOrHexString(normalizedSearch)) filter.$or.push({ _id: toObjectId(normalizedSearch) });
+    return filter;
+  }
   const searchRegex = normalizedSearch && new RegExp('^' + escapeRegex(normalizedSearch), 'i');
   if (searchRegex) {
     filter.$or = [
@@ -289,6 +312,12 @@ async function getWorkload(query = {}) {
     { $match: filter },
     {
       $facet: {
+        ...(query.ideaScope === 'TEAM' && {
+          filters: [{ $group: {
+            _id: null, ownerTeams: { $addToSet: '$ownerTeamId' }, designTeams: { $addToSet: '$designTeamId' },
+            sellers: { $addToSet: '$requestedByAccountId' }, designers: { $addToSet: '$assignedDesignerId' },
+          } }],
+        }),
         statusCounts: [
           { $group: { _id: '$status', count: { $sum: 1 } } },
         ],
@@ -333,6 +362,7 @@ async function getWorkload(query = {}) {
   const unassignedCount = result.unassigned?.[0]?.count || 0;
 
   return {
+    ...(query.ideaScope === 'TEAM' && { filters: result.filters?.[0] || {} }),
     totals: {
       byStatus,
       byTaskType,
@@ -556,7 +586,7 @@ async function listTaskFileLinks(query = {}, { exportLimit } = {}) {
 async function updateById(taskId, patch, expected = {}) {
   return DesignTask.findOneAndUpdate(
     { ...expected, _id: taskId },
-    { $set: patch },
+    expected.ideaScope === 'TEAM' ? { $set: patch, $inc: { revision: 1 } } : { $set: patch },
     { returnDocument: 'after', runValidators: true },
   ).lean();
 }

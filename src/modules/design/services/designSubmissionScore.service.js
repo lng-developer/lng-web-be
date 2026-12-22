@@ -69,7 +69,7 @@ function assertCanReviewTask(task, authContext = {}) {
 
 async function loadReviewableTask(taskId, authContext = {}) {
   const task = await taskRepository.findById(taskId);
-  if (!task) throw scoreNotFound();
+  if (!task || task.ideaScope === 'TEAM') throw scoreNotFound();
   assertCanReviewTask(task, authContext);
   return task;
 }

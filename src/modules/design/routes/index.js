@@ -28,6 +28,9 @@ const requirePsdRequestRead = authPublic.authorizeAnyPermission(
   designPermissions.REVIEW,
   designPermissions.PSD_REQUEST,
 );
+const requireTaskRead = authPublic.authorizeAnyPermission(...Object.values(designPermissions));
+const requireCreateOrCancel = authPublic.authorizeAnyPermission(designPermissions.WRITE, designPermissions.IDEA_REQUEST);
+const requireIdeaRequest = authPublic.authorizeAnyPermission(designPermissions.IDEA_REQUEST);
 const requirePsdRequestAction = authPublic.authorizeAnyPermission(
   designPermissions.WRITE,
   designPermissions.REVIEW,
@@ -119,7 +122,7 @@ router.patch(
 registerSearchRoute(router,
   '/tasks',
   authPublic.authenticate,
-  requirePsdRequestRead,
+  requireTaskRead,
   asyncHandler(controller.listTasks),
 );
 
@@ -161,14 +164,14 @@ registerSearchRoute(router,
 registerSearchRoute(router,
   '/tasks/summary',
   authPublic.authenticate,
-  requirePsdRequestRead,
+  requireTaskRead,
   asyncHandler(controller.summarizeTasks),
 );
 
 router.post(
   '/tasks',
   authPublic.authenticate,
-  requireWrite,
+  requireCreateOrCancel,
   asyncHandler(controller.createTask),
 );
 
@@ -186,17 +189,20 @@ router.patch(
   asyncHandler(controller.bulkAssignTasks),
 );
 
+router.get('/tasks/idea-options', authPublic.authenticate, requireTaskRead, asyncHandler(controller.getIdeaOptions));
+router.patch('/tasks/:taskId', authPublic.authenticate, requireIdeaRequest, asyncHandler(controller.updateIdeaTask));
+
 router.get(
   '/tasks/:taskId',
   authPublic.authenticate,
-  requirePsdRequestRead,
+  requireTaskRead,
   asyncHandler(controller.getTask),
 );
 
 router.get(
   '/tasks/:taskId/submissions',
   authPublic.authenticate,
-  requirePsdRequestRead,
+  requireTaskRead,
   asyncHandler(controller.listSubmissions),
 );
 
@@ -252,7 +258,7 @@ router.patch(
 router.patch(
   '/tasks/:taskId/cancel',
   authPublic.authenticate,
-  requireWrite,
+  requireCreateOrCancel,
   asyncHandler(controller.cancelTask),
 );
 

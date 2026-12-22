@@ -3,6 +3,7 @@ const service = require('../services/designTask.service');
 const mediaPublic = require('../../media/public');
 const scoreService = require('../services/designSubmissionScore.service');
 const {
+  createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
   asinSummaryQuerySchema,
   approveTaskSchema,
   assigneesQuerySchema,
@@ -38,7 +39,7 @@ function readSearch(req, schema) {
 }
 
 async function listTasks(req, res) {
-  const query = readSearch(req, listTasksQuerySchema);
+  const query = readSearch(req, req.query.ideaScope !== undefined ? ideaListSchema : listTasksQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listTasks(query, req.auth),
@@ -99,8 +100,19 @@ async function getTask(req, res) {
   });
 }
 
+async function getIdeaOptions(req, res) {
+  res.status(httpStatus.OK).json({ success: true, data: await service.getIdeaOptions(req.auth) });
+}
+
+async function updateIdeaTask(req, res) {
+  const patch = assertValid(editIdeaSchema, req.body || {});
+  res.status(httpStatus.OK).json({ success: true, data: await service.updateIdeaTask(req.params.taskId, patch, req.auth) });
+}
+
 async function createTask(req, res) {
-  const payload = assertValid(createTaskSchema, req.body);
+  const teamIdea = ['ideaScope', 'ownerTeamId', 'designTeamId', 'requestedOutputs', 'referenceLink', 'dueAt', 'title', 'productTypeGroupId']
+    .some(key => Object.hasOwn(req.body || {}, key)) || (req.body?.taskType === 'IDEA' && !req.body.listingId);
+  const payload = assertValid(teamIdea ? createIdeaSchema : createTaskSchema, req.body);
   res.status(httpStatus.CREATED).json({
     success: true,
     data: await service.createTask(payload, req.auth),
@@ -131,7 +143,7 @@ async function getWorkload(req, res) {
 }
 
 async function summarizeTasks(req, res) {
-  const query = readSearch(req, workloadQuerySchema);
+  const query = readSearch(req, req.query.ideaScope !== undefined ? ideaSummarySchema : workloadQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeTasks(query, req.auth),
@@ -300,6 +312,7 @@ async function voidSubmissionScore(req, res) {
 }
 
 module.exports = {
+  getIdeaOptions, updateIdeaTask,
   replacePsdTaskAsset,
   listAsinSummary,
   uploadAsset,

@@ -130,6 +130,44 @@ function toSubmissionDto(submission = {}, assetsById = {}, scoresBySubmissionId 
   };
 }
 
+function toIdeaDto(task, { profiles, teams, assets, detail, allowedActions, readWork }) {
+  const requestedByAccountId = toId(task.requestedByAccountId);
+  const assignedDesignerId = toId(task.assignedDesignerId);
+  const references = (task.referenceAssetIds || []).map(toId);
+  const asset = id => toAssetDto(assets[toId(id)]);
+  const submissions = (task.submissions || []).map(submission => {
+    const visible = readWork || submission.status === 'APPROVED';
+    const dto = toSubmissionDto(visible ? submission : { ...submission, assetIds: [], note: null }, assets);
+    return {
+      ...dto,
+      outputs: visible ? (submission.outputs || []).map(output => ({
+        kind: output.kind, assetId: toId(output.assetId), asset: asset(output.assetId),
+      })) : [],
+    };
+  });
+  return {
+    id: toId(task), taskType: task.taskType, ideaScope: task.ideaScope, revision: task.revision,
+    title: task.title, brief: task.brief, status: task.status, priority: task.priority,
+    createdAt: task.createdAt, updatedAt: task.updatedAt, dueAt: task.dueAt || null,
+    ownerTeamId: toId(task.ownerTeamId), ownerTeamName: teams[toId(task.ownerTeamId)]?.name || null,
+    designTeamId: toId(task.designTeamId), designTeamName: teams[toId(task.designTeamId)]?.name || null,
+    productTypeGroupId: toId(task.productTypeGroupId), productTypeName: task.productTypeName,
+    requestedByAccountId, requestedBy: toProfileDto(profiles[requestedByAccountId], requestedByAccountId),
+    assignedDesignerId, assignedDesigner: toProfileDto(profiles[assignedDesignerId], assignedDesignerId),
+    shopId: null, listingId: null, referenceLink: task.referenceLink || null, thumbnailAsset: asset(references[0]),
+    requestedOutputs: task.requestedOutputs, latestSubmission: submissions.at(-1) || null,
+    approvedAssetId: toId(task.approvedAssetId), rejectReason: task.rejectReason || null,
+    cancelReason: task.cancelReason || null, allowedActions,
+    ...(detail && {
+      submissions, referenceAssetIds: references, referenceAssets: references.map(asset).filter(Boolean),
+      history: (task.history || []).map(entry => ({
+        action: entry.action, actorId: toId(entry.actorId), at: entry.at, reason: entry.reason || null,
+        revision: entry.revision, assignedDesignerId: toId(entry.assignedDesignerId),
+      })),
+    }),
+  };
+}
+
 function toDesignTaskDto(task, {
   assetsById = {},
   detail = false,
@@ -320,6 +358,7 @@ function toAsinSummaryDto(group, counts = {}) {
 
 module.exports = {
   toAsinSummaryDto,
+  toIdeaDto,
   toDesignTaskDto,
   toId,
   toPaginatedResponse,

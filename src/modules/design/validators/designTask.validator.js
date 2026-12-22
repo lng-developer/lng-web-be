@@ -1,5 +1,6 @@
 const Joi = require('joi');
 const {
+  ideaOutputKinds,
   designScoreLevels,
   designScoreStatuses,
   designTaskOutputTypes,
@@ -90,6 +91,7 @@ const workloadQuerySchema = Joi.object({
 }).custom(normalizeSellerAlias);
 
 const assigneesQuerySchema = Joi.object({
+  designTeamId: objectId,
   taskType: Joi.string().trim().uppercase().valid(...Object.values(designTaskTypes)),
   search: Joi.string().trim().max(200),
 }).custom(normalizeSellerAlias);
@@ -149,6 +151,30 @@ const createTaskSchema = Joi.object({
   }
   return value;
 });
+
+const strict = fields => Joi.object(fields).prefs({ stripUnknown: false }).required();
+const ideaQuery = {
+  taskType: Joi.string().valid('IDEA').required(), ideaScope: Joi.string().valid('TEAM').required(),
+  ownerTeamId: objectId, designTeamId: objectId, requestedByAccountId: objectId, assignedDesignerId: objectId,
+  search: taskFilterQuery.search, priority: taskFilterQuery.priority, dateFrom: taskFilterQuery.dateFrom, dateTo: taskFilterQuery.dateTo,
+};
+const ideaSummarySchema = strict(ideaQuery);
+const ideaListSchema = strict({
+  ...ideaQuery, status: taskFilterQuery.status, page: Joi.number().integer().min(1), limit: Joi.number().integer().min(1).max(100),
+});
+const ideaFields = {
+  title: Joi.string().trim().min(1).max(160), brief: Joi.string().trim().min(1).max(2000),
+  productTypeGroupId: objectId, priority: taskFilterQuery.priority,
+  requestedOutputs: Joi.array().items(Joi.string().valid(...ideaOutputKinds)).unique().min(1),
+  referenceAssetIds: Joi.array().items(objectId.lowercase()).unique().max(10),
+  referenceLink: Joi.string().trim().uri({ scheme: ['https'] }).max(2048).allow(null),
+  dueAt: Joi.date().iso().allow(null),
+};
+const revision = Joi.number().integer().min(0).required();
+const createIdeaSchema = strict({
+  ...ideaFields, taskType: Joi.string().valid('IDEA').required(), ownerTeamId: objectId, designTeamId: objectId,
+}).fork(['title', 'brief', 'productTypeGroupId', 'requestedOutputs'], field => field.required());
+const editIdeaSchema = strict({ revision, ...ideaFields }).min(2);
 
 const assignTaskSchema = Joi.object({
   assignedDesignerId: objectId.required(),
@@ -287,6 +313,7 @@ const voidSubmissionScoreSchema = Joi.object({
 });
 
 module.exports = {
+  createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
   designBatchSchema,
   asinSummaryQuerySchema,
   approveTaskSchema,

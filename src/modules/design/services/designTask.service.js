@@ -24,6 +24,7 @@ const {
 } = require('../constants/design.constants');
 const scoreRepository = require('../repositories/designSubmissionScore.repository');
 const repository = require('../repositories/designTask.repository');
+const idea = require('./ideaTask.service');
 const { recordDesignOperation } = require('./designOperationAudit.service');
 const designNotificationService = require('./designNotification.service');
 const { toDesignTaskDto, toId, toPaginatedResponse, toAsinSummaryDto } = require('../dtos/designTask.dto');
@@ -238,9 +239,12 @@ async function sellerPsdScope(authContext) {
     sellerListingIds: code ? await catalogPublic.findListingIdsBySellerCode(code) : [] };
 }
 
-async function applyReadAccessFilter(query = {}, authContext = {}) {
+async function applyReadAccessFilter(query = {}, authContext = {}, { fileReport = false } = {}) {
+  if (query.ideaScope === 'TEAM') return idea.scopedQuery(query, authContext);
   const normalizedQuery = normalizeQueryAliases(query);
   const sellerScope = await sellerPsdScope(authContext);
+  if (!fileReport && query.taskType === designTaskTypes.IDEA && (sellerScope
+    || (!hasFullRead(authContext) && hasPsdRequesterPermission(authContext)))) throw forbidden();
   if (sellerScope) return { ...normalizedQuery, ...sellerScope, taskType: designTaskTypes.PSD_TEMPLATE };
   if (hasFullRead(authContext)) {
     if (normalizedQuery.shopId) {
@@ -480,10 +484,11 @@ async function buildDtoOptions(tasks = [], { includeScores = false, batchOrderCo
   };
 }
 
-async function loadTask(taskId) {
+async function loadTask(taskId, { allowIdea = false } = {}) {
   assertValidObjectId(taskId, 'taskId');
   const task = await repository.findById(taskId);
   if (!task) throw notFound('Design task not found');
+  if (task.ideaScope === 'TEAM' && !allowIdea) throw forbidden();
   return task;
 }
 
@@ -569,6 +574,7 @@ function updateSubmission(submissions = [], target, patch = {}) {
 
 async function listTasks(query = {}, authContext, { paginate = true, includePriorityTotals = false, includeDesignerTotals = false, maxLimit } = {}) {
   const scopedQuery = await applyOrderIdFilter(await applyReadAccessFilter(query, authContext));
+  if (scopedQuery.ideaScope === 'TEAM') return idea.list(scopedQuery, authContext);
   const sortByFileCount = query.sortBy === 'totalFileCount';
   const result = sortByFileCount || !paginate
     ? await repository.list(scopedQuery, { paginate: false })
@@ -963,7 +969,7 @@ async function readDesignFiles(query, authContext, options) {
   const scopedQuery = await applyReadAccessFilter({
     ...taskQuery,
     ...(designerId ? { assignedDesignerId: designerId } : {}),
-  }, authContext);
+  }, authContext, { fileReport: true });
   if (query.taskType && query.taskType !== scopedQuery.taskType) {
     return { items: [], total: 0, byRole: {}, submitters: [], ...normalizePagination(query),
       ...(query.batchSearch && { batchMatched: [] }) };
@@ -1043,18 +1049,14 @@ async function exportDesignFilesCsv(query = {}, authContext) {
 }
 
 async function getTask(taskId, authContext) {
-  const task = await loadTask(taskId);
+  const task = await loadTask(taskId, { allowIdea: true });
+  if (task.ideaScope === 'TEAM') return idea.detail(task, authContext);
   await assertCanReadTask(task, authContext);
   return toDesignTaskDto(task, { detail: true, ...(await buildDtoOptions([task], { includeScores: true })) });
 }
 
 async function listSubmissions(taskId, authContext) {
-  const task = await loadTask(taskId);
-  await assertCanReadTask(task, authContext);
-  const options = await buildDtoOptions([task], { includeScores: true });
-  return {
-    items: (toDesignTaskDto(task, { detail: true, ...options }).submissions || []),
-  };
+  return { items: (await getTask(taskId, authContext)).submissions || [] };
 }
 
 async function getWorkload(query = {}, authContext) {
@@ -1079,10 +1081,12 @@ async function summarizeTasks(query = {}, authContext) {
     byStatus,
     byTaskType: workload.totals?.byTaskType || {},
     byDesigner: workload.byDesigner || [],
+    ...(workload.filters && { filterOptions: await idea.filterOptions(workload.filters) }),
   };
 }
 
 async function getAssignees(query = {}, authContext) {
+  if (query.taskType === 'IDEA' && query.designTeamId) return idea.assignees(query, authContext);
   const { search, ...taskQuery } = normalizeQueryAliases(query);
   const accessFilter = await applyReadAccessFilter(taskQuery, authContext);
   const [profiles, counts] = await Promise.all([
@@ -1105,7 +1109,12 @@ async function getAssignees(query = {}, authContext) {
   };
 }
 
+async function updateIdeaTask(taskId, payload, authContext) {
+  return idea.edit(await loadTask(taskId, { allowIdea: true }), payload, authContext);
+}
+
 async function createTask(payload = {}, authContext) {
+  if (payload.taskType === 'IDEA' && !payload.listingId) return idea.create(payload, authContext);
   assertTaskPayload(payload);
   if (payload.taskType === designTaskTypes.PSD_TEMPLATE) {
     throw conflict('PSD tasks must be requested from a Listing variant');
@@ -2012,6 +2021,8 @@ async function canReadSellerAsset(assetId, authContext) {
 }
 
 module.exports = {
+  getIdeaOptions: idea.getIdeaOptions,
+  updateIdeaTask,
   replacePsdTaskAsset,
   listAsinSummary,
   canReadSellerAsset,

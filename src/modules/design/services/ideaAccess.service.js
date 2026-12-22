@@ -7,7 +7,7 @@ const has = (auth, permission, id) => authPublic.canAccessScope(auth, permission
 
 async function memberships(accountId) {
   const rows = await organization.listAccountOrganizationSummaries([String(accountId)]);
-  return rows.filter(row => row.team?.status === 'ACTIVE' && (!row.department || row.department.status === 'ACTIVE'))
+  return rows.filter(row => row.team?.status === 'active' && (!row.department || row.department.status === 'active'))
     .map(row => row.team);
 }
 
@@ -20,7 +20,7 @@ async function getIdeaOptions(auth) {
   const [teams, design] = await Promise.all([memberships(auth.accountId), organization.listDesignTeams()]);
   const option = ({ id, name }) => ({ id: String(id), name });
   const ownerTeams = teams.filter(team => hasOwnRequest(auth) || has(auth, P.IDEA_REQUEST, team.id)).map(option);
-  const designTeams = design.filter(team => team.status === 'ACTIVE').map(option);
+  const designTeams = design.filter(team => team.status === 'active').map(option);
   return { ownerTeams, designTeams, canCreate: Boolean(ownerTeams.length && designTeams.length) };
 }
 
