@@ -3,6 +3,7 @@ const service = require('../services/designTask.service');
 const mediaPublic = require('../../media/public');
 const scoreService = require('../services/designSubmissionScore.service');
 const {
+  ideaUploadSchema, ideaActions, createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
   asinSummaryQuerySchema,
   approveTaskSchema,
   assigneesQuerySchema,
@@ -38,7 +39,7 @@ function readSearch(req, schema) {
 }
 
 async function listTasks(req, res) {
-  const query = readSearch(req, listTasksQuerySchema);
+  const query = readSearch(req, req.query.ideaScope !== undefined ? ideaListSchema : listTasksQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listTasks(query, req.auth),
@@ -74,8 +75,21 @@ async function exportPsdTasksXlsx(req, res) {
   res.status(httpStatus.OK).send(result.content);
 }
 
+async function authorizeUpload(req, res, next) {
+  if (req.query.purpose !== undefined || req.query.taskId !== undefined) {
+    const upload = assertValid(ideaUploadSchema, req.query);
+    await service.authorizeIdeaUpload(upload, req.auth);
+    req.ideaUpload = upload;
+  }
+  next();
+}
+
 async function uploadAsset(req, res) {
-  const asset = await mediaPublic.storeUploadedFile(req.file, {
+  const asset = req.ideaUpload ? await mediaPublic.storeUploadedFile(req.file, {
+    source: req.ideaUpload.purpose, uploadedBy: String(req.auth.accountId),
+  }, {
+    ownerType: 'DESIGN_TASK', ownerId: req.ideaUpload.taskId || null, assetPurpose: req.ideaUpload.purpose,
+  }) : await mediaPublic.storeUploadedFile(req.file, {
     source: 'DESIGN_SUBMISSION', uploadedBy: req.auth?.accountId || null,
   });
   const id = String(asset._id || asset.id);
@@ -99,8 +113,21 @@ async function getTask(req, res) {
   });
 }
 
+async function getIdeaOptions(req, res) {
+  res.status(httpStatus.OK).json({ success: true, data: await service.getIdeaOptions(req.auth) });
+}
+
+async function updateIdeaTask(req, res) {
+  const patch = assertValid(editIdeaSchema, req.body || {});
+  res.status(httpStatus.OK).json({ success: true, data: await service.updateIdeaTask(req.params.taskId, patch, req.auth) });
+}
+
 async function createTask(req, res) {
-  const payload = assertValid(createTaskSchema, req.body);
+  const teamIdea = ['ideaScope', 'ownerTeamId', 'designTeamId', 'requestedOutputs', 'referenceLink', 'dueAt', 'title', 'productTypeGroupId']
+    .some(key => Object.hasOwn(req.body || {}, key)) || (req.body?.taskType === 'IDEA' && !req.body.listingId);
+  const legacy = String(req.body?.taskType || '').trim().toUpperCase() === 'IDEA'
+    ? createTaskSchema.prefs({ stripUnknown: false }) : createTaskSchema;
+  const payload = assertValid(teamIdea ? createIdeaSchema : legacy, req.body);
   res.status(httpStatus.CREATED).json({
     success: true,
     data: await service.createTask(payload, req.auth),
@@ -131,7 +158,7 @@ async function getWorkload(req, res) {
 }
 
 async function summarizeTasks(req, res) {
-  const query = readSearch(req, workloadQuerySchema);
+  const query = readSearch(req, req.query.ideaScope !== undefined ? ideaSummarySchema : workloadQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeTasks(query, req.auth),
@@ -152,7 +179,7 @@ async function createPsdTemplateTaskFromListingVariant(req, res) {
 }
 
 async function assignTask(req, res) {
-  const payload = assertValid(assignTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.assign : assignTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.assignTask(req.params.taskId, payload, req.auth),
@@ -168,7 +195,7 @@ async function bulkAssignTasks(req, res) {
 }
 
 async function startTask(req, res) {
-  const payload = assertValid(noteOnlySchema, req.body || {});
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.start : noteOnlySchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.startTask(req.params.taskId, payload, req.auth),
@@ -176,7 +203,7 @@ async function startTask(req, res) {
 }
 
 async function submitTask(req, res) {
-  const payload = assertValid(submitTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.submit : submitTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.submitTask(req.params.taskId, payload, req.auth),
@@ -192,7 +219,7 @@ async function replacePsdTaskAsset(req, res) {
 }
 
 async function approveTask(req, res) {
-  const payload = assertValid(approveTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.approve : approveTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.approveTask(req.params.taskId, payload, req.auth),
@@ -200,7 +227,7 @@ async function approveTask(req, res) {
 }
 
 async function rejectTask(req, res) {
-  const payload = assertValid(rejectTaskSchema, req.body);
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.reject : rejectTaskSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.rejectTask(req.params.taskId, payload, req.auth),
@@ -223,7 +250,7 @@ async function deleteTask(req, res) {
 }
 
 async function cancelTask(req, res) {
-  const payload = assertValid(cancelTaskSchema, req.body || {});
+  const payload = assertValid(req.body?.revision !== undefined ? ideaActions.cancel : cancelTaskSchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.cancelTask(req.params.taskId, payload, req.auth),
@@ -300,6 +327,8 @@ async function voidSubmissionScore(req, res) {
 }
 
 module.exports = {
+  authorizeUpload,
+  getIdeaOptions, updateIdeaTask,
   replacePsdTaskAsset,
   listAsinSummary,
   uploadAsset,

@@ -136,7 +136,13 @@ async function loadWorkerSnapshot(input = {}) {
 }
 
 async function recordDesignSubmissionScore(input = {}) {
-  assertRequired(input, ['designTaskId', 'submissionId', 'assetId', 'shopId', 'workerId', 'taskType']);
+  assertRequired(input, ['designTaskId', 'submissionId', 'assetId', 'workerId', 'taskType']);
+  if (input.taskType === 'IDEA' && input.contextSnapshot?.ideaScope === 'TEAM'
+    && input.contextSnapshot.taskType === 'IDEA') {
+    assertRequired(input.contextSnapshot, ['requestedByAccountId', 'ownerTeamId', 'designTeamId']);
+  } else {
+    assertRequired(input, ['shopId']);
+  }
   const [snapshot, points] = await Promise.all([
     loadWorkerSnapshot(input),
     configuredDesignPoints(input.taskType, input.priority),
@@ -146,7 +152,7 @@ async function recordDesignSubmissionScore(input = {}) {
     sourceTaskId: input.designTaskId,
     sourceUnitId: input.submissionId,
     assetId: input.assetId,
-    shopId: input.shopId,
+    shopId: input.shopId || null,
     workerId: input.workerId,
     ...snapshot,
     contextSnapshot: input.contextSnapshot || { taskType: input.taskType, priority: input.priority || 'NORMAL' },
@@ -242,36 +248,51 @@ function hasGlobal(auth = {}, permission) {
 
 function scopedShopIds(auth = {}, permission) {
   return [...new Set((auth.scopes || [])
-    .filter((scope) => String(scope.scopeType).toLowerCase() === 'shop')
+    .filter((scope) => String(scope.scopeType).toLowerCase() === 'shop' && scope.scopeId && authPublic.isScopeActive(scope))
     .filter((scope) => (scope.permissions || []).includes(permission))
     .map((scope) => String(scope.scopeId)))];
 }
 
+function ideaTeamIds(auth) {
+  return (auth.scopes || []).filter(scope => scope.scopeType === 'team' && scope.scopeId
+    && authPublic.isScopeActive(scope)
+    && scope.permissions?.some(code => ['WORK_SCORES:READ', 'WORK_SCORES:ADJUST'].includes(code)))
+    .map(scope => String(scope.scopeId));
+}
+
 function hasTeamScope(auth = {}, permission) {
   return (auth.scopes || []).some((scope) => (
-    String(scope.scopeType).toLowerCase() === 'team'
+    String(scope.scopeType).toLowerCase() === 'team' && scope.scopeId && authPublic.isScopeActive(scope)
     && (scope.permissions || []).includes(permission)
   ));
 }
 
+const selfPermissions = ['DESIGN:WORK', 'PRODUCTION:SCALE_WORK', 'PRODUCTION:READ'];
+
+function canReadOwnScores(auth) {
+  return selfPermissions.some(permission => hasTeamScope(auth, permission)
+    || authPublic.canAccessScope(auth, permission, { scopeType: 'own', scopeId: auth.accountId }));
+}
+
 async function buildReadQuery(query = {}, auth = {}) {
   if (hasGlobal(auth, 'WORK_SCORES:READ') || hasGlobal(auth, 'WORK_SCORES:ADJUST')) return { ...query };
-  if (hasTeamScope(auth, 'WORK_SCORES:READ')) {
-    const workerIds = await authPublic.listTeamScopedAccountIds(auth, 'WORK_SCORES:READ');
-    if (query.workerId && !workerIds.includes(String(query.workerId))) forbidden();
-    return { ...query, ...(query.workerId ? {} : { workerIds }) };
-  }
+  const scoreTeams = ideaTeamIds(auth);
   const managerShopIds = [...new Set([
     ...scopedShopIds(auth, 'WORK_SCORES:READ'),
     ...scopedShopIds(auth, 'WORK_SCORES:ADJUST'),
   ])];
-  const selfPermissions = ['DESIGN:WORK', 'PRODUCTION:SCALE_WORK', 'PRODUCTION:READ'];
-  const hasSelfGlobalOrTeam = selfPermissions.some((perm) => hasGlobal(auth, perm) || hasTeamScope(auth, perm));
+  const allOwn = Boolean(auth.accountId && canReadOwnScores(auth));
   const selfShopIds = [...new Set(selfPermissions.flatMap((perm) => scopedShopIds(auth, perm)))];
-  const selfRead = hasSelfGlobalOrTeam || selfShopIds.length > 0;
-  const shopIds = managerShopIds.length
-    ? managerShopIds
-    : (hasSelfGlobalOrTeam ? null : selfShopIds);
+  const selfRead = allOwn || (auth.accountId && selfShopIds.length > 0);
+  if (scoreTeams.length || (managerShopIds.length && selfRead)) {
+    const workerIds = scoreTeams.length ? await authPublic.listTeamScopedAccountIds(auth, 'WORK_SCORES:READ') : [];
+    return {
+      ...query, scoreTeams, workerIds,
+      ...(managerShopIds.length ? { managerShopIds } : {}),
+      ...(selfRead ? { selfId: auth.accountId, ...(!allOwn ? { selfShopIds } : {}) } : {}),
+    };
+  }
+  const shopIds = managerShopIds.length ? managerShopIds : (allOwn ? null : selfShopIds);
   if (!managerShopIds.length && !selfRead) forbidden();
   if (query.shopId && shopIds && !shopIds.includes(String(query.shopId))) forbidden();
   return {
@@ -283,10 +304,17 @@ async function buildReadQuery(query = {}, auth = {}) {
 
 function assertRowAccess(score, auth, permission, allowSelf = false) {
   if (hasGlobal(auth, permission)) return;
+  if (!score.shopId) {
+    const teamId = score.contextSnapshot?.designTeamId;
+    if (teamId && authPublic.canAccessScope(auth, permission, { scopeType: 'team', scopeId: teamId })) return;
+    if (allowSelf && teamId && authPublic.canAccessScope(auth, 'WORK_SCORES:ADJUST', { scopeType: 'team', scopeId: teamId })) return;
+    if (allowSelf && String(score.workerId) === String(auth.accountId)
+      && canReadOwnScores(auth)) return;
+    forbidden();
+  }
   if (authPublic.canAccessScope(auth, permission, { scopeType: 'shop', scopeId: score.shopId })) return;
   if (allowSelf && String(score.workerId) === String(auth.accountId)) {
-    const selfPermissions = ['DESIGN:WORK', 'PRODUCTION:SCALE_WORK', 'PRODUCTION:READ'];
-    if (selfPermissions.some((perm) => hasGlobal(auth, perm) || authPublic.canAccessScope(auth, perm, { scopeType: 'shop', scopeId: score.shopId }))) {
+    if (canReadOwnScores(auth) || selfPermissions.some(perm => authPublic.canAccessScope(auth, perm, { scopeType: 'shop', scopeId: score.shopId }))) {
       return;
     }
   }
@@ -308,7 +336,9 @@ async function summarizeScores(query = {}, auth = {}) {
 async function getScore(scoreId, auth = {}) {
   const score = await repository.findById(scoreId);
   if (!score) fail('Work score not found', httpStatus.NOT_FOUND, errorCodes.RESOURCE_NOT_FOUND);
-  if (hasTeamScope(auth, 'WORK_SCORES:READ')) {
+  if (hasGlobal(auth, 'WORK_SCORES:ADJUST') || (score.shopId
+    && authPublic.canAccessScope(auth, 'WORK_SCORES:ADJUST', { scopeType: 'shop', scopeId: score.shopId }))) return score;
+  if (score.shopId && hasTeamScope(auth, 'WORK_SCORES:READ')) {
     const workerIds = await authPublic.listTeamScopedAccountIds(auth, 'WORK_SCORES:READ');
     if (workerIds.includes(String(score.workerId))) return score;
   }

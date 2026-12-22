@@ -8,6 +8,7 @@ async function recordDesignOperation({
   entityType = 'DESIGN_TASK',
   entityId,
   shopId,
+  ownerTeamId,
   authContext = {},
   changes = null,
   metadata = {},
@@ -21,8 +22,8 @@ async function recordDesignOperation({
       action,
       entityType,
       entityId: String(entityId),
-      scopeType: shopId ? 'SHOP' : null,
-      scopeId: shopId ? String(shopId) : null,
+      scopeType: shopId ? 'SHOP' : ownerTeamId ? 'TEAM' : null,
+      scopeId: shopId || ownerTeamId ? String(shopId || ownerTeamId) : null,
       outcome: 'SUCCEEDED',
       source: (AUDIT_SOURCES.has(authContext.source) ? authContext.source : null)
         || (authContext.worker ? 'WORKER' : null)
