@@ -80,6 +80,7 @@ function boot(role, overrides = {}) {
   jest.resetModules();
   mockConfig = {
     runtime: { role },
+    database: { poolMetricsEnabled: true },
     backgroundJobsEnabled: true, outboundEnabled: true,
     redis: { enabled: true },
     mapping: { durableSideEffectsEnabled: true },
@@ -112,6 +113,7 @@ test.each([
   ['combined', true, true, true],
 ])('%s starts only its own components', async (role, http, worker, scheduler) => {
   const { shutdown } = await boot(role);
+  expect(mockConnectDatabase).toHaveBeenCalledWith({ monitorPool: true });
   expect(mockListen).toHaveBeenCalledTimes(Number(http));
   expect(mockAttachListener).toHaveBeenCalledTimes(Number(http));
   expect(mockStartWorker).toHaveBeenCalledTimes(Number(worker));
@@ -123,8 +125,10 @@ test.each([
 
 test('combined mode retains Mongo-only startup', async () => {
   const { shutdown } = await boot('combined', {
+    database: { poolMetricsEnabled: false },
     redis: { enabled: false }, mapping: {}, finance: {}, shipment: {},
   });
+  expect(mockConnectDatabase).toHaveBeenCalledWith({ monitorPool: false });
   expect(mockListen).toHaveBeenCalledTimes(1);
   expect(mockStartWorker).not.toHaveBeenCalled();
   expect(mockStartScheduler).toHaveBeenCalledTimes(1);

@@ -9,6 +9,7 @@ const listingRepository = require('../repositories/listing.repository');
 const listingVariantRepository = require('../repositories/listingVariant.repository');
 const productTypeGroupRepository = require('../repositories/productTypeGroup.repository');
 const internalTemplateRepository = require('../repositories/internalTemplate.repository');
+const { catalog } = require('./catalogCache');
 const {
   listingQcStatuses,
   psdTemplateUpload,
@@ -456,10 +457,18 @@ async function getListingOptions(authContext = {}) {
   const shopIds = canReadCatalogOverview(authContext)
     ? undefined
     : getScopedShopIds(authContext, CATALOG_READ);
-  const [shops, productTypeGroups, internalTemplates] = await Promise.all([
+  const [shops, options] = await Promise.all([
     shopPublic.listActiveShopOptions({ shopIds }),
-    productTypeGroupRepository.listActiveForOptions(),
-    internalTemplateRepository.listActiveForOptions(),
+    catalog.read('options', async () => {
+      const [groups, templates] = await Promise.all([
+        productTypeGroupRepository.listActiveForOptions(),
+        internalTemplateRepository.listActiveForOptions(),
+      ]);
+      return {
+        productTypeGroups: groups.map(toProductTypeGroupDto),
+        internalTemplates: templates.map(toInternalTemplateOptionDto),
+      };
+    }),
   ]);
 
   return {
@@ -470,8 +479,7 @@ async function getListingOptions(authContext = {}) {
       currency: shop.currency,
       status: shop.status,
     })),
-    productTypeGroups: productTypeGroups.map(toProductTypeGroupDto),
-    internalTemplates: internalTemplates.map(toInternalTemplateOptionDto),
+    ...options,
   };
 }
 

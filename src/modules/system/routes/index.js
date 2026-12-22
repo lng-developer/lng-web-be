@@ -23,6 +23,11 @@ router.get('/health', asyncHandler(async (req, res) => {
 
 router.get('/dashboard', authPublic.authenticate, requireSystemDashboard, asyncHandler(dashboardController.getDashboard));
 
+router.get('/runtime-metrics', authPublic.authenticate, asyncHandler(async (req, res) => {
+  if (!authPublic.isGlobalAdmin(req.auth)) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  res.status(200).json({ success: true, data: await require('../../../config/systemMetricsSnapshots').readSnapshots() });
+}));
+
 router.get('/logs', authPublic.authenticate, requireAuditRead, asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, data: await service.getLogs(req.query) });
 }));
