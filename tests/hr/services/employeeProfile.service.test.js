@@ -724,6 +724,47 @@ describe('employeeProfile service', () => {
     expect(result.items[0]).not.toHaveProperty('bankAccount');
   });
 
+  test('includes directory contact and employment dates only for profiles the HR reader can open', async () => {
+    const directoryDetails = {
+      startDate: new Date('2026-07-10T00:00:00.000Z'),
+      endDate: new Date('2026-12-31T00:00:00.000Z'),
+      workEmail: 'employee@example.com',
+      phoneNumber: '0900000000',
+    };
+    repository.list.mockResolvedValue({
+      items: [
+        {
+          _id: '660000000000000000000004',
+          departmentId,
+          ...directoryDetails,
+          address: 'Private home address',
+          personalEmail: 'personal@example.com',
+        },
+        {
+          _id: '660000000000000000000005',
+          departmentId: '660000000000000000000099',
+          ...directoryDetails,
+        },
+      ],
+      pagination: { page: 1, limit: 20, total: 2 },
+    });
+    const auth = {
+      permissions: ['HR_SCHEDULE:READ'],
+      scopes: [{ scopeType: 'department', scopeId: departmentId, permissions: ['HR_EMPLOYEES:READ'] }],
+    };
+
+    const standard = await service.listProfiles({}, auth);
+    const directory = await service.listProfiles({ includeDirectoryDetails: true }, auth);
+
+    expect(directory.items[0]).toMatchObject(directoryDetails);
+    expect(directory.items[0]).not.toHaveProperty('address');
+    expect(directory.items[0]).not.toHaveProperty('personalEmail');
+    for (const key of Object.keys(directoryDetails)) {
+      expect(standard.items[0]).not.toHaveProperty(key);
+      expect(directory.items[1]).not.toHaveProperty(key);
+    }
+  });
+
   test('allows a calendar-only team-scoped directory read without sensitive fields', async () => {
     repository.list.mockResolvedValue({
       items: [{
@@ -853,6 +894,7 @@ describe('employeeProfile service', () => {
           accountId: '660000000000000000000006',
           employeeCode: 'DELETED',
           fullName: 'Deleted',
+          workEmail: 'archived@example.com',
           departmentId,
           teamId,
           isDeleted: true,
@@ -862,7 +904,7 @@ describe('employeeProfile service', () => {
       pagination: { page: 1, limit: 20, total: 2 },
     });
 
-    const result = await service.listProfiles({ includeDeleted: true }, {
+    const result = await service.listProfiles({ includeDeleted: true, includeDirectoryDetails: true }, {
       permissions: ['HR_EMPLOYEES:WRITE'],
     });
 
@@ -878,6 +920,7 @@ describe('employeeProfile service', () => {
         capabilities: { edit: false, delete: false, restore: true },
       }),
     ]));
+    expect(result.items.find(({ id }) => id === deletedId)).not.toHaveProperty('workEmail');
   });
 
   test('rejects a scoped writer creating a profile outside its department', async () => {
