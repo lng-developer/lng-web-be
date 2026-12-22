@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { withBatchSearchExamples } = require('./batchSearchExamples');
 const { buildRouteInventory } = require('./routeInventory');
 
 const root = path.resolve(__dirname, '../..');
@@ -132,7 +133,8 @@ function buildCollection(moduleName) {
   const collectionVariables = moduleName === 'integration'
     ? [...variables, ['sha256', ''], ['attendanceDeviceToken', ''], ['attendanceRunId', ''], ['attendanceLeaseToken', '']]
     : variables;
-  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes with frontend-ready path, query, body, auth, and multipart examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  const item = withBatchSearchExamples([...groups].map(([name, requests]) => ({ name, item: requests })));
+  return { info: { name: `LNG Web BE - ${moduleName[0].toUpperCase()}${moduleName.slice(1)}`, description: 'Complete registered API routes with frontend-ready path, query, body, auth, and multipart examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item };
 }
 
 function main() {

@@ -1,6 +1,6 @@
 const { buildCollection } = require('../../../tools/api-contract/buildOrderPostmanCollections');
 
-const expectedCounts = { order: 37, customization: 13, integration: 24 };
+const expectedCounts = { order: 43, customization: 13, integration: 24 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('order pipeline Postman collections', () => {
@@ -13,6 +13,18 @@ describe('order pipeline Postman collections', () => {
     const items = requests(buildCollection(moduleName));
     expect(items).toHaveLength(count);
     expect(new Set(items.map(({ name }) => name)).size).toBe(count);
+  });
+
+  test('documents the required batch search body with the order list query filters', () => {
+    const items = requests(buildCollection('order'));
+    const list = items.find(({ name }) => name === 'GET /api/orders').request;
+    const search = items.find(({ name }) => name === 'POST /api/orders/_search').request;
+
+    expect(search.url.query).toEqual(list.url.query);
+    expect(search.header).toContainEqual({ key: 'Content-Type', value: 'application/json' });
+    expect(JSON.parse(search.body.raw)).toEqual({
+      batchSearch: { field: 'orderId', values: ['113-0000000-0000000'] },
+    });
   });
 
   test.each(['manual-excel', 'etsy-sold-order-items'])('%s import uses multipart upload', (suffix) => {

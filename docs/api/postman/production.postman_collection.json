@@ -1426,6 +1426,251 @@
               ]
             }
           }
+        },
+        {
+          "name": "POST /api/production/tasks/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/production/tasks/_search?page=1&limit=20&sort=-createdAt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "production",
+                "tasks",
+                "_search"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "sort",
+                  "value": "-createdAt"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/production/tasks/export.csv/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/production/tasks/export.csv/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "production",
+                "tasks",
+                "export.csv",
+                "_search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/production/tasks/qc/export/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/production/tasks/qc/export/_search?view=QC",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "production",
+                "tasks",
+                "qc",
+                "export",
+                "_search"
+              ],
+              "query": [
+                {
+                  "key": "view",
+                  "value": "QC"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/production/tasks/queue-summary/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/production/tasks/queue-summary/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "production",
+                "tasks",
+                "queue-summary",
+                "_search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/production/tasks/summary/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): PRODUCTION:READ, PRODUCTION:WRITE, PRODUCTION:SCALE_WORK, PRODUCTION:SCALE_ASSIGN, PRODUCTION:QC_REVIEW, DESIGN:WORK, DESIGN:REVIEW.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/production/tasks/summary/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "production",
+                "tasks",
+                "summary",
+                "_search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         }
       ]
     }

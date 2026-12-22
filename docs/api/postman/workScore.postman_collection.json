@@ -336,6 +336,120 @@
               ]
             }
           }
+        },
+        {
+          "name": "POST /api/work-scores/summary/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/work-scores/summary/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "work-scores",
+                "summary",
+                "_search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "_search",
+      "item": [
+        {
+          "name": "POST /api/work-scores/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): WORK_SCORES:READ, WORK_SCORES:ADJUST, DESIGN:WORK, PRODUCTION:SCALE_WORK, PRODUCTION:READ.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/work-scores/_search?scoreStatus=ACTIVE&page=1&limit=20&sortBy=scoredAt&sortOrder=desc",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "work-scores",
+                "_search"
+              ],
+              "query": [
+                {
+                  "key": "scoreStatus",
+                  "value": "ACTIVE"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "sortBy",
+                  "value": "scoredAt"
+                },
+                {
+                  "key": "sortOrder",
+                  "value": "desc"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
         }
       ]
     }

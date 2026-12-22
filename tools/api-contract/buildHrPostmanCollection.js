@@ -18,7 +18,8 @@ const variables = [
   ['payrollResultId', '64b00000000000000000000f'], ['adjustmentId', '64b000000000000000000010'],
   ['announcementId', '64b000000000000000000011'], ['roleId', '64b000000000000000000012'],
   ['id', '64b000000000000000000013'], ['requestId', '64b000000000000000000014'],
-  ['resultId', '64b000000000000000000015'], ['year', '2026'], ['leaveType', 'ANNUAL'],
+  ['resultId', '64b000000000000000000015'], ['mediaId', 'leave-proof-001'],
+  ['year', '2026'], ['leaveType', 'ANNUAL'],
 ];
 
 const pathVariables = {

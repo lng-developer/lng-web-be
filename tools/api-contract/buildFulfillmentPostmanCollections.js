@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { withBatchSearchExamples } = require('./batchSearchExamples');
 const { buildRouteInventory } = require('./routeInventory');
 
 const root = path.resolve(__dirname, '../..');
@@ -122,7 +123,8 @@ function buildCollection(moduleName) {
     if (!groups.has(name)) groups.set(name, []);
     groups.get(name).push({ name: routeId(route), request: requestFor(route) });
   }
-  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete fulfillment workflow API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item: [...groups].map(([name, item]) => ({ name, item })) };
+  const item = withBatchSearchExamples([...groups].map(([name, requests]) => ({ name, item: requests })));
+  return { info: { name: `LNG Web BE - ${moduleName}`, description: 'Complete fulfillment workflow API routes with frontend-ready request examples.', schema: 'https://schema.getpostman.com/json/collection/v2.1.0/collection.json' }, variable: collectionVariables.map(([key, value]) => ({ key, value })), item };
 }
 
 function main() {

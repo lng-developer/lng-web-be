@@ -8,10 +8,10 @@ describe('aggregate Postman handoff', () => {
   test('contains every module request exactly once', () => {
     const collection = buildAggregate();
     expect(collection.item).toHaveLength(24);
-    expect(requestCount(collection.item)).toBe(561);
+    expect(requestCount(collection.item)).toBe(602);
   });
 
   test('publishes the current totals in the endpoint index', () => {
-    expect(buildIndex()).toContain('**561 endpoints** across **24 modules**');
+    expect(buildIndex()).toContain('**602 endpoints** across **24 modules**');
   });
 });
