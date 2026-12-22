@@ -11,15 +11,18 @@ async function memberships(accountId) {
     .map(row => row.team);
 }
 
-function hasOwnRequest(auth) {
-  return authPublic.canAccessScope(auth, P.IDEA_REQUEST, { scopeType: 'own', scopeId: String(auth.accountId) });
+function hasOwn(auth, permission) {
+  return authPublic.canAccessScope(auth, permission, { scopeType: 'own', scopeId: String(auth.accountId) });
 }
 
 async function getIdeaOptions(auth) {
-  if (!auth?.accountId) return { ownerTeams: [], designTeams: [], canCreate: false };
+  if (!auth?.accountId || (!hasOwn(auth, P.IDEA_REQUEST) && !auth.scopes?.some(row =>
+    row.scopeType === 'team' && row.scopeId && has(auth, P.IDEA_REQUEST, row.scopeId)))) {
+    return { ownerTeams: [], designTeams: [], canCreate: false };
+  }
   const [teams, design] = await Promise.all([memberships(auth.accountId), organization.listDesignTeams()]);
   const option = ({ id, name }) => ({ id: String(id), name });
-  const ownerTeams = teams.filter(team => hasOwnRequest(auth) || has(auth, P.IDEA_REQUEST, team.id)).map(option);
+  const ownerTeams = teams.filter(team => hasOwn(auth, P.IDEA_REQUEST) || has(auth, P.IDEA_REQUEST, team.id)).map(option);
   const designTeams = design.filter(team => team.status === 'active').map(option);
   return { ownerTeams, designTeams, canCreate: Boolean(ownerTeams.length && designTeams.length) };
 }
@@ -33,15 +36,16 @@ async function resolveIdeaScope(auth = {}) {
   // DESIGNER bundles READ with WORK. It must not grant a team-wide queue to every worker.
   const readsQueue = (permissions = []) => permissions.includes(P.WRITE) || permissions.includes(P.REVIEW)
     || (permissions.includes(P.READ) && !permissions.includes(P.WORK));
-  if (hasOwnRequest(auth) || hasTeam(P.IDEA_REQUEST)) scope.requesterId = accountId;
+  if (hasOwn(auth, P.IDEA_REQUEST) || hasTeam(P.IDEA_REQUEST)) scope.requesterId = accountId;
   scope.allDesign = authPublic.isSuperAdmin(auth) || readsQueue(auth.permissions);
   for (const row of teams) {
     if (row.permissions?.includes(P.IDEA_TEAM_READ)) scope.ownerTeamIds.push(String(row.scopeId));
     if (readsQueue(row.permissions)) scope.designTeamIds.push(String(row.scopeId));
   }
-  if (hasTeam(P.WORK) || auth.permissions?.includes(P.WORK) || authPublic.isSuperAdmin(auth)) {
+  const ownWork = hasOwn(auth, P.WORK);
+  if (hasTeam(P.WORK) || ownWork) {
     scope.workerId = accountId;
-    scope.workerTeamIds = (await memberships(accountId)).filter(team => has(auth, P.WORK, team.id)).map(team => String(team.id));
+    scope.workerTeamIds = (await memberships(accountId)).filter(team => ownWork || has(auth, P.WORK, team.id)).map(team => String(team.id));
   }
   return scope;
 }

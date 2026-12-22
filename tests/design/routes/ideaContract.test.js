@@ -29,11 +29,24 @@ test('only attached references are readable and the uploader must own the asset'
   expect(await canReadIdeaAsset(reference, seller)).toBe(false);
 });
 
+test('an Idea-only caller cannot probe legacy listing IDs or discover teams from a shop-only grant', async () => {
+  const legacy = { taskType: 'IDEA', listingId: id(), brief: 'Listing' };
+  await api(seller, 'post', '/tasks', legacy).expect(403);
+  await api(lead, 'post', '/tasks', { ...legacy, requestedByAccountId: id() }).expect(400);
+  await api(lead, 'post', '/tasks', { ...legacy, shopId: id() }).expect(400);
+  const shop = { accountId: id(), scopes: [{ scopeType: 'shop', scopeId: id(), permissions: ['DESIGN:READ'] }] };
+  const options = await api(shop, 'get', '/tasks/idea-options').expect(200);
+  expect(options.body.data).toEqual({ ownerTeams: [], designTeams: [], canCreate: false });
+  await api(shop, 'get', '/tasks' + queue).expect(403);
+});
+
 test('Seller creates and edits their brief, identity and team cannot be forged', async () => {
   const options = await api(seller, 'get', '/tasks/idea-options').expect(200);
   expect(options.body.data).toMatchObject({ canCreate: true, ownerTeams: [{ id: brief.ownerTeamId }] });
   const created = await api(seller, 'post', '/tasks', brief).expect(201);
   const task = created.body.data;
+  const automatic = await api(seller, 'post', '/tasks', { ...brief, ownerTeamId: undefined, designTeamId: undefined }).expect(201);
+  expect(automatic.body.data).toMatchObject({ ownerTeamId: brief.ownerTeamId, designTeamId: brief.designTeamId });
   expect(task).toMatchObject({ requestedByAccountId: seller.accountId, revision: 0, ownerTeamName: 'Sales',
     designTeamName: 'Design', productTypeName: 'Tee', listingId: null, shopId: null, allowedActions: ['EDIT', 'CANCEL'] });
   const url = '/tasks/' + task.id;

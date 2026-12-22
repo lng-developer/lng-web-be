@@ -166,7 +166,7 @@ async function eligibleDesigners(designTeamId, { search, accountId } = {}) {
   if (!accountIds.length) return [];
   const profiles = await hr.listAssignableProfiles({ accountIds, search, limit: 100 });
   const eligible = await authPublic.filterAssignableAccountIds(profiles.map(row => String(row.accountId)), P.WORK,
-    { scopeType: 'team', scopeId: designTeamId });
+    { scopeType: 'team', scopeId: designTeamId, includeOwn: true });
   return profiles.filter(row => eligible.includes(String(row.accountId)) && accountIds.includes(String(row.accountId)));
 }
 

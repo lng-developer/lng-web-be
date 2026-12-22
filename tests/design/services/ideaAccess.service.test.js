@@ -27,6 +27,11 @@ test('creation uses live memberships, requester keeps their own brief after movi
   expect(canReadIdea({ ...task, requestedByAccountId: 'seller2' }, scope)).toBe(false);
 });
 
+test('a shop-only permission cannot enumerate design teams', async () => {
+  const shop = auth('shop', { scopeType: 'shop', scopeId: 'shop', permissions: ['DESIGN:IDEA_REQUEST'] });
+  expect(await getIdeaOptions(shop)).toEqual({ canCreate: false, ownerTeams: [], designTeams: [] });
+});
+
 test('owner team access and design review grants are independent and additive', async () => {
   const lead = auth('lead', team('sales', 'DESIGN:IDEA_TEAM_READ'), team('design', 'DESIGN:REVIEW'));
   const scope = await resolveIdeaScope(lead);
@@ -37,6 +42,14 @@ test('owner team access and design review grants are independent and additive', 
   const adminScope = await resolveIdeaScope(admin);
   expect(allowedIdeaActions(task, admin, adminScope)).toContain('ASSIGN');
   expect(allowedIdeaActions({ ...task, status: 'SUBMITTED' }, admin, adminScope)).not.toContain('APPROVE');
+});
+
+test('legacy own-scope designers only work their assigned Ideas in a current team', async () => {
+  const actor = auth('worker', { scopeType: 'own', scopeId: null, permissions: ['DESIGN:WORK', 'DESIGN:READ'] });
+  const scope = await resolveIdeaScope(actor);
+  expect(allowedIdeaActions({ ...task, status: 'IN_PROGRESS' }, actor, scope)).toEqual(['SUBMIT']);
+  expect(canReadIdea({ ...task, assignedDesignerId: 'peer' }, scope)).toBe(false);
+  expect(canReadIdea({ ...task, designTeamId: 'other' }, scope)).toBe(false);
 });
 
 test('assigned designer needs live membership and cannot see peers through bundled READ', async () => {

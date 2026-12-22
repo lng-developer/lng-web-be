@@ -125,7 +125,9 @@ async function updateIdeaTask(req, res) {
 async function createTask(req, res) {
   const teamIdea = ['ideaScope', 'ownerTeamId', 'designTeamId', 'requestedOutputs', 'referenceLink', 'dueAt', 'title', 'productTypeGroupId']
     .some(key => Object.hasOwn(req.body || {}, key)) || (req.body?.taskType === 'IDEA' && !req.body.listingId);
-  const payload = assertValid(teamIdea ? createIdeaSchema : createTaskSchema, req.body);
+  const legacy = String(req.body?.taskType || '').trim().toUpperCase() === 'IDEA'
+    ? createTaskSchema.prefs({ stripUnknown: false }) : createTaskSchema;
+  const payload = assertValid(teamIdea ? createIdeaSchema : legacy, req.body);
   res.status(httpStatus.CREATED).json({
     success: true,
     data: await service.createTask(payload, req.auth),

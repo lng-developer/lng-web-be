@@ -1115,6 +1115,8 @@ async function updateIdeaTask(taskId, payload, authContext) {
 
 async function createTask(payload = {}, authContext) {
   if (payload.taskType === 'IDEA' && !payload.listingId) return idea.create(payload, authContext);
+  if (hasExplicitPermission(authContext, designPermissions.IDEA_REQUEST)
+    && !hasExplicitPermission(authContext, designPermissions.WRITE) && !authPublic.isSuperAdmin?.(authContext)) throw forbidden();
   assertTaskPayload(payload);
   if (payload.taskType === designTaskTypes.PSD_TEMPLATE) {
     throw conflict('PSD tasks must be requested from a Listing variant');

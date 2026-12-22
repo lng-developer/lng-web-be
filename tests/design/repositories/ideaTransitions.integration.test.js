@@ -17,6 +17,8 @@ test('assignment, review and a concurrent QC race only publish the winning set',
   const picker = '/assignees?taskType=IDEA&designTeamId=' + task.designTeamId;
   await api(designer, 'get', picker).expect(403);
   expect((await api(lead, 'get', picker).expect(200)).body.data.items[0].id).toBe(designer.accountId);
+  expect(require('../../../src/modules/auth/public').filterAssignableAccountIds).toHaveBeenCalledWith(
+    [designer.accountId], 'DESIGN:WORK', { scopeType: 'team', scopeId: task.designTeamId, includeOwn: true });
   await patch(task, lead, 'assign', { assignedDesignerId: other.accountId }, 400);
   const assigned = await assign(task);
   await api(seller, 'patch', '/tasks/' + task.id, { revision: 1, title: 'New' }).expect(403);
