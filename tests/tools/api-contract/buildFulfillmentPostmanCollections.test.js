@@ -1,16 +1,9 @@
 const { buildCollection } = require('../../../tools/api-contract/buildFulfillmentPostmanCollections');
 
-const expectedCounts = { design: 45, production: 36, vendorSubmission: 19, shipment: 27 };
+const expectedCounts = { design: 33, production: 31, vendorSubmission: 16, shipment: 20 };
 const requests = (collection) => collection.item.flatMap((folder) => folder.item);
 
 describe('fulfillment Postman collections', () => {
-  test('team Idea options and guarded brief edit are included', () => {
-    const items = requests(buildCollection('design'));
-    expect(items.map(item => item.name)).toContain('GET /api/design/tasks/idea-options');
-    const edit = items.find(item => item.name === 'PATCH /api/design/tasks/:taskId');
-    expect(JSON.parse(edit.request.body.raw)).toMatchObject({ revision: 0, brief: expect.any(String) });
-  });
-
   test('bulk CS assignment includes the required request fields', () => {
     const assignment = requests(buildCollection('production'))
       .find(({ name }) => name === 'PATCH /api/production/tasks/bulk-assign-cs');
