@@ -44,6 +44,7 @@ const seller = actor(team(ownerTeamId, 'DESIGN:IDEA_REQUEST'));
 const other = actor(team(ownerTeamId, 'DESIGN:IDEA_REQUEST'));
 const salesLead = actor(team(ownerTeamId, 'DESIGN:IDEA_TEAM_READ'));
 const designer = actor(team(designTeamId, 'DESIGN:WORK', 'DESIGN:READ'));
+const colleague = actor(team(designTeamId, 'DESIGN:WORK', 'DESIGN:READ'));
 const lead = actor(team(designTeamId, 'DESIGN:WRITE'));
 const qc = actor(team(designTeamId, 'DESIGN:REVIEW'));
 const brief = { taskType: 'IDEA', ownerTeamId, designTeamId, productTypeGroupId, title: 'Fishing Dad',
@@ -68,7 +69,7 @@ beforeEach(async () => {
   const sales = { id: ownerTeamId, name: 'Sales', status: 'active' };
   const design = { id: designTeamId, name: 'Design', status: 'active' };
   organization.listAccountOrganizationSummaries.mockImplementation(async ([accountId]) => [
-    { team: accountId === designer.accountId ? design : sales },
+    { team: [designer.accountId, colleague.accountId].includes(accountId) ? design : sales },
   ]);
   organization.listDesignTeams.mockResolvedValue([design]);
   organization.listTeamsByIds.mockResolvedValue([sales, design]);
@@ -80,4 +81,4 @@ beforeEach(async () => {
   media.getAssetsByIds.mockImplementation(async ids => ids.map(assetId => ({ id: assetId, originalFilename: 'image.png' })));
 });
 
-module.exports = { id, seller, other, salesLead, designer, lead, qc, brief, queue, api, DesignTask, catalog, media };
+module.exports = { id, seller, other, salesLead, designer, colleague, lead, qc, brief, queue, api, DesignTask, catalog, media };

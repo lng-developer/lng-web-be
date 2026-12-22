@@ -40,6 +40,18 @@ test('an Idea-only caller cannot probe legacy listing IDs or discover teams from
   await api(shop, 'get', '/tasks' + queue).expect(403);
 });
 
+test('only a brief is required with one eligible team, and an optional title follows brief edits', async () => {
+  const payload = { taskType: 'IDEA', brief: '  Fishing Dad\n  with bass  ' };
+  const task = (await api(seller, 'post', '/tasks', payload).expect(201)).body.data;
+  expect(task).toMatchObject({ title: 'Fishing Dad with bass', productTypeGroupId: null, productTypeName: null,
+    requestedOutputs: [], ownerTeamId: brief.ownerTeamId, designTeamId: brief.designTeamId });
+  const edited = await api(seller, 'patch', '/tasks/' + task.id, { revision: 0, brief: 'Retro design' }).expect(200);
+  expect(edited.body.data.title).toBe('Retro design');
+  await api(seller, 'post', '/tasks', { ...payload, requestedOutputs: [] }).expect(201);
+  expect(catalog.getProductTypeGroupById).not.toHaveBeenCalled();
+  await api(seller, 'post', '/tasks', { taskType: 'IDEA' }).expect(400);
+});
+
 test('Seller creates and edits their brief, identity and team cannot be forged', async () => {
   const options = await api(seller, 'get', '/tasks/idea-options').expect(200);
   expect(options.body.data).toMatchObject({ canCreate: true, ownerTeams: [{ id: brief.ownerTeamId }] });
@@ -56,11 +68,37 @@ test('Seller creates and edits their brief, identity and team cannot be forged',
   expect(edit.body.data).toMatchObject({ revision: 1, title: 'New', referenceLink: null });
   await api(seller, 'patch', url, { revision: 0, title: 'Old' }).expect(409);
   for (const invalid of [{ requestedByAccountId: id() }, { listingId: id() }, { shopId: id() }, { brief: ' ' },
-    { referenceLink: 'http://example.com' }, { requestedOutputs: [] }, { designTeamId: id() }, { ownerTeamId: id() }]) {
+    { referenceLink: 'http://example.com' }, { requestedOutputs: ['INVALID'] }, { designTeamId: id() }, { ownerTeamId: id() }]) {
     await api(seller, 'post', '/tasks', { ...brief, ...invalid }).expect(400);
   }
   catalog.getProductTypeGroupById.mockResolvedValueOnce({ status: 'INACTIVE' });
   await api(seller, 'post', '/tasks', brief).expect(400);
+});
+
+test('platform queues include untagged Ideas once and still enforce team and seller scope', async () => {
+  const payload = { taskType: 'IDEA', brief: 'Channel design' };
+  const create = async (actor, salesChannelCode) =>
+    (await api(actor, 'post', '/tasks', { ...payload, salesChannelCode }).expect(201)).body.data;
+  const untagged = await create(seller);
+  const amazon = await create(seller, 'AMAZON');
+  const etsy = await create(seller, 'ETSY');
+  await create(other, 'AMAZON');
+  expect(untagged.salesChannelCode).toBeNull();
+  expect(amazon).toMatchObject({ salesChannelCode: 'AMAZON', listingId: null, shopId: null });
+  expect((await api(seller, 'get', '/tasks/' + etsy.id).expect(200)).body.data.salesChannelCode).toBe('ETSY');
+  await api(seller, 'patch', '/tasks/' + etsy.id, { revision: 0, salesChannelCode: 'AMAZON' }).expect(400);
+  await api(seller, 'post', '/tasks', { ...payload, salesChannelCode: 'SHOPIFY' }).expect(400);
+  for (const task of [amazon, etsy]) {
+    const params = queue + '&salesChannelCode=' + task.salesChannelCode + '&search=Channel&designTeamId=' + brief.designTeamId;
+    const list = (await api(seller, 'get', '/tasks' + params).expect(200)).body.data;
+    expect(list.items.map(row => row.id).sort()).toEqual([untagged.id, task.id].sort());
+    expect(list.items.find(row => row.id === task.id).salesChannelCode).toBe(task.salesChannelCode);
+    expect((await api(seller, 'get', '/tasks/summary' + params).expect(200)).body.data.total).toBe(2);
+    const outside = params + '&ownerTeamId=' + id();
+    expect((await api(seller, 'get', '/tasks/summary' + outside).expect(200)).body.data.total).toBe(0);
+  }
+  expect((await api(seller, 'get', '/tasks/summary' + queue).expect(200)).body.data.total).toBe(3);
+  expect((await api(lead, 'get', '/tasks/summary' + queue).expect(200)).body.data.total).toBe(4);
 });
 
 test('access precedes search, counts and pagination, including same-team sellers', async () => {
@@ -69,7 +107,7 @@ test('access precedes search, counts and pagination, including same-team sellers
   const task = created.body.data;
   await api(other, 'get', '/tasks/' + task.id).expect(403);
   await api(other, 'get', '/tasks/' + task.id + '/submissions').expect(403);
-  for (const [actor, count] of [[other, 0], [seller, 2], [salesLead, 2], [designer, 0], [lead, 2]]) {
+  for (const [actor, count] of [[other, 0], [seller, 2], [salesLead, 2], [designer, 2], [lead, 2]]) {
     const path = queue + '&search=bass&requestedByAccountId=' + seller.accountId;
     const list = await api(actor, 'get', '/tasks' + path + '&limit=1').expect(200);
     expect(list.body.data.pagination.total).toBe(count);
@@ -81,7 +119,7 @@ test('access precedes search, counts and pagination, including same-team sellers
   expect((await api(lead, 'get', '/tasks/workload')).body.data.totals.activeCount).toBe(0);
   await api({ ...seller, permissions: ['DESIGN:PSD_REQUEST'] }, 'get', '/tasks?taskType=IDEA').expect(403);
   await api(seller, 'get', '/tasks?taskType=PSD_TEMPLATE').expect(403);
-  await api(seller, 'get', '/tasks' + queue + '&salesChannelCode=AMAZON').expect(400);
+  await api(seller, 'get', '/tasks' + queue + '&salesChannelCode=OTHER').expect(400);
   await api(lead, 'delete', '/tasks/' + task.id).expect(403);
   await api(lead, 'patch', '/tasks/' + task.id + '/priority', { priority: 'HIGH' }).expect(403);
   const bulk = await api(lead, 'patch', '/tasks/bulk-assign', { taskIds: [task.id], assignedDesignerId: designer.accountId }).expect(200);

@@ -18,7 +18,7 @@
 - `IDEA`, `MOCKUP`, and `PNG_ASSET` tasks stop at design approval in V1.
 - After a PSD writeback, `design` may ask `production` to recheck tasks blocked by `PSD_MISSING`; this is best-effort and must not roll back catalog PSD approval.
 
-## Workflow
+## Listing workflow
 
 ```text
 OPEN -> ASSIGNED -> IN_PROGRESS -> SUBMITTED -> APPROVED
@@ -30,9 +30,9 @@ Any non-approved active task may be CANCELLED.
 
 ## Team Idea permissions
 
-A team Idea stores the original `requestedByAccountId`, `ownerTeamId` and `designTeamId`. Auth supplies current global and team grants. The requester's `DESIGN:IDEA_REQUEST` covers their own briefs and `DESIGN:IDEA_TEAM_READ` covers only explicitly granted owner teams. Design READ, WRITE and REVIEW use the receiving team or global scope. The Designer role bundles READ and WORK, so its queue is limited to the current assignee with active membership. Shop-only permissions grant no access. The same scope applies before counting, pagination and file access.
+A team Idea stores the original `requestedByAccountId`, `ownerTeamId` and `designTeamId`. Auth supplies current global and team grants. The requester's `DESIGN:IDEA_REQUEST` covers their own briefs and `DESIGN:IDEA_TEAM_READ` covers only explicitly granted owner teams. Design READ, WRITE and REVIEW use the receiving team or global scope. The Designer role bundles READ and WORK. Active members can view unassigned requests in their team and work assigned to themselves. Shop-only permissions grant no access. The same scope applies before counting, pagination and file access.
 
-Media consults `design.public.canReadIdeaAsset` for current references and authorized submission versions. Multipart uploads recheck `design.public.assertIdeaOutputUpload`. Independent Ideas use `requestedOutputs` and never trigger PSD writeback. Approval records one Work Score for the latest version's submitter. The [Phase 1 contract](../design/IDEA_PHASE_1.md) covers workflow and visibility.
+Media consults `design.public.canReadIdeaAsset` for current references and authorized submission versions. Multipart uploads recheck `design.public.assertIdeaOutputUpload`. Submitting files directly closes a REQUESTED Idea as APPROVED and records the sender as assignee. The first file represents the single Work Score. There is no human approval or PSD writeback. The [Phase 1 contract](../design/IDEA_PHASE_1.md) covers workflow and visibility.
 
 ## Listing permissions
 

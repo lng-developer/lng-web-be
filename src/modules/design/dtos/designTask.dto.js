@@ -147,15 +147,16 @@ function toIdeaDto(task, { profiles, teams, assets, detail, allowedActions, read
   });
   return {
     id: toId(task), taskType: task.taskType, ideaScope: task.ideaScope, revision: task.revision,
+    salesChannelCode: task.salesChannelCode || null,
     title: task.title, brief: task.brief, status: task.status, priority: task.priority,
     createdAt: task.createdAt, updatedAt: task.updatedAt, dueAt: task.dueAt || null,
     ownerTeamId: toId(task.ownerTeamId), ownerTeamName: teams[toId(task.ownerTeamId)]?.name || null,
     designTeamId: toId(task.designTeamId), designTeamName: teams[toId(task.designTeamId)]?.name || null,
-    productTypeGroupId: toId(task.productTypeGroupId), productTypeName: task.productTypeName,
+    productTypeGroupId: toId(task.productTypeGroupId), productTypeName: task.productTypeName || null,
     requestedByAccountId, requestedBy: toProfileDto(profiles[requestedByAccountId], requestedByAccountId),
     assignedDesignerId, assignedDesigner: toProfileDto(profiles[assignedDesignerId], assignedDesignerId),
     shopId: null, listingId: null, referenceLink: task.referenceLink || null, thumbnailAsset: asset(references[0]),
-    requestedOutputs: task.requestedOutputs, latestSubmission: submissions.at(-1) || null,
+    requestedOutputs: task.requestedOutputs || [], latestSubmission: submissions.at(-1) || null,
     approvedAssetId: toId(task.approvedAssetId), rejectReason: task.rejectReason || null,
     cancelReason: task.cancelReason || null, allowedActions,
     ...(detail && {

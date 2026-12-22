@@ -158,6 +158,7 @@ const ideaUploadSchema = strict({
   taskId: objectId.when('purpose', { is: 'IDEA_OUTPUT', then: Joi.required(), otherwise: Joi.forbidden() }),
 });
 const ideaQuery = {
+  salesChannelCode: taskFilterQuery.salesChannelCode,
   taskType: Joi.string().valid('IDEA').required(), ideaScope: Joi.string().valid('TEAM').required(),
   ownerTeamId: objectId, designTeamId: objectId, requestedByAccountId: objectId, assignedDesignerId: objectId,
   search: taskFilterQuery.search, priority: taskFilterQuery.priority, dateFrom: taskFilterQuery.dateFrom, dateTo: taskFilterQuery.dateTo,
@@ -169,15 +170,16 @@ const ideaListSchema = strict({
 const ideaFields = {
   title: Joi.string().trim().min(1).max(160), brief: Joi.string().trim().min(1).max(2000),
   productTypeGroupId: objectId, priority: taskFilterQuery.priority,
-  requestedOutputs: Joi.array().items(Joi.string().valid(...ideaOutputKinds)).unique().min(1),
+  requestedOutputs: Joi.array().items(Joi.string().valid(...ideaOutputKinds)).unique(),
   referenceAssetIds: Joi.array().items(objectId.lowercase()).unique().max(10),
   referenceLink: Joi.string().trim().uri({ scheme: ['https'] }).max(2048).allow(null),
   dueAt: Joi.date().iso().allow(null),
 };
 const revision = Joi.number().integer().min(0).required();
 const createIdeaSchema = strict({
+  salesChannelCode: taskFilterQuery.salesChannelCode,
   ...ideaFields, taskType: Joi.string().valid('IDEA').required(), ownerTeamId: objectId, designTeamId: objectId,
-}).fork(['title', 'brief', 'productTypeGroupId', 'requestedOutputs'], field => field.required());
+}).fork('brief', field => field.required());
 const editIdeaSchema = strict({ revision, ...ideaFields }).min(2);
 
 const ideaActions = {

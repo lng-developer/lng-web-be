@@ -50,10 +50,13 @@ async function resolveIdeaScope(auth = {}) {
   return scope;
 }
 
+function canWorkIdea(task, scope) {
+  return scope.workerId && scope.workerTeamIds.includes(String(task.designTeamId))
+    && (scope.workerId === String(task.assignedDesignerId) || (task.status === 'REQUESTED' && !task.assignedDesignerId));
+}
+
 function canReadIdeaWork(task, scope) {
-  return scope.allDesign || scope.designTeamIds.includes(String(task.designTeamId))
-    || (scope.workerId && scope.workerId === String(task.assignedDesignerId)
-      && scope.workerTeamIds.includes(String(task.designTeamId)));
+  return scope.allDesign || scope.designTeamIds.includes(String(task.designTeamId)) || canWorkIdea(task, scope);
 }
 
 function canReadIdea(task, scope) {
@@ -69,12 +72,12 @@ function allowedIdeaActions(task, auth, scope) {
   const actions = [];
   const requester = scope.requesterId === String(task.requestedByAccountId);
   const writer = has(auth, P.WRITE, designTeamId);
-  const assigned = scope.workerId === String(task.assignedDesignerId) && scope.workerTeamIds.includes(String(designTeamId));
+  const canWork = canWorkIdea(task, scope);
   if (requester && status === 'REQUESTED') actions.push('EDIT');
   if (writer || (requester && status === 'REQUESTED')) actions.push('CANCEL');
   if (writer && ['REQUESTED', 'ASSIGNED'].includes(status)) actions.push('ASSIGN');
-  if (assigned && status === 'ASSIGNED') actions.push('START');
-  if (assigned && ['IN_PROGRESS', 'REJECTED'].includes(status)) actions.push('SUBMIT');
+  if (canWork && status === 'ASSIGNED') actions.push('START');
+  if (canWork && ['REQUESTED', 'ASSIGNED', 'IN_PROGRESS', 'REJECTED'].includes(status)) actions.push('SUBMIT');
   if (status === 'SUBMITTED' && (writer || has(auth, P.REVIEW, designTeamId))
     && String(task.submittedBy) !== String(auth.accountId)) actions.push('APPROVE', 'REJECT');
   return actions;

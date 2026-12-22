@@ -96,9 +96,16 @@ async function assertReference(auth) {
   if (!(await resolveIdeaScope(auth)).requesterId) throw forbidden();
 }
 
-async function content(payload, accountId) {
+function titleFromBrief(brief) {
+  return brief.replace(/\s+/g, ' ').slice(0, 160).replace(/[\uD800-\uDBFF]$/, '').trim();
+}
+
+async function content(payload, accountId, previous) {
   const fields = ['title', 'brief', 'referenceLink', 'referenceAssetIds', 'priority', 'requestedOutputs', 'dueAt', 'productTypeGroupId'];
   const patch = Object.fromEntries(fields.filter(key => Object.hasOwn(payload, key)).map(key => [key, payload[key]]));
+  if (patch.brief && !patch.title && (!previous || previous.title === titleFromBrief(previous.brief))) {
+    patch.title = titleFromBrief(patch.brief);
+  }
   if (patch.productTypeGroupId) {
     const group = await catalog.getProductTypeGroupById(patch.productTypeGroupId);
     if (group?.status !== 'ACTIVE') throw invalid('Product type group is not active');
@@ -125,6 +132,7 @@ async function create(payload, auth) {
   const options = await getIdeaOptions(auth);
   const task = await repository.create({
     taskType: 'IDEA', ideaScope: 'TEAM', requestedByAccountId: scope.requesterId,
+    salesChannelCode: payload.salesChannelCode,
     ownerTeamId: selectTeam(payload.ownerTeamId, options.ownerTeams),
     designTeamId: selectTeam(payload.designTeamId, options.designTeams),
     ...await content(payload, scope.requesterId),
@@ -156,7 +164,7 @@ async function save(task, auth, action, patch, reason) {
 
 async function edit(task, payload, auth) {
   const scope = await assertAction(task, auth, 'EDIT', payload.revision);
-  const updated = await save(task, auth, 'EDIT', await content(payload, scope.requesterId));
+  const updated = await save(task, auth, 'EDIT', await content(payload, scope.requesterId, task));
   return detail(updated, auth, scope);
 }
 
@@ -182,8 +190,10 @@ async function assignees({ designTeamId, search }, auth) {
 }
 
 async function checkOutputs(task, outputs, uploader) {
+  if (!outputs?.length) throw invalid('Provide at least one file');
   const kinds = new Set(outputs.map(file => file.kind));
-  if (kinds.size !== task.requestedOutputs.length || !task.requestedOutputs.every(kind => kinds.has(kind))) {
+  if (task.requestedOutputs?.length && (kinds.size !== task.requestedOutputs.length
+    || !task.requestedOutputs.every(kind => kinds.has(kind)))) {
     throw invalid('Provide files for all requested output types');
   }
   if (new Set(outputs.map(file => String(file.assetId))).size !== outputs.length) throw invalid('Duplicate output asset');
@@ -210,9 +220,13 @@ async function transitionPatch(task, action, payload, actorId) {
     const { outputs, note } = payload;
     await checkOutputs(task, outputs, actorId);
     const assetIds = outputs.map(file => file.assetId);
-    const fields = { submittedAt: now, submittedBy: actorId, status: 'SUBMITTED', note: note || null };
+    const fields = {
+      submittedAt: now, submittedBy: actorId, note: note || null, status: 'APPROVED',
+      approvedAssetId: assetIds[0], approvedAt: now, approvedBy: null,
+    };
     return {
-      ...fields, submittedAssetIds: assetIds, rejectReason: null, rejectedBy: null, rejectedAt: null,
+      ...fields, assignedDesignerId: actorId, assignedAt: task.assignedAt || now,
+      submittedAssetIds: assetIds, rejectReason: null, rejectedBy: null, rejectedAt: null,
       submissions: [...submissions, { ...fields, assetIds, outputs, version: submissions.length + 1 }],
     };
   }
@@ -243,7 +257,7 @@ async function notifyTransition(task, previous, actorAccountId) {
     }
   }
   if (task.status === 'REJECTED') recipients.push(notify(task.assignedDesignerId, 'REJECTED', 'Idea needs revisions'));
-  if (task.status === 'APPROVED') recipients.push(notify(task.requestedByAccountId, 'APPROVED', 'Idea approved'));
+  if (task.status === 'APPROVED') recipients.push(notify(task.requestedByAccountId, 'APPROVED', 'Idea completed'));
   if (task.status === 'CANCELLED') {
     for (const recipient of unique([task.assignedDesignerId, task.requestedByAccountId])) {
       recipients.push(notify(recipient, 'CANCELLED', 'Idea cancelled'));
@@ -257,10 +271,10 @@ async function transition(task, action, payload, auth) {
   const patch = await transitionPatch(task, action, payload, auth.accountId);
   const updated = await save(task, auth, action, patch, payload.rejectReason || payload.cancelReason);
   const warnings = [];
-  if (action === 'APPROVE') {
+  if (updated.status === 'APPROVED') {
     try {
       await workScore.recordDesignSubmissionScore({
-        ...designScoreInput(updated, updated.submissions.at(-1)), scoredBy: auth.accountId,
+        ...designScoreInput(updated, updated.submissions.at(-1)), scoredBy: toId(updated.approvedBy),
       });
     } catch (error) {
       logger.error('design_work_score_creation_failed', { taskId: toId(updated), error });

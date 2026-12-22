@@ -64,7 +64,8 @@ function ideaAccessFilter(scope = {}) {
   if (scope.ownerTeamIds?.length) grants.push({ ownerTeamId: { $in: scope.ownerTeamIds.map(toObjectId) } });
   if (scope.designTeamIds?.length) grants.push({ designTeamId: { $in: scope.designTeamIds.map(toObjectId) } });
   if (scope.workerId && scope.workerTeamIds?.length) grants.push({
-    assignedDesignerId: toObjectId(scope.workerId), designTeamId: { $in: scope.workerTeamIds.map(toObjectId) },
+    designTeamId: { $in: scope.workerTeamIds.map(toObjectId) },
+    $or: [{ assignedDesignerId: toObjectId(scope.workerId) }, { assignedDesignerId: null, status: 'REQUESTED' }],
   });
   return grants.length ? { $and: [{ $or: grants }] } : emptyFilter();
 }
@@ -82,7 +83,11 @@ function buildFilter(query = {}) {
   ] }];
   if (query.batchSearch) (filter.$and ??= []).push(batchFilter(query.batchSearch));
   if (query.status) filter.status = query.status;
-  if (query.salesChannelCode) filter['listingSnapshot.salesChannelCode'] = query.salesChannelCode;
+  if (query.salesChannelCode) {
+    // Earlier team Ideas have no channel and remain visible in both queues.
+    if (teamIdea) filter.salesChannelCode = { $in: [query.salesChannelCode, null] };
+    else filter['listingSnapshot.salesChannelCode'] = query.salesChannelCode;
+  }
   if (query.taskType) filter.taskType = query.taskType;
   if (query.priority) filter.priority = query.priority;
   if (query.psdStatus) filter['listingSnapshot.psdStatus'] = query.psdStatus;
@@ -609,7 +614,7 @@ async function findIdeaAssetLinks(assetId, scope) {
   return DesignTask.find({
     taskType: 'IDEA', ideaScope: 'TEAM', ...ideaAccessFilter(scope),
     $or: [{ referenceAssetIds: assetId }, { 'submissions.assetIds': assetId }],
-  }).select('ownerTeamId designTeamId requestedByAccountId assignedDesignerId referenceAssetIds submissions.assetIds submissions.status').lean();
+  }).select('status ownerTeamId designTeamId requestedByAccountId assignedDesignerId referenceAssetIds submissions.assetIds submissions.status').lean();
 }
 
 function findTaskReferencingAsset(assetId, query) {

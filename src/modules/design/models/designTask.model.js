@@ -158,6 +158,7 @@ function isTeamIdea() {
 }
 
 const designTaskSchema = new Schema({
+  salesChannelCode: { type: String, enum: ['AMAZON', 'ETSY'], immutable: true },
   ideaScope: {
     type: String, enum: ['TEAM'],
     validate() { return isTeamIdea.call(this) && !this.listingId && !this.shopId; },
@@ -172,9 +173,8 @@ const designTaskSchema = new Schema({
   cancelReason: String,
   requestedOutputs: {
     type: [{ type: String, enum: ideaOutputKinds }],
-    default: undefined,
-    required: isTeamIdea,
-    validate: (values) => values.length > 0 && values.length === new Set(values).size,
+    default() { return isTeamIdea.call(this) ? [] : undefined; },
+    validate: (values) => values.length === new Set(values).size,
   },
   history: {
     type: [new Schema({
@@ -212,7 +212,6 @@ const designTaskSchema = new Schema({
   productTypeGroupId: {
     type: Schema.Types.ObjectId,
     ref: 'ProductTypeGroup',
-    required: isTeamIdea,
     default: null,
   },
   internalTemplateId: {

@@ -32,9 +32,9 @@ Expected output types:
 PSD_TEMPLATE | MOCKUP | PNG_ASSET | IDEA
 ```
 
-Team Ideas use `taskType=IDEA` and `ideaScope=TEAM`. The authenticated requester and owner team keep ownership when a different team handles design. The requester can edit or cancel during REQUESTED. A lead can assign or reassign until work starts. Each revision is conditional on the previous revision, status and assignee. Only the latest submitted version can be approved or rejected. Rejection preserves the assignee and every version. APPROVED and CANCELLED are terminal.
+Team Ideas use `taskType=IDEA` and `ideaScope=TEAM`. The authenticated requester and owner team keep ownership when a different team handles design. The requester can edit or cancel during REQUESTED. Eligible workers in the receiving team can deliver directly from REQUESTED. The first successful submission sets the assignee and completes the task as APPROVED without a separate review. Each write checks revision, status and assignee. APPROVED and CANCELLED are terminal.
 
-The separate `requestedOutputs` array accepts PSD, PNG and MOCKUP. One representative approved asset identifies the whole accepted submission for Work Score. The team Idea workflow never writes a Listing or runs Production. For access, payloads and file rules see [Idea Phase 1](IDEA_PHASE_1.md).
+A brief is sufficient when each team has a single option. If an existing request specifies output kinds, the delivery must include each of them. The first file represents the entire delivery for Work Score. The team Idea workflow never writes a Listing or runs Production. For access, payloads and file rules see [Idea Phase 1](IDEA_PHASE_1.md).
 
 Listing-based tasks target one Listing. Legacy `IDEA` requires a brief. `CLONE` requires a source Listing or source Internal Template; its `listingId` remains the target Listing in V1. Reference Media ids are validated before creation.
 

@@ -52,9 +52,19 @@ test('legacy own-scope designers only work their assigned Ideas in a current tea
   expect(canReadIdea({ ...task, designTeamId: 'other' }, scope)).toBe(false);
 });
 
+test.each([designer, auth('worker', { scopeType: 'own', scopeId: null, permissions: ['DESIGN:WORK'] }),
+  { accountId: 'worker', permissions: ['DESIGN:WORK'] }])('a team member can complete available requests only in their current team', async actor => {
+  const scope = await resolveIdeaScope(actor);
+  const open = { ...task, assignedDesignerId: null };
+  expect(allowedIdeaActions(open, actor, scope)).toEqual(['SUBMIT']);
+  expect(canReadIdea({ ...open, designTeamId: 'other' }, scope)).toBe(false);
+  expect(canReadIdea({ ...open, status: 'CANCELLED' }, scope)).toBe(false);
+  expect(canReadIdea({ ...open, status: 'APPROVED', assignedDesignerId: 'other' }, scope)).toBe(false);
+});
+
 test('assigned designer needs live membership and cannot see peers through bundled READ', async () => {
   const scope = await resolveIdeaScope(designer);
-  expect(allowedIdeaActions({ ...task, status: 'ASSIGNED' }, designer, scope)).toEqual(['START']);
+  expect(allowedIdeaActions({ ...task, status: 'ASSIGNED' }, designer, scope)).toEqual(['START', 'SUBMIT']);
   expect(canReadIdea({ ...task, assignedDesignerId: 'other' }, scope)).toBe(false);
   organization.listAccountOrganizationSummaries.mockResolvedValue([]);
   expect(canReadIdea(task, await resolveIdeaScope(designer))).toBe(false);

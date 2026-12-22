@@ -10,7 +10,7 @@ describe('DesignTask model', () => {
     const task = new DesignTask({ taskType: 'IDEA', ideaScope: 'TEAM' });
     expect(task.revision).toBe(0);
     await expect(task.validate()).rejects.toMatchObject({ errors: expect.objectContaining(Object.fromEntries([
-      'requestedByAccountId', 'ownerTeamId', 'designTeamId', 'title', 'brief', 'productTypeGroupId', 'requestedOutputs',
+      'requestedByAccountId', 'ownerTeamId', 'designTeamId', 'title', 'brief',
     ].map(key => [key, expect.anything()]))) });
   });
   test('defaults priority to NORMAL, status to REQUESTED, and submissions to empty list', () => {
