@@ -66,15 +66,19 @@ route() {
 https() {
   curl -fsS --max-time 5 --resolve ecomatrix.lngmerch.co:443:127.0.0.1 "$@"
 }
-wait_slot() {
-  local expected=$1 i
+wait_route() {
+  # During a graceful reload consecutive connections can hit different Nginx workers.
+  local expected=$1 i stable=false
   for i in {1..10}; do
     if https -D - -o /dev/null "$url/health" | tr -d '\r' | awk -v expected="$expected" '
       BEGIN { slot = "combined" }
       /^HTTP\// { status = $2 }
       tolower($1) == "x-lng-slot:" { slot = $2 }
-      END { exit (status != 200 || slot != expected) }'; then
-      return 0
+      END { exit (status != 200 || slot != expected) }' && probe; then
+      if $stable; then return 0; fi
+      stable=true
+    else
+      stable=false
     fi
     sleep 1
   done
@@ -115,7 +119,7 @@ rollback() {
   if $switched; then
     curl -fsS --retry-connrefused --retry 20 --retry-delay 1 --max-time 3 "http://127.0.0.1:$oldPort/health" >/dev/null &&
       cp .site-before "$site" && cp .upstream-before "$upstream" && route &&
-      wait_slot "$oldSlot" && probe || restored=false
+      wait_route "$oldSlot" || restored=false
   fi
   if $restored; then
     link_current "$old" || failed=true
@@ -144,8 +148,7 @@ switched=true
 printf 'upstream lng_web_backend {\n    server 127.0.0.1:%s max_fails=0;\n}\n' "$port" > "$upstream"
 sed -i 's|proxy_pass http://127.0.0.1:3000/health;|proxy_pass http://lng_web_backend/health;|' "$site"
 route
-wait_slot "$slot"
-probe
+wait_route "$slot"
 replacing=true
 if [[ "$oldSlot" == combined ]]; then
   pm2 delete "$oldApi"
@@ -175,7 +178,7 @@ while true; do
   sleep 2
 done
 timeout 25 node "$health" dependencies "$since" >/dev/null
-wait_slot "$slot"
+wait_route "$slot"
 pm2 jlist | node "$health" pm2 "$slot" "$oldApi" "$pid" "$workerPid" "$schedulerPid"
 link_current "$release"
 ln -sfn "$old" "$base/previous.next"

@@ -9,7 +9,11 @@ test -z "$(ss -Hlt 'sport = :24371 or sport = :24372 or sport = :24373')"
 cleanup() {
   rc=$?
   trap - EXIT
-  if [[ $rc != 0 ]]; then tail -22 "$tmp/trace" || true; fi
+  if [[ $rc != 0 ]]; then
+    tail -n 180 "$tmp/trace" || true
+    tail -n 20 "$tmp/nginx.log" || true
+    tail -n 20 "$tmp/access.log" || true
+  fi
   if [[ -f "$tmp/poll.pid" ]]; then kill "$(cat "$tmp/poll.pid")" 2>/dev/null || true; fi
   if [[ -f "$tmp/nginx.pid" ]]; then nginx -p "$tmp" -c nginx.conf -s quit; fi
   if [[ -f "$PM2_HOME/pm2.pid" ]]; then pm2 kill >/dev/null; fi
@@ -54,6 +58,11 @@ if (['combined','api'].includes(role)) {
     if (req.url.startsWith('/socket.io/')) return res.end('0{"sid":"probe"}');
     if (req.url==='/api/mapping/health' && fs.existsSync('unready')) res.statusCode=503;
     if (req.url==='/api/mapping/health' && fs.existsSync('fail') && fs.existsSync('.ready-scheduler')) res.statusCode=503;
+    // A draining Nginx worker can still serve one failed request after the slot header changes.
+    if (req.url==='/api/mapping/health' && fs.existsSync('transient') && fs.existsSync('../test-failed/.ready-scheduler')) {
+      fs.unlinkSync('transient');
+      res.statusCode=503;
+    }
     if (req.url==='/api/orders') res.statusCode=502;
     res.end(slot||'combined');
   });
@@ -107,8 +116,9 @@ switch first
 test "$(curl -fsS "$url")" = green
 switch second
 test "$(curl -fsS "$url")" = blue
-touch live/releases/test-failed/fail
+touch live/releases/test-failed/fail live/releases/test-second/transient
 if switch failed; then echo 'expected rollback' >&2; exit 1; fi
+test ! -f live/releases/test-second/transient
 test "$(curl -fsS "$url")" = blue
 test "$(readlink -e live/current)" = "$tmp/live/releases/test-second"
 pm2 jlist | node -e '
