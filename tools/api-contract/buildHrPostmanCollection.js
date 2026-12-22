@@ -152,7 +152,9 @@ function requestFor(route) {
     url: { raw, host: [oid('baseUrl')], path: renderedPath.split('/').filter(Boolean), ...(query.length && { query }), ...(variable.length && { variable }) },
   };
   if (route.authenticated) request.auth = { type: 'bearer', bearer: [{ key: 'token', value: oid('accessToken'), type: 'string' }] };
-  if (route.path.endsWith('/avatar') && route.method === 'POST') {
+  if (route.method === 'POST' && (
+    route.path.endsWith('/avatar') || route.path.endsWith('/attachments/upload')
+  )) {
     request.body = { mode: 'formdata', formdata: [{ key: 'file', type: 'file', src: [] }] };
   } else if (Object.hasOwn(bodyByRoute, routeId(route))) {
     request.header.push({ key: 'Content-Type', value: 'application/json' });
