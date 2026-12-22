@@ -61,16 +61,18 @@ const listRequestsSchema = Joi.object({
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
   profileId: objectId,
+  teamId: objectId,
   status: Joi.string().valid(...Object.values(hrRequestStatuses)),
   year,
 });
 
-const listMyRequestsSchema = listRequestsSchema.fork(['profileId'], (schema) => schema.forbidden());
+const listMyRequestsSchema = listRequestsSchema.fork(['profileId', 'teamId'], (schema) => schema.forbidden());
 const balanceYearQuerySchema = Joi.object({ year: year.required() });
 const listBalancesQuerySchema = Joi.object({
   year: year.default(() => new Date().getFullYear()),
   profileId: objectId,
   leaveType,
+  teamId: objectId,
 });
 const balanceParamsSchema = Joi.object({
   profileId: objectId.required(),
@@ -113,6 +115,8 @@ const carryOverBalancesSchema = Joi.object({
   reason: reason.required(),
 });
 const attachmentSchema = Joi.object({ attachments: attachments.required() });
+const attachmentParamsSchema = requestIdParamsSchema.keys({ mediaId: objectId.required() });
+const attachmentUploadFieldsSchema = Joi.object({ filename: Joi.string().trim().max(255) });
 const refundSchema = Joi.object({
   dateKeys: Joi.array().items(dateKey.required()).unique().min(1).max(366).required(),
   reason: reason.required(),
@@ -121,7 +125,9 @@ const refundSchema = Joi.object({
 module.exports = {
   accrueBalancesSchema,
   adjustBalanceSchema,
+  attachmentParamsSchema,
   attachmentSchema,
+  attachmentUploadFieldsSchema,
   balanceParamsSchema,
   balanceYearQuerySchema,
   createRequestSchema,

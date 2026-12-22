@@ -1,3 +1,5 @@
+const { toApprovalChainDto } = require('./requestApproval.dto');
+
 function toId(value) {
   return value ? String(value._id || value.id || value) : null;
 }
@@ -88,7 +90,7 @@ function toEmployeeDto(request) {
   };
 }
 
-function toLeaveRequestDto(request, { capabilities, requesterOrganization } = {}) {
+function toLeaveRequestDto(request, { capabilities, requesterOrganization, approvalProfiles } = {}) {
   if (!request) return null;
   return {
     id: toId(request),
@@ -121,18 +123,15 @@ function toLeaveRequestDto(request, { capabilities, requesterOrganization } = {}
     reason: request.reason,
     status: request.status,
     currentApprovalLevel: request.currentApprovalLevel ?? 1,
-    approvalChain: (request.approvalChain || []).map((step) => ({
-      level: step.level,
-      approverAccountId: toId(step.approverAccountId),
-      status: step.status,
-      actedByAccountId: toId(step.actedByAccountId),
-      actedAt: step.actedAt || null,
-      comment: step.comment || null,
-    })),
+    approvalChain: toApprovalChainDto(request.approvalChain, approvalProfiles),
     attachments: (request.attachments || []).map((attachment) => ({
       mediaId: attachment.mediaId,
       filename: attachment.filename || null,
       mimeType: attachment.mimeType || null,
+      ...(attachment.uploadedAt ? {
+        uploadedAt: attachment.uploadedAt,
+        downloadUrl: `/api/hr/leave-requests/${toId(request)}/attachments/${attachment.mediaId}`,
+      } : {}),
     })),
     refundedDateKeys: request.refundedDateKeys || [],
     refunds: (request.refunds || []).map((refund) => ({

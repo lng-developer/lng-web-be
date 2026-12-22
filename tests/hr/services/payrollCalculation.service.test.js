@@ -1,4 +1,4 @@
-const { calculatePayrollResult, FORMULA_VERSION } = require('../../../src/modules/hr/services/payrollCalculation.service');
+const { calculateAttendanceSummary, calculatePayrollResult, FORMULA_VERSION } = require('../../../src/modules/hr/services/payrollCalculation.service');
 const { DEFAULT_PAYROLL_SETTINGS } = require('../../../src/modules/hr/services/payrollConfig.service');
 
 const DAY = 10000;
@@ -44,6 +44,30 @@ function calculate(overrides = {}) {
 }
 
 describe('payroll calculation parity', () => {
+  test('summarizes the same payable work as payroll and only counts approved minutes in the period', () => {
+    const input = {
+      month: 7,
+      year: 2026,
+      profile: profile(),
+      attendance: [{ workDateKey: '2026-07-02', status: 'HALF_DAY', workDayValue: 0.5 }],
+      approvedLeave: [{
+        leaveType: 'ANNUAL',
+        workingDateSnapshots: [{ dateKey: '2026-07-02', units: 1 }, { dateKey: '2026-07-03', units: 1 }],
+      }],
+      holidays: [{ dateKey: '2026-07-04', holidayType: 'PUBLIC_HOLIDAY', isWorkDay: false }],
+    };
+
+    expect(calculateAttendanceSummary({
+      ...input,
+      approvedOvertime: [
+        { workDateKey: '2026-07-04', approvedMinutes: 90 },
+        { workDateKey: '2026-07-05', approvedMinutes: null },
+        { workDateKey: '2026-08-01', approvedMinutes: 120 },
+      ],
+    })).toEqual({ payableWorkDays: calculate(input).workUnits / DAY, approvedOvertimeMinutes: 90 });
+    expect(calculate(input).workUnits / DAY).toBe(2);
+  });
+
   test.each([
     ['regular employee', {}, {
       workUnits: 22 * DAY, salaryFromWork: 22000000, grossIncome: 22000000,

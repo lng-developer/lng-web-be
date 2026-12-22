@@ -27,6 +27,7 @@ const attachmentSchema = new mongoose.Schema({
   mediaId: { type: String, required: true, trim: true, maxlength: 200 },
   filename: { type: String, default: null, trim: true, maxlength: 255 },
   mimeType: { type: String, default: null, trim: true, maxlength: 100 },
+  uploadedAt: Date,
 }, { _id: false });
 
 const refundSchema = new mongoose.Schema({

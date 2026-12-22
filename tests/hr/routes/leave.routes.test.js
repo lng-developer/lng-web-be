@@ -1,5 +1,6 @@
 const http = require('http');
 const express = require('express');
+const supertest = require('supertest');
 const errorHandler = require('../../../src/middlewares/errorHandler');
 
 jest.mock('../../../src/modules/auth/public', () => {
@@ -49,6 +50,7 @@ jest.mock('../../../src/modules/hr/services/leave.service', () => ({
   resetBalances: jest.fn(),
   upsertBalance: jest.fn(),
   updateRequest: jest.fn(),
+  uploadAttachment: jest.fn(),
 }));
 
 const service = require('../../../src/modules/hr/services/leave.service');
@@ -96,12 +98,36 @@ function request(server, { method, path, permissions = [], authContext, body }) 
 describe('leave routes', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  test('accepts attachment bytes with leave write permission', async () => {
+    const requestId = '660000000000000000000010';
+    const url = `/leave-requests/${requestId}/attachments/upload`;
+    const bytes = Buffer.from('test attachment');
+    service.uploadAttachment.mockResolvedValue({ id: requestId });
+
+    await supertest(createServer()).post(url)
+      .set('X-Auth-Context', JSON.stringify({ permissions: ['MEDIA:WRITE'] }))
+      .attach('file', bytes, 'note.txt')
+      .expect(403);
+    expect(service.uploadAttachment).not.toHaveBeenCalled();
+
+    await supertest(createServer()).post(url)
+      .set('X-Auth-Context', JSON.stringify({ permissions: ['HR_LEAVE:WRITE'] }))
+      .field('filename', 'Giấy nghỉ.txt')
+      .attach('file', bytes, 'Giấy nghỉ.txt')
+      .expect(200);
+    expect(service.uploadAttachment).toHaveBeenCalledWith(
+      requestId,
+      expect.objectContaining({ originalname: 'Giấy nghỉ.txt', buffer: bytes }),
+      expect.objectContaining({ permissions: ['HR_LEAVE:WRITE'] }),
+    );
+  });
+
   test('allows a team-scoped leave reader to reach the scoped list service', async () => {
     service.listRequests.mockResolvedValue({ items: [], pagination: { page: 1, limit: 20, total: 0 } });
 
     const response = await request(createServer(), {
       method: 'GET',
-      path: '/leave-requests',
+      path: '/leave-requests?teamId=660000000000000000000004',
       authContext: {
         accountId: '660000000000000000000002',
         permissions: [],
@@ -110,7 +136,10 @@ describe('leave routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(service.listRequests).toHaveBeenCalledWith({}, expect.objectContaining({ scopes: expect.any(Array) }));
+    expect(service.listRequests).toHaveBeenCalledWith(
+      { teamId: '660000000000000000000004' },
+      expect.objectContaining({ scopes: expect.any(Array) }),
+    );
   });
 
   test('persists leave quantities only as integer half-day units', async () => {

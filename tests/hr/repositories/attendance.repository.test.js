@@ -96,7 +96,7 @@ describe('attendance repository', () => {
     expect(skip).toHaveBeenCalledWith(20);
   });
 
-  test('casts valid scoped team ids before using them in the aggregate summary', async () => {
+  test('combines the selected team and authorized scopes in the aggregate summary', async () => {
     const teamId = '660000000000000000000004';
     const lean = jest.fn().mockResolvedValue([]);
     const limit = jest.fn().mockReturnValue({ lean });
@@ -105,11 +105,12 @@ describe('attendance repository', () => {
     AttendanceDaily.find.mockReturnValue({ sort });
     AttendanceDaily.aggregate.mockResolvedValue([]);
 
-    await repository.list({ scopeFilters: [{ 'scheduleSnapshot.teamId': teamId }] });
+    await repository.list({ teamId, scopeFilters: [{ 'scheduleSnapshot.teamId': teamId }] });
 
     expect(AttendanceDaily.aggregate).toHaveBeenCalledWith(expect.arrayContaining([
       expect.objectContaining({
         $match: {
+          'scheduleSnapshot.teamId': new mongoose.Types.ObjectId(teamId),
           $and: [{ $or: [{ 'scheduleSnapshot.teamId': expect.any(mongoose.Types.ObjectId) }] }],
         },
       }),

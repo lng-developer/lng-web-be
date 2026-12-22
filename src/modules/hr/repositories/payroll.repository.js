@@ -11,11 +11,31 @@ const PayrollResult = require('../models/payrollResult.model');
 const PayrollRun = require('../models/payrollRun.model');
 const SaturdayRotation = require('../models/saturdayRotation.model');
 
-async function loadCalculationInputs({ month, year, profileIds = [] }, { session } = {}) {
+function payrollMonthBounds(month, year) {
   const dateFrom = `${year}-${String(month).padStart(2, '0')}-01`;
   const nextMonth = month === 12 ? { month: 1, year: year + 1 } : { month: month + 1, year };
   const nextDate = `${nextMonth.year}-${String(nextMonth.month).padStart(2, '0')}-01`;
   const lastDate = new Date(Date.UTC(nextMonth.year, nextMonth.month - 1, 0)).toISOString().slice(0, 10);
+  return { dateFrom, nextDate, lastDate };
+}
+
+async function loadTimeInputs({ month, year, profileIds }, { session } = {}) {
+  const { dateFrom, nextDate, lastDate } = payrollMonthBounds(month, year);
+  const profileId = { $in: profileIds };
+  const workDateKey = { $gte: dateFrom, $lt: nextDate };
+  const [attendance, leave, overtime, holidays] = await Promise.all([
+    AttendanceDaily.find({ profileId, workDateKey }).session(session || null).lean(),
+    LeaveRequest.find({
+      profileId, status: 'APPROVED', startDateKey: { $lte: lastDate }, endDateKey: { $gte: dateFrom },
+    }).session(session || null).lean(),
+    OvertimeRequest.find({ profileId, status: 'APPROVED', workDateKey }).session(session || null).lean(),
+    Holiday.find({ dateKey: workDateKey, isActive: true }).session(session || null).lean(),
+  ]);
+  return { attendance, leave, overtime, holidays };
+}
+
+async function loadCalculationInputs({ month, year, profileIds = [] }, { session } = {}) {
+  const { dateFrom, lastDate } = payrollMonthBounds(month, year);
   const periodStart = new Date(`${dateFrom}T00:00:00.000Z`);
   const periodEnd = new Date(`${lastDate}T23:59:59.999Z`);
   const profileFilter = {
@@ -34,19 +54,12 @@ async function loadCalculationInputs({ month, year, profileIds = [] }, { session
     return { profiles: [], attendance: [], leave: [], overtime: [], holidays: [], rotations: [], adjustments: [] };
   }
 
-  const [attendance, leave, overtime, holidays, rotations, adjustments] = await Promise.all([
-    AttendanceDaily.find({ profileId: { $in: ids }, workDateKey: { $gte: dateFrom, $lt: nextDate } }).session(session || null).lean(),
-    LeaveRequest.find({
-      profileId: { $in: ids }, status: 'APPROVED', startDateKey: { $lte: lastDate }, endDateKey: { $gte: dateFrom },
-    }).session(session || null).lean(),
-    OvertimeRequest.find({
-      profileId: { $in: ids }, status: 'APPROVED', workDateKey: { $gte: dateFrom, $lt: nextDate },
-    }).session(session || null).lean(),
-    Holiday.find({ dateKey: { $gte: dateFrom, $lt: nextDate }, isActive: true }).session(session || null).lean(),
+  const [timeInputs, rotations, adjustments] = await Promise.all([
+    loadTimeInputs({ month, year, profileIds: ids }, { session }),
     SaturdayRotation.find({ month, year, employeeProfileIds: { $in: ids } }).session(session || null).lean(),
     PayrollAdjustment.find({ profileId: { $in: ids }, month, year, status: 'APPROVED' }).session(session || null).lean(),
   ]);
-  return { profiles, attendance, leave, overtime, holidays, rotations, adjustments };
+  return { profiles, ...timeInputs, rotations, adjustments };
 }
 
 async function insertRunWithResults(runPayload, resultPayloads, session) {
@@ -378,6 +391,7 @@ module.exports = {
   listResultsForAccount,
   listRuns,
   loadCalculationInputs,
+  loadTimeInputs,
   markRunPaidWhenComplete,
   replaceDraftResultCalculation,
   transitionResultToPaid,

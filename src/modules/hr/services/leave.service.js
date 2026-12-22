@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const crypto = require('crypto');
+const { Readable } = require('stream');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
@@ -14,6 +15,7 @@ const {
   hrLeaveTypes,
   hrRequestStatuses,
   hrTimePermissions,
+  leaveAttachmentMaxBytes,
 } = require('../constants/hr.constants');
 const {
   toLeaveBalanceDto,
@@ -23,6 +25,7 @@ const {
 const profileRepository = require('../repositories/employeeProfile.repository');
 const repository = require('../repositories/leave.repository');
 const attendanceService = require('./attendance.service');
+const { loadApprovalProfiles } = require('./requestApprovalProfiles.service');
 const scheduleResolver = require('./scheduleResolver.service');
 
 function appError(message, statusCode, code) {
@@ -184,7 +187,7 @@ function canCancelRequestAccess(request, authContext) {
 }
 
 function requestCapabilities(request, authContext) {
-  const canApprove = request.status === hrRequestStatuses.PENDING && canApproveRequest(request, authContext);
+  const canApprove = request.status === hrRequestStatuses.PENDING && canActOnCurrentApprovalStep(request, authContext);
   let canCancel = request.status === hrRequestStatuses.PENDING && isRequester(request, authContext);
   const activeWorkingDates = (request.workingDateSnapshots || [])
     .filter(({ dateKey }) => !(request.refundedDateKeys || []).includes(dateKey));
@@ -199,7 +202,8 @@ function requestCapabilities(request, authContext) {
     approve: canApprove,
     reject: canApprove,
     cancel: canCancel,
-    attach: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext),
+    attach: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext)
+      && hasGlobalPermission(authContext, [hrTimePermissions.LEAVE_WRITE]),
     refund: request.status === hrRequestStatuses.APPROVED
       && request.leaveType === hrLeaveTypes.ANNUAL
       && canApproveRequest(request, authContext)
@@ -440,14 +444,15 @@ async function updateRequest(requestId, payload, authContext = {}) {
   return toLeaveRequestDto(updated);
 }
 
-function requestScopeFilters(authContext, permissions) {
+function leaveScopeFilters(authContext, permissions, { snapshot = false } = {}) {
+  const prefix = snapshot ? 'requesterSnapshot.' : '';
   return (authContext.scopes || []).flatMap((scope) => {
     if (!permissions.some((permission) => (scope.permissions || []).includes(permission))) return [];
     if (scope.scopeType === 'team' && scope.scopeId) {
-      return [{ 'requesterSnapshot.teamId': String(scope.scopeId) }];
+      return [{ [`${prefix}teamId`]: String(scope.scopeId) }];
     }
     if (scope.scopeType === 'department' && scope.scopeId) {
-      return [{ 'requesterSnapshot.departmentId': String(scope.scopeId) }];
+      return [{ [`${prefix}departmentId`]: String(scope.scopeId) }];
     }
     return [];
   });
@@ -457,14 +462,16 @@ async function requestPage(result, authContext) {
   const snapshots = (result.items || []).map((request) => request.requesterSnapshot || {});
   const departmentIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.departmentId)).filter(Boolean))];
   const teamIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.teamId)).filter(Boolean))];
-  const [departments, teams] = await Promise.all([
+  const [departments, teams, approvalProfiles] = await Promise.all([
     organizationPublic.listDepartmentsByIds(departmentIds),
     organizationPublic.listTeamsByIds(teamIds),
+    loadApprovalProfiles(result.items),
   ]);
   const departmentsById = new Map(departments.map((department) => [toId(department), department]));
   const teamsById = new Map(teams.map((team) => [toId(team), team]));
   const page = toPaginatedLeaveRequestsDto(result, (request) => ({
     capabilities: requestCapabilities(request, authContext),
+    approvalProfiles,
     requesterOrganization: {
       department: departmentsById.get(toId(request.requesterSnapshot?.departmentId)) || null,
       team: teamsById.get(toId(request.requesterSnapshot?.teamId)) || null,
@@ -489,7 +496,7 @@ async function listRequests(query = {}, authContext = {}) {
     const result = await repository.listRequests(query);
     return requestPage(result, authContext);
   }
-  const scopeFilters = requestScopeFilters(authContext, permissions);
+  const scopeFilters = leaveScopeFilters(authContext, permissions, { snapshot: true });
   if (!scopeFilters.length) throw forbidden();
   const result = await repository.listRequests({ ...query, scopeFilters });
   return requestPage(result, authContext);
@@ -503,14 +510,21 @@ async function getMyBalances(year, authContext = {}) {
 
 async function listBalances(query = {}, authContext = {}) {
   const permissions = [hrTimePermissions.LEAVE_READ, hrTimePermissions.LEAVE_APPROVE];
-  if (!hasGlobalPermission(authContext, permissions)) {
-    const scopeFilters = buildProfileScopeFilters(authContext, permissions);
-    if (!scopeFilters.length) throw forbidden();
-  }
-  const year = Number(query.year || new Date().getFullYear());
-  const filter = { year };
+  const isGlobal = hasGlobalPermission(authContext, permissions);
+  const scopeFilters = isGlobal ? [] : leaveScopeFilters(authContext, permissions);
+  if (!isGlobal && !scopeFilters.length) throw forbidden();
+  const filter = { year: Number(query.year || new Date().getFullYear()) };
   if (query.profileId) filter.profileId = toId(query.profileId);
   if (query.leaveType) filter.leaveType = query.leaveType;
+  if (query.teamId || !isGlobal) {
+    const profiles = await profileRepository.listIds({
+      teamId: query.teamId,
+      scopeFilters,
+      profileIds: filter.profileId ? [filter.profileId] : undefined,
+    });
+    filter.profileIds = profiles.map(toId);
+    delete filter.profileId;
+  }
   const balances = await repository.listBalances(filter);
   return balances.map(toLeaveBalanceDto);
 }
@@ -712,6 +726,69 @@ async function attachReferences(requestId, payload, authContext = {}) {
   });
 }
 
+async function uploadAttachment(requestId, file, authContext = {}) {
+  const request = await getRequestOrThrow(requestId);
+  if (!isRequester(request, authContext)) throw forbidden();
+  if (request.status !== hrRequestStatuses.PENDING) {
+    throw conflict('Attachments can only be added to a pending request');
+  }
+  if (!Buffer.isBuffer(file?.buffer) || !file.buffer.length || file.buffer.length > leaveAttachmentMaxBytes) {
+    throw invalid('Select a non-empty attachment up to 10 MB');
+  }
+
+  const mediaPublic = require('../../media/public');
+  const ownerId = toId(request);
+  const metadata = { source: 'HR_LEAVE_ATTACHMENT', requestId: ownerId, privateStorage: true };
+  const asset = await mediaPublic.storeAsset({
+    stream: Readable.from(file.buffer),
+    filename: file.originalname,
+    mimeType: file.mimetype?.slice(0, 100) || null,
+    ownerType: 'HR_LEAVE_REQUEST',
+    ownerId,
+    metadata,
+    maxBytes: leaveAttachmentMaxBytes,
+    storageProvider: mediaPublic.getStorageProvider() === 'wasabi' ? 'wasabi' : 'local',
+  });
+  const mediaId = toId(asset);
+
+  try {
+    return await attachReferences(ownerId, { attachments: [{
+      mediaId,
+      filename: asset.originalFilename,
+      mimeType: asset.mimeType,
+      uploadedAt: new Date(),
+    }] }, authContext);
+  } catch (error) {
+    try {
+      const saved = await repository.findRequestById(ownerId);
+      if (saved?.attachments?.some((attachment) => attachment.mediaId === mediaId)) {
+        return toLeaveRequestDto(saved);
+      }
+      await mediaPublic.discardUnattachedAsset(mediaId, metadata, 'HR_LEAVE_ATTACHMENT_NOT_LINKED');
+    } catch (cleanupError) {
+      logger.warn('hr_leave_attachment_cleanup_failed', { requestId: ownerId, mediaId, error: cleanupError });
+    }
+    throw error;
+  }
+}
+
+async function withAttachment(requestId, mediaId, authContext, readFile) {
+  const request = await getRequestOrThrow(requestId);
+  if (!isRequester(request, authContext)
+    && !canAccessSnapshot(authContext, hrTimePermissions.LEAVE_READ, request.requesterSnapshot)
+    && !canApproveRequest(request, authContext)) throw forbidden();
+
+  const attachment = (request.attachments || []).find((entry) => entry.mediaId === mediaId && entry.uploadedAt);
+  if (!attachment) throw notFound('Leave attachment not found');
+
+  const mediaPublic = require('../../media/public');
+  const asset = await mediaPublic.getAsset(mediaId);
+  if (asset.ownerType !== 'HR_LEAVE_REQUEST' || toId(asset.ownerId) !== toId(request)) {
+    throw notFound('Leave attachment not found');
+  }
+  return mediaPublic.withAssetLocalReadFile(mediaId, readFile);
+}
+
 function currentApprovalStep(request) {
   return (request.approvalChain || [])
     .filter((step) => step.status === 'PENDING')
@@ -722,14 +799,16 @@ function isGlobalApprover(authContext) {
   return hasGlobalPermission(authContext, [hrTimePermissions.LEAVE_APPROVE]);
 }
 
-function assertCurrentApprover(request, authContext) {
-  assertCanApprove(request, authContext);
+function canActOnCurrentApprovalStep(request, authContext) {
+  if (!canApproveRequest(request, authContext)) return false;
   const step = currentApprovalStep(request);
-  if (step?.approverAccountId
-    && String(step.approverAccountId) !== String(authContext.accountId)
-    && !isGlobalApprover(authContext)) {
-    throw forbidden();
-  }
+  return !step?.approverAccountId
+    || String(step.approverAccountId) === String(authContext.accountId)
+    || isGlobalApprover(authContext);
+}
+
+function assertCurrentApprover(request, authContext) {
+  if (!canActOnCurrentApprovalStep(request, authContext)) throw forbidden();
 }
 
 function actedStepRetry(request, authContext) {
@@ -1044,4 +1123,6 @@ module.exports = {
   resetBalances,
   upsertBalance,
   updateRequest,
+  uploadAttachment,
+  withAttachment,
 };

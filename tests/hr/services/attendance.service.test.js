@@ -35,6 +35,12 @@ jest.mock('../../../src/modules/hr/repositories/schedule.repository', () => ({
 jest.mock('../../../src/modules/hr/repositories/overtime.repository', () => ({
   countApprovedByProfileIdsAndDateRange: jest.fn(),
 }));
+jest.mock('../../../src/modules/hr/repositories/leave.repository', () => ({ findBalance: jest.fn() }));
+jest.mock('../../../src/modules/hr/repositories/payroll.repository', () => ({ loadTimeInputs: jest.fn() }));
+jest.mock('../../../src/modules/hr/services/payrollConfig.service', () => ({
+  DEFAULT_PAYROLL_SETTINGS: { formulaVersion: 'legacy-v1', workUnitScale: 10000 },
+  getPayrollSettings: jest.fn(),
+}));
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
   getCurrentAccount: jest.fn(),
@@ -48,6 +54,9 @@ const authPublic = require('../../../src/modules/auth/public');
 const auditPublic = require('../../../src/modules/audit/public');
 const profileRepository = require('../../../src/modules/hr/repositories/employeeProfile.repository');
 const repository = require('../../../src/modules/hr/repositories/attendance.repository');
+const leaveRepository = require('../../../src/modules/hr/repositories/leave.repository');
+const payrollRepository = require('../../../src/modules/hr/repositories/payroll.repository');
+const payrollConfig = require('../../../src/modules/hr/services/payrollConfig.service');
 const resolver = require('../../../src/modules/hr/services/scheduleResolver.service');
 const scheduleRepository = require('../../../src/modules/hr/repositories/schedule.repository');
 const overtimeRepository = require('../../../src/modules/hr/repositories/overtime.repository');
@@ -140,6 +149,24 @@ function context(overrides = {}) {
 }
 
 describe('attendance service', () => {
+  test('loads monthly time and annual leave for the signed-in profile only', async () => {
+    profileRepository.findByAccountId.mockResolvedValue({ _id: 'profile-1' });
+    payrollRepository.loadTimeInputs.mockResolvedValue({
+      attendance: [{ workDateKey: '2026-07-02', workDayValue: 0.5 }],
+      leave: [],
+      overtime: [{ workDateKey: '2026-07-02', approvedMinutes: 90 }],
+      holidays: [],
+    });
+    leaveRepository.findBalance.mockResolvedValue({ entitledUnits: 10, usedUnits: 3 });
+    payrollConfig.getPayrollSettings.mockResolvedValue({ workUnitScale: 10000, paidLeaveTypes: ['ANNUAL'] });
+
+    await expect(service.getMyAttendanceSummary({ year: 2026, month: 7 }, { accountId: 'account-1' }))
+      .resolves.toEqual({ payableWorkDays: 0.5, approvedOvertimeMinutes: 90, annualLeaveDays: 3.5 });
+    expect(profileRepository.findByAccountId).toHaveBeenCalledWith('account-1');
+    expect(payrollRepository.loadTimeInputs).toHaveBeenCalledWith({ year: 2026, month: 7, profileIds: ['profile-1'] });
+    expect(leaveRepository.findBalance).toHaveBeenCalledWith('profile-1', 2026, 'ANNUAL');
+  });
+
   afterEach(() => {
     jest.useRealTimers();
     jest.restoreAllMocks();
@@ -581,6 +608,7 @@ describe('attendance service', () => {
     }, auth);
 
     expect(result.capabilities).toEqual({ checkIn: false, checkOut: true });
+    expect(result.currentAttendance).toMatchObject({ workDateKey: '2026-07-18', checkOutAt: null });
     await expect(service.checkIn(auth, { occurredAt: '2026-07-18T23:15:00.000Z' }))
       .rejects.toMatchObject({ code: 'CONFLICT_ERROR', message: 'An attendance record is already open' });
     expect(resolver.resolveWorkContext).not.toHaveBeenCalled();

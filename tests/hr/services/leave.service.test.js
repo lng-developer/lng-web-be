@@ -4,6 +4,8 @@ jest.mock('mongoose', () => ({
 jest.mock('../../../src/modules/hr/repositories/employeeProfile.repository', () => ({
   findByAccountId: jest.fn(),
   findById: jest.fn(),
+  listIds: jest.fn(),
+  listPublicByAccountIds: jest.fn(),
 }));
 jest.mock('../../../src/modules/hr/repositories/leave.repository', () => ({
   accrueBalance: jest.fn(),
@@ -152,6 +154,7 @@ describe('leave service', () => {
     jest.clearAllMocks();
     profileRepository.findByAccountId.mockResolvedValue(profile);
     profileRepository.findById.mockResolvedValue(profile);
+    profileRepository.listPublicByAccountIds.mockResolvedValue([]);
     repository.findOverlappingRequests.mockResolvedValue([]);
     repository.createRequest.mockImplementation(async (payload) => ({ _id: requestId, ...payload }));
     resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => workContext(workDateKey));
@@ -771,8 +774,18 @@ describe('leave service', () => {
   });
 
   test('resolves a transferred requester organization from immutable snapshot IDs', async () => {
+    const assignedStep = { level: 1, approverAccountId: approver.accountId, status: 'PENDING' };
+    profileRepository.listPublicByAccountIds.mockResolvedValue([{
+      accountId: approver.accountId,
+      fullName: 'Leave team leader',
+      employeeCode: 'NV201',
+      status: 'ACTIVE',
+    }]);
     repository.listRequests.mockResolvedValue({
-      items: [pendingRequest(), pendingRequest({ _id: '660000000000000000000011' })],
+      items: [
+        pendingRequest({ approvalChain: [assignedStep] }),
+        pendingRequest({ _id: '660000000000000000000011', approvalChain: [assignedStep] }),
+      ],
       pagination: { page: 1, limit: 20, total: 2 },
     });
 
@@ -789,9 +802,13 @@ describe('leave service', () => {
     expect(organizationPublic.listDepartmentsByIds).toHaveBeenCalledWith([departmentId]);
     expect(organizationPublic.listTeamsByIds).toHaveBeenCalledWith([teamId]);
     expect(organizationPublic.listAccountOrganizationSummaries).not.toHaveBeenCalled();
+    expect(profileRepository.listPublicByAccountIds).toHaveBeenCalledTimes(1);
+    expect(profileRepository.listPublicByAccountIds).toHaveBeenCalledWith([approver.accountId], { includeDeleted: true });
+    expect(result.items[0].approvalChain[0].approver).toEqual({ fullName: 'Leave team leader', employeeCode: 'NV201' });
+    expect(result.items[1].approvalChain[0].approver).toEqual(result.items[0].approvalChain[0].approver);
   });
 
-  test('returns approval capabilities only for a non-self scoped approver and disables terminal actions', async () => {
+  test('shows leave decisions for the current approver and permits the existing global override', async () => {
     const scopedApprover = {
       accountId: approver.accountId,
       permissions: [],
@@ -800,12 +817,20 @@ describe('leave service', () => {
     authPublic.canAccessScope.mockImplementation((_auth, _permission, scope) => (
       scope.scopeType === 'team' && scope.scopeId === teamId
     ));
+    const assignedStep = { level: 1, approverAccountId: scopedApprover.accountId, status: 'PENDING' };
     repository.listRequests.mockResolvedValue({
       items: [
-        pendingRequest({ requesterSnapshot: { ...pendingRequest().requesterSnapshot, accountId } }),
+        pendingRequest({ approvalChain: [assignedStep] }),
         pendingRequest({ _id: '660000000000000000000012', status: 'REJECTED' }),
+        pendingRequest({
+          _id: '660000000000000000000013',
+          approvalChain: [
+            { ...assignedStep, level: 2 },
+            { level: 1, approverAccountId: '660000000000000000000014', status: 'PENDING' },
+          ],
+        }),
       ],
-      pagination: { page: 1, limit: 20, total: 2 },
+      pagination: { page: 1, limit: 20, total: 3 },
     });
 
     const result = await service.listRequests({}, scopedApprover);
@@ -816,6 +841,9 @@ describe('leave service', () => {
     expect(result.items[1].capabilities).toEqual({
       view: true, edit: false, approve: false, reject: false, cancel: false, attach: false, refund: false,
     });
+    expect(result.items[2].capabilities).toMatchObject({ approve: false, reject: false });
+    const globalResult = await service.listRequests({}, approver);
+    expect(globalResult.items[2].capabilities).toMatchObject({ approve: true, reject: true });
   });
 
   test('returns scoped summary counts for the full filtered result set, not the page', async () => {
@@ -843,6 +871,23 @@ describe('leave service', () => {
     expect(repository.listRequests).toHaveBeenCalledWith(expect.objectContaining({
       scopeFilters: [{ 'requesterSnapshot.teamId': teamId }],
     }));
+  });
+
+  test('limits the annual leave balance list to the selected and authorized team', async () => {
+    profileRepository.listIds.mockResolvedValue([{ _id: profileId }]);
+    repository.listBalances.mockResolvedValue([]);
+
+    await service.listBalances({ year: 2026, teamId }, {
+      permissions: [],
+      scopes: [{ scopeType: 'team', scopeId: teamId, permissions: ['HR_LEAVE:READ'] }],
+    });
+
+    expect(profileRepository.listIds).toHaveBeenCalledWith({
+      teamId,
+      scopeFilters: [{ teamId }],
+      profileIds: undefined,
+    });
+    expect(repository.listBalances).toHaveBeenCalledWith({ year: 2026, profileIds: [profileId] });
   });
 
   test('authorizes before returning an already cancelled request', async () => {

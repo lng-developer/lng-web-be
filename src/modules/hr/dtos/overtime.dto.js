@@ -1,3 +1,5 @@
+const { toApprovalChainDto } = require('./requestApproval.dto');
+
 function toId(value) {
   return value ? String(value._id || value.id || value) : null;
 }
@@ -55,7 +57,7 @@ function toEmployeeDto(request) {
   };
 }
 
-function toOvertimeRequestDto(request, { capabilities, requesterOrganization } = {}) {
+function toOvertimeRequestDto(request, { capabilities, requesterOrganization, approvalProfiles } = {}) {
   if (!request) return null;
   return {
     id: toId(request),
@@ -84,14 +86,7 @@ function toOvertimeRequestDto(request, { capabilities, requesterOrganization } =
     reason: request.reason,
     status: request.status,
     currentApprovalLevel: request.currentApprovalLevel ?? 1,
-    approvalChain: (request.approvalChain || []).map((step) => ({
-      level: step.level,
-      approverAccountId: toId(step.approverAccountId),
-      status: step.status,
-      actedByAccountId: toId(step.actedByAccountId),
-      actedAt: step.actedAt || null,
-      comment: step.comment || null,
-    })),
+    approvalChain: toApprovalChainDto(request.approvalChain, approvalProfiles),
     decision: toActorDto(request.decision),
     cancellation: toActorDto(request.cancellation),
     ...(capabilities ? { capabilities } : {}),

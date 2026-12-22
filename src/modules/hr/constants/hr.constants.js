@@ -48,6 +48,12 @@ const hrAttendanceStatuses = Object.freeze({
   REST_DAY: 'REST_DAY',
 });
 
+const hrAttendanceExceptions = Object.freeze({
+  LATE: 'LATE',
+  ABSENT: 'ABSENT',
+  MISSING_CHECK_OUT: 'MISSING_CHECK_OUT',
+});
+
 const hrRequestStatuses = Object.freeze({
   PENDING: 'PENDING',
   APPROVED: 'APPROVED',
@@ -102,8 +108,11 @@ const employeeAvatarReadPermissions = Object.freeze([
   'PRODUCTION:SCALE_ASSIGN', 'PRODUCTION:QC_REVIEW',
 ]);
 
+const leaveAttachmentMaxBytes = 10 * 1024 * 1024;
+
 module.exports = {
   employeeAvatarReadPermissions,
+  hrAttendanceExceptions,
   hrEmployeeStatuses,
   hrEmploymentTypes,
   hrAttendanceStatuses,
@@ -114,4 +123,5 @@ module.exports = {
   hrRequestStatuses,
   hrTimePermissions,
   hrWorkModes,
+  leaveAttachmentMaxBytes,
 };

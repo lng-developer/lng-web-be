@@ -12,6 +12,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { normalizeSearchTerm } = require('../../../shared/utils/search');
 const authPublic = require('../../auth/public');
+const privateAssetOwnerTypes = require('../constants/privateAssetOwnerTypes');
 const repository = require('../repositories/mediaAsset.repository');
 const wasabi = require('./wasabiStorage.service');
 
@@ -517,7 +518,7 @@ async function canReadProductionTaskAsset(asset, authContext = {}) {
 
 async function assertAssetReadAccess(asset, authContext = {}) {
   const ownerType = String(asset.ownerType || '').toUpperCase();
-  if (ownerType === 'EXTERNAL_ORDER_IMPORT') {
+  if (privateAssetOwnerTypes.includes(ownerType)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   if (authPublic.personalSellerAccountId?.(authContext) && (
@@ -610,7 +611,7 @@ async function getAuthorizedDownloadUrl(assetId, authContext, options = {}) {
 
 async function getPublicAssetUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
-  if (asset.ownerType === 'EXTERNAL_ORDER_IMPORT') return null;
+  if (privateAssetOwnerTypes.includes(asset.ownerType)) return null;
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
   if (asset.provider === 'cloudinary') return asset.secureUrl || null;
   if (asset.provider === 'wasabi') {
@@ -634,7 +635,9 @@ async function getPublicAssetUrl(assetId, options = {}) {
 async function getPublicDownloadUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
   if (!asset || asset.isDiscarded) return null;
-  if (asset.metadata?.privateStorage) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  if (asset.metadata?.privateStorage || privateAssetOwnerTypes.includes(asset.ownerType)) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
   if (asset.provider === 'cloudinary') return asset.secureUrl || null;
   if (asset.provider === 'wasabi') {
@@ -660,7 +663,7 @@ async function getAssetsByIds(assetIds = [], { summary = false } = {}) {
   const ids = [...new Set((assetIds || []).filter(Boolean).map(String))];
   if (!ids.length) return [];
   if (summary) return repository.findSummariesByIds(ids);
-  return (await repository.findByIds(ids)).filter((asset) => asset.ownerType !== 'EXTERNAL_ORDER_IMPORT');
+  return (await repository.findByIds(ids)).filter((asset) => !privateAssetOwnerTypes.includes(asset.ownerType));
 }
 
 async function findAssetsByProviderAssetIds(provider, providerAssetIds = []) {
@@ -721,7 +724,7 @@ async function readAssetBuffer(assetId) {
 
 async function assertMediaAssetExists(assetId) {
   const mediaAsset = await repository.findById(assetId);
-  if (!mediaAsset || mediaAsset.ownerType === 'EXTERNAL_ORDER_IMPORT') {
+  if (!mediaAsset || privateAssetOwnerTypes.includes(mediaAsset.ownerType)) {
     throw new AppError('Media asset not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
   return mediaAsset;

@@ -199,7 +199,8 @@ Self-service routes resolve the authenticated account's profile; clients cannot 
 | `/employee-profiles`, `/staff-provisioning` | Employee directory, onboarding, and profile lifecycle. |
 | `/work-locations`, `/shifts`, `/shift-assignments`, `/calendar-overrides` | Schedule master data and effective assignments. |
 | `/holidays`, `/saturday-rotations` | Calendar policy. |
-| `/attendance` | Attendance lists, monthly matrix, self check-in/out, and corrections. |
+| `/attendance` | Attendance lists with optional exception filtering, monthly matrix, self check-in/out, and corrections. |
+| `/attendance/me/summary` | For the signed-in employee, returns payable workdays, standard payroll workdays with the calendar-day, Sunday and rostered Saturday-off counts, recorded work minutes, approved overtime minutes, approved leave taken through today within the selected month, and the available annual leave balance for the selected year. |
 | `/leave-balances`, `/leave-requests` | Leave balances and request workflow. |
 | `/overtime-requests` | OT request workflow. |
 | `/payrolls`, `/payroll-adjustments` | Payroll calculation, results, lifecycle, adjustments, export, and email. |

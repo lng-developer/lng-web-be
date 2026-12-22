@@ -8,6 +8,7 @@ jest.mock('../../../src/modules/hr/repositories/overtime.repository', () => ({
 }));
 jest.mock('../../../src/modules/hr/repositories/employeeProfile.repository', () => ({
   findByAccountId: jest.fn(),
+  listPublicByAccountIds: jest.fn(),
 }));
 jest.mock('../../../src/modules/hr/services/scheduleResolver.service', () => ({
   resolveWorkContext: jest.fn(),
@@ -129,6 +130,7 @@ describe('overtime service', () => {
       status: 'ACTIVE',
       isDeleted: false,
     }));
+    profileRepository.listPublicByAccountIds.mockResolvedValue([]);
     scheduleResolver.resolveWorkContext.mockResolvedValue(context());
     repository.findOverlappingRequests.mockResolvedValue([]);
     repository.createRequest.mockImplementation(async (payload) => ({ _id: requestId, ...payload }));
@@ -655,6 +657,7 @@ describe('overtime service', () => {
   });
 
   test('resolves a transferred requester organization from immutable snapshot IDs', async () => {
+    const actingApproverId = '660000000000000000000009';
     const scopedApprover = {
       accountId: approverId,
       permissions: [],
@@ -663,9 +666,24 @@ describe('overtime service', () => {
     authPublic.canAccessScope.mockImplementation((_auth, permission, scope) => (
       permission === 'HR_OVERTIME:APPROVE' && scope.scopeType === 'team' && scope.scopeId === teamId
     ));
+    profileRepository.listPublicByAccountIds.mockResolvedValue([
+      { accountId: approverId, fullName: 'Overtime team leader', employeeCode: 'NV202' },
+      { accountId: actingApproverId, fullName: 'HR manager', employeeCode: 'NV203' },
+    ]);
     repository.listRequests.mockResolvedValue({
-      items: [pendingRequest(), pendingRequest({ _id: '660000000000000000000007', status: 'APPROVED' })],
-      pagination: { page: 1, limit: 20, total: 2 },
+      items: [
+        pendingRequest({ approvalChain: [{ level: 1, approverAccountId: approverId, status: 'PENDING' }] }),
+        pendingRequest({
+          _id: '660000000000000000000007',
+          status: 'APPROVED',
+          approvalChain: [{ level: 1, approverAccountId: approverId, actedByAccountId: actingApproverId, status: 'APPROVED' }],
+        }),
+        pendingRequest({
+          _id: '660000000000000000000008',
+          approvalChain: [{ level: 1, approverAccountId: actingApproverId, status: 'PENDING' }],
+        }),
+      ],
+      pagination: { page: 1, limit: 20, total: 3 },
     });
 
     const result = await service.listRequests({}, scopedApprover);
@@ -681,7 +699,16 @@ describe('overtime service', () => {
     expect(organizationPublic.listDepartmentsByIds).toHaveBeenCalledWith([departmentId]);
     expect(organizationPublic.listTeamsByIds).toHaveBeenCalledWith([teamId]);
     expect(organizationPublic.listAccountOrganizationSummaries).not.toHaveBeenCalled();
+    expect(profileRepository.listPublicByAccountIds).toHaveBeenCalledWith([approverId, actingApproverId], { includeDeleted: true });
+    expect(result.items[0].approvalChain[0].approver).toEqual({ fullName: 'Overtime team leader', employeeCode: 'NV202' });
+    expect(result.items[1].approvalChain[0]).toMatchObject({
+      approver: { fullName: 'Overtime team leader', employeeCode: 'NV202' },
+      actedBy: { fullName: 'HR manager', employeeCode: 'NV203' },
+    });
     expect(result.items[1].capabilities).toEqual({ view: true, edit: false, approve: false, reject: false, cancel: false });
+    expect(result.items[2].capabilities).toMatchObject({ approve: false, reject: false });
+    const globalResult = await service.listRequests({}, approver);
+    expect(globalResult.items[2].capabilities).toMatchObject({ approve: true, reject: true });
   });
 
   test('returns summary counts from the full filtered result set', async () => {

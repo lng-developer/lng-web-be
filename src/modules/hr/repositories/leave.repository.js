@@ -10,6 +10,7 @@ async function findBalance(profileId, year, leaveType, { session } = {}) {
 async function listBalances(filter = {}) {
   const query = {};
   if (filter.profileId) query.profileId = filter.profileId;
+  if (filter.profileIds) query.profileId = { $in: filter.profileIds };
   if (filter.year) query.year = filter.year;
   if (filter.leaveType) query.leaveType = filter.leaveType;
   return LeaveBalance.find(query).sort({ profileId: 1, leaveType: 1 }).lean();
@@ -161,11 +162,13 @@ function buildRequestFilter({
   profileId,
   scopeFilters,
   status,
+  teamId,
   year,
 } = {}) {
   const filter = {};
   if (requestId) filter._id = requestId;
   if (profileId) filter.profileId = profileId;
+  if (teamId) filter['requesterSnapshot.teamId'] = teamId;
   if (leaveType) filter.leaveType = leaveType;
   if (status) filter.status = status;
   if (year) filter.year = year;

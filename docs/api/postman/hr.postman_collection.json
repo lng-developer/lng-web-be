@@ -333,7 +333,7 @@
         {
           "name": "GET /api/hr/attendance",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): HR_ATTENDANCE:READ, HR_ATTENDANCE:MANAGE.",
+            "description": "Bearer token and HR_ATTENDANCE:READ or HR_ATTENDANCE:MANAGE required. The optional exception filter accepts LATE, ABSENT or MISSING_CHECK_OUT.",
             "method": "GET",
             "header": [],
             "url": {
@@ -639,6 +639,29 @@
                   "value": "{{accessToken}}",
                   "type": "string"
                 }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/hr/attendance/me/summary",
+          "request": {
+            "description": "Bearer token required. For the signed-in employee and selected month, returns payableWorkDays, standardWorkDays, workedMinutes, approvedOvertimeMinutes and leaveTakenDays. standardWorkDayBreakdown contains daysInMonth, sundayCount and offSaturdayCount from the employee's rotation. Leave taken counts approved workday portions through today. annualLeaveDays is the available balance for the selected year.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/attendance/me/summary?year=2026&month=8",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "hr", "attendance", "me", "summary"],
+              "query": [
+                { "key": "year", "value": "2026" },
+                { "key": "month", "value": "8" }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{accessToken}}", "type": "string" }
               ]
             }
           }

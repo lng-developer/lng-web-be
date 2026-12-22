@@ -984,15 +984,16 @@ async function findEligibleOpenRecord(profileId, instant) {
   return records.find((record) => isEligibleOpenRecord(record, instant));
 }
 
-async function selfAttendanceCapabilities(profile, instant = new Date()) {
+async function selfAttendanceState(profile, instant = new Date()) {
   const profileId = toId(profile);
-  if (await findEligibleOpenRecord(profileId, instant)) {
-    return { checkIn: false, checkOut: true };
+  const open = await findEligibleOpenRecord(profileId, instant);
+  if (open) {
+    return { capabilities: { checkIn: false, checkOut: true }, record: open };
   }
 
   const context = await resolveContextForInstant(profileId, instant);
   if (!context.isWorkingDay || context.status !== "WORKING_DAY") {
-    return { checkIn: false, checkOut: false };
+    return { capabilities: { checkIn: false, checkOut: false }, record: null };
   }
 
   const current = await repository.findByProfileAndWorkDate(
@@ -1000,8 +1001,8 @@ async function selfAttendanceCapabilities(profile, instant = new Date()) {
     context.workDateKey,
   );
   return {
-    checkIn: canCheckInToRecord(current),
-    checkOut: false,
+    capabilities: { checkIn: canCheckInToRecord(current), checkOut: false },
+    record: current,
   };
 }
 
@@ -1181,13 +1182,17 @@ async function listAttendance(query = {}, authContext = {}) {
   if (query.own) {
     const profile = await getRequiredSelfProfile(authContext);
     const { own: _own, ...safeQuery } = query;
-    const [page, capabilities] = await Promise.all([
+    const [page, state] = await Promise.all([
       repository
         .list({ ...safeQuery, profileId: toId(profile) })
         .then((result) => toAttendancePage(result, authContext, profile)),
-      selfAttendanceCapabilities(profile),
+      selfAttendanceState(profile),
     ]);
-    return { ...page, capabilities };
+    return {
+      ...page,
+      capabilities: state.capabilities,
+      currentAttendance: toAttendanceDto(state.record),
+    };
   }
 
   const permissions = [
@@ -1211,6 +1216,12 @@ async function listAttendance(query = {}, authContext = {}) {
     authContext,
     actorProfile,
   );
+}
+
+async function getMyAttendanceSummary(period, authContext = {}) {
+  const profile = await getRequiredSelfProfile(authContext);
+  const { getAttendanceSummary } = require('./attendanceSummary.service');
+  return getAttendanceSummary(profile, period);
 }
 
 async function listMonthMatrix(query = {}, authContext = {}) {
@@ -1315,7 +1326,7 @@ async function listMonthMatrix(query = {}, authContext = {}) {
     ? await profileRepository.findByAccountId(authContext.accountId)
     : null;
   const items = profiles.items.map((profile) => ({
-    profile: publicProfile(profile),
+    profile: { ...publicProfile(profile), status: profile.status ?? null },
     cells: days.map((dateKey) => {
       const record = recordsByProfileAndDate.get(`${toId(profile)}:${dateKey}`);
       if (!record) {
@@ -1963,6 +1974,7 @@ module.exports = {
   checkOut,
   createManualAttendance,
   deleteAttendance,
+  getMyAttendanceSummary,
   importAttendancePunches,
   listAttendance,
   listMonthMatrix,

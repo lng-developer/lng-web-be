@@ -10,6 +10,7 @@ const {
   listMyAttendanceSchema,
   manualAttendanceSchema,
   monthMatrixSchema,
+  myAttendanceSummarySchema,
   validate,
 } = require('../validators/attendance.validator');
 
@@ -41,6 +42,12 @@ async function listMyAttendance(req, res) {
   res.status(httpStatus.OK).json({ success: true, data: await service.listAttendance({ ...query, own: true }, req.auth) });
 }
 
+async function getMyAttendanceSummary(req, res) {
+  const query = assertValid(myAttendanceSummarySchema, req.query);
+  const data = await service.getMyAttendanceSummary(query, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
 async function listMonthMatrix(req, res) {
   const query = assertValid(monthMatrixSchema, req.query);
   res.status(httpStatus.OK).json({ success: true, data: await service.listMonthMatrix(query, req.auth) });
@@ -68,6 +75,7 @@ module.exports = {
   checkOut,
   createManualAttendance,
   deleteAttendance,
+  getMyAttendanceSummary,
   listAttendance,
   listMonthMatrix,
   listMyAttendance,

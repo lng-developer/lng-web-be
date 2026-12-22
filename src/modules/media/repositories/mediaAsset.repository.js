@@ -6,6 +6,7 @@ const {
 const { normalizePagination, getPaginationOffset } = require('../../../shared/utils/pagination');
 const { rewriteStoredFields } = require('../../../shared/utils/rewriteStoredFields');
 const { compactStoragePath, restoreStoragePath } = require('../utils/storagePath');
+const privateAssetOwnerTypes = require('../constants/privateAssetOwnerTypes');
 
 function writeAssetPath(asset) {
   return process.env.MEDIA_ASSET_DERIVED_PATH_WRITE === 'true' ? compactStoragePath(asset) : asset;
@@ -48,7 +49,7 @@ async function findListingImage({ shopId, sourceUrlHash }) {
 }
 
 async function attachToChat(assetId, ownerId) {
-  return restoreStoragePath(await MediaAsset.findOneAndUpdate({ _id: assetId, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }, { $set: { ownerType: 'CHAT', ownerId } }, {
+  return restoreStoragePath(await MediaAsset.findOneAndUpdate({ _id: assetId, ownerType: { $nin: privateAssetOwnerTypes } }, { $set: { ownerType: 'CHAT', ownerId } }, {
     returnDocument: 'after', runValidators: true,
   }).lean());
 }
@@ -77,7 +78,7 @@ async function findByIds(assetIds = []) {
 }
 
 async function findSummariesByIds(ids) {
-  return MediaAsset.find({ _id: { $in: ids }, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } })
+  return MediaAsset.find({ _id: { $in: ids }, ownerType: { $nin: privateAssetOwnerTypes } })
     .select('originalFilename mimeType size createdAt').lean();
 }
 
@@ -90,13 +91,13 @@ async function findByProviderAssetIds(provider, providerAssetIds = []) {
 async function findIdsByOriginalFilename(search, limit = 5000) {
   const regex = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(search));
   if (!regex) return [];
-  const rows = await MediaAsset.find({ originalFilename: regex, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }).select('_id').limit(limit).lean();
+  const rows = await MediaAsset.find({ originalFilename: regex, ownerType: { $nin: privateAssetOwnerTypes } }).select('_id').limit(limit).lean();
   return rows.map((row) => String(row._id));
 }
 
 async function list(input = {}) {
   const { page, limit } = normalizePagination(input);
-  const query = { $and: [{ ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }] };
+  const query = { $and: [{ ownerType: { $nin: privateAssetOwnerTypes } }] };
   const filename = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(input.q));
   if (filename) query.originalFilename = filename;
 

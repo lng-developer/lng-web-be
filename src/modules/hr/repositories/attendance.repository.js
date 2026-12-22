@@ -3,16 +3,44 @@ const {
   getPaginationOffset,
   normalizePagination,
 } = require("../../../shared/utils/pagination");
-const { hrAttendanceStatuses } = require("../constants/hr.constants");
+const { hrAttendanceExceptions, hrAttendanceStatuses } = require("../constants/hr.constants");
 const AttendanceDaily = require("../models/attendanceDaily.model");
+
+const leaveStatuses = [
+  hrAttendanceStatuses.PAID_LEAVE,
+  hrAttendanceStatuses.UNPAID_LEAVE,
+  hrAttendanceStatuses.SICK_LEAVE,
+  hrAttendanceStatuses.MATERNITY_LEAVE,
+  hrAttendanceStatuses.PATERNITY_LEAVE,
+  hrAttendanceStatuses.MIXED_LEAVE,
+];
+const missingCheckoutExcluded = [
+  hrAttendanceStatuses.ABSENT,
+  hrAttendanceStatuses.HOLIDAY,
+  hrAttendanceStatuses.REST_DAY,
+  ...leaveStatuses,
+];
+
+const exceptionFilters = {
+  [hrAttendanceExceptions.LATE]: { lateMinutes: { $gt: 0 } },
+  [hrAttendanceExceptions.ABSENT]: { status: hrAttendanceStatuses.ABSENT },
+  [hrAttendanceExceptions.MISSING_CHECK_OUT]: {
+    checkInAt: { $ne: null },
+    checkOutAt: null,
+    status: { $nin: missingCheckoutExcluded },
+  },
+};
+
+function castScopeId(value) {
+  return mongoose.isValidObjectId(value) ? new mongoose.Types.ObjectId(value) : value;
+}
 
 function castScopeFilters(scopeFilters = []) {
   return scopeFilters.map((scopeFilter) => Object.fromEntries(
     Object.entries(scopeFilter).map(([field, value]) => [
       field,
-      (field === "scheduleSnapshot.teamId" || field === "scheduleSnapshot.departmentId") &&
-      mongoose.isValidObjectId(value)
-        ? new mongoose.Types.ObjectId(value)
+      field === "scheduleSnapshot.teamId" || field === "scheduleSnapshot.departmentId"
+        ? castScopeId(value)
         : value,
     ]),
   ));
@@ -21,14 +49,17 @@ function castScopeFilters(scopeFilters = []) {
 function buildFilter({
   dateFrom,
   dateTo,
+  exception,
   exceptionsOnly,
   lateOnly,
   profileId,
   scopeFilters,
   status,
+  teamId,
 } = {}) {
   const filter = {};
   if (profileId) filter.profileId = profileId;
+  if (teamId) filter["scheduleSnapshot.teamId"] = castScopeId(teamId);
   if (status) filter.status = status;
   if (dateFrom || dateTo) {
     filter.workDateKey = {};
@@ -37,6 +68,7 @@ function buildFilter({
   }
   const clauses = [];
   if (scopeFilters?.length) clauses.push({ $or: castScopeFilters(scopeFilters) });
+  if (Object.hasOwn(exceptionFilters, exception)) clauses.push(exceptionFilters[exception]);
   if (exceptionsOnly) {
     clauses.push({
       $or: [
@@ -261,20 +293,6 @@ async function updateLeaveProjection(
 }
 
 async function aggregateDashboard(workDateKey) {
-  const leaveStatuses = [
-    hrAttendanceStatuses.PAID_LEAVE,
-    hrAttendanceStatuses.UNPAID_LEAVE,
-    hrAttendanceStatuses.SICK_LEAVE,
-    hrAttendanceStatuses.MATERNITY_LEAVE,
-    hrAttendanceStatuses.PATERNITY_LEAVE,
-    hrAttendanceStatuses.MIXED_LEAVE,
-  ];
-  const missingCheckoutExcluded = [
-    hrAttendanceStatuses.ABSENT,
-    hrAttendanceStatuses.HOLIDAY,
-    hrAttendanceStatuses.REST_DAY,
-    ...leaveStatuses,
-  ];
   const [row = {}] = await AttendanceDaily.aggregate([
     { $match: { workDateKey } },
     {
@@ -309,7 +327,7 @@ async function aggregateDashboard(workDateKey) {
             $cond: [
               {
                 $and: [
-                  { $ne: ["$checkInAt", null] },
+                  { $ne: [{ $ifNull: ["$checkInAt", null] }, null] },
                   { $eq: [{ $ifNull: ["$checkOutAt", null] }, null] },
                   { $not: [{ $in: ["$status", missingCheckoutExcluded] }] },
                 ],

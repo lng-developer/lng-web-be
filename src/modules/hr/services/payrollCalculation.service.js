@@ -133,14 +133,18 @@ function normalizeHolidays(records, profile, month, year) {
   })).sort((left, right) => left.workDateKey.localeCompare(right.workDateKey));
 }
 
-function normalizeOvertime(records, profile, month, year) {
+function payableOvertimeRequests(records, profile, month, year) {
   const periodPrefix = `${year}-${String(month).padStart(2, '0')}-`;
   return (records || []).filter((request) => (
     request.workDateKey?.startsWith(periodPrefix)
     && isEmployed(profile, request.workDateKey)
     && Number.isInteger(request.approvedMinutes)
     && request.approvedMinutes > 0
-  )).map((request) => {
+  ));
+}
+
+function normalizeOvertime(records, profile, month, year) {
+  return payableOvertimeRequests(records, profile, month, year).map((request) => {
     const allocation = resolveApprovedRateMinutes(request);
     return {
       requestId: toId(request),
@@ -165,6 +169,34 @@ function normalizeAdjustments(records) {
     .sort((left, right) => String(left.adjustmentId).localeCompare(String(right.adjustmentId)));
 }
 
+function payableWorkUnitsByDate(attendance, leaves, holidays, workUnitScale) {
+  const workByDate = new Map(attendance.map((record) => [record.workDateKey, record.workUnits]));
+  for (const leave of leaves) {
+    if (!leave.paid) continue;
+    const leaveUnits = Math.round((leave.units / 2) * workUnitScale);
+    workByDate.set(leave.workDateKey, Math.max(workByDate.get(leave.workDateKey) || 0, leaveUnits));
+  }
+  for (const holiday of holidays) {
+    workByDate.set(holiday.workDateKey, Math.max(workByDate.get(holiday.workDateKey) || 0, workUnitScale));
+  }
+  return workByDate;
+}
+
+function calculateAttendanceSummary({
+  month, year, profile, attendance, approvedLeave, approvedOvertime, holidays,
+}, settings = DEFAULT_PAYROLL_SETTINGS) {
+  const workByDate = payableWorkUnitsByDate(
+    normalizeAttendance(attendance, profile, month, year, settings),
+    normalizeLeave(approvedLeave, profile, month, year, settings),
+    normalizeHolidays(holidays, profile, month, year),
+    settings.workUnitScale,
+  );
+  const workUnits = Array.from(workByDate.values()).reduce((sum, units) => sum + units, 0);
+  const approvedOvertimeMinutes = payableOvertimeRequests(approvedOvertime, profile, month, year)
+    .reduce((sum, request) => sum + request.approvedMinutes, 0);
+  return { payableWorkDays: workUnits / settings.workUnitScale, approvedOvertimeMinutes };
+}
+
 function calculatePayrollResult({
   month, year, profile, standardWorkDays, attendance = [], approvedLeave = [],
   approvedOvertime = [], holidays = [], adjustments = [], rotationOffDateKeys = [],
@@ -178,16 +210,9 @@ function calculatePayrollResult({
   const normalizedHolidays = normalizeHolidays(holidays, profile, month, year);
   const normalizedOvertime = normalizeOvertime(approvedOvertime, profile, month, year);
   const normalizedAdjustments = normalizeAdjustments(adjustments);
-
-  const workByDate = new Map(normalizedAttendance.map((record) => [record.workDateKey, record.workUnits]));
-  for (const leave of normalizedLeave) {
-    if (!leave.paid) continue;
-    const leaveUnits = Math.round((leave.units / 2) * settings.workUnitScale);
-    workByDate.set(leave.workDateKey, Math.max(workByDate.get(leave.workDateKey) || 0, leaveUnits));
-  }
-  for (const holiday of normalizedHolidays) {
-    workByDate.set(holiday.workDateKey, Math.max(workByDate.get(holiday.workDateKey) || 0, settings.workUnitScale));
-  }
+  const workByDate = payableWorkUnitsByDate(
+    normalizedAttendance, normalizedLeave, normalizedHolidays, settings.workUnitScale,
+  );
 
   let probationWorkUnits = 0;
   let officialWorkUnits = 0;
@@ -299,5 +324,6 @@ function calculatePayrollResult({
 module.exports = {
   FORMULA_VERSION,
   WORK_UNIT_SCALE,
+  calculateAttendanceSummary,
   calculatePayrollResult,
 };

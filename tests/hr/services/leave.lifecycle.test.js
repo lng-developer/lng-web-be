@@ -1,5 +1,8 @@
 const mongoose = require('mongoose');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
+const fs = require('fs/promises');
+const os = require('os');
+const path = require('path');
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
@@ -246,8 +249,18 @@ describe('leave persisted lifecycle', () => {
   });
 
   test('returns attach and refund capabilities from persisted leave lifecycle state', async () => {
-    const pending = await seedRequest({ dateKey: '2026-12-15' });
-    const approvedAnnual = await seedRequest({ dateKeys: ['2026-12-16', '2026-12-17'] });
+    await EmployeeProfile.create([
+      { accountId: ids.approver, employeeCode: 'T5-HR', fullName: 'HR Manager' },
+      { accountId: ids.nextApprover, employeeCode: 'T5-LEAD', fullName: 'Previous Team Leader', isDeleted: true },
+    ]);
+    const pending = await seedRequest({
+      dateKey: '2026-12-15',
+      approvalChain: [{ level: 1, approverAccountId: ids.approver, status: 'PENDING' }],
+    });
+    const approvedAnnual = await seedRequest({
+      dateKeys: ['2026-12-16', '2026-12-17'],
+      approvalChain: [{ level: 1, approverAccountId: ids.nextApprover, status: 'PENDING' }],
+    });
     const singleDayApproved = await seedRequest({ dateKey: '2026-12-18' });
     await LeaveBalance.create({
       profileId: ids.profile, year: 2026, leaveType: 'ANNUAL', entitledUnits: 24,
@@ -264,6 +277,14 @@ describe('leave persisted lifecycle', () => {
     expect(pendingOwnRequest.capabilities).toMatchObject({ attach: true, refund: false });
     expect(approvedAnnualRequest.capabilities).toMatchObject({ attach: false, refund: true });
     expect(singleDayApprovedRequest.capabilities.refund).toBe(false);
+    expect(pendingOwnRequest.approvalChain[0]).toMatchObject({
+      approver: { fullName: 'HR Manager', employeeCode: 'T5-HR' },
+      actedBy: null,
+    });
+    expect(approvedAnnualRequest.approvalChain[0]).toMatchObject({
+      approver: { fullName: 'Previous Team Leader', employeeCode: 'T5-LEAD' },
+      actedBy: { fullName: 'HR Manager', employeeCode: 'T5-HR' },
+    });
   });
 
   test('approval consumes a pre-migration balance that has no carried-over field', async () => {
@@ -661,6 +682,47 @@ describe('leave persisted lifecycle', () => {
     expect(audits[0].metadata).toEqual({ profileId: String(ids.profile), attachmentCount: 1 });
     expect(JSON.stringify(audits)).not.toMatch(/media-leave-1|medical-note\.pdf|application\/pdf/);
     expect(JSON.stringify(saved.attachments)).not.toContain('uploads');
+  });
+
+  test('uploads real bytes and serves them only through authorized leave access', async () => {
+    const mediaService = require('../../../src/modules/media/services/mediaAsset.service');
+    const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'leave-attachment-test-'));
+    const oldRoot = process.env.MEDIA_STORAGE_ROOT;
+    const oldProvider = process.env.MEDIA_STORAGE_PROVIDER;
+    process.env.MEDIA_STORAGE_ROOT = storageRoot;
+    process.env.MEDIA_STORAGE_PROVIDER = 'local';
+    try {
+      const requestId = String((await seedRequest())._id);
+      const bytes = Buffer.from('Synthetic leave attachment');
+      const file = { buffer: bytes, originalname: 'note.txt', mimetype: 'text/plain' };
+      await expect(service.uploadAttachment(requestId, file, approverAuth)).rejects.toMatchObject({ statusCode: 403 });
+      const uploaded = await service.uploadAttachment(requestId, file, requesterAuth);
+      const [attachment] = uploaded.attachments;
+      expect(attachment).toMatchObject({
+        filename: 'note.txt',
+        downloadUrl: `/api/hr/leave-requests/${requestId}/attachments/${attachment.mediaId}`,
+      });
+      const scopedReader = {
+        accountId: String(ids.approver),
+        scopes: [{ scopeType: 'team', scopeId: String(ids.team), permissions: ['HR_LEAVE:READ'] }],
+      };
+      authPublic.canAccessScope.mockImplementation((auth, permission, scope) =>
+        auth.permissions?.includes(permission)
+        || auth.scopes?.some((grant) => grant.scopeId === scope.scopeId && grant.permissions.includes(permission)));
+      const readFile = ({ localPath }) => fs.readFile(localPath);
+      await expect(service.withAttachment(requestId, attachment.mediaId, scopedReader, readFile)).resolves.toEqual(bytes);
+      const mediaReader = { accountId: String(ids.nextApprover), permissions: ['MEDIA:READ'] };
+      await expect(service.withAttachment(requestId, attachment.mediaId, mediaReader, readFile)).rejects.toMatchObject({ statusCode: 403 });
+      await expect(mediaService.getAuthorizedAsset(attachment.mediaId, mediaReader)).rejects.toMatchObject({ statusCode: 403 });
+      await expect(mediaService.getPublicAssetUrl(attachment.mediaId)).resolves.toBeNull();
+      await expect(mediaService.listAssets({ ownerType: 'HR_LEAVE_REQUEST' })).resolves.toMatchObject({ items: [] });
+    } finally {
+      if (oldRoot === undefined) delete process.env.MEDIA_STORAGE_ROOT;
+      else process.env.MEDIA_STORAGE_ROOT = oldRoot;
+      if (oldProvider === undefined) delete process.env.MEDIA_STORAGE_PROVIDER;
+      else process.env.MEDIA_STORAGE_PROVIDER = oldProvider;
+      await fs.rm(storageRoot, { recursive: true, force: true });
+    }
   });
 
   test('attachment persistence rolls back with audit failure and retry stores one attachment and event', async () => {
