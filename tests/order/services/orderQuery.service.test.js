@@ -1,3 +1,12 @@
+jest.mock('../../../src/modules/order/repositories/orderSearch.repository', () => ({
+  findOrders: async () => [],
+  findItems: async () => [{ _id: '660000000000000000000401', orderId: '660000000000000000000301' }],
+}));
+
+jest.mock('../../../src/modules/vendorSubmission/public', () => ({
+  findBatchReferences: async () => [],
+}));
+
 jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
   findById: jest.fn(),
   list: jest.fn(),
@@ -45,6 +54,7 @@ jest.mock('../../../src/modules/customization/public', () => ({
 }));
 
 jest.mock('../../../src/modules/mapping/public', () => ({
+  findVendorReferences: async () => [],
   getFulfillmentPlanForOrderItem: jest.fn(),
   listFulfillmentPlansByOrderItemIds: jest.fn(),
 }));
@@ -55,6 +65,7 @@ jest.mock('../../../src/modules/production/public', () => ({
 }));
 
 jest.mock('../../../src/modules/shipment/public', () => ({
+  findBatchReferences: async () => [],
   listSummariesByOrderItemIds: jest.fn(),
 }));
 
@@ -63,6 +74,7 @@ jest.mock('../../../src/modules/finance/public', () => ({
 }));
 
 jest.mock('../../../src/modules/catalog/public', () => ({
+  findExternalListingIds: async () => [],
   getListingById: jest.fn(),
   getListingsByIds: jest.fn(),
   getListingSummariesByIds: jest.fn(),
@@ -390,7 +402,7 @@ describe('orderQuery.service summary and expanded reads', () => {
     orderRepository.listWorkbench.mockResolvedValueOnce(source);
     await service.listOrderWorkbench(query, auth, { forceSourceRead: true });
     expect(orderRepository.listWorkbench).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      page: 1, limit: 100, stageCandidates: true, shopIds: [shopId], search: 'test',
+      page: 1, limit: 100, stageCandidates: true, shopIds: [shopId], searchReferences: [{ orderId, orderItemId: itemId, value: 'test' }],
     }));
     expect(orderRepository.listWorkbench).toHaveBeenNthCalledWith(2, expect.objectContaining({
       page: 2, limit: 1, stageMatch: { stage: query.stage, ids: [orderId] }, shopIds: [shopId],
@@ -398,7 +410,7 @@ describe('orderQuery.service summary and expanded reads', () => {
     orderRepository.listWorkbench.mockResolvedValueOnce(source);
     await service.getOrderSummary(query, auth);
     expect(orderRepository.countByTabs).toHaveBeenCalledWith(expect.objectContaining({
-      stageMatch: { stage: query.stage, ids: [orderId] }, shopIds: [shopId], search: 'test',
+      stageMatch: { stage: query.stage, ids: [orderId] }, shopIds: [shopId], searchReferences: [{ orderId, orderItemId: itemId, value: 'test' }],
     }));
   });
 

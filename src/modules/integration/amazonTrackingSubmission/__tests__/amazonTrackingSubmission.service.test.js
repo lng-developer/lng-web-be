@@ -424,8 +424,8 @@ describe('AmazonTrackingSubmission Service', () => {
       } finally { spy.mockRestore(); }
     });
 
-    it('schedules a TwinklPrint label while retaining the manual confirmation prompt', async () => {
-      const row = { ...shipment, provider: 'TWINKLPRINT', carrier: 'TWINKLPRINT', vendorShipMethod: 'Standard',
+    it.each([['TWINKLPRINT', 'Standard'], ['USPS', 'Priority']])('schedules a TwinklPrint %s %s label while retaining the manual confirmation prompt', async (carrier, vendorShipMethod) => {
+      const row = { ...shipment, provider: 'TWINKLPRINT', carrier, vendorShipMethod,
         trackingNumber: '9235990374015300614928', reportedShippedAt: null, vendorShipDate: '2025-12-12' };
       shipmentPublic.findShippedByShop.mockResolvedValue([row]);
       shipmentPublic.findByIds.mockResolvedValue([row]);

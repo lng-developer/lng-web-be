@@ -40,7 +40,12 @@ function transactionWindow(schedule, now) {
   const dateFrom = next ? (next < overlapStart ? next : overlapStart)
     : (schedule.backfillStartDate || addDays(end, -29));
   const chunkEnd = addDays(dateFrom, 6);
-  return { dateFrom, dateTo: chunkEnd < end ? chunkEnd : end };
+  const dateTo = chunkEnd < end ? chunkEnd : end;
+  return {
+    dateFrom,
+    dateTo,
+    ...(dateFrom === overlapStart && dateTo === end ? { deferredDateFrom: addDays(end, -29) } : {}),
+  };
 }
 
 module.exports = { transactionWindow, yesterday, adsWindow };

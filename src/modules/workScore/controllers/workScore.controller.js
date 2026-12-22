@@ -22,13 +22,22 @@ function send(res, data) {
   res.status(httpStatus.OK).json({ success: true, data });
 }
 
+function scoreFilters(req) {
+  const query = assertValid(listQuerySchema, req.query);
+  if (!req.batchSearch) return query;
+  if (!['sku', 'orderId'].includes(req.batchSearch.field)) {
+    throw new AppError('Unsupported work score search field', httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR);
+  }
+  return { ...query, batchSearch: req.batchSearch };
+}
+
 async function listScores(req, res) {
-  const result = await service.listScores(assertValid(listQuerySchema, req.query), req.auth);
+  const result = await service.listScores(scoreFilters(req), req.auth);
   send(res, { ...result, items: result.items.map(toWorkScoreDto) });
 }
 
 async function summarizeScores(req, res) {
-  send(res, await service.summarizeScores(assertValid(listQuerySchema, req.query), req.auth));
+  send(res, await service.summarizeScores(scoreFilters(req), req.auth));
 }
 
 async function getScore(req, res) {

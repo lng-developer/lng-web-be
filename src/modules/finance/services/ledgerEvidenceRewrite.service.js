@@ -1,12 +1,14 @@
 const { BSON } = require('mongoose').mongo;
 const repository = require('../repositories/financeImport.repository');
+const { splitRefundKey } = require('./financeImport.parser');
 const { ledgerSources, readVerifiedLedgerSource, hashRawLedgerRow, referenceLedgerRaw } = require('./ledgerSourceEvidence');
 
 function matchesSource(line, batch, source, row) {
   return row && !row.isHeader && line.ledgerCategory === source.category && line.sourceRef === batch.sourceRef
     && String(line.shopId) === String(batch.shopId) && line.salesChannelCode === batch.salesChannelCode
     && line.marketplaceCode === batch.marketplaceCode
-    && (!line.rawReference.dedupKey || line.rawReference.dedupKey === row.dedupKey)
+    && (!line.rawReference.dedupKey || line.rawReference.dedupKey === row.dedupKey
+      || (source.category === 'TRANSACTION' && line.rawReference.dedupKey === splitRefundKey(row)))
     && (row.currency || 'USD').toUpperCase() === line.currency;
 }
 

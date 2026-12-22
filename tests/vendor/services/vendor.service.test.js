@@ -226,7 +226,7 @@ describe('vendor.service', () => {
       expect(options.options.colors).toEqual(['BLUE']);
       costCenterRepository.listOptionDimensionsByProduct.mockResolvedValueOnce([{ size: 'L', color: 'BLUE' }]);
       await service.getVendorProductOptions(productId, { scope: 'dimensions' });
-      expect(costCenterRepository.listOptionDimensionsByProduct).toHaveBeenCalledWith(productId, ['BLUE']);
+      expect(costCenterRepository.listOptionDimensionsByProduct).toHaveBeenCalledWith(productId, { skus: ['BLUE'] });
       productRepository.listTwinklprintStockProducts.mockResolvedValueOnce([product]);
       costCenterRepository.search.mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 2 });
       await service.searchVendorCostCenters({ vendorProductId: productId, limit: 2 });
@@ -297,6 +297,46 @@ describe('vendor.service', () => {
     expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
   });
 
+  test('BurgerPrints dropdowns wait for stock, share the five-minute cache and keep any available facility', async () => {
+    const id = '660000000000000000000597';
+    const vendor = { _id: id, code: 'BURGERPRINTS', status: 'ACTIVE' };
+    productRepository.findById.mockResolvedValue({ _id: productId, vendorId: vendor, status: 'ACTIVE' });
+    const settings = { vendorId: id, providerKey: 'BURGERPRINTS', baseUrl: 'https://api.burgerprints.com/v2' };
+    integrationRepository.upsertByVendorAndProvider.mockImplementationOnce(async update => update);
+    await service.updateVendorIntegrationConfig(id, { ...settings, authType: 'API_KEY', accessToken: 'test-token' });
+    const config = integrationRepository.upsertByVendorAndProvider.mock.calls.at(-1)[0];
+    integrationRepository.findByVendorId.mockResolvedValue({ ...config, ...settings, status: 'CONNECTED' });
+    const fetchOutOfStockSkus = jest.fn()
+      .mockResolvedValueOnce(new Set(['GREEN-XL', 'GREEN-L', 'FOREST-1']))
+      .mockResolvedValueOnce(new Set(['GREEN-XL', 'GREEN-L', 'FOREST-1', 'FOREST-2']));
+    integrationAdapterRegistry.getAdapter.mockReturnValue({ fetchOutOfStockSkus });
+    costCenterRepository.listOptionDimensionsByProduct.mockResolvedValue([
+      { size: 'XL', color: 'Heather Dark Green', skus: ['green-xl'] },
+      { size: 'L', color: 'Heather Dark Green', skus: ['GREEN-L'] },
+      { size: 'XL', color: 'Forest', skus: ['FOREST-1', 'FOREST-2'] },
+    ]);
+    const dimensions = () => service.getVendorProductOptions(productId, { scope: 'dimensions' });
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const result = await dimensions();
+      expect(result.options).toEqual({ sizes: ['XL'], colors: ['Forest'] });
+      expect(result.combinations).toEqual([{ size: 'XL', color: 'Forest' }]);
+      expect(result.outOfStock).toBeUndefined();
+      clock.mockReturnValue(300999);
+      expect(await dimensions()).toEqual(result);
+      expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(301000);
+      await expect(dimensions()).resolves.toMatchObject({
+        options: { sizes: [], colors: [] }, combinations: [], outOfStock: true,
+      });
+      expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(2);
+      costCenterRepository.listOptionDimensionsByProduct.mockResolvedValueOnce([]);
+      expect((await dimensions()).outOfStock).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   test('returns scoped quotes while refreshing cold stock, then removes unavailable SKUs', async () => {
     const burgerprintsId = '660000000000000000000598';
     const vendor = { _id: burgerprintsId, code: 'BURGERPRINTS', status: 'ACTIVE' };
@@ -319,6 +359,7 @@ describe('vendor.service', () => {
     const query = { scope: 'selection', size: 'L', color: 'Blue' };
     const first = await service.getVendorProductOptions(productId, query);
     expect(first.stockRefreshing).toBe(true);
+    expect(first.outOfStock).toBeUndefined();
     expect(first.candidates.map(row => row.sku)).toEqual(['FIRST', 'SECOND']);
     await new Promise(resolve => setImmediate(resolve));
     completeStock(new Set(['FIRST']));
@@ -327,6 +368,16 @@ describe('vendor.service', () => {
     const refreshed = await service.getVendorProductOptions(productId, query);
     expect(refreshed.stockRefreshing).toBeUndefined();
     expect(refreshed.candidates.map(row => row.sku)).toEqual(['SECOND']);
+    expect(refreshed.outOfStock).toBeUndefined();
+
+    costCenterRepository.listOptionsByProduct.mockResolvedValueOnce([
+      { _id: costCenterId, sku: 'FIRST', standardSize: 'L', standardColor: 'Blue' },
+    ]);
+    await expect(service.getVendorProductOptions(productId, query)).resolves.toMatchObject({
+      candidates: [], outOfStock: true,
+    });
+    costCenterRepository.listOptionsByProduct.mockResolvedValueOnce([]);
+    expect((await service.getVendorProductOptions(productId, query)).outOfStock).toBeUndefined();
     expect(fetchOutOfStockSkus).toHaveBeenCalledTimes(1);
   });
 

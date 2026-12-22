@@ -8,6 +8,7 @@ const { getMongoConnectionTelemetry } = require('../../../config/database');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
 const orderAccess = require('./orderAccess.service');
+const { prepareOrderSearch } = require('./orderSearch.service');
 const { orderListTabs } = require('../constants/orderStatuses');
 const orderRepository = require('../repositories/order.repository');
 const orderItemRepository = require('../repositories/orderItem.repository');
@@ -23,6 +24,7 @@ function emptyPaginatedResult(query = {}) {
   const { page, limit } = normalizePagination(query);
   return {
     items: [],
+    ...(query.batchSearch && { batchMatched: [] }),
     total: 0,
     totalItems: 0,
     page,
@@ -62,6 +64,7 @@ function sellerPage(page, code) {
 }
 
 async function listOrders(query = {}, authContext = {}) {
+  query = await prepareOrderSearch(query, authContext);
   if (isDisplayStage(query.stage)) {
     const resolved = await resolveSourceStage({ ...query, tab: undefined }, authContext);
     query = { ...resolved, tab: query.tab };
@@ -137,6 +140,7 @@ async function getOrderSummary(query = {}, authContext = {}) {
     : orderRepository;
   const readSummary = async (summaryQuery) => {
     const startedAt = Date.now();
+    summaryQuery = await prepareOrderSearch(summaryQuery, authContext);
     const resolved = !projectionRead && isDisplayStage(summaryQuery.stage)
       ? await resolveSourceStage({ ...summaryQuery, tab: undefined }, authContext) : summaryQuery;
     const tabCounts = await summaryRepository.countByTabs(resolved);
@@ -622,6 +626,7 @@ async function withWorkbenchActualCosts(rows, authContext) {
 
 async function listOrderWorkbench(query = {}, authContext = {}, { includeActualCosts = false, ...telemetry } = {}) {
   const startedAt = Date.now();
+  query = await prepareOrderSearch(query, authContext);
   if (process.env.ORDER_WORKBENCH_PROJECTION_READ === 'true' && !telemetry.forceSourceRead) {
     const stageDurations = {};
     const projectionPage = await measureWorkbenchStage(stageDurations, 'projection', () => (
@@ -745,6 +750,7 @@ async function listSourceWorkbench(query, authContext, { includeActualCosts, ...
 
   return {
     items,
+    ...(orderPage.batchMatched && { batchMatched: orderPage.batchMatched }),
     total: orderPage.total,
     totalItems: orderPage.totalItems ?? orderPage.total,
     page: orderPage.page,

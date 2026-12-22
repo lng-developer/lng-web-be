@@ -4,6 +4,7 @@ jest.mock('../../../src/modules/order/public', () => ({
   findById: jest.fn(),
   findItemById: jest.fn(),
   findItemIds: jest.fn(),
+  resolveBatchSearch: jest.fn(),
   findItemsByIds: jest.fn(),
   listItems: jest.fn(),
   listItemsByOrder: jest.fn(),
@@ -30,7 +31,9 @@ jest.mock('../../../src/modules/organization/public', () => ({
 }));
 
 jest.mock('../../../src/modules/finance/repositories/financeSnapshot.repository', () => ({
+  updateActualVendorCost: jest.fn(),
   snapshotCollection: 'financesnapshots',
+  listMatchingItemIds: jest.fn(),
   findByOrderItem: jest.fn(),
   list: jest.fn(),
   listByOrder: jest.fn(),
@@ -303,6 +306,43 @@ describe('financeSnapshot.service', () => {
       ],
     },
   };
+
+  describe('shipped vendor rematch', () => {
+    const charge = { currency: 'USD', totalAmount: 770, allocation: { vendorOrderId: 'old' } };
+    const input = { expectedAmount: 770, currency: 'USD', shipmentId: 'shipment' };
+    const writer = { permissions: ['FINANCE:WRITE'] };
+    const release = (refundAmount, actor = writer) => service.releaseVendorCostForRematch(orderItemId,
+      { vendorCost: charge }, { ...input, refundAmount }, actor, transactionSession);
+
+    beforeEach(() => {
+      repository.findByOrderItem.mockResolvedValue({ orderItemId, customerPaidAmount: 2765, feeAmount: 287,
+        currency: 'USD', shipmentId: 'shipment', actualVendorTotalAmount: 770, actualVendorCurrency: 'USD',
+        actualVendorAllocation: charge.allocation, totalCostAmount: 745 });
+      repository.updateActualVendorCost.mockImplementation(async (_, patch) => patch);
+    });
+
+    test.each([[770, 0], [200, 570], [0, 770]])('refund %i retains %i once through reprice and new charge', async (refund, retained) => {
+      await release(refund);
+      const [, patch, options] = repository.updateActualVendorCost.mock.calls[0];
+      expect(options.session).toBe(transactionSession);
+      expect(patch).toMatchObject({ retainedVendorCostAmount: retained, actualVendorTotalAmount: null,
+        actualVendorAllocation: null, shipmentId: null, totalCostAmount: null });
+      const { calculateSnapshotFinancials } = require('../../../src/modules/finance/services/financeCalculation.service');
+      const next = { ...patch, customerPaidAmount: 2765, feeAmount: 287, costStatus: 'PRESENT', totalCostAmount: 800 };
+      expect(calculateSnapshotFinancials(next).effectiveFulfillmentCostAmount).toBe(800 + retained);
+      const actual = { ...next, actualVendorTotalAmount: 900 };
+      expect(calculateSnapshotFinancials(actual).profitBeforeAdsAmount).toBe(1578 - retained);
+      expect(calculateSnapshotFinancials({ ...actual, ...calculateSnapshotFinancials(actual) }).effectiveFulfillmentCostAmount).toBe(900 + retained);
+    });
+
+    test('rejects unverified, excessive and stale refunds', async () => {
+      await expect(release(770, { permissions: ['FINANCE:READ'] })).rejects.toMatchObject({ statusCode: 403 });
+      await expect(release(771)).rejects.toThrow();
+      repository.findByOrderItem.mockResolvedValueOnce({ actualVendorTotalAmount: 800 });
+      await expect(release(770)).rejects.toThrow();
+      expect(repository.updateActualVendorCost).not.toHaveBeenCalled();
+    });
+  });
 
   beforeEach(() => {
     jest.resetAllMocks();
@@ -1138,6 +1178,24 @@ describe('financeSnapshot.service', () => {
     expect(repository.summarizeOrderPnl).toHaveBeenCalledWith({ orderItemIds: [orderItemId], page: 1, limit: 20 });
     expect(result.items[0].externalOrderId).toBe('113-1234567-1234567');
     expect(result.summaryByCurrency).toEqual([expect.objectContaining({ currency: 'USD', profitAmount: 2152 })]);
+  });
+
+  test('batch search counts matches only from scoped snapshot rows across all pages', async () => {
+    const batchSearch = { field: 'sku', values: ['visible', 'hidden'] };
+    orderPublic.resolveBatchSearch.mockResolvedValueOnce([
+      { value: 'visible', orderId, orderItemId },
+      { value: 'hidden', orderId, orderItemId: '660000000000000000140099' },
+    ]);
+    repository.list.mockResolvedValueOnce({ items: [], total: 1, page: 2, limit: 20 });
+    repository.summarizeOrderPnl.mockResolvedValueOnce([]);
+    repository.listMatchingItemIds.mockResolvedValueOnce([orderItemId]);
+    const result = await service.listSnapshots({ batchSearch, page: 2 }, {
+      permissions: [], scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['FINANCE:READ'] }],
+    });
+    expect(result.batchMatched).toEqual(['visible']);
+    expect(repository.listMatchingItemIds).toHaveBeenCalledWith(expect.objectContaining({
+      accessOr: [{ shopId }], orderItemIds: [orderItemId, '660000000000000000140099'],
+    }));
   });
 
   test('applies the same scoped shop IDs to snapshot rows and Order P&L totals', async () => {

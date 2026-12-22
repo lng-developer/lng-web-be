@@ -29,6 +29,7 @@ function validate(schema, payload) {
 }
 
 const listShipmentsQuerySchema = Joi.object({
+  search: Joi.string().trim().max(255),
   id: objectId,
   status: Joi.string().trim().uppercase().valid(...Object.values(shipmentStatuses)),
   provider: Joi.string().trim().uppercase().max(80),
@@ -53,6 +54,7 @@ const exportShipmentsQuerySchema = listShipmentsQuerySchema.keys({
 });
 
 const summaryQuerySchema = Joi.object({
+  search: Joi.string().trim().max(255),
   id: objectId,
   status: Joi.string().trim().uppercase().valid(...Object.values(shipmentStatuses)),
   provider: Joi.string().trim().uppercase().max(80),
@@ -76,12 +78,17 @@ const manualTrackingSchema = Joi.object({
   ...manualFields,
   expectedUpdatedAt: Joi.date().iso().required(),
   reopenConfirmed: Joi.boolean().strict(),
+  importReplacement: Joi.boolean().strict(),
+  additionalShipments: Joi.array().min(1).max(499).unique('id').items(Joi.object({
+    id: objectId.lowercase().required(), expectedUpdatedAt: Joi.date().iso().required(),
+  })),
   replace: Joi.boolean().strict().default(false).when('reopenConfirmed', { is: true, then: Joi.valid(true).required() }),
   shipDate: manualFields.shipDate.when('reopenConfirmed', { is: true, then: dateOnly.invalid('').required() }),
   note: manualFields.note.when('reopenConfirmed', { is: true, then: Joi.invalid('', null).required() }),
 }).fork(['carrier', 'vendorShipMethod', 'trackingNumber'], field => field.required()).required();
 
 const previewManualTrackingSchema = Joi.object({
+  replaceExisting: Joi.boolean().strict(),
   shopId: objectId.lowercase(),
   rows: Joi.array().min(1).max(100).items(Joi.object({
     ...manualFields,

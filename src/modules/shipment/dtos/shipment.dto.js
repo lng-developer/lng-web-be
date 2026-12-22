@@ -97,6 +97,7 @@ function toManualCandidateDto(shipment, submission) {
 
 function toPaginatedResponse(result = {}) {
   return {
+    ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: (result.items || []).map(toShipmentDto),
     pagination: {
       total: result.total,

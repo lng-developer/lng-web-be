@@ -369,9 +369,14 @@ function resolveOrderItemImageUrl(item = {}, listing = null) {
 }
 
 async function listSnapshots(query = {}, authContext) {
-  const { externalOrderId, ...snapshotQuery } = query;
+  const { externalOrderId, batchSearch, search, ...snapshotQuery } = query;
+  const references = batchSearch ? await orderPublic.resolveBatchSearch(batchSearch) : null;
   let orderItemIds = null;
-  if (externalOrderId) {
+  if (references) {
+    orderItemIds = [...new Set(references.filter(ref => ref.orderItemId).map(ref => String(ref.orderItemId)))];
+  } else if (search) {
+    orderItemIds = [...new Set((await orderPublic.resolveSearch(search)).filter(ref => ref.orderItemId).map(ref => String(ref.orderItemId)))];
+  } else if (externalOrderId) {
     orderItemIds = (await orderPublic.findItemIds({ externalOrderId })).map(String);
   }
   const resolvedSnapshotQuery = scopedReadQuery(
@@ -383,6 +388,12 @@ async function listSnapshots(query = {}, authContext) {
     readSnapshotPage(resolvedSnapshotQuery, authContext),
   );
   assertSnapshotReadAccess(result.items, authContext);
+  if (references) {
+    const ids = await repository.listMatchingItemIds(resolvedSnapshotQuery);
+    const visible = new Set(ids.map(String));
+    const matches = new Set(references.filter(ref => visible.has(String(ref.orderItemId))).map(ref => ref.value));
+    return { ...response, batchMatched: batchSearch.values.filter(value => matches.has(value)) };
+  }
   return response;
 }
 
@@ -444,6 +455,11 @@ function csvRows(rows) {
 }
 
 async function exportSnapshotsCsv(query = {}, authContext) {
+  if (query.batchSearch || query.search) {
+    const { batchSearch, search, ...filters } = query;
+    const references = batchSearch ? await orderPublic.resolveBatchSearch(batchSearch) : await orderPublic.resolveSearch(search);
+    query = { ...filters, orderItemIds: [...new Set(references.filter(ref => ref.orderItemId).map(ref => String(ref.orderItemId)))] };
+  }
   const items = [];
   let page = 1;
   let total;
@@ -654,7 +670,31 @@ async function listOrderProfitability(query = {}) {
   const [result, missing] = await Promise.all([repository.listOrderProfitability(query), missingSnapshotItems(query)]);
   result.items = applyMissingCoverage(result.items, missing, ['orderId', 'currency'], false);
   result.summaryByCurrency = applyMissingCoverage(result.summaryByCurrency || [], missing);
-  const orderItemIds = result.items.flatMap((row) => (row.orderItemIds || []).map(String));
+  return { ...result, items: await hydrateProfitabilityRows(result.items) };
+}
+
+async function* orderProfitabilityBatches(query = {}) {
+  const batchSize = 250;
+  const missing = await missingSnapshotItems(query);
+  const prepare = rows => hydrateProfitabilityRows(applyMissingCoverage(rows, missing, ['orderId', 'currency'], false));
+  const cursor = repository.orderProfitabilityCursor(query, batchSize);
+  let rows = [];
+  try {
+    for await (const row of cursor) {
+      rows.push(row);
+      if (rows.length === batchSize) {
+        yield await prepare(rows);
+        rows = [];
+      }
+    }
+    if (rows.length) yield await prepare(rows);
+  } finally {
+    await cursor.close();
+  }
+}
+
+async function hydrateProfitabilityRows(rows) {
+  const orderItemIds = rows.flatMap((row) => (row.orderItemIds || []).map(String));
   const orderItems = await orderPublic.findItemsByIds(orderItemIds);
   const listingIds = [...new Set(orderItems.map((i) => i.listingId).filter(Boolean).map(String))];
   const listings = listingIds.length ? await catalogPublic.getListingSummariesByIds(listingIds) : [];
@@ -663,7 +703,7 @@ async function listOrderProfitability(query = {}) {
   const externalOrderIdByItemId = new Map(
     orderItems.map((item) => [String(item._id || item.id), item.externalOrderId || null]),
   );
-  const items = result.items.map(({ orderItemIds, orderId, shopId, ...row }) => {
+  return rows.map(({ orderItemIds, orderId, shopId, ...row }) => {
     const thumbnails = (orderItemIds || []).map((id) => {
       const item = itemById.get(String(id));
       if (!item) return null;
@@ -690,7 +730,6 @@ async function listOrderProfitability(query = {}) {
 
     };
   });
-  return { ...result, items };
 }
 
 async function summarizeAdsByChannel(query = {}) {
@@ -961,7 +1000,7 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
       && (authContext.worker === true || authContext.source === 'MAPPING');
     const checkedAt = new Date();
     const { item, result, changes } = await calculateAndUpsertOrderItem(orderItemId, authContext, session, automatic);
-    const batchIds = claim?.batchIds || (importBatchId ? [importBatchId] : []);
+    const batchIds = claim?.batchIds || [];
     let verifiedBatches = 0;
     if (!claim || await requests.complete(claim, checkedAt, session)) {
       for (const batchId of batchIds) {
@@ -991,7 +1030,11 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
     return result;
   };
   const item = await loadOrderItem(orderItemId, 'orderId');
-  return withOrderGuard(item.orderId, work);
+  const result = await withOrderGuard(item.orderId, work);
+  if (!durableJob && importBatchId) {
+    await financeImportRepository.markImportBatchRecalculationCompleted(importBatchId, orderItemId);
+  }
+  return result;
 }
 
 async function recordFailedRequest(orderItemId, version, error) {
@@ -1003,6 +1046,43 @@ async function recordFailedRequest(orderItemId, version, error) {
     }
     await requests.blockFailedVersion(claim, error, session);
   });
+}
+
+async function releaseVendorCostForRematch(orderItemId, submission, shipped, authContext, session) {
+  const snapshot = await repository.findByOrderItem(orderItemId, { session });
+  if (!snapshot || !session) throw conflictForRematch();
+  financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.WRITE);
+  const { expectedAmount, currency, refundAmount, shipmentId } = shipped;
+  const charge = submission.vendorCost;
+  if (!Number.isSafeInteger(expectedAmount) || !Number.isSafeInteger(refundAmount)
+    || refundAmount < 0 || refundAmount > expectedAmount
+    || snapshot.actualVendorTotalAmount !== expectedAmount || charge?.totalAmount !== expectedAmount
+    || charge.currency !== currency || snapshot.actualVendorCurrency !== currency || snapshot.currency !== currency
+    || (snapshot.shipmentId && String(snapshot.shipmentId) !== shipmentId)
+    || snapshot.actualVendorAllocation?.vendorOrderId !== charge.allocation?.vendorOrderId
+    || snapshot.actualVendorAllocation?.orderItemIds?.length > 1 || charge.allocation?.orderItemIds?.length > 1
+    || ['CANCELLED', 'REFUNDED'].includes(snapshot.financialStatus)) {
+    throw conflictForRematch();
+  }
+
+  const retainedVendorCostAmount = (snapshot.retainedVendorCostAmount || 0) + (expectedAmount - refundAmount);
+  if (!Number.isSafeInteger(retainedVendorCostAmount)) throw conflictForRematch();
+  const reset = {
+    ...vendorCostFields({}), ...calculateCost(null), retainedVendorCostAmount,
+    estimatedCostCurrency: null, costRateVersion: null, costRateEffectiveFrom: null,
+    vendorProductId: null, vendorCostCenterId: null, shipmentId: null, orderItemStatus: 'MAPPING_PENDING',
+  };
+  const canonical = calculateSnapshotFinancials({ ...snapshot, ...reset });
+  const updated = await repository.updateActualVendorCost(orderItemId, {
+    ...reset, ...canonical, grossProfitAmount: canonical.profitBeforeAdsAmount,
+    grossMarginBps: null, calculatedAt: new Date(),
+  }, { session });
+  if (!updated) throw conflictForRematch();
+  return retainedVendorCostAmount;
+}
+
+function conflictForRematch() {
+  return appError('Verify the current single-item vendor charge and refund before rematching', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
 }
 
 async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost } = {}) {
@@ -1210,6 +1290,7 @@ module.exports = {
   recalculateOrder,
   recalculateOrders,
   recalculateOrderItem,
+  releaseVendorCostForRematch,
   updateActualVendorCost,
   summarizeBySeller,
   dashboardRevisions,
@@ -1226,5 +1307,6 @@ module.exports = {
   summarizeDaily,
   summarizeQuality,
   summarizeDailyProfit,
+  orderProfitabilityBatches,
   listOrderProfitability,
 };

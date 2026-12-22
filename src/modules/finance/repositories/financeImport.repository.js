@@ -1,3 +1,4 @@
+const { escapeRegex } = require('../../../shared/utils/search');
 const AdsSpendDaily = require('../models/adsSpendDaily.model');
 const { withDateRange } = require('./importDateRange');
 const FinanceImportBatch = require('../models/financeImportBatch.model');
@@ -33,12 +34,12 @@ function cleanNulls(payload) {
   return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
 }
 
-function upsert(model, filter, payload, overwrite = false) {
+function upsert(model, filter, payload, overwrite = false, returnDocument = 'after') {
   return model.findOneAndUpdate(
     filter,
     overwrite ? { $set: cleanNulls(payload) } : { $setOnInsert: cleanNulls(payload) },
     {
-      returnDocument: 'after',
+      returnDocument,
       runValidators: true,
       setDefaultsOnInsert: true,
       timestamps: false,
@@ -328,6 +329,37 @@ async function listImportBatches(query = {}) {
   return toPaginatedResult({ items, total, page, limit });
 }
 
+function transactionSearch(query) {
+  const { search, batchSearch, searchReferences = [] } = query;
+  const term = batchSearch ? { $in: batchSearch.values } : new RegExp(escapeRegex(search), 'i');
+  if (batchSearch?.field === 'orderId') return { externalOrderId: term };
+  // Some refunds are linked only at order level. Never include sibling item rows.
+  const alternatives = [
+    { orderItemId: { $in: searchReferences.map(ref => ref.orderItemId).filter(Boolean) } },
+    { orderItemId: null, orderId: { $in: searchReferences.map(ref => ref.orderId).filter(Boolean) } },
+  ];
+  if (!batchSearch || batchSearch.field === 'sku') alternatives.push({ sku: term });
+  if (!batchSearch) alternatives.push({ externalOrderId: term });
+  return { $or: alternatives };
+}
+
+async function matchedTransactionValues(model, filter, { batchSearch, searchReferences = [] }) {
+  const rows = await model.find(filter).select('orderId orderItemId sku externalOrderId').lean();
+  const direct = new Set();
+  const itemIds = new Set();
+  const orderIds = new Set();
+  for (const row of rows) {
+    if (batchSearch.field === 'orderId') direct.add(row.externalOrderId);
+    if (batchSearch.field === 'sku') direct.add(row.sku);
+    if (row.orderItemId) itemIds.add(String(row.orderItemId));
+    else if (row.orderId) orderIds.add(String(row.orderId));
+  }
+  for (const ref of searchReferences) {
+    if (itemIds.has(String(ref.orderItemId)) || orderIds.has(String(ref.orderId))) direct.add(ref.value);
+  }
+  return batchSearch.values.filter(value => direct.has(value));
+}
+
 async function listImportedData(sourceType, query = {}) {
   const source = importedDataSources[sourceType];
   if (!source) return toPaginatedResult({ items: [], total: 0, page: 1, limit: 20 });
@@ -341,20 +373,23 @@ async function listImportedData(sourceType, query = {}) {
     if (query.linkStatus === 'UNLINKED') filter.orderId = null;
   }
   if (sourceType === 'settlements' && query.settlementId) filter.settlementId = query.settlementId;
-  const [items, total] = await Promise.all([
+  if (query.batchSearch || query.search) filter.$and = [transactionSearch(query)];
+  const [items, total, batchMatched] = await Promise.all([
     source.model.find(filter)
       .sort({ [source.dateField]: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
     source.model.countDocuments(filter),
+    query.batchSearch ? matchedTransactionValues(source.model, filter, query) : null,
   ]);
-  return toPaginatedResult({
+  const result = toPaginatedResult({
     items: sourceType === 'transactions' ? await withTransactionFeeSummaries(items) : items,
     total,
     page,
     limit,
   });
+  return batchMatched ? { ...result, batchMatched } : result;
 }
 
 async function settlementLedgerSummary(filter) {
@@ -506,12 +541,133 @@ async function updateSettlementReconciliation(settlementId, reconciliation) {
   return MarketplaceSettlement.findByIdAndUpdate(settlementId, { $set: reconciliation }, { new: true }).lean();
 }
 
+function escapeLedgerRegex(value) {
+  return String(value || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 async function listSettlementLedgerLines(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const filter = withDateRange(buildScopeFilter(query), 'postedAt', query);
   filter.settlementId = String(query.settlementId);
   filter.ledgerCategory = 'SETTLEMENT_ACTIVITY';
   if (query.linkState === 'UNLINKED') filter.orderItemId = null;
+  if (query.externalOrderId) {
+    filter.externalOrderId = { $regex: escapeLedgerRegex(query.externalOrderId), $options: 'i' };
+  }
+
+  if (query.groupBy === 'ORDER') {
+    const hasOrderExpr = {
+      $and: [
+        { $eq: [{ $type: '$externalOrderId' }, 'string'] },
+        { $not: [{ $in: ['$externalOrderId', ['', '---']] }] },
+      ],
+    };
+    const [groupedResult, summary] = await Promise.all([
+      MarketplaceSettlementLedgerLine.aggregate([
+        { $match: filter },
+        { $sort: { postedAt: -1, _id: -1 } },
+        {
+          $group: {
+            _id: {
+              hasOrder: hasOrderExpr,
+              key: {
+                $cond: [
+                  hasOrderExpr,
+                  { externalOrderId: '$externalOrderId', currency: { $ifNull: ['$currency', 'USD'] } },
+                  '$_id',
+                ],
+              },
+            },
+            firstId: { $first: '$_id' },
+            settlementId: { $first: '$settlementId' },
+            postedAt: { $max: '$postedAt' },
+            rawReference: { $first: '$rawReference' },
+            externalOrderId: { $first: '$externalOrderId' },
+            orderId: { $max: '$orderId' },
+            orderItemId: { $max: '$orderItemId' },
+            currency: { $first: { $ifNull: ['$currency', 'USD'] } },
+            transactionTypes: { $addToSet: '$transactionType' },
+            skus: { $addToSet: '$sku' },
+            amountType: { $first: '$amountType' },
+            amountDescription: { $first: '$amountDescription' },
+            amount: { $sum: { $ifNull: ['$amount', 0] } },
+            lineCount: { $sum: 1 },
+            children: {
+              $push: {
+                _id: '$_id',
+                settlementId: '$settlementId',
+                postedAt: '$postedAt',
+                rawReference: '$rawReference',
+                transactionType: '$transactionType',
+                amountType: '$amountType',
+                amountDescription: '$amountDescription',
+                externalOrderId: '$externalOrderId',
+                orderId: '$orderId',
+                orderItemId: '$orderItemId',
+                sku: '$sku',
+                amount: '$amount',
+                currency: '$currency',
+              },
+            },
+          },
+        },
+        {
+          $project: {
+            _id: {
+              $cond: [
+                '$_id.hasOrder',
+                { $concat: ['settlement-order:', '$externalOrderId', ':', '$currency'] },
+                '$firstId',
+              ],
+            },
+            settlementId: 1,
+            postedAt: 1,
+            rawReference: 1,
+            externalOrderId: 1,
+            orderId: 1,
+            orderItemId: 1,
+            currency: 1,
+            transactionType: {
+              $reduce: {
+                input: { $filter: { input: '$transactionTypes', as: 't', cond: { $and: [{ $ne: ['$$t', null] }, { $ne: ['$$t', ''] }] } } },
+                initialValue: '',
+                in: { $cond: [{ $eq: ['$$value', ''] }, '$$this', { $concat: ['$$value', ' / ', '$$this'] }] },
+              },
+            },
+            sku: {
+              $reduce: {
+                input: { $filter: { input: '$skus', as: 's', cond: { $and: [{ $ne: ['$$s', null] }, { $ne: ['$$s', ''] }] } } },
+                initialValue: '',
+                in: { $cond: [{ $eq: ['$$value', ''] }, '$$this', { $concat: ['$$value', ', ', '$$this'] }] },
+              },
+            },
+            amountType: { $cond: [{ $gt: ['$lineCount', 1] }, 'ORDER_SUMMARY', '$amountType'] },
+            amountDescription: 1,
+            amount: 1,
+            lineCount: 1,
+            children: { $slice: ['$children', 40] },
+          },
+        },
+        {
+          $facet: {
+            items: [
+              { $sort: { postedAt: -1, _id: -1 } },
+              { $skip: getPaginationOffset({ page, limit }) },
+              { $limit: limit },
+            ],
+            total: [{ $count: 'count' }],
+          },
+        },
+      ]),
+      settlementLedgerSummary(filter),
+    ]);
+    const facet = groupedResult?.[0] || { items: [], total: [] };
+    return {
+      ...toPaginatedResult({ items: facet.items || [], total: facet.total?.[0]?.count || 0, page, limit }),
+      summary,
+    };
+  }
+
   const [items, total, summary] = await Promise.all([
     MarketplaceSettlementLedgerLine.find(filter)
       .sort({ postedAt: -1, _id: -1 })
@@ -597,6 +753,18 @@ function useStableSourceIdentity(payload) {
   return { ...payload, rawReference: { ...rawReference, ...(importKey ? { sourceRowKey: importKey } : {}) } };
 }
 
+async function findTransactionLedgerLineByDedupKey({
+  shopId, salesChannelCode, marketplaceCode, dedupKey,
+}) {
+  return MarketplaceSettlementLedgerLine.findOne({
+    shopId: toObjectId(shopId),
+    salesChannelCode,
+    marketplaceCode,
+    ledgerCategory: 'TRANSACTION',
+    'rawReference.dedupKey': dedupKey,
+  }).select('transactionStatus postedAt expectedReleaseAt deferralReason').lean();
+}
+
 async function upsertLedgerLine(payload) {
   const dedupKey = payload.rawReference?.dedupKey;
   const transaction = payload.ledgerCategory === 'TRANSACTION' && dedupKey;
@@ -636,16 +804,35 @@ async function replaceLedgerEvidence(line, rawReference) {
   return result.modifiedCount === 1;
 }
 
+function serializeAllocations(allocations = []) {
+  return (allocations || [])
+    .map((entry) => `${toId(entry.orderItemId)}:${entry.amount}`)
+    .sort()
+    .join(',');
+}
+
+function feeLineChanged(previous, payload) {
+  if (!previous) return true;
+  return (previous.totalFeeAmount ?? 0) !== (payload.totalFeeAmount ?? 0)
+    || (previous.feeAmount ?? 0) !== (payload.feeAmount ?? 0)
+    || toId(previous.orderId) !== toId(payload.orderId)
+    || toId(previous.orderItemId) !== toId(payload.orderItemId)
+    || (previous.allocationMethod || null) !== (payload.allocationMethod || null)
+    || serializeAllocations(previous.allocations) !== serializeAllocations(payload.allocations);
+}
+
 async function upsertFeeLine(payload) {
   const dedupKey = payload.rawReference?.dedupKey;
-  return upsert(MarketplaceFeeLine, {
+  const nextPayload = dedupKey ? useStableSourceIdentity(payload) : payload;
+  const previous = await upsert(MarketplaceFeeLine, {
     shopId: payload.shopId,
     salesChannelCode: payload.salesChannelCode,
     marketplaceCode: payload.marketplaceCode,
     ...(dedupKey
       ? { feeType: payload.feeType, 'rawReference.dedupKey': dedupKey }
       : { sourceRef: payload.sourceRef, 'rawReference.importKey': payload.rawReference?.importKey }),
-  }, dedupKey ? useStableSourceIdentity(payload) : payload, Boolean(dedupKey));
+  }, nextPayload, Boolean(dedupKey), 'before');
+  return { previous, changed: feeLineChanged(previous, nextPayload) };
 }
 
 async function upsertRefundRecord(payload) {
@@ -914,6 +1101,7 @@ module.exports = {
   upsertAdsSpend,
   reconcileMissingAdsSpendToZero,
   upsertFeeLine,
+  findTransactionLedgerLineByDedupKey,
   upsertLedgerLine,
   upsertRefundRecord,
   findRefundByExternalId,

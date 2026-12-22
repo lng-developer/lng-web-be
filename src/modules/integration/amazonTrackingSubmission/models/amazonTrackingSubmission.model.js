@@ -42,12 +42,15 @@ const amazonTrackingSubmissionSchema = new mongoose.Schema({
     index: true,
   },
   amazonBatchId: { type: String, default: null },
+  reportFile: { filename: String, sha256: String, size: Number },
+  reportJob: { nextAttemptAt: Date },
   manualStatus: { type: String, enum: ['SUCCEEDED', 'FAILED', null], default: null },
   result: {
     importedCount: { type: Number, default: 0 },
     failedCount: { type: Number, default: 0 },
     diagnostics: [{ type: String }],
     processingReport: { type: String, default: null },
+    parseFailed: Boolean,
   },
   submittedAt: { type: Date, default: null },
   completedAt: { type: Date, default: null },
@@ -55,5 +58,6 @@ const amazonTrackingSubmissionSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 amazonTrackingSubmissionSchema.index({ shopId: 1, createdAt: -1 });
+amazonTrackingSubmissionSchema.index({ 'reportJob.nextAttemptAt': 1 }, { sparse: true });
 
 module.exports = mongoose.model('AmazonTrackingSubmission', amazonTrackingSubmissionSchema);

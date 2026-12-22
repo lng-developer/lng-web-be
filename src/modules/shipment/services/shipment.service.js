@@ -189,7 +189,7 @@ async function syncWorkbenchShipment(shipment, poll) {
   const sync = session => orderPublic.updateOrderWorkbenchItem(
     shipment.orderId,
     tracking.orderItemId,
-    { tracking },
+    { tracking: shipment.vendorRematched ? null : tracking },
     { source: 'SHIPMENT', ...(session && { session }) },
   );
   await (poll ? poll.write(sync) : sync());
@@ -323,17 +323,34 @@ async function markOrderDeliveredWhenComplete(shipment, deliveredAt, poll) {
   }
 }
 
-async function listShipments(query = {}, authContext) {
+async function withSearch(query) {
+  if (!query.batchSearch && !query.search) return query;
+  const search = query.batchSearch || { partial: true, values: [query.search] };
+  const { shopId, shopIds } = query;
+  const [searchReferences, sourceReferences] = await Promise.all([
+    orderPublic.resolveBatchSearch(search, { shopId, shopIds, excludeOperational: true }),
+    repository.findBatchReferences(search, { shopId, shopIds }),
+  ]);
+  return { ...query, searchReferences, sourceReferences };
+}
+
+async function listTrackingOrders(query, orderCollection) {
+  return repository.listTrackingOrders(await withSearch(query), orderCollection);
+}
+
+async function listShipments(query = {}, authContext, options) {
   const scopedQuery = authContext ? await scopedReadQuery(query, authContext) : query;
   if (!scopedQuery) {
     return toPaginatedResponse({
       items: [],
+      ...(query.batchSearch && { batchMatched: [] }),
       total: 0,
       page: query.page || 1,
       limit: query.limit || 20,
     });
   }
-  return toPaginatedResponse(await repository.list(scopedQuery));
+  const filters = await withSearch(scopedQuery);
+  return toPaginatedResponse(options ? await repository.list(filters, options) : await repository.list(filters));
 }
 
 function csvCell(value) {
@@ -347,7 +364,7 @@ function csvRows(rows) {
 }
 
 async function exportShipmentsCsv(query = {}, authContext) {
-  const result = await listShipments({ ...query, page: 1, limit: query.limit || 5000 }, authContext);
+  const result = await listShipments({ ...query, page: 1, limit: query.limit || 5000 }, authContext, { maxLimit: 5000 });
   return csvRows([
     [
       'Shipment ID', 'Order ID', 'Order item ID', 'External order ID', 'Provider',
@@ -453,7 +470,7 @@ async function createFromVendorSubmission(vendorSubmissionId, authContext, poll)
   }
 }
 
-async function previewManualTracking({ rows, shopId }, authContext) {
+async function previewManualTracking({ rows, shopId, replaceExisting }, authContext) {
   if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
   const permission = shipmentPermissions.WRITE;
   let shopIds;
@@ -465,43 +482,66 @@ async function previewManualTracking({ rows, shopId }, authContext) {
     if (!shopIds.length) throw forbidden();
   }
   const sellerOrderItemIds = await orderPublic.personalSellerItemIds(authContext, permission);
-  return manualTracking.preview({ rows, shopIds, sellerOrderItemIds }, authContext);
+  return manualTracking.preview({ rows, shopIds, sellerOrderItemIds, replaceExisting }, authContext);
 }
 
 async function updateManualTracking(shipmentId, payload, authContext) {
   if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
-  const shipment = await loadShipment(shipmentId);
-  assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  const targets = [{ id: shipmentId, expectedUpdatedAt: payload.expectedUpdatedAt }, ...(payload.additionalShipments || [])];
   const ids = await orderPublic.personalSellerItemIds(authContext, shipmentPermissions.WRITE);
-  if (ids && !ids.map(String).includes(String(shipment.orderItemId))) throw forbidden();
+  const allowed = ids && new Set(ids.map(String));
+  const entries = [];
+  for (const target of targets) {
+    const shipment = await loadShipment(target.id);
+    assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+    if (allowed && !allowed.has(String(shipment.orderItemId))) throw forbidden();
+    entries.push(await prepareManualTracking(shipment, { ...payload, expectedUpdatedAt: target.expectedUpdatedAt }));
+  }
+  if (entries.length > 1 && !manualTracking.samePackage(entries)) {
+    throw conflict('Shipments do not belong to the same package. Refresh and review tracking.');
+  }
+  return repository.withTrackingWrite(async session => {
+    let first;
+    for (const { shipment, submission, patch, correction } of entries) {
+      const guard = guardedVendorTrackingWrite(submission, { write: mutate => mutate(session) });
+      await guard.write(async () => {
+        const updated = await repository.updateManualTracking(shipment, patch, session);
+        if (!updated) throw conflict('Shipment changed. Refresh and review tracking.');
+        await recordTrackingRevision(shipment, updated, authContext, session, correction, payload.note);
+        first ||= toShipmentDto(updated);
+      });
+    }
+    return first;
+  });
+}
+
+async function prepareManualTracking(shipment, payload) {
   const reopen = payload.reopenConfirmed === true;
   const locked = reopen
     ? shipment.marketplaceConfirmationStatus !== 'CONFIRMED' || shipment.status !== 'SHIPPED' || !shipment.trackingNumber?.trim()
     : manualTracking.isLocked(shipment);
   const provisional = shipment.provider !== 'MANUAL';
-  if (locked
+  if (locked || (payload.importReplacement && !manualTracking.canReplace(shipment))
     || (provisional && !shipment.awaitingVendorTracking && (shipment.trackingNumber || shipment.status !== 'TRACKING_PENDING'))
     || Number(shipment.updatedAt) !== Number(payload.expectedUpdatedAt)
     || (shipment.trackingNumber && payload.replace !== true)
     || (shipment.status === 'SHIPPED' && !payload.shipDate)) {
     throw conflict('Shipment changed or cannot be edited. Refresh and review tracking.');
   }
-  const submission = provisional
+  const submission = provisional || payload.additionalShipments
     ? (await vendorSubmissionPublic.listManualTrackingDetails([shipment.vendorSubmissionId]))[0]
     : { id: shipment.vendorSubmissionId, provider: shipment.provider, vendorExternalOrderId: shipment.vendorExternalOrderId };
-  if (provisional && !manualTracking.matchesSubmission(shipment, submission)) {
+  if ((provisional || payload.additionalShipments) && !manualTracking.matchesSubmission(shipment, submission)) {
     throw conflict('Vendor submission is no longer eligible for tracking');
   }
   const order = await orderPublic.assertMarketplaceAllowsFulfillment(shipment.orderId, shipment.orderItemId);
   const { patch, issue } = manualTracking.normalizeManualTracking(payload, order.orderedAt);
   if (issue) throw validationError('Invalid manual tracking', { reason: issue });
   if (provisional) patch.awaitingVendorTracking = true;
-  if (reopen) {
+  const correction = reopen || payload.importReplacement === true;
+  if (correction) {
     if (!payload.note?.trim() || patch.trackingNumber.toUpperCase() === shipment.trackingNumber.trim().toUpperCase()) {
       throw validationError('A correction requires a reason and a different tracking number');
-    }
-    if (config.auditEventsEnabled === false) {
-      throw appError('Tracking corrections require audit logging', httpStatus.SERVICE_UNAVAILABLE, errorCodes.APP_ERROR);
     }
     patch.trackingChanged = true;
     patch.marketplaceConfirmationStatus = 'PENDING';
@@ -509,12 +549,9 @@ async function updateManualTracking(shipmentId, payload, authContext) {
     patch.marketplaceSubmissionId = null;
   } else if (payload.note !== undefined) patch.note = payload.note || null;
   if (shipment.trackingNumber !== patch.trackingNumber) patch.trackingUrl = null;
-  return guardedVendorTrackingWrite(submission).write(async session => {
-    const updated = await repository.updateManualTracking(shipment, patch, session);
-    if (!updated) throw conflict('Shipment changed. Refresh and review tracking.');
-    await recordTrackingRevision(shipment, updated, authContext, session, reopen, payload.note);
-    return toShipmentDto(updated);
-  });
+  return { shipment, patch, correction, submission: provisional ? submission : {
+    ...submission, vendorExternalOrderId: shipment.vendorExternalOrderId,
+  } };
 }
 
 async function recordTrackingRevision(shipment, updated, authContext, session, reopen, note) {
@@ -546,8 +583,8 @@ async function recordTrackingRevision(shipment, updated, authContext, session, r
   }
 }
 
-function resolveTrackingService({ trackingNumber, carrier, vendorShipMethod }) {
-  const parsed = normalizeForAmazon({ trackingNumber, carrier, vendorShipMethod }, { allowBacklogTrackingFallback: true });
+function resolveTrackingService(provider, { trackingNumber, carrier, vendorShipMethod }) {
+  const parsed = normalizeForAmazon({ provider, trackingNumber, carrier, vendorShipMethod }, { allowBacklogTrackingFallback: true });
   return { carrier: parsed.carrierCode || carrier, vendorShipMethod: parsed.shipMethod || vendorShipMethod };
 }
 
@@ -569,7 +606,9 @@ async function updateTracking(shipmentId, payload = {}, authContext, poll) {
     shipment.trackingNumber === trackingNumber && shipment.carrier?.toLowerCase() === rawCarrier.toLowerCase()
       ? shipment.vendorShipMethod : null
   );
-  const { carrier, vendorShipMethod } = resolveTrackingService({ trackingNumber, carrier: rawCarrier, vendorShipMethod: rawMethod });
+  const { carrier, vendorShipMethod } = resolveTrackingService(shipment.provider, {
+    trackingNumber, carrier: rawCarrier, vendorShipMethod: rawMethod,
+  });
   const reportedShippedAt = amazonShipDate(payload.reportedShippedAt)
     ? asDateOrNull(payload.reportedShippedAt)
     : (shipment.trackingNumber === trackingNumber ? shipment.reportedShippedAt : null);
@@ -743,6 +782,27 @@ async function updateStatus(shipmentId, payload = {}, authContext, poll) {
   });
   await applyStatusEffects(updated, authContext, poll);
   return toShipmentDto(updated);
+}
+
+async function cancelShippedForVendorRematch(vendorSubmissionId, orderItemId, expected, reason, authContext, session) {
+  const current = await repository.findActiveByVendorSubmission(vendorSubmissionId, session);
+  if (!session || !current || current.status !== shipmentStatuses.SHIPPED
+    || String(current.orderItemId) !== String(orderItemId) || String(current._id) !== expected.shipmentId
+    || !current.trackingNumber || current.trackingNumber !== expected.trackingNumber
+    || current.deliveredAt || current.observedDispatchedAt
+    || !['PENDING', 'FAILED', 'CONFIRMED'].includes(current.marketplaceConfirmationStatus)) {
+    throw conflict('Shipment changed, dispatched or awaiting marketplace processing');
+  }
+  assertCanAccessShop(current.shopId, shipmentPermissions.WRITE, authContext);
+  const updated = await repository.updateStatusIfCurrent(current._id, shipmentStatuses.SHIPPED,
+    { status: shipmentStatuses.CANCELLED, note: reason, vendorRematched: true }, session);
+  if (!updated) throw conflict('Shipment changed during rematch');
+  const poll = { rematchSession: session, write: mutate => mutate(session) };
+  await recordShipmentOperation({
+    action: 'SHIPMENT_STATUS_UPDATED', shipment: updated, authContext, poll,
+    changes: { status: { from: current.status, to: updated.status } }, metadata: { vendorRematched: true },
+  });
+  await applyStatusEffects(updated, authContext, poll);
 }
 
 async function cancelUntrackedForVendorRematch(vendorSubmissionId, reason, authContext, session) {
@@ -1127,7 +1187,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
       tracking.shipmentStatus || tracking.vendorStatus || tracking.rawStatus,
     );
     const observedDispatchedAt = pending ? pending.observedDispatchedAt : dispatchObservation(tracking);
-    const normalizedTracking = { ...tracking, ...resolveTrackingService(tracking), shipmentStatus, observedDispatchedAt };
+    const normalizedTracking = { ...tracking, ...resolveTrackingService(provider, tracking), shipmentStatus, observedDispatchedAt };
     if (poll && !pending) {
       const shippedAt = asDateOrNull(tracking.shippedAt);
       const saved = await poll.remember({
@@ -1476,7 +1536,7 @@ async function summarizeShipments(query = {}, authContext) {
       byCarrier: [],
     };
   }
-  const summary = await repository.summarize(scopedQuery);
+  const summary = await repository.summarize(await withSearch(scopedQuery));
   return {
     total: summary.total || 0,
     trackingPending: summary.byStatus?.[shipmentStatuses.TRACKING_PENDING] || 0,
@@ -1533,6 +1593,7 @@ module.exports = {
   previewManualTracking,
   updateManualTracking,
   applyTrackingUpdate,
+  cancelShippedForVendorRematch,
   cancelUntrackedForVendorRematch,
   createFromVendorSubmission,
   exportShipmentsCsv,
@@ -1548,6 +1609,7 @@ module.exports = {
   updateMarketplaceConfirmation,
   updateMarketplaceConfirmationStatus,
   listShipments,
+  listTrackingOrders,
   listSummariesByOrderItemIds,
   recheckSelectedShipments,
   recheckSubmittedVendorTracking,

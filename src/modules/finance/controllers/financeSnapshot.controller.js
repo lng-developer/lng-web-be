@@ -27,6 +27,7 @@ function auditAuth(req) {
 
 async function listSnapshots(req, res) {
   const query = assertValid(listSnapshotsQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listSnapshots(query, auditAuth(req)),
@@ -35,6 +36,7 @@ async function listSnapshots(req, res) {
 
 async function exportSnapshotsCsv(req, res) {
   const query = assertValid(exportSnapshotsQuerySchema, req.query);
+  if (req.batchSearch) query.batchSearch = req.batchSearch;
   const csv = await service.exportSnapshotsCsv(query, auditAuth(req));
   res
     .status(httpStatus.OK)

@@ -46,7 +46,7 @@ function request(server, { path, headers = {} }) {
           body += chunk;
         });
         res.on('end', () =>
-          server.close(() => resolve({ statusCode: res.statusCode, body: body ? JSON.parse(body) : null })),
+          server.close(() => resolve({ statusCode: res.statusCode, body: res.headers['content-type']?.startsWith('text/csv') ? body : body ? JSON.parse(body) : null })),
         );
       });
       req.on('error', (error) => server.close(() => reject(error)));
@@ -78,6 +78,19 @@ describe('report routes', () => {
     service.getAdsDaily = jest.fn().mockResolvedValue([]);
     service.getAdsSellerDaily = jest.fn().mockResolvedValue([]);
     service.getFilterOptions = jest.fn().mockResolvedValue({ channels: [] });
+  });
+
+  test('order cost CSV enforces report access and forwards validated filters without pagination', async () => {
+    const path = '/finance/orders-profitability?format=csv&salesChannelCode=amazon&costCoverage=complete&limit=20&page=2';
+    const headers = { 'x-auth-context': JSON.stringify(auth) };
+    service.exportOrderCostCsv.mockResolvedValue(['Order ID', '\r\nORD-1']);
+    expect((await request(createServer(), { path })).statusCode).toBe(403);
+    expect((await request(createServer(), { path: path + '&currency=invalid', headers })).statusCode).toBe(400);
+    expect(service.exportOrderCostCsv).not.toHaveBeenCalled();
+    expect(await request(createServer(), { path, headers })).toMatchObject({ statusCode: 200, body: 'Order ID\r\nORD-1' });
+    expect(service.exportOrderCostCsv).toHaveBeenCalledWith({
+      dateBasis: 'ORDERED_AT', timeZone: 'America/Los_Angeles', salesChannelCode: 'AMAZON', costCoverage: 'COMPLETE',
+    }, auditedAuth());
   });
 
   test('GET /finance/daily requires REPORTS:READ and validates query', async () => {

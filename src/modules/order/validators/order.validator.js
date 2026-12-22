@@ -161,6 +161,8 @@ const orderCaseIdParamSchema = Joi.object({
 });
 
 const listOrderCasesQuerySchema = paginationQuerySchema.keys({
+  dateFrom: Joi.date().iso(),
+  dateTo: Joi.date().iso(),
   orderId: objectIdSchema,
   orderItemId: objectIdSchema,
   shopId: objectIdSchema,
@@ -216,6 +218,14 @@ const updateOrderItemQuantitySchema = Joi.object({
   reason: Joi.string().trim().max(1000).required(),
 });
 const vendorRematchRecoverySchema = Joi.object({
+  shipped: Joi.object({
+    shipmentId: objectIdSchema.required(),
+    trackingNumber: Joi.string().trim().max(256).required(),
+    notProducedConfirmed: Joi.boolean().strict().valid(true).required(),
+    currency: Joi.string().pattern(/^[A-Z]{3}$/).required(),
+    expectedAmount: Joi.number().strict().integer().min(0).required(),
+    refundAmount: Joi.number().strict().integer().min(0).max(Joi.ref('expectedAmount')).required(),
+  }),
   externalCancellationConfirmed: Joi.boolean().default(false),
   reason: Joi.string().trim().max(1000).required(),
   requireRework: Joi.boolean().default(false),
@@ -226,6 +236,7 @@ const addOrderCaseCommentSchema = Joi.object({
 });
 
 const customerExceptionsQuerySchema = paginationQuerySchema.keys({
+  search: Joi.string().trim().max(160),
   shopId: objectIdSchema,
   caseType: Joi.string().trim().uppercase().valid(...Object.values(orderCaseTypes)),
   reason: Joi.string().trim().uppercase().max(120),

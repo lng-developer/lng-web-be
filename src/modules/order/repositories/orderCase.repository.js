@@ -1,5 +1,6 @@
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const OrderCase = require('../models/orderCase.model');
+const { referenceFilter, matchedReferences } = require('../../../shared/utils/batchSearch');
 
 function toRegex(value) {
   if (!value) return null;
@@ -15,6 +16,10 @@ function buildFilter({
   caseType,
   severity,
   q,
+  searchReferences,
+  batchSearch,
+  dateFrom,
+  dateTo,
 } = {}) {
   const filter = {};
   if (orderId) filter.orderId = orderId;
@@ -24,8 +29,17 @@ function buildFilter({
   if (status) filter.status = status;
   if (caseType) filter.caseType = caseType;
   if (severity) filter.severity = severity;
+  if (dateFrom || dateTo) filter.createdAt = { ...(dateFrom && { $gte: dateFrom }), ...(dateTo && { $lte: dateTo }) };
   const qRegex = toRegex(q);
   if (qRegex) filter.$or = [{ title: qRegex }, { description: qRegex }, { caseType: qRegex }];
+  if (searchReferences) {
+    const byReference = { $or: [
+      referenceFilter(searchReferences),
+      { orderItemId: null, ...referenceFilter(searchReferences, { orderItemId: null }) },
+    ] };
+    if (batchSearch) filter.$and = [byReference];
+    else filter.$or.push(byReference);
+  }
   return filter;
 }
 
@@ -46,21 +60,32 @@ async function findOpenByOrderAndType(orderId, caseType) {
   return OrderCase.findOne({ orderId, caseType, status: 'OPEN' }).lean();
 }
 
-async function listOpenByOrder(orderId) {
-  return OrderCase.find({ orderId, status: 'OPEN' }).sort({ createdAt: 1, _id: 1 }).lean();
+async function listOpenByOrder(orderId, { session } = {}) {
+  const query = OrderCase.find({ orderId, status: 'OPEN' }).sort({ createdAt: 1, _id: 1 });
+  if (session) query.session(session);
+  return query.lean();
 }
 
 async function list({ page = 1, limit = 20, ...filters } = {}) {
   const filter = buildFilter(filters);
-  const [items, total] = await Promise.all([
+  const [items, total, matched] = await Promise.all([
     OrderCase.find(filter)
       .sort({ createdAt: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
     OrderCase.countDocuments(filter),
+    filters.batchSearch ? OrderCase.find(filter).select('orderId orderItemId').lean() : [],
   ]);
-  return toPaginatedResult({ items, total, page, limit });
+  const result = toPaginatedResult({ items, total, page, limit });
+  if (filters.batchSearch) {
+    const found = new Set([
+      ...matchedReferences(filters.searchReferences, matched),
+      ...matchedReferences(filters.searchReferences, matched.filter(row => !row.orderItemId), { orderItemId: null }),
+    ]);
+    result.batchMatched = filters.batchSearch.values.filter(value => found.has(value));
+  }
+  return result;
 }
 
 async function update(caseId, patch, { session, expectedStatus } = {}) {

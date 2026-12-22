@@ -16,6 +16,8 @@ const marketplaceSettlementLedgerLineSchema = new mongoose.Schema({
   sku: { type: String, trim: true, default: null, index: true },
   transactionType: { type: String, trim: true, default: null, index: true },
   transactionStatus: { type: String, trim: true, default: null, index: true },
+  expectedReleaseAt: { type: Date, default: null, index: true },
+  deferralReason: { type: String, trim: true, default: null },
   amountType: { type: String, trim: true, default: null, index: true },
   amountDescription: { type: String, trim: true, default: null, index: true },
   ledgerCategory: { type: String, trim: true, uppercase: true, default: 'SETTLEMENT_ACTIVITY', index: true },

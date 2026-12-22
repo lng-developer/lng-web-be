@@ -55,6 +55,8 @@ const financeBySellerQuerySchema = financeReportQuerySchema.keys({
 }).with('rankingCompareFrom', ['dateFrom', 'dateTo']);
 
 const financeOrderProfitabilityQuerySchema = financeReportQuerySchema.keys({
+  search: Joi.string().trim().max(255),
+  format: Joi.string().valid('csv', 'json'),
   costCoverage: Joi.string().trim().uppercase().valid('MISSING', 'COMPLETE'),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),

@@ -2,6 +2,10 @@ function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
 }
 
+function toReportReceiptDto(submission) {
+  return { status: 'REPORT_RECEIVED', amazonBatchId: submission.amazonBatchId };
+}
+
 function toSubmissionDto(sub) {
   if (!sub) return null;
   return {
@@ -88,8 +92,9 @@ function toPreviewDto(data) {
   };
 }
 
-function toTrackingOrdersDto({ items, total, counts }, previewById) {
+function toTrackingOrdersDto({ items, total, counts, batchMatched }, previewById) {
   return {
+    ...(batchMatched && { batchMatched }),
     items: items.map(order => ({
       key: order._id.external ? `order:${order._id.external}` : `shipment:${toId(order._id.local)}`,
       externalOrderId: order.externalOrderId || '',
@@ -154,6 +159,7 @@ function toCommandTrackingResultDto(sub, { importedCount, failedCount, issues, r
 }
 
 module.exports = {
+  toReportReceiptDto,
   toSubmissionDto,
   toSubmissionDetailDto,
   toLeasedPayloadDto,

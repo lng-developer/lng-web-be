@@ -1,3 +1,4 @@
+const { batchSearchSchema } = require('../../../shared/utils/batchSearch');
 const Joi = require('joi');
 const { ALLOWED_REPORT_TIMEZONES } = require('../../../shared/utils/reportTimeZone');
 const { supportedTrackingProviders } = require('../../shipment/public');
@@ -11,6 +12,7 @@ const dateOnly = Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).custom((value, help
 });
 
 const listOrderQuerySchema = Joi.object({
+  search: Joi.string().trim().max(255),
   page: Joi.number().integer().min(1).max(Math.floor(Number.MAX_SAFE_INTEGER / 100)).default(1),
   limit: Joi.number().integer().min(1).max(100).default(20),
   externalOrderId: Joi.string().trim().max(160).empty(''),
@@ -43,7 +45,7 @@ const listOrderQuerySchema = Joi.object({
 const pendingShipmentQuerySchema = listOrderQuerySchema
   .fork(['progress', 'sort', 'view', 'fresh'], (field) => field.strip())
   .keys({ provider: Joi.string().trim().uppercase().valid(...supportedTrackingProviders).required() });
-const trackingRecheckJobSchema = pendingShipmentQuerySchema.fork(['page', 'limit'], (field) => field.strip());
+const trackingRecheckJobSchema = pendingShipmentQuerySchema.keys({ batchSearch: batchSearchSchema }).fork(['page', 'limit'], (field) => field.strip());
 const trackingRecheckJobIdSchema = Joi.object({ id: Joi.string().guid({ version: 'uuidv4' }).required() });
 
 module.exports = { listOrderQuerySchema, pendingShipmentQuerySchema, trackingRecheckJobSchema, trackingRecheckJobIdSchema };

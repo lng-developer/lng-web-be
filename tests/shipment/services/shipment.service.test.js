@@ -265,6 +265,25 @@ describe('shipment.service', () => {
     trackingNumber: null,
   };
 
+  test('archives confirmed tracking only for the reviewed shipment', async () => {
+    const session = {};
+    const current = { ...shipment, status: 'SHIPPED', trackingNumber: 'TRACK', marketplaceConfirmationStatus: 'CONFIRMED' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(current);
+    repository.updateStatusIfCurrent.mockImplementation(async (_, __, patch) => ({ ...current, ...patch }));
+    const cancel = () => service.cancelShippedForVendorRematch(vendorSubmissionId, orderItemId,
+      { shipmentId, trackingNumber: 'TRACK' }, 'vendor cancelled', { system: true }, session);
+    for (const patch of [{ trackingNumber: 'NEW' }, { status: 'DELIVERED' }, { marketplaceConfirmationStatus: 'SUBMITTED' },
+      { observedDispatchedAt: new Date() }, { orderItemId: 'other' }]) {
+      repository.findActiveByVendorSubmission.mockResolvedValueOnce({ ...current, ...patch });
+      await expect(cancel()).rejects.toThrow();
+    }
+    expect(repository.updateStatusIfCurrent).not.toHaveBeenCalled();
+    await cancel();
+    expect(repository.updateStatusIfCurrent).toHaveBeenCalledWith(shipmentId, 'SHIPPED',
+      { status: 'CANCELLED', note: 'vendor cancelled', vendorRematched: true }, session);
+    expect(vendorSubmissionPublic.cancelAfterExternalCancellation).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.resetAllMocks();
     vendorSubmissionPublic.listTrackingSiblingIds.mockResolvedValue([]);
@@ -727,8 +746,12 @@ describe('shipment.service', () => {
     expect(repository.reconcileVendorTracking).not.toHaveBeenCalled();
   });
 
-  test('worker ships a saved pending label locally without another vendor call', async () => {
-    const row = { ...shipment, provider: 'MERCHIZE', trackingNumber: '9214490123456700000018' };
+  test.each([
+    ['MERCHIZE', undefined],
+    ['TWINKLPRINT', 'Priority'],
+  ])('worker ships a saved %s label locally without another vendor call', async (provider, vendorShipMethod) => {
+    vendorSubmissionPublic.getById.mockResolvedValue({ ...submittedSubmission, provider });
+    const row = { ...shipment, provider, vendorShipMethod, trackingNumber: '9214490123456700000018' };
     repository.findActiveByVendorSubmission.mockResolvedValue(row);
     repository.findById.mockResolvedValue(row);
     const poll = { renew: async () => true, remember: jest.fn().mockResolvedValue(true), write: mutate => mutate(null) };
@@ -756,6 +779,18 @@ describe('shipment.service', () => {
       }));
       expect(service.shouldSkipShipment(result.shipment)).toBe(true);
     });
+
+  test('stores the USPS barcode service when TwinklPrint reports its Priority package', async () => {
+    const row = { ...shipment, provider: 'TWINKLPRINT' };
+    repository.findActiveByVendorSubmission.mockResolvedValue(row);
+    repository.findById.mockResolvedValue(row);
+    await service.applyTrackingUpdate(vendorSubmissionId, {
+      provider: row.provider, carrier: 'USPS', trackingNumber: '9214490123456700000018', vendorShipMethod: 'Priority',
+    }, { system: true });
+    expect(repository.updateTrackingIfNotDelivered).toHaveBeenCalledWith(shipmentId, expect.objectContaining({
+      carrier: 'USPS', vendorShipMethod: 'USPS Ground Advantage', reportedShippedAt: null,
+    }));
+  });
 
   test('actual shipment date takes priority over label and SLA even on the first check', async () => {
     const actual = new Date('2025-12-12T10:00:00Z');

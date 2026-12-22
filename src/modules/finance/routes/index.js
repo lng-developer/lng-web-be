@@ -1,4 +1,5 @@
 const express = require('express');
+const { registerSearchRoute } = require('../../../shared/utils/batchSearch');
 const crypto = require('crypto');
 const fs = require('fs');
 const multer = require('multer');
@@ -164,7 +165,7 @@ router.get(
   asyncHandler(cashFlowController.list),
 );
 
-router.get(
+registerSearchRoute(router,
   '/imported-data/:sourceType',
   authPublic.authenticate,
   requireRead,
@@ -178,14 +179,14 @@ router.get(
   asyncHandler(controller.listFilterOptions),
 );
 
-router.get(
+registerSearchRoute(router,
   '/snapshots',
   authPublic.authenticate,
   requireRead,
   asyncHandler(controller.listSnapshots),
 );
 
-router.get(
+registerSearchRoute(router,
   '/snapshots/export.csv',
   authPublic.authenticate,
   requireRead,

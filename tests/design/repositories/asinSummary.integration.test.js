@@ -13,6 +13,23 @@ beforeAll(async () => {
 }, 60000);
 afterAll(async () => { await mongoose.disconnect(); await server?.stop(); });
 
+test('batch matches visible design tasks, grouped ASINs and files before paging and after role filters', async () => {
+  const shopId = id(); const listingId = id();
+  const task = (sku, asin, extra = {}) => ({ shopId, listingId: id(), taskType: 'PSD_TEMPLATE', status: 'OPEN',
+    listingSnapshot: { sku, asin, salesChannelCode: 'AMAZON' }, referenceAssetIds: [id()], ...extra });
+  await DesignTask.collection.insertMany([
+    task('A-01', 'B1', { listingId }), task('A-02', 'B2', { referenceAssetIds: [], submittedAssetIds: [id()] }),
+    task('A-03', 'B3', { shopId: id() }), task('A-04', null),
+  ]);
+  const query = { shopId, limit: 1, batchSearch: { field: 'sku', values: ['A-01', 'A-02', 'A-03', 'A-04'] } };
+  expect(await design.list(query)).toMatchObject({ total: 3, batchMatched: ['A-01', 'A-02', 'A-04'] });
+  expect(await design.listAsinGroups(query)).toMatchObject({ total: 2, batchMatched: ['A-01', 'A-02'] });
+  expect(await design.listTaskFileLinks({ ...query, role: 'REFERENCE' }))
+    .toMatchObject({ total: 2, batchMatched: ['A-01', 'A-04'] });
+  expect(await design.list({ ...query, batchSearch: { field: 'listingId', values: [String(listingId)] } }))
+    .toMatchObject({ total: 1, batchMatched: [String(listingId)] });
+});
+
 test('counts non-cancelled orders and order items separately across listings', async () => {
   const shopId = id(); const listingId = id(); const secondListingId = id(); const orderId = id();
   const task = (order, listing, extra = {}) => ({ orderId: order, orderItemId: id(), shopId, status: 'NEED_SCALE',

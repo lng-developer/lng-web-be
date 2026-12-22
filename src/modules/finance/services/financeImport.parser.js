@@ -76,6 +76,9 @@ const transactionHeaderAliases = Object.freeze({
   'total promotional rebates': 'promotional rebates',
   'amazon fees': 'selling fees',
   'total (usd)': 'total',
+  'est. transaction release date': 'expected release date',
+  'release date': 'expected release date',
+  'maturity date': 'expected release date',
 });
 
 function normalizeTransactionHeaders(headers) {
@@ -125,13 +128,17 @@ function sellerEmployeeCodeFrom(value) {
 }
 
 function toTransactionRow(raw, importKey) {
+  const expectedReleaseAt = parseDate(raw['expected release date']);
+  const deferralReason = raw['deferral reason'] || null;
   const row = {
     importKey,
     raw,
     postedAt: parseDate(raw['date/time']),
+    expectedReleaseAt,
+    deferralReason,
     settlementId: raw['settlement id'] || null,
     transactionType: raw.type || null,
-    transactionStatus: raw['transaction status'] || null,
+    transactionStatus: raw['transaction status'] || ((expectedReleaseAt || deferralReason) ? 'Deferred' : null),
     externalOrderId: raw['order id'] || null,
     sku: raw.sku || null,
     description: raw.description || null,
@@ -157,6 +164,17 @@ function toTransactionRow(raw, importKey) {
     row.description || '',
   ].map((value) => String(value).trim().toUpperCase()).join('\u001f')).digest('hex');
   return row;
+}
+
+function refundGross(row) {
+  return Math.abs((row.productSalesAmount || 0) + (row.shippingCreditsAmount || 0) + (row.otherAmount || 0));
+}
+
+function splitRefundKey(row) {
+  if (!row.dedupKey || !row.externalOrderId || row.externalOrderId === '---' || row.sku || row.externalItemId
+    || String(row.transactionType).trim().toUpperCase() !== 'REFUND' || !(row.productSalesAmount < 0)) return null;
+  const amount = refundGross(row);
+  return amount ? crypto.createHash('sha256').update(`${row.dedupKey}:refund:${amount}`).digest('hex') : null;
 }
 
 function parseTransactionCsv(text) {
@@ -304,7 +322,9 @@ module.exports = {
   parseDelimitedLine,
   parseSettlementTxt,
   parseTransactionCsv,
+  refundGross,
   splitDelimitedRecords,
+  splitRefundKey,
   percentToBps,
   rowObject,
   toAdsRow,

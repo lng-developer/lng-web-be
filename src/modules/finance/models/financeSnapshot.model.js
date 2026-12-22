@@ -95,6 +95,7 @@ const financeSnapshotSchema = new mongoose.Schema({
   actualVendorBaseCostAmount: nullableMoneyField,
   actualVendorShippingAmount: nullableMoneyField,
   actualVendorTaxAmount: nullableMoneyField,
+  retainedVendorCostAmount: { ...moneyField, min: 0 },
   actualVendorTotalAmount: nullableMoneyField,
   actualVendorCurrency: { type: String, trim: true, uppercase: true, default: null },
   actualVendorSource: { type: String, trim: true, uppercase: true, default: null },

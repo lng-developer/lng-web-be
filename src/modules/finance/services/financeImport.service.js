@@ -30,6 +30,8 @@ const {
   parseDate,
   parseSettlementTxt,
   parseTransactionCsv,
+  refundGross,
+  splitRefundKey,
 } = require('./financeImport.parser');
 
 const importSourceTypes = Object.freeze({
@@ -277,11 +279,19 @@ async function autoConfirmExactOrderRefund(identity, summary, authContext) {
   return refunds.length;
 }
 
-async function processTransactionRow(row, context, summary, authContext, verifiedLedgerSource) {
+function reportRefundAmounts(rows) {
+  const amounts = new Map();
+  for (const row of rows) {
+    if (!splitRefundKey(row)) continue;
+    if (!amounts.has(row.dedupKey)) amounts.set(row.dedupKey, new Set());
+    amounts.get(row.dedupKey).add(refundGross(row));
+  }
+  return amounts;
+}
+
+async function processTransactionRow(row, context, summary, authContext, verifiedLedgerSource, reportedAmounts) {
   try {
-    const grossRefundAmount = isRefundRow(row) ? Math.abs(
-      (row.productSalesAmount || 0) + (row.shippingCreditsAmount || 0) + (row.otherAmount || 0),
-    ) : 0;
+    const grossRefundAmount = isRefundRow(row) ? refundGross(row) : 0;
     const hasNonRefundComponents = Boolean(row.sellingFeesAmount || row.fbaFeesAmount
       || row.otherTransactionFeesAmount || row.marketplaceWithheldTaxAmount || row.promotionalRebatesAmount);
     const knownNonRefundAmount = (row.sellingFeesAmount || 0) + (row.fbaFeesAmount || 0)
@@ -293,10 +303,23 @@ async function processTransactionRow(row, context, summary, authContext, verifie
     }
     const amount = isRefundRow(row)
       ? grossRefundAmount || (hasNonRefundComponents ? 0 : Math.abs(row.totalAmount || 0)) : 0;
-    const externalRefundId = `${row.dedupKey || `${context.sourceRef}:${row.importKey}`}:REFUND`;
+    let externalRefundId = `${row.dedupKey || `${context.sourceRef}:${row.importKey}`}:REFUND`;
     let preserveReconciledRefund = false;
     if (amount > 0) {
-      const existing = await repository.findRefundByExternalId({ ...context, externalRefundId });
+      let existing = await repository.findRefundByExternalId({ ...context, externalRefundId });
+      const splitKey = splitRefundKey(row);
+      // Preserve the legacy key. A new amount alone could be a correction, not another refund.
+      const baseAmount = existing?.rawReference?.reconciliation?.originalTotalRefundAmount
+        ?? existing?.totalRefundAmount ?? (reportedAmounts && Math.max(...reportedAmounts));
+      if (splitKey && (!existing || baseAmount !== amount)) {
+        const splitId = `${splitKey}:REFUND`;
+        const split = await repository.findRefundByExternalId({ ...context, externalRefundId: splitId });
+        if (split || (baseAmount !== amount && reportedAmounts?.has(baseAmount))) {
+          row = { ...row, dedupKey: splitKey };
+          externalRefundId = splitId;
+          existing = split;
+        }
+      }
       if (existing) {
         const oldStatus = String(existing.rawReference?.raw?.['transaction status'] || '').trim().toUpperCase();
         const newStatus = String(row.transactionStatus || '').trim().toUpperCase();
@@ -304,6 +327,12 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         const newDate = row.postedAt ? new Date(row.postedAt).getTime() : null;
         const reconciliation = existing.rawReference?.reconciliation;
         const settlementReconciled = reconciliation?.reason === 'SETTLEMENT_PROMOTION_REFUND';
+        // Older overlapping reports must not downgrade a released payment or its fee lines.
+        if (oldStatus === 'RELEASED' && newStatus === 'DEFERRED' && oldDate && newDate && newDate <= oldDate
+          && amount === (reconciliation?.originalTotalRefundAmount ?? existing.totalRefundAmount)) {
+          summary.validRows += 1;
+          return;
+        }
         preserveReconciledRefund = settlementReconciled && oldStatus === 'RELEASED' && newStatus === oldStatus
           && oldDate !== null && oldDate === newDate && reconciliation.originalTotalRefundAmount === amount
           && Number.isInteger(reconciliation.adjustmentAmount) && reconciliation.adjustmentAmount > 0
@@ -316,8 +345,33 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         }
       }
     }
+    const incomingStatus = String(row.transactionStatus || '').trim().toUpperCase();
+    if (incomingStatus === 'DEFERRED' && row.dedupKey
+      && typeof repository.findTransactionLedgerLineByDedupKey === 'function') {
+      const existingLedger = await repository.findTransactionLedgerLineByDedupKey({
+        shopId: context.shopId,
+        salesChannelCode: context.salesChannelCode,
+        marketplaceCode: context.marketplaceCode,
+        dedupKey: row.dedupKey,
+      });
+      if (existingLedger) {
+        const existingStatus = String(existingLedger.transactionStatus || '').trim().toUpperCase();
+        const oldDate = existingLedger.postedAt ? new Date(existingLedger.postedAt).getTime() : null;
+        const newDate = row.postedAt ? new Date(row.postedAt).getTime() : null;
+        if (existingStatus === 'RELEASED' && (!oldDate || !newDate || newDate <= oldDate)) {
+          summary.validRows += 1;
+          return;
+        }
+        if (existingStatus !== 'RELEASED' && !row.expectedReleaseAt && existingLedger.expectedReleaseAt) {
+          row = {
+            ...row,
+            expectedReleaseAt: existingLedger.expectedReleaseAt,
+            deferralReason: row.deferralReason || existingLedger.deferralReason || null,
+          };
+        }
+      }
+    }
     const item = await findLinkedItem(row, context);
-    if (item?._id || item?.id) summary.affectedOrderItemIds.add(String(item._id || item.id));
     const resolvedOrder = !item ? await resolveTransactionOrder(row, context) : null;
     const plannedFees = feeRows(row).map(([feeType, amount]) => ({
       feeType, amount,
@@ -339,6 +393,8 @@ async function processTransactionRow(row, context, summary, authContext, verifie
         rawReference: referenceLedgerRaw(payload.rawReference, verifiedLedgerSource),
         transactionType: row.transactionType || null,
         transactionStatus: row.transactionStatus || null,
+        expectedReleaseAt: row.expectedReleaseAt || null,
+        deferralReason: row.deferralReason || null,
         ledgerCategory: 'TRANSACTION',
         amount: row.totalAmount || 0,
         quantityPurchased: row.quantityPurchased || null,
@@ -346,11 +402,12 @@ async function processTransactionRow(row, context, summary, authContext, verifie
       summary.upserted.ledgerLines += 1;
     }
 
+    let feeChanged = false;
     for (const { feeType, amount, allocation: plannedAllocation } of plannedFees) {
       const allocation = order ? plannedAllocation : null;
-      for (const entry of allocation?.allocations || []) summary.affectedOrderItemIds.add(entry.orderItemId);
+      let changed = true;
       if (!context.dryRun) {
-        await repository.upsertFeeLine({
+        const feeResult = await repository.upsertFeeLine({
           ...payload,
           rawReference: {
             importKey: `${row.importKey}:${feeType}`,
@@ -366,8 +423,16 @@ async function processTransactionRow(row, context, summary, authContext, verifie
           taxAmount: 0,
           totalFeeAmount: amount,
         });
+        changed = feeResult?.changed !== false;
         summary.upserted.feeLines += 1;
       }
+      if (changed) {
+        feeChanged = true;
+        for (const entry of allocation?.allocations || []) summary.affectedOrderItemIds.add(entry.orderItemId);
+      }
+    }
+    if ((item?._id || item?.id) && (feeChanged || !plannedFees.length || isRefundRow(row))) {
+      summary.affectedOrderItemIds.add(String(item._id || item.id));
     }
 
     if (isRefundRow(row)) {
@@ -401,16 +466,23 @@ async function processTransactionRow(row, context, summary, authContext, verifie
   }
 }
 
-async function importTransactions(text, rawContext = {}, authContext, onProgress = async () => {}, { verifiedLedgerSource = false } = {}) {
+async function importTransactions(text, rawContext = {}, authContext, onProgress = async () => {}, { verifiedLedgerSource = false, retryRows } = {}) {
   const context = normalizeContext(rawContext, authContext);
   const parsed = parseTransactionCsv(text);
+  const refundAmounts = reportRefundAmounts(parsed.rows);
+  if (retryRows) {
+    parsed.rows = parsed.rows.filter(row => retryRows.has(row.importKey));
+    if (parsed.errors.length || parsed.rows.length !== retryRows.size) {
+      throw new Error('Failed transaction rows do not match the source report');
+    }
+  }
   const { rows } = parsed;
   const summary = summaryFromParsed(context, parsed);
   let completed = 0;
   let lastReportedAt = Date.now();
   await onProgress({ processedRows: 0, validRows: 0, skippedRows: 0, errorCount: summary.errors.length });
   for (const row of rows) {
-    await processTransactionRow(row, context, summary, authContext, verifiedLedgerSource);
+    await processTransactionRow(row, context, summary, authContext, verifiedLedgerSource, refundAmounts.get(row.dedupKey));
     completed += 1;
     if (completed === 1 || completed === rows.length || completed % 25 === 0 || Date.now() - lastReportedAt >= 10000) {
       await onProgress({ processedRows: completed, validRows: summary.validRows, skippedRows: summary.skippedRows, errorCount: summary.errors.length });
@@ -726,6 +798,7 @@ async function hasDurableAdsReport(sourceAssetId) {
 }
 
 async function runImportBatch({
+  retryRows,
   sourceType,
   sourceAssetId,
   originalFilename,
@@ -741,6 +814,9 @@ async function runImportBatch({
   localSourceRead,
 }) {
   const context = normalizeContext(rawContext, authContext);
+  if (retryRows && await contentHashForFile(filePath) !== contentHash) {
+    throw appError('Finance import source checksum mismatch', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+  }
   let batch = existingBatch;
   if (!batch) {
     try {
@@ -784,7 +860,7 @@ async function runImportBatch({
       { ...context, importBatchId },
       authContext,
       (progress) => repository.updateImportProgress(importBatchId, progress),
-      { hasStoredReport, verifiedLedgerSource: verifiedReport !== null },
+      { hasStoredReport, verifiedLedgerSource: verifiedReport !== null, retryRows },
     );
     if (sourceType === importSourceTypes.TRANSACTIONS) {
       await scheduleSnapshotRecalculations(importBatchId, context, summary);
@@ -1065,7 +1141,7 @@ async function confirmRefund(orderItemId, authContext, httpContext) {
     description: 'Finance confirmed a full customer refund. Fulfillment history remains unchanged.',
   }, authContext);
   await auditPublic.record({ actorType: authContext.accountId ? 'ACCOUNT' : 'SYSTEM', actorAccountId: authContext.accountId || null, actorSnapshot: {}, action: 'FINANCE_REFUND_CONFIRMED', entityType: 'ORDER_ITEM', entityId: String(orderItemId), scopeType: 'SHOP', scopeId: String(item.shopId || ''), outcome: 'SUCCEEDED', source: 'MANUAL', requestId: httpContext?.requestId || null, ipAddress: httpContext?.ipAddress || null, userAgent: httpContext?.userAgent || null, metadata: { allocatedAmount: review.allocatedAmount, expectedCustomerChargeAmount: review.expectedCustomerChargeAmount, refundRecordIds: review.refundRecordIds }, deduplicationKey: `finance-refund-confirmed:${orderItemId}` }, {});
-  return { orderItemId: String(orderItemId), status: item.status, orderCaseId: orderCase.id };
+  return { orderItemId: String(orderItemId), status: item.status, orderCaseId: orderCase?.id || null };
 }
 
 async function reconcileUnlinkedLedgerRows({ dateFrom, dateTo, ledgerCategory, limit = 1000, dryRun = true } = {}) {
@@ -1225,21 +1301,39 @@ async function getImportBatch(batchId, authContext) {
 
 async function listImportedData(sourceType, query = {}, authContext) {
   assertGlobalAccess(financePermissions.READ, authContext);
-  const result = toPaginatedImportResponse(
-    await repository.listImportedData(sourceType, query),
-    toImportedDataDto,
-  );
-  return result;
+  if ((query.batchSearch || query.search) && sourceType !== 'transactions') {
+    throw appError('Search is available for transaction rows only', httpStatus.BAD_REQUEST, errorCodes.VALIDATION_ERROR);
+  }
+  if (query.batchSearch && query.batchSearch.field !== 'orderId') {
+    query = { ...query, searchReferences: await orderPublic.resolveBatchSearch(query.batchSearch) };
+  } else if (query.search && !query.batchSearch) {
+    query = { ...query, searchReferences: await orderPublic.resolveSearch(query.search) };
+  }
+  const rows = await repository.listImportedData(sourceType, query);
+  return {
+    ...toPaginatedImportResponse(rows, toImportedDataDto),
+    ...(query.batchSearch && { batchMatched: rows.batchMatched }),
+  };
 }
 
-async function retryImportBatch(batchId, authContext, httpContext) {
+async function retryImportBatch(batchId, authContext, httpContext, { failedRowsOnly = false } = {}) {
   assertGlobalAccess(financePermissions.WRITE, authContext);
   assertValidObjectId(batchId, 'batchId');
   const sourceBatch = await repository.findImportBatchById(batchId);
   if (!sourceBatch) {
     throw appError('Finance import batch not found', httpStatus.NOT_FOUND, errorCodes.RESOURCE_NOT_FOUND);
   }
+  let retryRows;
+  if (failedRowsOnly) {
+    retryRows = new Set((sourceBatch.errors || []).map(error => error.row));
+    if (sourceBatch.sourceType !== importSourceTypes.TRANSACTIONS || sourceBatch.status !== 'PARTIAL_FAILED'
+      || !sourceBatch.contentHash || !retryRows.size || retryRows.size !== sourceBatch.errorCount
+      || retryRows.size !== sourceBatch.skippedRows || [...retryRows].some(key => !/^transaction:\d+$/.test(key))) {
+      throw appError('Cannot isolate failed transaction rows', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+    }
+  }
   return mediaPublic.withAssetLocalReadFile(sourceBatch.sourceAssetId, async (localSourceRead) => runImportBatch({
+    retryRows,
     sourceType: sourceBatch.sourceType,
     sourceAssetId: toId(sourceBatch.sourceAssetId),
     originalFilename: sourceBatch.originalFilename,
