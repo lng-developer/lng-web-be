@@ -43,7 +43,9 @@ async function storeUploadedFile(file, metadata = {}, ownership = {}) {
     if (!isAllowedUpload(file)) {
       throw new AppError('file type is not allowed', httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR);
     }
+    if (ownership.assetPurpose) await mediaAssetService.validateIdeaUpload(file, ownership.assetPurpose);
     return await mediaAssetService.storeAsset({
+      ...(ownership.assetPurpose && { assetPurpose: ownership.assetPurpose }),
       stream: fs.createReadStream(file.path), filename: file.originalname,
       mimeType: file.mimetype || null, metadata, maxBytes: file.size,
       shopId: ownership.shopId || null,
@@ -98,6 +100,7 @@ const publicPort = {
   withAssetLocalReadFile: mediaAssetService.withAssetLocalReadFile,
   assertMediaAssetExists: mediaAssetService.assertMediaAssetExists,
   assertMediaAssetReady: mediaAssetService.assertMediaAssetReady,
+  assertIdeaAssetReady: mediaAssetService.assertIdeaAssetReady,
 };
 
 module.exports = publicPort;

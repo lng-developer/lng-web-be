@@ -96,7 +96,10 @@ async function findIdsByOriginalFilename(search, limit = 5000) {
 
 async function list(input = {}) {
   const { page, limit } = normalizePagination(input);
-  const query = { $and: [{ ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }] };
+  const query = {
+    $and: [{ ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }],
+    assetPurpose: { $nin: ['IDEA_REFERENCE', 'IDEA_OUTPUT'] },
+  };
   const filename = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(input.q));
   if (filename) query.originalFilename = filename;
 

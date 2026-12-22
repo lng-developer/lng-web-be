@@ -39,6 +39,7 @@ jest.mock('../../../src/modules/production/public', () => ({
 }));
 
 jest.mock('../../../src/modules/design/public', () => ({
+  canReadIdeaAsset: jest.fn(),
   canReadSellerAsset: jest.fn(),
   canReadApprovedPsdAsset: jest.fn(),
 }));
@@ -130,6 +131,28 @@ describe('mediaAsset.service', () => {
       await expect(service.getPublicDownloadUrl(asset._id)).rejects.toMatchObject({ statusCode: 403 });
     } finally {
       restoreEnv.restore();
+    }
+  });
+
+  test.each(['IDEA_OUTPUT', 'IDEA_REFERENCE'])('stores private %s bytes locally on isolated develop', async assetPurpose => {
+    const local = jest.replaceProperty(process, 'env', { ...process.env, APP_ENV: 'development',
+      OUTBOUND_MODE: 'blocked', MEDIA_STORAGE_PROVIDER: 'cloudinary' });
+    try {
+      const bytes = Buffer.from('89504e470d0a1a0a', 'hex');
+      const input = { path: path.join(root, 'file.png'), originalname: 'file.png', mimetype: 'image/png', size: bytes.length };
+      await fs.promises.writeFile(input.path, Buffer.from('not png'));
+      await expect(service.validateIdeaUpload(input, assetPurpose)).rejects.toMatchObject({ code: 'MEDIA_FILE_TYPE_INVALID' });
+      await fs.promises.writeFile(input.path, bytes);
+      await service.validateIdeaUpload(input, assetPurpose);
+      const policy = require('../../../src/modules/media/services/uploadPolicy').getUploadPolicy();
+      expect(policy).toMatchObject({ ideaMultipartEnabled: false, ideaDirectMaxBytes: expect.any(Number) });
+      const stored = await service.storeAsset({ stream: Readable.from([bytes]), assetPurpose, filename: input.originalname,
+        metadata: { source: assetPurpose }, mimeType: input.mimetype, maxBytes: bytes.length });
+      expect(stored).toMatchObject({ provider: 'local', assetPurpose, uploadStatus: 'READY', metadata: { privateStorage: true } });
+      expect(await fs.promises.readFile(path.join(root, stored.relativeStoragePath))).toEqual(bytes);
+      expect(wasabi.putObject).not.toHaveBeenCalled();
+    } finally {
+      local.restore();
     }
   });
 
@@ -836,5 +859,37 @@ describe('mediaAsset.service', () => {
     const page = { items: [], pagination: { total: 0, page: 1, limit: 20 } };
     repository.list.mockResolvedValue(page);
     await expect(service.listAssets({ status: 'ACTIVE', page: 1, limit: 20 })).resolves.toBe(page);
+  });
+});
+
+describe('private idea assets', () => {
+  const design = require('../../../src/modules/design/public');
+  const auth = { accountId: 'worker', permissions: ['MEDIA:READ', 'DESIGN:READ'] };
+  const asset = { _id: 'asset', provider: 'wasabi', assetPurpose: 'IDEA_OUTPUT', ownerId: 'task',
+    uploadStatus: 'READY', originalFilename: 'output.png', metadata: { uploadedBy: 'worker', privateStorage: true } };
+  beforeEach(() => {
+    repository.findById.mockResolvedValue(asset);
+    authPublic.canAccessScope.mockReturnValue(true);
+  });
+  test('requires a readable task even for a media reader and never creates a public URL', async () => {
+    design.canReadIdeaAsset.mockResolvedValue(false);
+    await expect(service.getAuthorizedDownloadUrl('asset', auth)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.getPublicAssetUrl('asset')).resolves.toBeNull();
+    await expect(service.getPublicDownloadUrl('asset')).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.assertMediaAssetReady('asset')).rejects.toMatchObject({ statusCode: 404 });
+    design.canReadIdeaAsset.mockResolvedValue(true);
+    await expect(service.getAuthorizedAsset('asset', auth)).resolves.toEqual(asset);
+    expect(design.canReadIdeaAsset).toHaveBeenCalledWith('asset', auth);
+  });
+  test('binds READY output to owner, uploader and requested kind', async () => {
+    const input = { purpose: 'IDEA_OUTPUT', taskId: 'task', accountId: 'worker', kind: 'PNG' };
+    await expect(service.assertIdeaAssetReady('asset', input)).resolves.toEqual(asset);
+    for (const patch of [{ taskId: 'other' }, { accountId: 'other' }, { purpose: 'IDEA_REFERENCE' }, { kind: 'PSD' }]) {
+      await expect(service.assertIdeaAssetReady('asset', { ...input, ...patch })).rejects.toThrow();
+    }
+    for (const patch of [{ uploadStatus: 'UPLOADING' }, { discardedAt: new Date() }]) {
+      repository.findById.mockResolvedValueOnce({ ...asset, ...patch });
+      await expect(service.assertIdeaAssetReady('asset', input)).rejects.toThrow();
+    }
   });
 });

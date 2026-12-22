@@ -14,6 +14,7 @@ const {
   verifyPassword,
   generateRandomToken,
 } = require('../../../shared/utils/crypto');
+const { canAccessScope } = require('../middlewares/authorization');
 const accountRepository = require('../repositories/account.repository');
 const roleRepository = require('../repositories/role.repository');
 const accessAssignmentRepository = require('../repositories/accessAssignment.repository');
@@ -1004,7 +1005,7 @@ async function invalidatePermissionCache(accountId, options) {
   await accountRepository.invalidatePermissionCache(accountId, options);
 }
 
-async function filterAssignableAccountIds(accountIds = [], requiredPermission) {
+async function filterAssignableAccountIds(accountIds = [], requiredPermission, requiredScope) {
   const active = await accountRepository.findActiveByIds(accountIds);
   if (!requiredPermission) return active.map((account) => String(account._id));
 
@@ -1012,6 +1013,7 @@ async function filterAssignableAccountIds(accountIds = [], requiredPermission) {
   const permission = String(requiredPermission).trim().toUpperCase();
   const models = await Promise.all(active.map((account) => accountRepository.findAuthAccountById(account._id)));
   return models.flatMap((model, index) => {
+    if (requiredScope) return canAccessScope(model, permission, requiredScope) ? [String(active[index]._id)] : [];
     const permissions = [
       ...(model?.permissions || []),
       ...(model?.scopes || []).flatMap((scope) => scope.permissions || []),

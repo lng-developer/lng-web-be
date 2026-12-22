@@ -62,3 +62,18 @@ describe('backfillWorkScores', () => {
     expect(mockWorkScorePublic.voidObsoleteSourceScore).toHaveBeenCalledWith('old-score', 2);
   });
 });
+
+test('a targeted retry defaults to dry-run and never touches scale or existing adjusted scores', async () => {
+  jest.clearAllMocks();
+  const options = { designTaskId: design.designTaskId };
+  mockDesignPublic.listWorkScoreCandidates.mockResolvedValue([design]);
+  mockRepository.findBySourceKey.mockResolvedValue(null);
+  await expect(backfillWorkScores(options)).resolves.toMatchObject({ eligible: 1, created: 0 });
+  expect(mockDesignPublic.listWorkScoreCandidates).toHaveBeenCalledWith({ ...options, limit: 100 }, { system: true });
+  await expect(backfillWorkScores({ ...options, dryRun: false })).resolves.toMatchObject({ created: 1 });
+  mockRepository.findBySourceKey.mockResolvedValue({ status: 'VOIDED' });
+  await expect(backfillWorkScores({ ...options, dryRun: false })).resolves.toMatchObject({ skipped: 1 });
+  expect(mockWorkScorePublic.recordDesignSubmissionScore).toHaveBeenCalledTimes(1);
+  expect(mockProductionPublic.listWorkScoreCandidates).not.toHaveBeenCalled();
+  await expect(backfillWorkScores({ designTaskId: 'bad' })).rejects.toThrow(/designTaskId/);
+});

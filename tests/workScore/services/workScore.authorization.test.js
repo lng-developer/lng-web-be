@@ -80,6 +80,7 @@ describe('workScore authorization', () => {
     await service.listScores({}, auth);
     expect(mockRepository.list).toHaveBeenCalledWith({
       workerIds: [worker, '660000000000000000000005'],
+      scoreTeams: ['660000000000000000000004'],
     });
   });
 
@@ -107,4 +108,27 @@ describe('workScore authorization', () => {
     await expect(service.voidScore('score-id', { reason: 'Duplicate', expectedVersion: 0 }, auth))
       .rejects.toMatchObject({ statusCode: 403 });
   });
+});
+
+test('shopless idea score detail follows self and team reads, never a shop grant', async () => {
+  const score = { workerId: worker, shopId: null, contextSnapshot: { ideaScope: 'TEAM' } };
+  mockRepository.findById.mockResolvedValue(score);
+  const scope = { scopeType: 'team', scopeId: shopTwo, permissions: ['DESIGN:WORK'] };
+  await expect(service.getScore('one', { accountId: worker, scopes: [scope] })).resolves.toEqual(score);
+  await expect(service.getScore('one', { accountId: shopTwo, scopes: [scope] })).rejects.toMatchObject({ statusCode: 403 });
+  const shop = { scopeType: 'shop', scopeId: shopOne, permissions: ['WORK_SCORES:READ', 'WORK_SCORES:ADJUST'] };
+  await expect(service.getScore('one', { scopes: [shop] })).rejects.toMatchObject({ statusCode: 403 });
+  await expect(service.overrideScore('one', { points: 6, reason: 'reviewed', expectedVersion: 0 },
+    { scopes: [shop] })).rejects.toMatchObject({ statusCode: 403 });
+});
+
+test('team adjustment is confined to the actual design team of the shopless score', async () => {
+  const score = { _id: 'one', workerId: worker, shopId: null, teamId: shopTwo, status: 'ACTIVE',
+    finalPoints: 2, scoreLevel: 'STANDARD', contextSnapshot: { ideaScope: 'TEAM', designTeamId: shopTwo } };
+  mockRepository.findById.mockResolvedValue(score);
+  mockRepository.adjust.mockResolvedValue({ ...score, finalPoints: 4 });
+  const adjust = scopeId => service.overrideScore('one', { points: 4, reason: 'reviewed', expectedVersion: 0 },
+    { accountId: shopOne, scopes: [{ scopeType: 'team', scopeId, permissions: ['WORK_SCORES:ADJUST'] }] });
+  await expect(adjust(shopOne)).rejects.toMatchObject({ statusCode: 403 });
+  await expect(adjust(shopTwo)).resolves.toMatchObject({ finalPoints: 4 });
 });
