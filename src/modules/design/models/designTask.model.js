@@ -367,4 +367,8 @@ for (const field of ['ownerTeamId', 'designTeamId', 'requestedByAccountId', 'ass
   designTaskSchema.index({ [field]: 1, status: 1, createdAt: -1 }, { partialFilterExpression: { ideaScope: 'TEAM' } });
 }
 
+for (const field of ['referenceAssetIds', 'submissions.assetIds']) {
+  designTaskSchema.index({ [field]: 1 }, { partialFilterExpression: { ideaScope: 'TEAM' } });
+}
+
 module.exports = mongoose.model('DesignTask', designTaskSchema);

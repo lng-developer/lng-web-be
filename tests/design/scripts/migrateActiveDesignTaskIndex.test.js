@@ -1,6 +1,7 @@
 test('never removes an unfamiliar index and handles an empty database', () => {
   const other = { unique: true, key: { listingId: 1, taskType: 1 }, name: 'custom_unique' };
-  expect(buildMigrationPlan([other]).dropIndexes).toEqual([]);
+  expect(buildMigrationPlan([other])).toMatchObject({ status: 'BLOCKED', dropIndexes: [], blockingIndexes: ['custom_unique'] });
+  expect(buildMigrationPlan([]).supportIndexes).toHaveLength(6);
   expect(buildMigrationPlan([]).createIndex.name).toBe('unique_active_listing_variant_task');
 });
 
