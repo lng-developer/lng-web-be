@@ -23,15 +23,16 @@ async function loadTimeInputs({ month, year, profileIds }, { session } = {}) {
   const { dateFrom, nextDate, lastDate } = payrollMonthBounds(month, year);
   const profileId = { $in: profileIds };
   const workDateKey = { $gte: dateFrom, $lt: nextDate };
-  const [attendance, leave, overtime, holidays] = await Promise.all([
+  const [attendance, leave, overtime, holidays, rotations] = await Promise.all([
     AttendanceDaily.find({ profileId, workDateKey }).session(session || null).lean(),
     LeaveRequest.find({
       profileId, status: 'APPROVED', startDateKey: { $lte: lastDate }, endDateKey: { $gte: dateFrom },
     }).session(session || null).lean(),
     OvertimeRequest.find({ profileId, status: 'APPROVED', workDateKey }).session(session || null).lean(),
     Holiday.find({ dateKey: workDateKey, isActive: true }).session(session || null).lean(),
+    SaturdayRotation.find({ month, year, employeeProfileIds: profileId }).session(session || null).lean(),
   ]);
-  return { attendance, leave, overtime, holidays };
+  return { attendance, leave, overtime, holidays, rotations };
 }
 
 async function loadCalculationInputs({ month, year, profileIds = [] }, { session } = {}) {
@@ -54,12 +55,11 @@ async function loadCalculationInputs({ month, year, profileIds = [] }, { session
     return { profiles: [], attendance: [], leave: [], overtime: [], holidays: [], rotations: [], adjustments: [] };
   }
 
-  const [timeInputs, rotations, adjustments] = await Promise.all([
+  const [timeInputs, adjustments] = await Promise.all([
     loadTimeInputs({ month, year, profileIds: ids }, { session }),
-    SaturdayRotation.find({ month, year, employeeProfileIds: { $in: ids } }).session(session || null).lean(),
     PayrollAdjustment.find({ profileId: { $in: ids }, month, year, status: 'APPROVED' }).session(session || null).lean(),
   ]);
-  return { profiles, ...timeInputs, rotations, adjustments };
+  return { profiles, ...timeInputs, adjustments };
 }
 
 async function insertRunWithResults(runPayload, resultPayloads, session) {

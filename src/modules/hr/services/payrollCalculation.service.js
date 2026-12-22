@@ -26,6 +26,35 @@ function isEmployed(profile, workDateKey) {
   return (!start || workDateKey >= start) && (!end || workDateKey <= end);
 }
 
+function rotationOffDateKeys(profileId, rotations) {
+  return (rotations || []).filter((rotation) => (
+    (rotation.employeeProfileIds || []).some((id) => toId(id) === profileId)
+  )).map((rotation) => rotation.workDateKey);
+}
+
+function calculateStandardWorkDays(year, month, offDateKeys) {
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const rotationOff = new Set(offDateKeys);
+  const offSaturdayDates = [];
+  let sundayCount = 0;
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    const date = new Date(Date.UTC(year, month - 1, day));
+    const weekday = date.getUTCDay();
+    if (weekday === 0) {
+      sundayCount += 1;
+    } else if (weekday === 6) {
+      const workDateKey = date.toISOString().slice(0, 10);
+      if (rotationOff.has(workDateKey)) offSaturdayDates.push(workDateKey);
+    }
+  }
+  return {
+    standardWorkDays: daysInMonth - sundayCount - offSaturdayDates.length,
+    daysInMonth,
+    sundayCount,
+    offSaturdayDates,
+  };
+}
+
 function appliesToProfile(record, profile) {
   const departments = (record.appliedDepartmentIds || []).map(toId);
   const teams = (record.appliedTeamIds || []).map(toId);
@@ -93,15 +122,20 @@ function deepFreeze(value) {
   return Object.freeze(value);
 }
 
-function normalizeAttendance(records, profile, month, year, settings) {
+function attendanceForPeriod(records, profile, month, year) {
   const periodPrefix = `${year}-${String(month).padStart(2, '0')}-`;
-  return (records || [])
+  return (records || []).filter((record) => (
+    record.workDateKey?.startsWith(periodPrefix) && isEmployed(profile, record.workDateKey)
+  ));
+}
+
+function normalizeAttendance(records, profile, month, year, settings) {
+  return attendanceForPeriod(records, profile, month, year)
     .map((record) => ({
       workDateKey: record.workDateKey,
       status: record.status,
       workUnits: Math.max(0, Math.round(Number(record.workDayValue || 0) * settings.workUnitScale)),
     }))
-    .filter((record) => record.workDateKey?.startsWith(periodPrefix) && isEmployed(profile, record.workDateKey))
     .sort((left, right) => left.workDateKey.localeCompare(right.workDateKey));
 }
 
@@ -183,18 +217,29 @@ function payableWorkUnitsByDate(attendance, leaves, holidays, workUnitScale) {
 }
 
 function calculateAttendanceSummary({
-  month, year, profile, attendance, approvedLeave, approvedOvertime, holidays,
+  month, year, profile, attendance, approvedLeave, approvedOvertime, holidays, leaveThroughDate,
 }, settings = DEFAULT_PAYROLL_SETTINGS) {
+  const leaves = normalizeLeave(approvedLeave, profile, month, year, settings);
   const workByDate = payableWorkUnitsByDate(
     normalizeAttendance(attendance, profile, month, year, settings),
-    normalizeLeave(approvedLeave, profile, month, year, settings),
+    leaves,
     normalizeHolidays(holidays, profile, month, year),
     settings.workUnitScale,
   );
   const workUnits = Array.from(workByDate.values()).reduce((sum, units) => sum + units, 0);
   const approvedOvertimeMinutes = payableOvertimeRequests(approvedOvertime, profile, month, year)
     .reduce((sum, request) => sum + request.approvedMinutes, 0);
-  return { payableWorkDays: workUnits / settings.workUnitScale, approvedOvertimeMinutes };
+  const workedMinutes = attendanceForPeriod(attendance, profile, month, year)
+    .reduce((sum, record) => sum + (record.workedMinutes ?? 0), 0);
+  const leaveTakenDays = leaves
+    .filter((leave) => !leaveThroughDate || leave.workDateKey <= leaveThroughDate)
+    .reduce((sum, leave) => sum + leave.units / 2, 0);
+  return {
+    payableWorkDays: workUnits / settings.workUnitScale,
+    approvedOvertimeMinutes,
+    workedMinutes,
+    leaveTakenDays,
+  };
 }
 
 function calculatePayrollResult({
@@ -326,4 +371,6 @@ module.exports = {
   WORK_UNIT_SCALE,
   calculateAttendanceSummary,
   calculatePayrollResult,
+  calculateStandardWorkDays,
+  rotationOffDateKeys,
 };

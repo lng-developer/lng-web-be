@@ -1,4 +1,6 @@
-const { calculateAttendanceSummary, calculatePayrollResult, FORMULA_VERSION } = require('../../../src/modules/hr/services/payrollCalculation.service');
+const {
+  calculateAttendanceSummary, calculatePayrollResult, calculateStandardWorkDays, FORMULA_VERSION,
+} = require('../../../src/modules/hr/services/payrollCalculation.service');
 const { DEFAULT_PAYROLL_SETTINGS } = require('../../../src/modules/hr/services/payrollConfig.service');
 
 const DAY = 10000;
@@ -44,12 +46,25 @@ function calculate(overrides = {}) {
 }
 
 describe('payroll calculation parity', () => {
+  test('subtracts Sundays and only distinct Saturdays off in the selected month', () => {
+    expect(calculateStandardWorkDays(2026, 8, []).standardWorkDays).toBe(26);
+    expect(calculateStandardWorkDays(2026, 8, [
+      '2026-08-01', '2026-08-01', '2026-08-02', '2026-08-15', '2026-08-29', '2026-09-05',
+    ])).toEqual({
+      standardWorkDays: 23,
+      daysInMonth: 31,
+      sundayCount: 5,
+      offSaturdayDates: ['2026-08-01', '2026-08-15', '2026-08-29'],
+    });
+    expect(calculateStandardWorkDays(2026, 8, ['2026-08-08', '2026-08-22']).standardWorkDays).toBe(24);
+  });
+
   test('summarizes the same payable work as payroll and only counts approved minutes in the period', () => {
     const input = {
       month: 7,
       year: 2026,
       profile: profile(),
-      attendance: [{ workDateKey: '2026-07-02', status: 'HALF_DAY', workDayValue: 0.5 }],
+      attendance: [{ workDateKey: '2026-07-02', status: 'HALF_DAY', workDayValue: 0.5, workedMinutes: 240 }],
       approvedLeave: [{
         leaveType: 'ANNUAL',
         workingDateSnapshots: [{ dateKey: '2026-07-02', units: 1 }, { dateKey: '2026-07-03', units: 1 }],
@@ -64,7 +79,12 @@ describe('payroll calculation parity', () => {
         { workDateKey: '2026-07-05', approvedMinutes: null },
         { workDateKey: '2026-08-01', approvedMinutes: 120 },
       ],
-    })).toEqual({ payableWorkDays: calculate(input).workUnits / DAY, approvedOvertimeMinutes: 90 });
+    })).toEqual({
+      payableWorkDays: calculate(input).workUnits / DAY,
+      approvedOvertimeMinutes: 90,
+      workedMinutes: 240,
+      leaveTakenDays: 1,
+    });
     expect(calculate(input).workUnits / DAY).toBe(2);
   });
 

@@ -150,18 +150,39 @@ function context(overrides = {}) {
 
 describe('attendance service', () => {
   test('loads monthly time and annual leave for the signed-in profile only', async () => {
+    jest.useFakeTimers({ now: new Date('2026-07-14T18:00:00.000Z') });
     profileRepository.findByAccountId.mockResolvedValue({ _id: 'profile-1' });
     payrollRepository.loadTimeInputs.mockResolvedValue({
-      attendance: [{ workDateKey: '2026-07-02', workDayValue: 0.5 }],
-      leave: [],
+      attendance: [{ workDateKey: '2026-07-02', workDayValue: 0.5, workedMinutes: 210 }],
+      leave: [{
+        leaveType: 'UNPAID',
+        workingDateSnapshots: [
+          { dateKey: '2026-06-30', units: 2 },
+          { dateKey: '2026-07-15', units: 1 },
+          { dateKey: '2026-07-16', units: 2 },
+        ],
+      }],
       overtime: [{ workDateKey: '2026-07-02', approvedMinutes: 90 }],
       holidays: [],
+      rotations: [
+        { workDateKey: '2026-07-04', employeeProfileIds: ['profile-1'] },
+        { workDateKey: '2026-07-11', employeeProfileIds: ['someone-else'] },
+        { workDateKey: '2026-07-18', employeeProfileIds: ['profile-1'] },
+      ],
     });
     leaveRepository.findBalance.mockResolvedValue({ entitledUnits: 10, usedUnits: 3 });
     payrollConfig.getPayrollSettings.mockResolvedValue({ workUnitScale: 10000, paidLeaveTypes: ['ANNUAL'] });
 
     await expect(service.getMyAttendanceSummary({ year: 2026, month: 7 }, { accountId: 'account-1' }))
-      .resolves.toEqual({ payableWorkDays: 0.5, approvedOvertimeMinutes: 90, annualLeaveDays: 3.5 });
+      .resolves.toEqual({
+        payableWorkDays: 0.5,
+        approvedOvertimeMinutes: 90,
+        annualLeaveDays: 3.5,
+        standardWorkDays: 25,
+        standardWorkDayBreakdown: { daysInMonth: 31, sundayCount: 4, offSaturdayCount: 2 },
+        workedMinutes: 210,
+        leaveTakenDays: 0.5,
+      });
     expect(profileRepository.findByAccountId).toHaveBeenCalledWith('account-1');
     expect(payrollRepository.loadTimeInputs).toHaveBeenCalledWith({ year: 2026, month: 7, profileIds: ['profile-1'] });
     expect(leaveRepository.findBalance).toHaveBeenCalledWith('profile-1', 2026, 'ANNUAL');
