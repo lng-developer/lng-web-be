@@ -3,8 +3,8 @@
 BE and FE have separate develop deployment jobs; production jobs remain main-only.
 
 - Pull requests run on GitHub-hosted runners. Self-hosted runners only deploy successful artifacts after a develop push, never a PR or manual-dispatch event.
-- PR CI runs the suites and records the tested Git tree in the artifact name. A develop push runs only a hosted provenance gate, then deploys that exact artifact; it does not rerun tests or rebuild FE. The merged commit tree must equal the tested tree.
-- Manual dispatch runs verification only. Develop deployment requires a push to develop after PR merge.
+- PR CI runs the suites and records the tested Git tree in the artifact name. A hosted job verifies the original CI on a develop push. The runner policy in [the CI guide](../.github/CI.md) selects deployment or an explicit offline decision. Neither path reruns tests or rebuilds FE. The merged commit tree must equal the tested tree.
+- Manual dispatch on develop runs verification only. Develop deployment requires a push to develop after PR merge.
 - Manual UI-test-only FE runs cannot deploy. Manual main runs cannot deploy to develop.
 - Existing runners must have standard labels `self-hosted`, `Linux`, `X64`; scripts additionally require hostname `lng`.
 - Node 24 is installed through setup-node and pinned as the PM2 interpreter per release. Other applications retain their runtimes.
@@ -34,5 +34,5 @@ Manual dispatch is not an accepted deployment evidence source. There is no fallb
 that silently reruns tests or builds after merge. A superseded develop push is rejected.
 
 The first merge of this workflow must have green PR CI with the new tree-named artifact.
-Main retains its production-mode build because its environment differs from develop.
+Production uses the same tested BE archive and the production-mode FE build from the original CI run.
 Download behavior follows [actions/download-artifact](https://github.com/actions/download-artifact).
