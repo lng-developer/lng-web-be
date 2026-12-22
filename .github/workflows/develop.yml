@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: deploy-lng-web-be-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.ref == 'refs/heads/develop' && github.run_id) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -91,9 +91,24 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
-      - run: node --test .github/scripts/verify-pr-ci.check.cjs .github/scripts/draft-test-scope.check.cjs
-      - run: for script in tools/scripts/deploy/*.sh; do bash -n "$script"; done
-      - run: npm run smoke:startup
+      - run: node --test .github/scripts/*.check.cjs
+      - run: for script in tools/scripts/deploy/*.sh .github/scripts/*.sh; do bash -n "$script"; done
+      - run: bash tools/scripts/deploy/test-release.sh
+      - run: npm test -- --runTestsByPath tests/deploy/productionHealth.test.js
+      - name: Exercise blue-green cutover and rollback in an isolated runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nginx iproute2
+          npm install --global pm2@6.0.14
+          bash tools/scripts/deploy/test-blue-green.sh
+      - name: Smoke test the packaged application
+        run: |
+          bash .github/scripts/package-release.sh "$RUNNER_TEMP/smoke-package"
+          mkdir "$RUNNER_TEMP/smoke-app"
+          tar -xf "$RUNNER_TEMP/smoke-package/source.tar" -C "$RUNNER_TEMP/smoke-app"
+          ln -s "$GITHUB_WORKSPACE/node_modules" "$RUNNER_TEMP/smoke-app/node_modules"
+          cd "$RUNNER_TEMP/smoke-app"
+          npm run smoke:startup
 
   package-pr:
     needs: [core-test, windows-powershell-test, startup-smoke]
@@ -105,11 +120,12 @@ jobs:
           persist-credentials: false
       - id: source
         run: echo "tree=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
-      - run: git archive --format=tar HEAD -o source.tar
+      - run: bash .github/scripts/package-release.sh "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@v4
         with:
           name: backend-${{ github.base_ref }}-${{ steps.source.outputs.tree }}
-          path: source.tar
+          path: ${{ runner.temp }}/package/
+          if-no-files-found: error
           retention-days: 14
           overwrite: true
 
@@ -123,6 +139,8 @@ jobs:
     outputs:
       run-id: ${{ steps.verify.outputs.run-id }}
       artifact-id: ${{ steps.verify.outputs.artifact-id }}
+      deploy-dev: ${{ steps.dev.outputs.enabled }}
+      tree: ${{ steps.verify.outputs.tree }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -136,11 +154,34 @@ jobs:
               workflow: 'develop.yml', artifactPrefix: 'backend',
               requiredJobs: ["Core test 0/2","Core test 1/2","Windows PowerShell test","Startup smoke","package-pr"] });
             core.setOutput('run-id', result.runId);
-            if (result.artifactId) core.setOutput('artifact-id', result.artifactId);
+            core.setOutput('artifact-id', result.artifactId);
+            core.setOutput('tree', result.tree);
             core.info(`Using PR #${result.prNumber}, run ${result.runId}, tree ${result.tree}`);
+      - name: Decide whether to deploy to dev
+        id: dev
+        if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+        uses: actions/github-script@v7
+        env:
+          DEV_ENABLED: ${{ vars.DEV_ENABLED }}
+          DEV_RUNNER_NAME: ${{ vars.DEV_RUNNER_NAME || 'ubuntu-dev' }}
+        with:
+          github-token: ${{ secrets.DEV_RUNNER_TOKEN || github.token }}
+          script: |
+            const shouldDeploy = require('./.github/scripts/dev-runner.cjs');
+            const deploy = await shouldDeploy({ github, repo: context.repo,
+              enabled: process.env.DEV_ENABLED, name: process.env.DEV_RUNNER_NAME });
+            core.setOutput('enabled', deploy);
+            core.info(deploy ? 'Deploy to dev, waiting if busy' : 'Dev explicitly disabled or runner offline');
+
+  dev-offline:
+    needs: verify-pr-ci
+    if: needs.verify-pr-ci.outputs.deploy-dev == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'Dev disabled or confirmed offline. The original CI and release checks still apply.'
 
   deploy-develop:
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/develop' }}
+    if: needs.verify-pr-ci.outputs.deploy-dev == 'true'
     needs: verify-pr-ci
     permissions:
       contents: read
@@ -151,8 +192,18 @@ jobs:
       group: lng-web-be-develop-server
       cancel-in-progress: false
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - name: Refuse a superseded revision before deployment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data } = await github.rest.git.getRef({ ...context.repo, ref: context.ref.slice(5) });
+            if (data.object.sha !== context.sha) core.setFailed('A newer commit has superseded this release');
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
           merge-multiple: true
           artifact-ids: ${{ needs.verify-pr-ci.outputs.artifact-id }}
           run-id: ${{ needs.verify-pr-ci.outputs.run-id }}
@@ -165,8 +216,11 @@ jobs:
       - name: Deploy isolated develop release
         env:
           DEPLOY_SHA: ${{ github.sha }}
+          ARTIFACT_TREE: ${{ needs.verify-pr-ci.outputs.tree }}
+          ARTIFACT_RUN_ID: ${{ needs.verify-pr-ci.outputs.run-id }}
           ARTIFACT_DIR: ${{ runner.temp }}/be-develop-${{ github.run_id }}-${{ github.run_attempt }}
         run: |
+          bash .github/scripts/verify-release.sh "$ARTIFACT_DIR"
           script=$(mktemp)
           trap 'rm -f "$script"' EXIT
           tar -xOf "$ARTIFACT_DIR/source.tar" tools/scripts/deploy/develop.sh > "$script"
@@ -174,6 +228,10 @@ jobs:
 
   deploy:
     name: Deploy to VPS
+    permissions:
+      contents: read
+      actions: read
+    timeout-minutes: 15
     needs: [verify-pr-ci, core-test, windows-powershell-test, startup-smoke]
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' && needs.verify-pr-ci.result == 'success' &&
@@ -183,8 +241,23 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout source code
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Refuse a superseded revision before deployment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data } = await github.rest.git.getRef({ ...context.repo, ref: context.ref.slice(5) });
+            if (data.object.sha !== context.sha) core.setFailed('A newer commit has superseded this release');
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          digest-mismatch: error
+          merge-multiple: true
+          artifact-ids: ${{ needs.verify-pr-ci.outputs.artifact-id }}
+          run-id: ${{ needs.verify-pr-ci.outputs.run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/production-package
 
       - name: Configure deployment SSH
         env:
@@ -204,9 +277,6 @@ jobs:
           ECOMATRIX_USER: ${{ secrets.ECOMATRIX_USER }}
           DEPLOY_SHA: ${{ github.sha }}
           DEPLOY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-        run: |
-          test -n "$ECOMATRIX_HOST"
-          test -n "$ECOMATRIX_USER"
-          test -n "$DEPLOY_SHA"
-          ssh "$ECOMATRIX_USER@$ECOMATRIX_HOST" "sudo -n env DEPLOY_SHA=$DEPLOY_SHA DEPLOY_RUN_ID=$DEPLOY_RUN_ID bash -s" < tools/scripts/deploy/production.sh
-
+          ARTIFACT_TREE: ${{ needs.verify-pr-ci.outputs.tree }}
+          ARTIFACT_RUN_ID: ${{ needs.verify-pr-ci.outputs.run-id }}
+        run: bash .github/scripts/upload-release.sh "$RUNNER_TEMP/production-package"

@@ -6,7 +6,9 @@ site=/etc/nginx/sites-available/lng-web
 upstream=/etc/nginx/conf.d/lng-web-upstream.conf
 url=https://ecomatrix.lngmerch.co
 release=$(pwd -P)
-[[ "$release" == "$base"/releases/* ]]
+[[ "$release" == "$base/releases/${DEPLOY_SHA:?}-${DEPLOY_RUN_ID:?}" ]]
+health=tools/scripts/deploy/production-health.js
+access=/var/log/nginx/access.log
 old=$legacy
 if [[ -L "$base/current" ]]; then old=$(readlink -e "$base/current"); fi
 worker=lng-web-be-worker
@@ -46,61 +48,88 @@ grep -Fq "server 127.0.0.1:$oldPort " "$upstream"
 grep -Fq 'proxy_pass http://lng_web_backend;' "$site"
 test -z "$(ss -Hlt "sport = :$port")"
 curl -fsS --max-time 5 "http://127.0.0.1:$oldPort/health" >/dev/null
+since=$(timeout 25 node "$health" dependencies)
+[[ "$since" =~ ^[0-9]+$ ]]
 cp "$site" .site-before
 cp "$upstream" .upstream-before
 start() {
   local dir=$1 color=$2 name=$3 role=$4
-  (cd "$dir" && LNG_RELEASE_SLOT="$color" pm2 start ecosystem.split.config.js --only "$name")
+  (cd "$dir" && LNG_RELEASE_SLOT="$color" pm2 start ecosystem.split.config.js --only "$name") || return 1
   local pid
   pid=$(pm2 pid "$name")
   [[ "$pid" =~ ^[1-9][0-9]*$ ]] && [[ "$(readlink -e "/proc/$pid/cwd")" == "$dir" ]] &&
     [[ "$(cat "$dir/.ready-$role")" == "$pid" ]]
 }
 route() {
-  nginx -t
-  systemctl reload nginx
+  nginx -t && systemctl reload nginx
+}
+https() {
+  curl -fsS --max-time 5 --resolve ecomatrix.lngmerch.co:443:127.0.0.1 "$@"
+}
+wait_slot() {
+  local expected=$1 i
+  for i in {1..10}; do
+    if https -D - -o /dev/null "$url/health" | tr -d '\r' | awk -v expected="$expected" '
+      BEGIN { slot = "combined" }
+      /^HTTP\// { status = $2 }
+      tolower($1) == "x-lng-slot:" { slot = $2 }
+      END { exit (status != 200 || slot != expected) }'; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 probe() {
-  curl -fsS --max-time 5 --resolve ecomatrix.lngmerch.co:443:127.0.0.1 "$url/api/mapping/health" >/dev/null
+  [[ "$(https -o /dev/null -w '%{http_code}' "$url/api/mapping/health")" == 200 ]] &&
+    https "$url/socket.io/?EIO=4&transport=polling" | grep -q '^0{"sid"'
 }
 remove() {
   if pm2 describe "$1" >/dev/null 2>&1; then pm2 delete "$1"; fi
 }
 link_current() {
-  ln -sfn "$1" "$base/current.next"
-  mv -Tf "$base/current.next" "$base/current"
+  ln -sfn "$1" "$base/current.next" && mv -Tf "$base/current.next" "$base/current"
 }
 switched=false
 replacing=false
 rollback() {
   rc=$?
   trap - EXIT
+  set +e
+  local failed=false restored=true workerRemoved=true schedulerRemoved=true
   echo "Activation failed, restoring $oldSlot" >&2
   if $replacing; then
-    remove "$scheduler"
-    remove "$worker"
+    remove "$scheduler" || schedulerRemoved=false
+    remove "$worker" || workerRemoved=false
+    if ! $schedulerRemoved || ! $workerRemoved; then failed=true; fi
     if [[ "$oldSlot" == combined ]]; then
-      if ! pm2 describe "$oldApi" >/dev/null 2>&1; then
+      if ! $failed && ! pm2 describe "$oldApi" >/dev/null 2>&1; then
         # Preserve work accepted by the new API before a first-cutover rollback.
         (cd "$legacy" && MAPPING_DURABLE_SIDE_EFFECTS_ENABLED=true FINANCE_DURABLE_RECALCULATION_ENABLED=true \
-          VENDOR_TRACKING_QUEUE_ENABLED=true pm2 start ecosystem.config.js --only "$oldApi")
+          VENDOR_TRACKING_QUEUE_ENABLED=true pm2 start ecosystem.config.js --only "$oldApi") || failed=true
       fi
     else
-      if ! pm2 describe "$oldApi" >/dev/null 2>&1; then start "$old" "$oldSlot" "$oldApi" api; fi
-      start "$old" "$oldSlot" "$worker" worker
-      start "$old" "$oldSlot" "$scheduler" scheduler
+      if ! pm2 describe "$oldApi" >/dev/null 2>&1; then start "$old" "$oldSlot" "$oldApi" api || failed=true; fi
     fi
   fi
   if $switched; then
-    curl -fsS --retry-connrefused --retry 20 --retry-delay 1 --max-time 3 "http://127.0.0.1:$oldPort/health" >/dev/null
-    cp .site-before "$site"
-    cp .upstream-before "$upstream"
-    route
-    probe
+    curl -fsS --retry-connrefused --retry 20 --retry-delay 1 --max-time 3 "http://127.0.0.1:$oldPort/health" >/dev/null &&
+      cp .site-before "$site" && cp .upstream-before "$upstream" && route &&
+      wait_slot "$oldSlot" && probe || restored=false
   fi
-  remove "$api"
-  link_current "$old"
-  pm2 save
+  if $restored; then
+    link_current "$old" || failed=true
+    remove "$api" || failed=true
+  else
+    echo 'Previous route not verified, retaining candidate API' >&2
+    failed=true
+  fi
+  if $replacing && [[ "$oldSlot" != combined ]]; then
+    if $workerRemoved; then start "$old" "$oldSlot" "$worker" worker || failed=true; fi
+    if $schedulerRemoved; then start "$old" "$oldSlot" "$scheduler" scheduler || failed=true; fi
+  fi
+  if ! $failed; then pm2 save || failed=true; fi
+  if $failed; then echo 'Rollback incomplete, check Nginx and PM2 immediately' >&2; fi
   exit "$rc"
 }
 trap rollback EXIT
@@ -108,17 +137,14 @@ start "$release" "$slot" "$api" api
 pid=$(pm2 pid "$api")
 curl -fsS --max-time 5 "http://127.0.0.1:$port/api/mapping/health" >/dev/null
 curl -fsS --max-time 5 "http://127.0.0.1:$port/socket.io/?EIO=4&transport=polling" | grep -q '^0{"sid"'
+inode=$(stat -c %i "$access")
+offset=$(stat -c %s "$access")
 switched=true
 # The legacy socket fallback always targets 3000. Never send green traffic back to blue.
 printf 'upstream lng_web_backend {\n    server 127.0.0.1:%s max_fails=0;\n}\n' "$port" > "$upstream"
 sed -i 's|proxy_pass http://127.0.0.1:3000/health;|proxy_pass http://lng_web_backend/health;|' "$site"
 route
-for i in {1..10}; do
-  if curl -fsS --max-time 3 -D - -o /dev/null --resolve ecomatrix.lngmerch.co:443:127.0.0.1 "$url/health" |
-    tr -d '\r' | grep -iq "^x-lng-slot: $slot$"; then break; fi
-  test "$i" -lt 10
-  sleep 1
-done
+wait_slot "$slot"
 probe
 replacing=true
 if [[ "$oldSlot" == combined ]]; then
@@ -129,15 +155,28 @@ else
 fi
 start "$release" "$slot" "$worker" worker
 start "$release" "$slot" "$scheduler" scheduler
-for i in {1..15}; do
+workerPid=$(pm2 pid "$worker")
+schedulerPid=$(pm2 pid "$scheduler")
+observation=60
+untilTime=$((SECONDS + observation))
+while true; do
   probe
-  test "$(cat .ready-api)" = "$pid"
+  pm2 jlist | node "$health" pm2 "$slot" "$oldApi" "$pid" "$workerPid" "$schedulerPid"
   for role in api worker scheduler; do
     running=$(cat ".ready-$role")
     test "$(readlink -e "/proc/$running/cwd")" = "$release"
   done
+  test "$(stat -c %i "$access")" = "$inode"
+  test "$(stat -c %s "$access")" -ge "$offset"
+  errors=$(tail -c "+$((offset + 1))" "$access" |
+    awk '$7 ~ /^\/(api|socket[.]io)\// && $9 ~ /^5[0-9][0-9]$/ {n++} END {print n+0}')
+  if (( errors >= 3 )); then echo "Observed $errors new backend HTTP 5xx responses" >&2; exit 1; fi
+  if (( SECONDS >= untilTime )); then break; fi
   sleep 2
 done
+timeout 25 node "$health" dependencies "$since" >/dev/null
+wait_slot "$slot"
+pm2 jlist | node "$health" pm2 "$slot" "$oldApi" "$pid" "$workerPid" "$schedulerPid"
 link_current "$release"
 ln -sfn "$old" "$base/previous.next"
 mv -Tf "$base/previous.next" "$base/previous"

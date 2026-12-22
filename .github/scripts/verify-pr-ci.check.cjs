@@ -3,19 +3,61 @@ const { test } = require('node:test');
 const verify = require('./verify-pr-ci.cjs');
 
 function fixture() {
-  const pr = { number: 42, merged: true, merge_commit_sha: 'merged', base: { ref: 'develop' }, head: { ref: 'feature/test', sha: 'head', repo: { full_name: 'org/repo' } } };
-  const run = { id: 7, event: 'pull_request', status: 'completed', conclusion: 'success', head_branch: pr.head.ref, head_sha: 'head', head_repository: { full_name: 'org/repo' }, path: '.github/workflows/ci.yml', run_attempt: 1 };
-  const artifact = { id: 8, name: 'build-develop-tree123', expired: false, workflow_run: { id: 7, head_sha: 'head' } };
-  const jobs = [{ name: 'test', conclusion: 'success' }, { name: 'build', conclusion: 'success' }];
-  const state = { prs: [pr], runs: [run], artifacts: [artifact], jobs, tip: 'merged' };
-  const github = { rest: { repos: { listPullRequestsAssociatedWithCommit: 'prs' },
-    pulls: { get: async () => ({ data: state.prs[0] }) },
-    git: { getCommit: async () => ({ data: { tree: { sha: 'tree123' } } }), getRef: async () => ({ data: { object: { sha: state.tip } } }) },
-    actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRun: 'jobs', listWorkflowRunArtifacts: 'artifacts' } },
-    paginate: async (method) => state[method],
+  const pr = {
+    number: 42,
+    merged: true,
+    merge_commit_sha: 'merged',
+    base: { ref: 'develop' },
+    head: { ref: 'feature/test', sha: 'head', repo: { full_name: 'org/repo' } },
   };
-  const args = { github, context: { repo: { owner: 'org', repo: 'repo' }, sha: 'merged', eventName: 'push', ref: 'refs/heads/develop' },
-    workflow: 'ci.yml', artifactPrefix: 'build', requiredJobs: ['test', 'build'] };
+  const run = {
+    id: 7,
+    event: 'pull_request',
+    status: 'completed',
+    conclusion: 'success',
+    head_branch: pr.head.ref,
+    head_sha: 'head',
+    head_repository: { full_name: 'org/repo' },
+    path: '.github/workflows/ci.yml',
+    run_attempt: 1,
+  };
+  const artifact = {
+    id: 8,
+    digest: 'sha256:' + '1'.repeat(64),
+    name: 'build-develop-tree123',
+    expired: false,
+    workflow_run: { id: 7, head_sha: 'head' },
+  };
+  const jobs = [
+    { name: 'test', conclusion: 'success' },
+    { name: 'build', conclusion: 'success' },
+  ];
+  const state = { prs: [pr], runs: [run], artifacts: [artifact], jobs, tip: 'merged' };
+  const github = {
+    rest: {
+      repos: { listPullRequestsAssociatedWithCommit: 'prs' },
+      pulls: { get: async ({ pull_number }) => ({ data: state.prs.find((p) => p.number === pull_number) }) },
+      git: {
+        getCommit: async () => ({ data: { tree: { sha: 'tree123' } } }),
+        getRef: async () => ({ data: { object: { sha: state.tip } } }),
+      },
+      actions: { listWorkflowRuns: 'runs', listJobsForWorkflowRun: 'jobs', listWorkflowRunArtifacts: 'artifacts' },
+    },
+    paginate: async (method, params) => {
+      if (method === 'runs' && params.event === 'push') return state.deployments;
+      if (method === 'runs' && params.head_sha === 'merged') return state.releaseRuns;
+      if (method === 'jobs' && params.run_id === 10) return state.deployJobs;
+      if (method === 'jobs' && params.run_id === 11) return state.releaseJobs;
+      return state[method];
+    },
+  };
+  const args = {
+    github,
+    context: { repo: { owner: 'org', repo: 'repo' }, sha: 'merged', eventName: 'push', ref: 'refs/heads/develop' },
+    workflow: 'ci.yml',
+    artifactPrefix: 'build',
+    requiredJobs: ['test', 'build'],
+  };
   return { state, args, pr, run, artifact };
 }
 
@@ -47,13 +89,118 @@ test('manual main deployments still require the tested hotfix tree', async () =>
   await assert.rejects(verify(f.args), /artifact/);
 });
 
-test('a develop promotion only requires the successful release-source check', async () => {
-  const f = release('develop');
-  f.state.jobs = f.state.jobs.slice(-1);
+function promotion() {
+  const f = fixture();
+  f.args.context.ref = 'refs/heads/main';
+  f.args.context.sha = f.state.tip = 'release';
+  f.state.prs.push({
+    ...f.pr,
+    number: 43,
+    base: { ref: 'main' },
+    merge_commit_sha: 'release',
+    head: { ...f.pr.head, ref: 'develop', sha: 'merged' },
+  });
+  f.state.deployments = [{ ...f.run, id: 10, event: 'push', head_sha: 'merged', head_branch: 'develop' }];
+  f.state.releaseRuns = [{ ...f.run, id: 11, head_sha: 'merged', head_branch: 'develop' }];
+  f.state.releaseJobs = [{ name: 'release-source', conclusion: 'success' }];
+  f.state.deployJobs = ['verify-pr-ci', 'deploy-develop'].map((name) => ({ name, conclusion: 'success' }));
+  return f;
+}
+
+test('a deliberately offline dev server still requires original PR CI and the production package', async () => {
+  const f = promotion();
+  f.state.deployJobs.push({ name: 'dev-offline', conclusion: 'success' });
+  f.state.deployJobs.find((job) => job.name === 'deploy-develop').conclusion = 'skipped';
+  assert.ok((await verify(f.args)).artifactId);
+  f.state.jobs[0].conclusion = 'failure';
+  await assert.rejects(verify(f.args));
+  f.state.jobs[0].conclusion = 'success';
   f.state.artifacts = [];
-  assert.equal((await verify(f.args)).prNumber, 42);
-  f.state.jobs = [];
-  await assert.rejects(verify(f.args), /release-source/);
+  await assert.rejects(verify(f.args));
+});
+
+for (const [reason, change] of [
+  [
+    'queued runner',
+    (f) => {
+      Object.assign(f.state.deployments[0], { status: 'queued', conclusion: null });
+      Object.assign(
+        f.state.deployJobs.find((job) => job.name === 'deploy-develop'),
+        {
+          status: 'queued',
+          conclusion: null,
+          runner_id: 0,
+          runner_name: '',
+          labels: ['self-hosted'],
+          created_at: new Date(0).toISOString(),
+        },
+      );
+    },
+  ],
+  [
+    'failed deployment despite offline marker',
+    (f) => {
+      f.state.deployJobs.push({ name: 'dev-offline', conclusion: 'success' });
+      f.state.deployJobs.find((job) => job.name === 'deploy-develop').conclusion = 'failure';
+    },
+  ],
+  [
+    'missing dev verification',
+    (f) => {
+      f.state.deployJobs = f.state.deployJobs.filter((job) => job.name !== 'verify-pr-ci');
+    },
+  ],
+  [
+    'skipped deploy without offline marker',
+    (f) => {
+      f.state.deployJobs.find((job) => job.name === 'deploy-develop').conclusion = 'skipped';
+    },
+  ],
+  [
+    'cancelled develop workflow',
+    (f) => {
+      f.state.deployments[0].conclusion = 'cancelled';
+    },
+  ],
+  [
+    'other branch at same commit',
+    (f) => {
+      f.run.head_branch = 'other';
+    },
+  ],
+  [
+    'missing release check',
+    (f) => {
+      f.state.releaseJobs = [];
+    },
+  ],
+  [
+    'mismatched develop tree',
+    (f) => {
+      f.args.github.rest.git.getCommit = async ({ commit_sha }) => ({
+        data: { tree: { sha: commit_sha === 'merged' ? 'other' : 'tree123' } },
+      });
+    },
+  ],
+  [
+    'no digest',
+    (f) => {
+      f.state.artifacts.forEach((item) => {
+        delete item.digest;
+      });
+    },
+  ],
+]) {
+  test('promotion blocks ' + reason, async () => {
+    const f = promotion();
+    change(f);
+    await assert.rejects(verify(f.args));
+  });
+}
+
+test('promotion uses the original develop PR artifact, never the release PR', async () => {
+  const f = promotion();
+  assert.deepEqual(await verify(f.args), { runId: 7, artifactId: 8, tree: 'tree123', prNumber: 42 });
 });
 
 for (const [name, change] of [

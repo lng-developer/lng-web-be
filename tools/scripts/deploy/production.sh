@@ -3,17 +3,15 @@ set -euo pipefail
 [[ ${DEPLOY_SHA:?} =~ ^[a-f0-9]{40}$ && ${DEPLOY_RUN_ID:?} =~ ^[0-9]+-[0-9]+$ ]]
 base=/srv/lng-web-be-live
 source_dir=/srv/lng-web-be
+archive=${1:?verified source archive required}
 test "$(id -u)" = 0
 mkdir -p "$base/releases"
 exec 9>"$base/deploy.lock"
 flock -n 9
 export PM2_HOME=/root/.pm2
-cd "$source_dir"
-git fetch --depth=1 origin main
-test "$(git rev-parse FETCH_HEAD)" = "$DEPLOY_SHA"
 release="$base/releases/$DEPLOY_SHA-$DEPLOY_RUN_ID"
 mkdir "$release"
-git archive "$DEPLOY_SHA" | tar -xf - -C "$release"
+tar -xf "$archive" -C "$release"
 cd "$release"
 test -f "$source_dir/.env.production"
 test -d "$source_dir/storage"
