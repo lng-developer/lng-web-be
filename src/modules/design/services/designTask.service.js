@@ -1109,6 +1109,14 @@ async function getAssignees(query = {}, authContext) {
   };
 }
 
+async function assertIdeaOutputUpload(taskId, authContext) {
+  return idea.assertOutput(await loadTask(taskId, { allowIdea: true }), authContext);
+}
+
+async function authorizeIdeaUpload({ purpose, taskId }, authContext) {
+  return purpose === 'IDEA_REFERENCE' ? idea.assertReference(authContext) : assertIdeaOutputUpload(taskId, authContext);
+}
+
 async function updateIdeaTask(taskId, payload, authContext) {
   return idea.edit(await loadTask(taskId, { allowIdea: true }), payload, authContext);
 }
@@ -2022,6 +2030,7 @@ async function canReadSellerAsset(assetId, authContext) {
 
 module.exports = {
   getIdeaOptions: idea.getIdeaOptions,
+  authorizeIdeaUpload, assertIdeaOutputUpload, canReadIdeaAsset: idea.canReadIdeaAsset,
   updateIdeaTask,
   replacePsdTaskAsset,
   listAsinSummary,

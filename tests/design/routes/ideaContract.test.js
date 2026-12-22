@@ -1,5 +1,33 @@
-const { id, seller, other, salesLead, designer, lead, brief, queue, api, DesignTask, catalog } = require('../ideaFixture');
+const { media, id, seller, other, salesLead, designer, lead, brief, queue, api, DesignTask, catalog } = require('../ideaFixture');
 jest.setTimeout(90000);
+
+test('only attached references are readable and the uploader must own the asset', async () => {
+  const { canReadIdeaAsset } = require('../../../src/modules/design/public');
+  const reference = id();
+  media.storeUploadedFile.mockImplementationOnce(async file => {
+    await require('fs').promises.unlink(file.path);
+    return { id: reference, originalFilename: 'ref.png' };
+  });
+  await api(seller, 'post', '/assets?purpose=IDEA_REFERENCE').attach('file', Buffer.from('png'), 'ref.png').expect(201);
+  expect(media.storeUploadedFile).toHaveBeenCalledWith(expect.anything(),
+    { source: 'IDEA_REFERENCE', uploadedBy: seller.accountId },
+    { ownerType: 'DESIGN_TASK', ownerId: null, assetPurpose: 'IDEA_REFERENCE' });
+  await api(seller, 'post', '/assets').expect(403);
+  await api(seller, 'post', '/assets?purpose=IDEA_OUTPUT&taskId=' + id()).expect(403);
+  expect(await canReadIdeaAsset(reference, seller)).toBe(false);
+  const payload = { ...brief, referenceAssetIds: [reference] };
+  const created = await api(seller, 'post', '/tasks', payload).expect(201);
+  expect(created.body.data.referenceAssets[0].id).toBe(reference);
+  expect(media.assertIdeaAssetReady).toHaveBeenCalledWith(reference, { purpose: 'IDEA_REFERENCE', accountId: seller.accountId });
+  expect(await canReadIdeaAsset(reference, seller)).toBe(true);
+  expect(await canReadIdeaAsset(reference, lead)).toBe(true);
+  expect(await canReadIdeaAsset(reference, { ...other, permissions: ['MEDIA:READ'] })).toBe(false);
+  media.assertIdeaAssetReady.mockRejectedValueOnce(new (require('../../../src/shared/errors/appError'))('Forbidden', 403, true));
+  await api(other, 'post', '/tasks', payload).expect(403);
+  await api(seller, 'post', '/tasks', { ...brief, referenceAssetIds: Array.from({ length: 11 }, id) }).expect(400);
+  await api(seller, 'patch', '/tasks/' + created.body.data.id, { revision: 0, referenceAssetIds: [] }).expect(200);
+  expect(await canReadIdeaAsset(reference, seller)).toBe(false);
+});
 
 test('Seller creates and edits their brief, identity and team cannot be forged', async () => {
   const options = await api(seller, 'get', '/tasks/idea-options').expect(200);

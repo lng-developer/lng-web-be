@@ -605,6 +605,13 @@ function findApprovedPsdTaskByAsset(assetId, query) {
   }).select('taskType shopId listingId assignedDesignerId requestedByAccountId').lean();
 }
 
+async function findIdeaAssetLinks(assetId, scope) {
+  return DesignTask.find({
+    taskType: 'IDEA', ideaScope: 'TEAM', ...ideaAccessFilter(scope),
+    $or: [{ referenceAssetIds: assetId }, { 'submissions.assetIds': assetId }],
+  }).select('ownerTeamId designTeamId requestedByAccountId assignedDesignerId referenceAssetIds submissions.assetIds submissions.status').lean();
+}
+
 function findTaskReferencingAsset(assetId, query) {
   const filter = buildFilter(query);
   return DesignTask.findOne({ ...filter, $and: [...(filter.$and || []), { $or: [
@@ -618,6 +625,7 @@ module.exports = {
   listAsinGroups,
   listListingGroups,
   findTaskReferencingAsset,
+  findIdeaAssetLinks,
   findApprovedPsdTaskByAsset,
   buildFilter,
   buildSort,

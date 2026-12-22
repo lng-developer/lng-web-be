@@ -153,6 +153,10 @@ const createTaskSchema = Joi.object({
 });
 
 const strict = fields => Joi.object(fields).prefs({ stripUnknown: false }).required();
+const ideaUploadSchema = strict({
+  purpose: Joi.string().valid('IDEA_REFERENCE', 'IDEA_OUTPUT').required(),
+  taskId: objectId.when('purpose', { is: 'IDEA_OUTPUT', then: Joi.required(), otherwise: Joi.forbidden() }),
+});
 const ideaQuery = {
   taskType: Joi.string().valid('IDEA').required(), ideaScope: Joi.string().valid('TEAM').required(),
   ownerTeamId: objectId, designTeamId: objectId, requestedByAccountId: objectId, assignedDesignerId: objectId,
@@ -313,6 +317,7 @@ const voidSubmissionScoreSchema = Joi.object({
 });
 
 module.exports = {
+  ideaUploadSchema,
   createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
   designBatchSchema,
   asinSummaryQuerySchema,

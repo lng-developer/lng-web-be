@@ -75,7 +75,24 @@ function selectTeam(id, options) {
   return id;
 }
 
-async function content(payload) {
+async function canReadIdeaAsset(assetId, auth) {
+  const scope = await resolveIdeaScope(auth);
+  const tasks = await repository.findIdeaAssetLinks(assetId, scope);
+  return tasks.some(task => task.referenceAssetIds.map(String).includes(String(assetId))
+    || task.submissions.some(submission => (submission.status === 'APPROVED' || canReadIdeaWork(task, scope))
+      && submission.assetIds.map(String).includes(String(assetId))));
+}
+
+async function assertOutput(task, auth) {
+  const scope = await resolveIdeaScope(auth);
+  if (task.ideaScope !== 'TEAM' || !allowedIdeaActions(task, auth, scope).includes('SUBMIT')) throw forbidden();
+}
+
+async function assertReference(auth) {
+  if (!(await resolveIdeaScope(auth)).requesterId) throw forbidden();
+}
+
+async function content(payload, accountId) {
   const fields = ['title', 'brief', 'referenceLink', 'referenceAssetIds', 'priority', 'requestedOutputs', 'dueAt', 'productTypeGroupId'];
   const patch = Object.fromEntries(fields.filter(key => Object.hasOwn(payload, key)).map(key => [key, payload[key]]));
   if (patch.productTypeGroupId) {
@@ -83,7 +100,9 @@ async function content(payload) {
     if (group?.status !== 'ACTIVE') throw invalid('Product type group is not active');
     patch.productTypeName = group.name;
   }
-  if (patch.referenceAssetIds?.length) throw invalid('Invalid reference assets');
+  if (patch.referenceAssetIds?.length) {
+    await Promise.all(patch.referenceAssetIds.map(id => media.assertIdeaAssetReady(id, { purpose: 'IDEA_REFERENCE', accountId })));
+  }
   return patch;
 }
 
@@ -104,7 +123,7 @@ async function create(payload, auth) {
     taskType: 'IDEA', ideaScope: 'TEAM', requestedByAccountId: scope.requesterId,
     ownerTeamId: selectTeam(payload.ownerTeamId, options.ownerTeams),
     designTeamId: selectTeam(payload.designTeamId, options.designTeams),
-    ...await content(payload),
+    ...await content(payload, scope.requesterId),
     history: [{ action: 'CREATE', actorId: auth.accountId, at: new Date(), revision: 0 }],
   });
   await audit(task, auth, 'CREATE');
@@ -133,7 +152,7 @@ async function save(task, auth, action, patch, reason) {
 
 async function edit(task, payload, auth) {
   const scope = await assertAction(task, auth, 'EDIT', payload.revision);
-  const updated = await save(task, auth, 'EDIT', await content(payload));
+  const updated = await save(task, auth, 'EDIT', await content(payload, scope.requesterId));
   return detail(updated, auth, scope);
 }
 
@@ -158,4 +177,4 @@ async function assignees({ designTeamId, search }, auth) {
   })) };
 }
 
-module.exports = { filterOptions, getIdeaOptions, scopedQuery, list, detail, create, edit, assignees };
+module.exports = { canReadIdeaAsset, assertOutput, assertReference, filterOptions, getIdeaOptions, scopedQuery, list, detail, create, edit, assignees };

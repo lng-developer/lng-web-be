@@ -58,7 +58,8 @@ router.get('/health', (req, res) => {
 router.post(
   '/assets',
   authPublic.authenticate,
-  requireWork,
+  (req, res, next) => (req.query.purpose === 'IDEA_REFERENCE' ? requireIdeaRequest : requireWork)(req, res, next),
+  asyncHandler(controller.authorizeUpload),
   upload.single('file'),
   asyncHandler(controller.uploadAsset),
 );

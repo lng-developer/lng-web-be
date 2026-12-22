@@ -3,7 +3,7 @@ const service = require('../services/designTask.service');
 const mediaPublic = require('../../media/public');
 const scoreService = require('../services/designSubmissionScore.service');
 const {
-  createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
+  ideaUploadSchema, createIdeaSchema, editIdeaSchema, ideaListSchema, ideaSummarySchema,
   asinSummaryQuerySchema,
   approveTaskSchema,
   assigneesQuerySchema,
@@ -75,8 +75,21 @@ async function exportPsdTasksXlsx(req, res) {
   res.status(httpStatus.OK).send(result.content);
 }
 
+async function authorizeUpload(req, res, next) {
+  if (req.query.purpose !== undefined || req.query.taskId !== undefined) {
+    const upload = assertValid(ideaUploadSchema, req.query);
+    await service.authorizeIdeaUpload(upload, req.auth);
+    req.ideaUpload = upload;
+  }
+  next();
+}
+
 async function uploadAsset(req, res) {
-  const asset = await mediaPublic.storeUploadedFile(req.file, {
+  const asset = req.ideaUpload ? await mediaPublic.storeUploadedFile(req.file, {
+    source: req.ideaUpload.purpose, uploadedBy: String(req.auth.accountId),
+  }, {
+    ownerType: 'DESIGN_TASK', ownerId: req.ideaUpload.taskId || null, assetPurpose: req.ideaUpload.purpose,
+  }) : await mediaPublic.storeUploadedFile(req.file, {
     source: 'DESIGN_SUBMISSION', uploadedBy: req.auth?.accountId || null,
   });
   const id = String(asset._id || asset.id);
@@ -312,6 +325,7 @@ async function voidSubmissionScore(req, res) {
 }
 
 module.exports = {
+  authorizeUpload,
   getIdeaOptions, updateIdeaTask,
   replacePsdTaskAsset,
   listAsinSummary,
