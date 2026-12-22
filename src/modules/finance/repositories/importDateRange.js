@@ -1,5 +1,5 @@
 const { reportDateKey } = require('../../../shared/utils/reportTimeZone');
-const { calendarDate } = require('../importDates');
+const { calendarDate, statementDate } = require('../importDates');
 
 const postedDateEvidence = {
   $or: [
@@ -22,7 +22,8 @@ function withDateRange(filter, field, { dateFrom, dateTo, timeZone } = {}) {
   if (dateFrom) days.$gte = new Date(reportDateKey(dateFrom, timeZone));
   if (dateTo) days.$lte = new Date(`${reportDateKey(dateTo, timeZone)}T23:59:59.999Z`);
   if (field === 'reportDate') return { ...filter, [field]: days };
-  const evidence = field === 'postedAt' ? postedDateEvidence : { 'rawReference.raw.deposit-date': calendarDate };
+  const settlementDate = field === 'periodEndAt' ? 'settlement-end-date' : 'deposit-date';
+  const evidence = field === 'postedAt' ? postedDateEvidence : { ['rawReference.raw.' + settlementDate]: field === 'periodEndAt' ? statementDate : calendarDate };
   return {
     ...filter,
     $or: [

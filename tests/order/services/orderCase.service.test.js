@@ -11,6 +11,7 @@ jest.mock('../../../src/modules/order/repositories/orderCase.repository', () => 
   create: jest.fn(),
   findById: jest.fn(),
   findOpenByOrderAndType: jest.fn(),
+  listOpenByOrder: jest.fn(),
   list: jest.fn(),
   listLatestOpenByOrderIds: jest.fn(),
   update: jest.fn(),
@@ -197,6 +198,20 @@ describe('orderCase.service', () => {
 
     await expect(service.createOrderCase({ orderId, orderItemId, title: 'Bad item' }, { permissions: ['ORDERS:WRITE'] }))
       .rejects.toMatchObject({ statusCode: 400 });
+  });
+
+  test('only closes untouched imported refund cases inside the caller transaction', async () => {
+    const row = { _id: caseId, orderId, shopId, caseType: 'REFUND', title: 'Refund recorded (29.25 USD)',
+      description: 'A refund of 29.25 USD was imported from transaction reports. Please review and reconcile with order items.' };
+    const close = () => service.resolveImportedRefundCase(orderId, '29.25 USD', 'Verified', { system: true }, mockSession);
+    repository.listOpenByOrder.mockResolvedValueOnce([{ ...row, comments: [{ body: 'Manual review' }] }, { ...row, title: 'Other' }]);
+    expect(await close()).toBeNull();
+    repository.listOpenByOrder.mockResolvedValueOnce([row]);
+    await close();
+    expect(repository.update).toHaveBeenCalledTimes(1);
+    expect(repository.update).toHaveBeenCalledWith(caseId, expect.objectContaining({ status: 'RESOLVED' }),
+      { session: mockSession, expectedStatus: 'OPEN' });
+    expect(orderProductionRecheckService.recheckProductionForOrder).not.toHaveBeenCalled();
   });
 
   test('resolve closes order case status when no open cases remain', async () => {

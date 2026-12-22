@@ -33,9 +33,13 @@ function adsWindow(schedule, now) {
   return { dateFrom: weekly ? addDays(end, -6) : end, dateTo: end };
 }
 
+function fullTransactionWindow(end) {
+  return { dateFrom: addDays(end, -2), dateTo: end, deferredDateFrom: addDays(end, -29) };
+}
+
 function transactionWindow(schedule, now) {
   const end = yesterday(now);
-  const overlapStart = addDays(end, -2);
+  const { dateFrom: overlapStart, deferredDateFrom } = fullTransactionWindow(end);
   const next = schedule.lastSuccessfulDate && addDays(schedule.lastSuccessfulDate, 1);
   const dateFrom = next ? (next < overlapStart ? next : overlapStart)
     : (schedule.backfillStartDate || addDays(end, -29));
@@ -44,8 +48,8 @@ function transactionWindow(schedule, now) {
   return {
     dateFrom,
     dateTo,
-    ...(dateFrom === overlapStart && dateTo === end ? { deferredDateFrom: addDays(end, -29) } : {}),
+    ...(dateFrom === overlapStart && dateTo === end ? { deferredDateFrom } : {}),
   };
 }
 
-module.exports = { transactionWindow, yesterday, adsWindow };
+module.exports = { transactionWindow, yesterday, adsWindow, fullTransactionWindow };
