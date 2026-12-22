@@ -7,6 +7,8 @@ const designPermissions = Object.freeze({
 });
 
 
+const ideaOutputKinds = Object.freeze(['PSD', 'PNG', 'MOCKUP']);
+
 const designTaskTypes = Object.freeze({
   PSD_TEMPLATE: 'PSD_TEMPLATE',
   MOCKUP: 'MOCKUP',
@@ -69,6 +71,7 @@ const designScoreStatuses = Object.freeze({
 });
 
 module.exports = {
+  ideaOutputKinds,
   activeDesignTaskStatuses,
   designScoreLevels,
   designScoreStatuses,

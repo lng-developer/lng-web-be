@@ -1,44 +1,68 @@
-const { connectDatabase, disconnectDatabase } = require('../../../config/database');
+const mongoose = require('mongoose');
+const config = require('../../../config');
 const DesignTask = require('../models/designTask.model');
 const { activeDesignTaskStatuses } = require('../constants/design.constants');
 
-const legacyKey = { listingId: 1, taskType: 1 };
-const expectedKey = { listingId: 1, listingVariantId: 1, taskType: 1 };
-const expectedPartial = { status: { $in: activeDesignTaskStatuses } };
-
-const same = (left, right) => JSON.stringify(left || {}) === JSON.stringify(right || {});
+const name = 'unique_active_listing_variant_task';
+const [key, { partialFilterExpression }] = DesignTask.schema.indexes().find(([, options]) => options.name === name);
+const previous = {
+  listingId_1_taskType_1: { listingId: 1, taskType: 1 },
+  listingId_1_listingVariantId_1_taskType_1: key,
+};
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
 
 function buildMigrationPlan(indexes = []) {
-  const legacy = indexes.find((index) => index.unique === true && same(index.key, legacyKey));
-  const current = indexes.find((index) => index.unique === true && same(index.key, expectedKey));
-  const currentMatches = current && same(current.partialFilterExpression, expectedPartial);
-  if (!legacy && currentMatches) return { status: 'UP_TO_DATE', dropIndexes: [] };
+  const current = indexes.some(index => index.unique && same(index.key, key)
+    && same(index.partialFilterExpression?.listingId, partialFilterExpression.listingId)
+    && same(index.partialFilterExpression?.status, partialFilterExpression.status)
+    && Object.keys(index.partialFilterExpression).length === 2);
+  const dropIndexes = indexes.filter(index => {
+    if (!index.unique || !same(previous[index.name], index.key)) return false;
+    const filter = index.partialFilterExpression;
+    return !filter || (Object.keys(filter).length === 1 && Array.isArray(filter.status?.$in)
+      && filter.status.$in.every(status => activeDesignTaskStatuses.includes(status)));
+  }).map(index => index.name);
   return {
-    status: 'NEEDS_MIGRATION',
-    dropIndexes: [legacy?.name, currentMatches ? null : current?.name].filter(Boolean),
-    createIndex: currentMatches
-      ? null
-      : { key: expectedKey, partialFilterExpression: expectedPartial },
+    status: current && !dropIndexes.length ? 'UP_TO_DATE' : 'NEEDS_MIGRATION',
+    dropIndexes,
+    createIndex: current ? null : { name, key, partialFilterExpression },
   };
+}
+
+async function indexes() {
+  try { return await DesignTask.collection.indexes(); } catch (error) {
+    if (error.code === 26) return [];
+    throw error;
+  }
+}
+
+async function migrateIndex(apply = false) {
+  const before = await indexes();
+  const plan = buildMigrationPlan(before);
+  const conflicts = await DesignTask.aggregate([
+    { $match: partialFilterExpression },
+    { $group: { _id: { listingId: '$listingId', variant: { $ifNull: ['$listingVariantId', null] }, type: '$taskType' }, count: { $sum: 1 } } },
+    { $match: { count: { $gt: 1 } } },
+    { $limit: 20 },
+  ]);
+  const anomalies = await DesignTask.find({ ideaScope: { $ne: 'TEAM' }, $or: [
+    { listingId: { $not: { $type: 'objectId' } } }, { shopId: { $not: { $type: 'objectId' } } },
+  ] }).select('_id').limit(20).lean();
+  const report = { ...plan, database: mongoose.connection.name, before, conflicts, anomalies };
+  if (!apply || plan.status === 'UP_TO_DATE') return report;
+  if (conflicts.length || anomalies.length) throw new Error('Resolve conflicts and anomalies in the dry run first.');
+  if (plan.createIndex) await DesignTask.collection.createIndex(key, { name, unique: true, partialFilterExpression });
+  for (const index of plan.dropIndexes) await DesignTask.collection.dropIndex(index);
+  return { ...report, after: buildMigrationPlan(await indexes()) };
 }
 
 async function main() {
   const apply = process.argv.includes('--apply');
-  await connectDatabase();
+  await mongoose.connect(config.database.uri, { autoIndex: false, autoCreate: false });
   try {
-    const plan = buildMigrationPlan(await DesignTask.collection.indexes());
-    console.log(JSON.stringify({ ...plan, mode: apply ? 'APPLY' : 'DRY_RUN' }));
-    if (!apply || plan.status === 'UP_TO_DATE') return;
-    for (const indexName of plan.dropIndexes) await DesignTask.collection.dropIndex(indexName);
-    if (plan.createIndex) {
-      await DesignTask.collection.createIndex(expectedKey, {
-        unique: true,
-        partialFilterExpression: expectedPartial,
-      });
-    }
-    console.log(JSON.stringify({ status: 'APPLIED' }));
+    console.log(JSON.stringify({ mode: apply ? 'APPLY' : 'DRY_RUN', ...await migrateIndex(apply) }));
   } finally {
-    await disconnectDatabase();
+    await mongoose.disconnect();
   }
 }
 
@@ -49,4 +73,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { buildMigrationPlan };
+module.exports = { buildMigrationPlan, migrateIndex };
