@@ -21,6 +21,7 @@ function validate(schema, payload) {
 }
 
 const listCashFlowQuerySchema = Joi.object({
+  workspace: Joi.string().valid('CASH_FLOW', 'SETTLEMENTS'),
   timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase(),
@@ -57,4 +58,21 @@ const forecastQuerySchema = Joi.object({
     'POSSIBLE_RELEASE', 'AMBIGUOUS_RELEASE', 'CONFLICT'),
 });
 
-module.exports = { listCashFlowQuerySchema, forecastQuerySchema, validate };
+const historySchema = forecastQuerySchema.fork(
+  ['timeZone', 'groupBy', 'page', 'limit', 'currency', 'releaseDate', 'bucket', 'reason'], field => field.forbidden(),
+);
+const previewSchema = Joi.object({
+  shopId: objectId.lowercase().required(),
+  marketplaceCode: forecastQuerySchema.extract('marketplaceCode').required(),
+  batchId: objectId.lowercase().required(),
+  conflictId: Joi.string().hex().length(64).lowercase().required(),
+});
+const resolveSchema = previewSchema.keys({
+  decision: Joi.string().valid('PENDING', 'DUPLICATE', 'SEPARATE').required(),
+  revision: Joi.number().integer().min(0).required(),
+  itemIds: Joi.array().items(objectId.lowercase()).unique().max(100).required()
+    .when('decision', { is: 'PENDING', then: Joi.array().length(0), otherwise: Joi.array().min(1) }),
+  note: Joi.string().trim().min(1).max(500).required(),
+});
+
+module.exports = { listCashFlowQuerySchema, forecastQuerySchema, historySchema, previewSchema, resolveSchema, validate };

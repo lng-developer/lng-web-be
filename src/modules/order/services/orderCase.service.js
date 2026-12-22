@@ -235,6 +235,36 @@ async function updateOrderCase(caseId, patch = {}, authContext = {}) {
   });
 }
 
+async function resolveInSession(orderCase, payload, authContext, session) {
+  const caseId = String(orderCase._id || orderCase.id);
+  const updated = await repository.update(caseId, {
+    status: orderCaseStatuses.RESOLVED,
+    resolutionNote: payload.resolutionNote || null,
+    resolvedBy: authContext.accountId || null,
+    resolvedAt: new Date(),
+  }, { session, expectedStatus: orderCaseStatuses.OPEN });
+  if (!updated) throw conflict('Order case was already changed');
+  const caseState = await syncOrderCaseStatus(orderCase.orderId, session);
+  await syncWorkbenchCase(orderCase.orderId, caseState.latestCase, caseState.status, session);
+  await appendCaseTimeline({ ...orderCase, ...updated }, orderTimelineEventTypes.ORDER_CASE_RESOLVED, authContext, session);
+  await recordOrderOperation({
+    action: 'ORDER_CASE_RESOLVED', entityType: 'ORDER_CASE', entityId: caseId,
+    shopId: orderCase.shopId, authContext, session,
+    metadata: { resolutionNoteProvided: Boolean(payload.resolutionNote) },
+  });
+  return toOrderCaseDto(updated);
+}
+
+async function resolveImportedRefundCase(orderId, amount, resolutionNote, authContext, session) {
+  const cases = await repository.listOpenByOrder(orderId, { session });
+  const matches = cases.filter(row => row.caseType === 'REFUND' && !row.orderItemId && !row.comments?.length
+    && (row.title === 'Matching refund rows need review'
+      || (row.title === 'Refund recorded (' + amount + ')'
+        && row.description === 'A refund of ' + amount + ' was imported from transaction reports. Please review and reconcile with order items.')));
+  if (matches.length !== 1) return null;
+  return resolveInSession(matches[0], { resolutionNote }, authContext, session);
+}
+
 async function resolveOrderCase(caseId, payload = {}, authContext = {}) {
   const orderCase = await loadCase(caseId, ORDER_WRITE_PERMISSION, authContext);
   if (orderCase.status !== orderCaseStatuses.OPEN) throw conflict('Order case is not open');
@@ -246,24 +276,7 @@ async function resolveOrderCase(caseId, payload = {}, authContext = {}) {
       });
     }
   }
-  const result = await withOrderOperation(async (session) => {
-    const updated = await repository.update(caseId, {
-      status: orderCaseStatuses.RESOLVED,
-      resolutionNote: payload.resolutionNote || null,
-      resolvedBy: authContext.accountId || null,
-      resolvedAt: new Date(),
-    }, { session, expectedStatus: orderCaseStatuses.OPEN });
-    if (!updated) throw conflict('Order case was already changed');
-    const caseState = await syncOrderCaseStatus(orderCase.orderId, session);
-    await syncWorkbenchCase(orderCase.orderId, caseState.latestCase, caseState.status, session);
-    await appendCaseTimeline({ ...orderCase, ...updated }, orderTimelineEventTypes.ORDER_CASE_RESOLVED, authContext, session);
-    await recordOrderOperation({
-      action: 'ORDER_CASE_RESOLVED', entityType: 'ORDER_CASE', entityId: caseId,
-      shopId: orderCase.shopId, authContext, session,
-      metadata: { resolutionNoteProvided: Boolean(payload.resolutionNote) },
-    });
-    return toOrderCaseDto(updated);
-  });
+  const result = await withOrderOperation(session => resolveInSession(orderCase, payload, authContext, session));
   await orderNotificationService.notifyAssignedStaff({
     order: await loadOrder(orderCase.orderId),
     actorAccountId: authContext.accountId || null,
@@ -373,6 +386,7 @@ module.exports = {
   createOrderCase,
   ensureOpenOrderCase,
   resolveOpenOrderCaseByType,
+  resolveImportedRefundCase,
   updateOrderCase,
   resolveOrderCase,
   cancelOrderCase,

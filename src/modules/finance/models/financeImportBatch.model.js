@@ -24,6 +24,7 @@ const financeImportBatchSchema = new mongoose.Schema({
   validRows: { type: Number, default: 0, min: 0 },
   skippedRows: { type: Number, default: 0, min: 0 },
   unlinkedRows: { type: Number, default: 0, min: 0 },
+  refundReviewRows: { type: [String], default: undefined },
   upserted: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
   errorCount: { type: Number, default: 0, min: 0 },
   errors: [{ row: { type: String, default: null }, field: { type: String, default: null }, message: { type: String, required: true } }],

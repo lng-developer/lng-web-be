@@ -111,6 +111,7 @@ function toCashFlowDto(result = {}) {
       settlementAdsAmount: summary.settlementAdsAmount || 0,
       settlementOtherAmount: summary.settlementOtherAmount || 0,
       unlinkedCount: summary.unlinkedCount || 0,
+      needsReviewCount: summary.needsReviewCount || 0,
       payoutVarianceCount: summary.payoutVarianceCount || 0,
     })),
     dailyTransactions: (result.dailyTransactions || []).map(toDailyTransactionDto),

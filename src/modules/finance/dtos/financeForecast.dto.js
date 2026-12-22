@@ -1,6 +1,7 @@
 function toForecastItemDto(row) {
   return {
     id: row.id,
+    ...(row.refundConflictId && { refundConflictId: row.refundConflictId, canResolveRefund: row.canResolveRefund }),
     shopId: String(row.shopId),
     marketplaceCode: row.marketplaceCode,
     currency: row.currency,

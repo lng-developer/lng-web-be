@@ -7,6 +7,8 @@ const service = require('../../../src/modules/finance/services/financeSnapshot.s
 const importService = require('../../../src/modules/finance/services/financeImport.service');
 const settlementService = require('../../../src/modules/finance/services/financeSettlement.service');
 const cashFlowService = require('../../../src/modules/finance/services/financeCashFlow.service');
+const conflicts = require('../../../src/modules/finance/services/financeRefundConflict.service');
+jest.mock('../../../src/modules/finance/services/financeRefundConflict.service');
 const forecastService = require('../../../src/modules/finance/services/financeForecast.service');
 
 jest.mock('../../../src/modules/finance/services/financeSnapshot.service');
@@ -79,6 +81,22 @@ describe('finance routes', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  test('refund decisions require write access, a reason and distinct item IDs, and discard supplied money', async () => {
+    const body = { shopId: orderId, marketplaceCode: 'US', batchId: orderId, conflictId: 'a'.repeat(64),
+      revision: 0, decision: 'DUPLICATE', itemIds: [orderItemId], note: 'Checked' };
+    const send = (extra, permission = 'FINANCE:WRITE') => request(createServer(), {
+      method: 'POST', path: '/refund-conflicts/resolve', body: { ...body, ...extra },
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: [permission] }) },
+    });
+    expect((await send({}, 'FINANCE:READ')).statusCode).toBe(403);
+    expect((await send({ note: '  ' })).statusCode).toBe(400);
+    expect((await send({ itemIds: [orderItemId, orderItemId] })).statusCode).toBe(400);
+    expect((await send({ decision: 'PENDING' })).statusCode).toBe(400);
+    expect((await send({ net: 99999 })).statusCode).toBe(200);
+    expect(conflicts.resolve).toHaveBeenCalledTimes(1);
+    expect(conflicts.resolve).toHaveBeenCalledWith(body, expect.objectContaining({ permissions: ['FINANCE:WRITE'] }));
   });
 
   test('GET /cash-flow requires FINANCE:READ and reaches the service with validated query', async () => {
@@ -413,6 +431,23 @@ describe('finance routes', () => {
     }));
   });
 
+  test('POST open statement accepts cents and passes only validated values and trusted auth', async () => {
+    const body = { startDate: '2024-12-20', observedAt: '2024-12-21T12:00:00Z', currency: 'USD',
+      beginningBalance: 0, sales: 204370, refunds: -1618, expenses: -71352, others: 0, payout: 131400 };
+    const auth = { tokenType: 'EXTENSION', permissions: ['FINANCE:WRITE'], scopes: [{ scopeType: 'shop', scopeId: orderId }] };
+    const send = (extra, context = auth) => request(createServer(), {
+      method: 'POST', path: '/imports/settlements/open', body: { ...body, ...extra },
+      headers: { 'X-Auth-Context': JSON.stringify(context) },
+    });
+    settlementService.saveOpenStatement.mockResolvedValue({ updated: true });
+    expect((await send({}, { permissions: ['FINANCE:READ'] })).statusCode).toBe(403);
+    expect((await send({ payout: 131401 })).statusCode).toBe(400);
+    expect((await send({ sales: '204370' })).statusCode).toBe(400);
+    expect((await send({ shopId: orderItemId, raw: 'ignored' })).statusCode).toBe(200);
+    expect(settlementService.saveOpenStatement).toHaveBeenCalledTimes(1);
+    expect(settlementService.saveOpenStatement).toHaveBeenCalledWith({ ...body, observedAt: new Date(body.observedAt) }, auth);
+  });
+
   test('GET settlements requires FINANCE:READ and returns cash-flow summaries', async () => {
     settlementService.listSettlements.mockResolvedValue({
       items: [{ id: '660000000000000000140010', settlementId: 'S-1' }],
@@ -441,6 +476,13 @@ describe('finance routes', () => {
       page: 1,
       limit: 20,
     }, { permissions: ['FINANCE:READ'] });
+  });
+
+  test.each(['PERIOD_END', 'DEPOSIT'])('accepts %s as a settlement date basis', async dateBasis => {
+    const headers = { 'X-Auth-Context': JSON.stringify({ permissions: ['FINANCE:READ'] }) };
+    const response = await request(createServer(), { method: 'GET', path: '/settlements?dateBasis=' + dateBasis, headers });
+    expect(response.statusCode).toBe(200);
+    expect(settlementService.listSettlements).toHaveBeenCalledWith({ dateBasis }, { permissions: ['FINANCE:READ'] });
   });
 
   test('GET settlement detail returns ledger movement', async () => {

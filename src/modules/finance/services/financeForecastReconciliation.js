@@ -44,7 +44,7 @@ async function reconcileForecast(source, timeZone, today) {
     .map(row => [`${row.dedupKey}:${row.amount}`, row.splitKey]));
   const ledgerKey = row => refundKeys.get(`${identity(row)}:${row.amount}`) || identity(row);
   const fileByKey = Map.groupBy(source.rows, identity);
-  const fileReleases = source.rows.filter(row => row.transactionStatus.toUpperCase() === 'RELEASED')
+  const fileReleases = source.rows.filter(row => !row.refundConflict && row.transactionStatus.toUpperCase() === 'RELEASED')
     .map(row => ({ ...row, importBatchId: source.batchId, sourceRef: source.sourceRef }));
   const releasedKeys = new Set(fileReleases.map(identity));
   const evidence = [...fileReleases, ...released.filter(row => !releasedKeys.has(ledgerKey(row)))];
@@ -55,12 +55,13 @@ async function reconcileForecast(source, timeZone, today) {
   const activeKeys = new Set();
   const items = [];
   for (const [index, row] of source.rows.entries()) {
-    if (row.transactionStatus.toUpperCase() !== 'DEFERRED') continue;
+    if (!row.refundConflict && row.transactionStatus.toUpperCase() !== 'DEFERRED') continue;
     const key = identity(row);
     activeKeys.add(key);
     const held = heldByKey.get(key);
     const candidates = (releasesByKey.get(key) || []).filter(hit => isCandidate(row, hit));
-    const conflict = !key || fileByKey.get(key).length > 1 || candidates.length > 0
+    if (row.resolvedConflictId && candidates.some(hit => hit.rawReference?.refundConflictId === row.resolvedConflictId)) continue;
+    const conflict = row.refundConflict || !key || fileByKey.get(key).length > 1 || candidates.length > 0
       || (held && matchKey(held) !== matchKey(row));
     const releaseDate = row.expectedReleaseAt ? reportDateKey(row.expectedReleaseAt, timeZone) : null;
     items.push({

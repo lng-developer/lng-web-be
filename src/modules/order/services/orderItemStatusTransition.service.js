@@ -293,7 +293,8 @@ async function transitionItemStatus(orderItemId, targetStatus, context = {}) {
     );
   }
   const handledByCancellation = targetStatus === orderItemStatuses.CANCELLED && context.localOrderCancellation === true;
-  if (!handledByCancellation && [orderItemStatuses.CANCELLED, orderItemStatuses.REFUNDED].includes(targetStatus)) {
+  const managedRefund = targetStatus === orderItemStatuses.REFUNDED && context.session && context.financeSchedulesSnapshots;
+  if (!handledByCancellation && !managedRefund && [orderItemStatuses.CANCELLED, orderItemStatuses.REFUNDED].includes(targetStatus)) {
     const financePublic = require('../../finance/public');
     await financePublic.requestSnapshotRecalculation({
       orderItemId: String(orderItemId),

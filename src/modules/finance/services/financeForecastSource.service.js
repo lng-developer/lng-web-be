@@ -36,6 +36,7 @@ async function parseReport(batch) {
   if (errors.length || rows.length !== batch.processedRows) return null;
   const result = [];
   const holds = new Set();
+  let heldCount = 0;
   for (const row of rows) {
     const { transactionStatus, transactionType, postedAt, expectedReleaseAt, deferralReason, externalOrderId,
       dedupKey, totalAmount, description, sku, raw } = row;
@@ -44,15 +45,18 @@ async function parseReport(batch) {
       || !/^-?\d+(?:\.\d{1,2})?$/.test(raw.total) || !Number.isSafeInteger(totalAmount)) return null;
     const splitKey = splitRefundKey(row);
     if (transactionStatus === 'Deferred') {
-      if (!externalOrderId || externalOrderId === '---' || holds.has(splitKey || dedupKey)) return null;
+      if (!externalOrderId || externalOrderId === '---') return null;
+      if (holds.has(splitKey || dedupKey) && !row.refundConflict) return null;
       holds.add(splitKey || dedupKey);
+      heldCount += 1;
     }
     result.push({
       transactionStatus, transactionType, postedAt, expectedReleaseAt, deferralReason, externalOrderId,
-      dedupKey, description, sku, amount: totalAmount, splitKey,
+      dedupKey, description, sku, amount: totalAmount, splitKey, refundConflict: row.refundConflict,
+      refundRow: splitKey ? row : undefined,
     });
   }
-  if (!holds.size || holds.size >= PARTITION_LIMIT || result.length - holds.size >= PARTITION_LIMIT) return null;
+  if (!heldCount || heldCount >= PARTITION_LIMIT || result.length - heldCount >= PARTITION_LIMIT) return null;
   return result;
 }
 

@@ -55,7 +55,7 @@ test('buckets calendar days, includes negative refunds once and keeps posted-dat
   });
   expect(response.items).toHaveLength(4);
   expect(response.daily).toHaveLength(7);
-  expect(response.daily).toContainEqual({ date: '2026-12-20', amount: -20, count: 1, currency: 'USD' });
+  expect(response.daily).toContainEqual({ date: '2026-12-20', amount: -20, count: 1, orderCount: 1, currency: 'USD' });
   expect((await forecast({ releaseDate: '2026-12-20' })).items).toEqual([expect.objectContaining({ amount: -20 })]);
   expect((await forecast({ timeZone: 'Asia/Ho_Chi_Minh' })).asOfDate).toBe('2026-12-21');
 });
@@ -138,10 +138,23 @@ test('preserves distinct split refunds, order groups and pagination, even when s
   });
   const res = await forecast({ groupBy: 'ORDER', externalOrderId: 'order-4', limit: 1, page: 2 });
   expect(res.summaryByCurrency[0].days7).toEqual({ amount: -60, count: 4 });
+  expect(res.daily).toEqual([expect.objectContaining({ amount: -60, count: 4, orderCount: 2 })]);
   expect(res.summaryByCurrency[0].review.count).toBe(0);
   expect(res.pagination).toMatchObject({ total: 2, page: 2, totalPages: 2 });
   expect(res.items[0].children.map(r => r.amount)).toEqual([-10, -20]);
   expect(res.items[0].amount).toBe(-30);
+});
+
+test('counts each order once per release day and keeps unassigned transactions only in net and Tx count', async () => {
+  listForecastSources.mockResolvedValue([source([
+    transaction('first', { externalOrderId: 'A' }),
+    transaction('later', { externalOrderId: 'A', expectedReleaseAt: '2026-12-21T17:00:00Z' }),
+    transaction('unassigned', { externalOrderId: '---' }),
+  ])]);
+  expect((await forecast()).daily).toEqual([
+    { date: '2026-12-20', currency: 'USD', amount: 200, count: 2, orderCount: 1 },
+    { date: '2026-12-21', currency: 'USD', amount: 100, count: 1, orderCount: 1 },
+  ]);
 });
 
 test('excludes stale and missing shops from company totals, scopes drill-down, and separates currencies', async () => {

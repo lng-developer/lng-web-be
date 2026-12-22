@@ -1,4 +1,4 @@
-const { calendarDate, isPostedDateOnly } = require('../importDates');
+const { calendarDate, statementDate, isPostedDateOnly } = require('../importDates');
 
 function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
@@ -22,6 +22,7 @@ function toImportBatchDto(batch) {
     validRows: batch.validRows,
     skippedRows: batch.skippedRows,
     unlinkedRows: batch.unlinkedRows,
+    refundReviewRows: batch.refundReviewRows || [],
     upserted: batch.upserted || {},
     errorCount: batch.errorCount,
     errors: batch.errors || [],
@@ -42,8 +43,8 @@ function toImportedDataDto(row) {
   const raw = rawReference?.raw;
   if (data.postedAt && isPostedDateOnly(rawReference)) data.postedDate = data.postedAt.toISOString().slice(0, 10);
   if (data.depositAt && calendarDate.test(raw?.['deposit-date'])) data.depositDate = data.depositAt.toISOString().slice(0, 10);
-  if (data.periodStartAt && calendarDate.test(raw?.['settlement-start-date'])) data.periodStartDate = data.periodStartAt.toISOString().slice(0, 10);
-  if (data.periodEndAt && calendarDate.test(raw?.['settlement-end-date'])) data.periodEndDate = data.periodEndAt.toISOString().slice(0, 10);
+  if (data.periodStartAt && statementDate.test(raw?.['settlement-start-date'])) data.periodStartDate = data.periodStartAt.toISOString().slice(0, 10);
+  if (data.periodEndAt && statementDate.test(raw?.['settlement-end-date'])) data.periodEndDate = data.periodEndAt.toISOString().slice(0, 10);
   return { id: toId(_id || row.id), ...data };
 }
 

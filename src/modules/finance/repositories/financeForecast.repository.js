@@ -5,7 +5,7 @@ function scope({ shopId, marketplaceCode, currency }) {
   return { shopId, salesChannelCode: 'AMAZON', marketplaceCode, currency };
 }
 
-const transactionFields = 'externalOrderId transactionType amount postedAt sourceRef importBatchId rawReference.dedupKey';
+const transactionFields = 'externalOrderId transactionType amount postedAt sourceRef importBatchId rawReference.dedupKey rawReference.refundConflictId';
 
 async function listTransactions(source) {
   const filter = { ...scope(source), ledgerCategory: 'TRANSACTION' };

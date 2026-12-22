@@ -156,6 +156,35 @@ test.each([
   expect(source.rows).toHaveLength(1);
 });
 
+test('keeps both matching refunds out of the forecast even with a collapsed ledger row', async () => {
+  const shopId = id();
+  const date = '2026-12-23T07:59:59Z';
+  const refund = payment(72, -2691, date);
+  refund[5] = '-23.80';
+  refund[7] = '2.34';
+  refund[8] = '-5.45';
+  const text = csv([refund, refund, payment(72, 5244, date)]);
+  const batch = await addRun(shopId, text);
+  const [first] = parseTransactionCsv(text).rows;
+  await Ledger.create({
+    ...scope, shopId, ledgerCategory: 'TRANSACTION', transactionStatus: 'Deferred', amount: -2691,
+    transactionType: 'Refund', externalOrderId: first.externalOrderId, postedAt: first.postedAt,
+    rawReference: { dedupKey: first.dedupKey },
+  });
+  readVerifiedLedgerSource.mockResolvedValue(text);
+  const user = { scopes: [{ scopeType: 'shop', scopeId: String(shopId), permissions: ['FINANCE:READ'] }] };
+  const data = await getForecast({ bucket: 'CONFLICT' }, user, now);
+  expect(data.shops[0]).toMatchObject({ status: 'CURRENT', batchId: String(batch._id), sourceReason: null });
+  expect(data.summaryByCurrency[0]).toMatchObject({
+    deferred: { count: 1, amount: 5244 }, conflict: { count: 2, amount: -5382 },
+    review: { count: 2, amount: -5382 }, days7: { count: 1, amount: 5244 },
+  });
+  expect(data.daily).toEqual([expect.objectContaining({ count: 1, amount: 5244 })]);
+  expect(data.items.map(row => row.amount)).toEqual([-2691, -2691]);
+  expect(new Set(data.items.map(row => row.id)).size).toBe(2);
+  expect((await getForecast({}, user, now)).items.map(row => row.amount)).toEqual([5244]);
+});
+
 test('a duplicate hold or a capped partition cannot replace the last valid snapshot', async () => {
   const shopId = id();
   const duplicate = csv([payment(1, 100, ''), payment(1, 100, '')]);

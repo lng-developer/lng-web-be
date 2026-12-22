@@ -8,6 +8,9 @@ const { listForecastSources } = require('./financeForecastSource.service');
 const { reconcileForecast } = require('./financeForecastReconciliation');
 const { toForecastItemDto, toForecastShopDto } = require('../dtos/financeForecast.dto');
 
+const { financePermissions } = require('../constants/finance.constants');
+const { applyForecastDecisions } = require('./refundConflictGroups');
+
 const metrics = {
   DEFERRED: 'deferred', DAYS_7: 'days7', DAYS_14: 'days14', DAYS_30: 'days30',
   WEEK_1: 'week1', WEEK_2: 'week2', DAYS_15_TO_30: 'days15To30', LATER: 'later',
@@ -20,7 +23,8 @@ function emptySummary(currency) {
   return summary;
 }
 
-function bucketsFor(bucket) {
+function bucketsFor({ bucket, refundConflict }) {
+  if (refundConflict) return ['REVIEW', 'CONFLICT'];
   switch (bucket) {
     case 'REVIEW': return ['REVIEW'];
     case 'CONFLICT': return ['DEFERRED', 'REVIEW', 'CONFLICT'];
@@ -36,9 +40,13 @@ function addValue(metric, amount) {
   metric.amount += amount;
 }
 
+function orderKey(row) {
+  if (!row.externalOrderId || row.externalOrderId === '---') return null;
+  return JSON.stringify([row.shopId, row.marketplaceCode, row.currency, row.externalOrderId]);
+}
+
 function groupOrders(rows) {
-  const byOrder = Map.groupBy(rows, row => row.externalOrderId && row.externalOrderId !== '---'
-    ? JSON.stringify([row.shopId, row.marketplaceCode, row.currency, row.externalOrderId]) : row.id);
+  const byOrder = Map.groupBy(rows, row => orderKey(row) ?? row.id);
   return Array.from(byOrder.values(), group => group.length === 1 ? group[0] : {
     ...group[0], id: `order:${group[0].id}`, children: group,
     amount: group.reduce((sum, row) => sum + row.amount, 0),
@@ -47,6 +55,7 @@ function groupOrders(rows) {
 
 async function getForecast(query = {}, auth = {}, now = new Date()) {
   const shopIds = accessibleShopIds(auth);
+  const writable = auth.accountId && auth.tokenType !== 'EXTENSION' ? accessibleShopIds(auth, financePermissions.WRITE) : [];
   if (shopIds && (!shopIds.length || (query.shopId && !shopIds.includes(query.shopId)))) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
@@ -68,10 +77,11 @@ async function getForecast(query = {}, auth = {}, now = new Date()) {
       || (currency && currency !== source.currency)) continue;
     const summary = emptySummary(source.currency);
     const include = source.status === 'CURRENT' || (source.status === 'STALE' && shopId);
-    const rows = source.status === 'MISSING' ? [] : await reconcileForecast(source, timeZone, asOfDate);
+    const adjusted = await applyForecastDecisions(source, !writable || writable.includes(id));
+    const rows = source.status === 'MISSING' ? [] : await reconcileForecast(adjusted, timeZone, asOfDate);
     if (include && !summaries.has(source.currency)) summaries.set(source.currency, emptySummary(source.currency));
     for (const row of rows) {
-      const buckets = bucketsFor(row.bucket);
+      const buckets = bucketsFor(row);
       for (const bucket of buckets) {
         addValue(summary[metrics[bucket]], row.amount);
         if (include) addValue(summaries.get(source.currency)[metrics[bucket]], row.amount);
@@ -79,8 +89,13 @@ async function getForecast(query = {}, auth = {}, now = new Date()) {
       if (!include) continue;
       if (!row.reason && row.releaseDate && row.releaseDate >= asOfDate) {
         const key = `${row.currency}:${row.releaseDate}`;
-        if (!days.has(key)) days.set(key, { currency: row.currency, date: row.releaseDate, amount: 0, count: 0 });
-        addValue(days.get(key), row.amount);
+        if (!days.has(key)) {
+          days.set(key, { currency: row.currency, date: row.releaseDate, amount: 0, count: 0, orders: new Set() });
+        }
+        const day = days.get(key);
+        addValue(day, row.amount);
+        const order = orderKey(row);
+        if (order) day.orders.add(order);
       }
       if (buckets.includes(selected)
         && (!query.releaseDate || (!row.reason && query.releaseDate === row.releaseDate))
@@ -89,7 +104,8 @@ async function getForecast(query = {}, auth = {}, now = new Date()) {
     }
     shops.push(toForecastShopDto(source, summary));
   }
-  const daily = [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const daily = Array.from(days.values(), ({ orders, ...day }) => ({ ...day, orderCount: orders.size }))
+    .sort((a, b) => a.date.localeCompare(b.date));
   items.sort((a, b) => (a.releaseDate || 'z').localeCompare(b.releaseDate || 'z') || a.id.localeCompare(b.id));
   const results = query.groupBy === 'ORDER' ? groupOrders(items) : items;
   const { page, limit } = normalizePagination(query);

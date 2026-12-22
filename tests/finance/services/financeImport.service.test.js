@@ -3,6 +3,10 @@ const os = require('os');
 const path = require('path');
 const mongoose = require('mongoose');
 
+jest.mock('../../../src/modules/finance/repositories/financeRefundConflict.repository', () => ({
+  list: async () => [], remember: jest.fn(),
+}));
+
 jest.mock('../../../src/modules/order/public', () => ({
   findOrderByFinanceIdentity: jest.fn(),
   findItemByFinanceIdentity: jest.fn(),
@@ -316,6 +320,56 @@ describe('financeImport.service', () => {
     expect(result.errors).toEqual(expect.arrayContaining([expect.objectContaining({ message: expect.stringContaining('Refund amount is ambiguous') })]));
     expect(repository.upsertLedgerLine).not.toHaveBeenCalled();
     expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
+  });
+
+  const equalRefunds = [
+    'date/time,transaction status,type,order id,product sales,selling fees,other,total',
+    '2026-12-21,Deferred,Refund,114-1,-23.80,2.34,-5.45,-26.91',
+    '2026-12-21,Deferred,Refund,114-1,-23.80,2.34,-5.45,-26.91',
+    '2026-12-07,Deferred,Order Payment,114-1,47.60,-6.06,10.90,52.44',
+  ].join('\n');
+
+  test('quarantines both equal refunds before posting and imports the payment', async () => {
+    orderPublic.findByExternalIdentity.mockResolvedValue({ _id: orderId });
+    const result = await service.importTransactions(equalRefunds, { ...context, dryRun: false },
+      { permissions: ['FINANCE:WRITE'] });
+    expect(result).toMatchObject({
+      processedRows: 3, validRows: 3, skippedRows: 0, errors: [],
+      refundReviewRows: ['transaction:2', 'transaction:3'],
+      upserted: { ledgerLines: 1, feeLines: 1, refundRecords: 0 },
+    });
+    expect(repository.upsertLedgerLine).toHaveBeenCalledWith(expect.objectContaining({ amount: 5244 }));
+    expect(repository.findRefundByExternalId).not.toHaveBeenCalled();
+    expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
+    expect(repository.setRefundAllocationsIfUnallocated).not.toHaveBeenCalled();
+    expect(orderPublic.transitionItemStatus).not.toHaveBeenCalled();
+    expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledTimes(1);
+    expect(orderPublic.ensureOpenOrderCase).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId, caseType: 'REFUND' }), expect.anything(),
+    );
+  });
+
+  test('checks the whole file before retrying one ambiguous row and keeps dry runs read-only', async () => {
+    for (const dryRun of [true, false]) {
+      const result = await service.importTransactions(equalRefunds, { ...context, dryRun },
+        { permissions: ['FINANCE:WRITE'] }, undefined, { retryRows: new Set(['transaction:3']) });
+      expect(result.refundReviewRows).toEqual(['transaction:3']);
+    }
+    expect(repository.upsertLedgerLine).not.toHaveBeenCalled();
+    expect(repository.upsertFeeLine).not.toHaveBeenCalled();
+    expect(repository.upsertRefundRecord).not.toHaveBeenCalled();
+    expect(orderPublic.ensureOpenOrderCase).not.toHaveBeenCalled();
+  });
+
+  test('does not auto-confirm the order from a different refund while equal refunds need review', async () => {
+    const file = equalRefunds + '\n2026-12-20,Deferred,Refund,114-1,-10,0,0,-10';
+    const result = await service.importTransactions(file, { ...context, dryRun: false },
+      { permissions: ['FINANCE:WRITE'] });
+    expect(result.refundReviewRows).toEqual(['transaction:2', 'transaction:3']);
+    expect(repository.upsertRefundRecord).toHaveBeenCalledTimes(1);
+    expect(repository.upsertRefundRecord).toHaveBeenCalledWith(expect.objectContaining({ totalRefundAmount: 1000 }));
+    expect(repository.listUnallocatedOrderRefunds).not.toHaveBeenCalled();
+    expect(orderPublic.transitionItemStatus).not.toHaveBeenCalled();
   });
 
   test.each([null, 3785, 1790])('keeps two refunds across overlapping reports with prior amount %s', async prior => {
