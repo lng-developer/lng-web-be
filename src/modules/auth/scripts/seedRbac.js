@@ -24,6 +24,8 @@ const permissions = [
   'DESIGN:WORK',
   'DESIGN:REVIEW',
   'DESIGN:PSD_REQUEST',
+  'DESIGN:IDEA_REQUEST',
+  'DESIGN:IDEA_TEAM_READ',
   'WORK_SCORES:READ',
   'WORK_SCORES:ADJUST',
   'DEPARTMENTS:READ',
@@ -180,6 +182,7 @@ const rolePermissions = {
     'MAPPING:READ',
     'MEDIA:READ',
     'DESIGN:PSD_REQUEST',
+    'DESIGN:IDEA_REQUEST',
   ],
   [roleCodes.SALES_LEADER]: [
     'REPORTS:READ',
@@ -194,6 +197,7 @@ const rolePermissions = {
     'SHIPMENTS:READ',
     'MEDIA:READ',
     'DESIGN:PSD_REQUEST',
+    'DESIGN:IDEA_REQUEST',
   ],
   [roleCodes.MAPPING_OPERATOR]: [
     'MAPPING:READ',
