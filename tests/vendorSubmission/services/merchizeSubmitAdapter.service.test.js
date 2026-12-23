@@ -224,6 +224,77 @@ describe('merchize submit adapter', () => {
     expect(new URL(global.fetch.mock.calls[0][0]).searchParams.get('external_number')).toBe('113-TEST-ORDER');
   });
 
+  describe('historical order detail', () => {
+    const options = {
+      credential: { baseUrl: 'https://merchize.example', accessToken: 'token' },
+      reference: '113-TEST-ORDER-R2', identifier: 'lng', vendorOrderCode: 'RM-123', allowCodeLookup: true,
+    };
+    const detail = { _id: 'vendor-id', code: 'RM-123', identifier: '', order_status: 'shipping',
+      items: [{ sku: 'MZ-SKU', quantity: 1 }], fulfillment_cost: { total: '8.49' } };
+    const miss = { success: false, message: 'Order import failed: Creating product failed.' };
+    const respond = (body, status = 200) => global.fetch.mockResolvedValueOnce({
+      ok: status === 200, status, json: async () => body,
+    });
+
+    test('marks the code match after a failed import without inventing an external number', async () => {
+      respond(miss);
+      respond({ success: true, data: [detail] });
+      await expect(adapter.fetchOrderDetail('vendor-id', options)).resolves.toEqual({ ...detail, matchedByCode: true });
+      expect(global.fetch.mock.calls.map(([, request]) => JSON.parse(request.body))).toEqual([
+        { orders: [{ code: '', external_number: '113-TEST-ORDER-R2', identifier: 'lng' }] },
+        { orders: [{ code: 'RM-123', external_number: '', identifier: '' }] },
+      ]);
+    });
+
+    test.each([
+      ['different order ID', [{ ...detail, _id: 'other' }]],
+      ['different code', [{ ...detail, code: 'RM-1234' }]],
+      ['different retry', [{ ...detail, external_number: '113-TEST-ORDER' }]],
+      ['different identifier', [{ ...detail, identifier: 'another-store' }]],
+      ['cancelled production', [{ ...detail, order_status: 'cancelled_production' }]],
+      ['refunded', [{ ...detail, status: 'refunded' }]],
+      ['multiple orders', [detail, detail]],
+      ['no results', []],
+    ])('rejects an unsafe code match with %s', async (_, data) => {
+      respond({ success: false, message: 'Order not found.' });
+      respond({ success: true, data });
+      await expect(adapter.fetchOrderDetail('vendor-id', options)).rejects.toThrow('does not match submission');
+    });
+
+    const exact = { ...detail, external_number: options.reference, identifier: options.identifier };
+    test('uses the submitted reference alone for an exact match and ignores any provider match flag', async () => {
+      respond({ success: true, data: [{ ...exact, matchedByCode: true }] });
+      await expect(adapter.fetchOrderDetail('import-receipt', options)).resolves.toEqual(exact);
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test.each([
+      ['no opt-in', miss, 200, { allowCodeLookup: undefined }],
+      ['missing code', miss, 200, { vendorOrderCode: null }],
+      ['HTTP error', miss, 401],
+      ['authentication error', { success: false, message: 'Invalid token' }],
+      ['failed response with conflicting data', { ...miss, data: [detail] }],
+      ['unrelated reference', { success: true, data: [{ ...exact, external_number: 'other' }] }],
+      ['ambiguous reference', { success: true, data: [exact, exact] }],
+    ])('does not retry by code on %s', async (_, body, status = 200, overrides = {}) => {
+      respond(body, status);
+      await expect(adapter.fetchOrderDetail('vendor-id', { ...options, ...overrides })).rejects.toThrow();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('propagates a network failure without retrying by code', async () => {
+      global.fetch.mockRejectedValueOnce(new Error('timeout'));
+      await expect(adapter.fetchOrderDetail('vendor-id', options)).rejects.toThrow('timeout');
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    test('requires a successful response to the code lookup', async () => {
+      respond(miss);
+      respond({ data: [detail] });
+      await expect(adapter.fetchOrderDetail('vendor-id', options)).rejects.toThrow('unavailable');
+    });
+  });
+
   test('submits payload with bearer token and returns external id', async () => {
     global.fetch.mockResolvedValueOnce({
       ok: true,

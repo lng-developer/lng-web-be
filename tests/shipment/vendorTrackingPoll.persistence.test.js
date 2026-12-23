@@ -428,3 +428,41 @@ test('first tracking date follows the exact shipment, shop, order and current tr
   const dates = await require('../../src/modules/order/public').firstTrackingDates([{ _id: id, orderId, shopId, trackingNumber }]);
   expect(dates.get(String(id))).toEqual(new Date(2025, 1, 4));
 });
+
+test.each([
+  [404, {}],
+  [400, { message: 'Order not found.' }],
+  [422, { code: 404 }],
+])('a BurgerPrints order not found (%i) eight seconds after submission is due again in one minute', async (status, body) => {
+  const provider = 'BURGERPRINTS';
+  const { current, dbCollection } = await createManualShipment('111-2222222-3333' + status, provider);
+  const id = new mongoose.Types.ObjectId(current.vendorSubmissionId);
+  await VendorSubmission.collection.updateOne({ _id: id }, {
+    $set: { submittedAt: new Date(Date.now() - 8000), 'payloadSnapshot.fulfillQty': 1 },
+  });
+  const vendor = require('../../src/modules/vendor/public');
+  const settings = require('../../src/modules/shipment/services/trackingSyncConfig.service');
+  const worker = require('../../src/modules/shipment/workers/vendorTracking.worker');
+  const queueEnabled = config.shipment.trackingQueueEnabled;
+  try {
+    config.shipment.trackingQueueEnabled = false;
+    jest.spyOn(settings, 'get').mockResolvedValue({ enabled: true });
+    jest.spyOn(vendor, 'getVendorIntegrationAssignment').mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
+    jest.spyOn(vendor, 'getVendorIntegrationCredential').mockResolvedValue({ accessToken: 'test-token' });
+    const warn = jest.spyOn(require('../../src/shared/utils/logger'), 'warn').mockImplementation(() => {});
+    jest.spyOn(global, 'fetch').mockResolvedValue({ ok: false, status, json: async () => ({ ...body, privateData: 'private' }) });
+    await polls.discover([id], new Date(), provider);
+    await worker.processTrackingCheck({ data: { vendorSubmissionId: String(id) } });
+    const poll = await dbCollection('vendortrackingpolls').findOne({ _id: id });
+    expect(poll.nextCheckAt - poll.lastAttemptAt).toBe(60000);
+    expect(poll).toMatchObject({ attempt: 1, lastOutcome: 'TRANSIENT_FAILURE' });
+    expect(await polls.due(10, poll.nextCheckAt, provider)).toContainEqual({ _id: id });
+    expect(warn).toHaveBeenCalledWith('vendor_tracking_poll_finished', {
+      vendorSubmissionId: String(id), provider, vendorHttpStatus: status, outcome: 'TRANSIENT_FAILURE',
+      attempt: 1, nextCheckAt: poll.nextCheckAt,
+    });
+  } finally {
+    config.shipment.trackingQueueEnabled = queueEnabled;
+    jest.restoreAllMocks();
+  }
+});

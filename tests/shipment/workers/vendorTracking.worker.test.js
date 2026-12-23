@@ -69,6 +69,24 @@ test('honors Retry-After, backs off transient errors and defers invalid referenc
   expect(worker.classifyError({ statusCode: 400 }, 2).outcome).toBe('INVALID_REFERENCE');
 });
 
+test('only retries a missing BurgerPrints order three times within 15 minutes of submission', () => {
+  const now = new Date('2026-12-23T00:00:00Z');
+  jest.useFakeTimers().setSystemTime(now);
+  try {
+    const error = { details: { provider: 'BURGERPRINTS', statusCode: 404 }, missingOrderSubmittedAt: now };
+    for (const [attempt, delay] of [60000, 120000, 240000].entries()) {
+      expect(worker.classifyError(error, attempt)).toEqual({ outcome: 'TRANSIENT_FAILURE', delay, attempt: attempt + 1 });
+    }
+    const deferred = { outcome: 'INVALID_REFERENCE', delay: 86400000 };
+    expect(worker.classifyError(error, 3)).toMatchObject(deferred);
+    expect(worker.classifyError({ ...error, invalidTrackingReference: true }, 0)).toMatchObject(deferred);
+    expect(worker.classifyError({ ...error, details: { provider: 'MERCHIZE', statusCode: 404 } }, 0)).toMatchObject(deferred);
+    for (const missingOrderSubmittedAt of [null, 'invalid', new Date(+now + 1), new Date(+now - 900000)]) {
+      expect(worker.classifyError({ ...error, missingOrderSubmittedAt }, 0)).toMatchObject(deferred);
+    }
+  } finally { jest.useRealTimers(); }
+});
+
 test('disabled scheduler prevents queued vendor calls', async () => {
   require('../../../src/modules/shipment/services/trackingSyncConfig.service').get.mockResolvedValue({ enabled: false, intervalMinutes: 15 });
   expect(await worker.processTrackingCheck(job)).toEqual({ outcome: 'PAUSED' });
