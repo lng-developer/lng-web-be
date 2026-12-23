@@ -15,6 +15,7 @@ function cases(shopId, accountId) {
       const query = {};
       if (branch.startsWith('FINANCE_IMPORTS:READ_')) params.sourceType = branch.split('READ_')[1].toLowerCase();
       if (branch.startsWith('EXTENSION_COMMANDS:') && expression.includes('|')) body.type = branch.split(':')[1];
+      if (branch === 'DESIGN:UPLOAD_IDEA_REFERENCE') query.purpose = 'IDEA_REFERENCE';
       if (branch === 'PRODUCTION:PASS_QC') body.decision = 'PASSED';
       if (branch === 'PRODUCTION:REJECT_QC') body.decision = 'REJECTED';
       if (branch === 'VENDOR_SUBMISSIONS:SUBMIT') body.dryRun = false;

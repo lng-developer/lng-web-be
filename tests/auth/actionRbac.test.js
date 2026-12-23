@@ -14,9 +14,9 @@ afterEach(() => {
   else process.env.ACTION_RBAC_ENABLED = original;
 });
 
-function request(key, auth, body = {}) {
+function request(key, auth, body = {}, query = {}) {
   const [method, path] = key.split(' ');
-  const req = { method, baseUrl: '', params: {}, route: { path }, auth, body };
+  const req = { method, baseUrl: '', params: {}, query, route: { path }, auth, body };
   applyActionPolicy(req);
   return req.auth;
 }
@@ -234,4 +234,40 @@ test('Teams identity linking is personal, while webhook management remains globa
   expect(request('POST /api/integration/teams/link', auth).accountId).toBe('self');
   expect(() => request('POST /api/integration/teams/subscription', auth)).toThrow();
   expect(() => request('POST /api/integration/teams/link', { scopes: [shop('test', link)] })).toThrow();
+});
+
+test('POST /api/design/assets branches on purpose=IDEA_REFERENCE with isolated legacy aliases', () => {
+  const route = 'POST /api/design/assets';
+  const ideaActor = { scopes: [{ scopeType: 'own', permissions: ['DESIGN:UPLOAD_IDEA_REFERENCE'] }] };
+  const assetActor = { scopes: [shop('a', 'DESIGN:UPLOAD_ASSET')] };
+  const ideaView = request(route, ideaActor, {}, { purpose: 'IDEA_REFERENCE' });
+  expect(ideaView.scopes[0].permissions).toEqual(expect.arrayContaining(['DESIGN:UPLOAD_IDEA_REFERENCE', 'DESIGN:IDEA_REQUEST']));
+  expect(ideaView.scopes[0].permissions).not.toContain('DESIGN:WORK');
+  expect(() => request(route, assetActor, {}, { purpose: 'IDEA_REFERENCE' })).toThrow('Forbidden');
+
+  const assetView = request(route, assetActor, {}, {});
+  expect(assetView.scopes[0].permissions).toEqual(expect.arrayContaining(['DESIGN:UPLOAD_ASSET', 'DESIGN:WORK']));
+  expect(assetView.scopes[0].permissions).not.toContain('DESIGN:IDEA_REQUEST');
+  expect(() => request(route, ideaActor, {}, {})).toThrow('Forbidden');
+});
+
+test('tracking submission report accepts only TRACKING extension credentials', () => {
+  const route = 'POST /api/integration/extension-commands/agent/commands/:commandId/tracking-submissions/:submissionId/report';
+  const trackingMachine = { tokenType: 'EXTENSION', scopes: [shop('a')], capabilities: ['TRACKING'] };
+  expect(request(route, trackingMachine).scopes).toEqual([shop('a', 'ORDERS:WRITE', 'FINANCE:WRITE')]);
+  expect(() => request(route, { ...trackingMachine, capabilities: ['ORDERS'] })).toThrow('Forbidden');
+  expect(() => request(route, { permissions: ['TRACKING_SUBMISSIONS:CREATE', 'ORDERS:WRITE', 'FINANCE:WRITE'] })).toThrow('Forbidden');
+});
+
+test('finance refund conflict read grant cannot preview or resolve conflicts', () => {
+  const reader = { scopes: [shop('a', 'REFUNDS:READ_CONFLICTS')] };
+  const resolver = { scopes: [shop('a', 'REFUNDS:RESOLVE_CONFLICTS')] };
+  expect(request('GET /api/finance/refund-conflicts/history', reader).scopes[0].permissions)
+    .toEqual(expect.arrayContaining(['REFUNDS:READ_CONFLICTS', 'FINANCE:READ']));
+  expect(() => request('GET /api/finance/refund-conflicts/preview', reader)).toThrow('Forbidden');
+  expect(() => request('POST /api/finance/refund-conflicts/resolve', reader)).toThrow('Forbidden');
+  expect(request('GET /api/finance/refund-conflicts/preview', resolver).scopes[0].permissions)
+    .toEqual(expect.arrayContaining(['REFUNDS:RESOLVE_CONFLICTS', 'FINANCE:WRITE']));
+  expect(request('POST /api/finance/refund-conflicts/resolve', resolver).scopes[0].permissions)
+    .toEqual(expect.arrayContaining(['REFUNDS:RESOLVE_CONFLICTS', 'FINANCE:WRITE']));
 });

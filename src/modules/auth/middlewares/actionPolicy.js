@@ -44,6 +44,9 @@ function selectBranch(expression, req) {
     if (!expression.split('|').includes(action)) forbidden();
     return action;
   }
+  if (expression === 'DESIGN:UPLOAD_ASSET|DESIGN:UPLOAD_IDEA_REFERENCE') {
+    return req.query?.purpose === 'IDEA_REFERENCE' ? 'DESIGN:UPLOAD_IDEA_REFERENCE' : 'DESIGN:UPLOAD_ASSET';
+  }
   if (expression === 'PRODUCTION:PASS_QC|PRODUCTION:REJECT_QC') {
     const decisions = Array.isArray(body.fileDecisions) ? body.fileDecisions : [body];
     if (!decisions.length) forbidden();
@@ -90,6 +93,7 @@ function servicePermissions(branch, legacy) {
   if (branch.includes('SHIPMENTS:LIST') && legacy.includes('SHIPMENTS:WRITE')) return ['SHIPMENTS:READ', ...legacy];
   if (code === 'FULFILLMENT:LIST') return [branch.includes('SHIPMENTS:LIST') ? 'SHIPMENTS:READ' : 'VENDOR_SUBMISSIONS:READ'];
   if (code.startsWith('WORK_SCORES:') && !legacy.length) return [code.endsWith('_SELF') ? 'DESIGN:WORK' : 'WORK_SCORES:READ'];
+  if (code === 'DESIGN:UPLOAD_IDEA_REFERENCE') return ['DESIGN:IDEA_REQUEST'];
   if (code === 'HR_LEAVE:CANCEL_SELF') return ['HR_LEAVE:WRITE'];
   if (code === 'HR_LEAVE:CANCEL') return ['HR_LEAVE:APPROVE'];
   if (code === 'DASHBOARD:READ_ORDERS') return ['ORDERS:READ'];

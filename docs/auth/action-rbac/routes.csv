@@ -108,7 +108,7 @@ customization,POST,/api/customizations/order-items/:orderItemId/extract-zip-imag
 customization,POST,/api/customizations/order-items/:orderItemId/inspect-zip,yes,ANY,ORDERS:WRITE,CUSTOMIZATIONS:INSPECT_ZIP,operations.md
 customization,POST,/api/customizations/pending,yes,ANY,ORDERS:WRITE,CUSTOMIZATIONS:CREATE_PENDING,operations.md
 customization,GET,/api/customizations/summary,yes,ANY,ORDERS:READ,CUSTOMIZATIONS:LIST,operations.md
-design,POST,/api/design/assets,yes,ANY,DESIGN:WRITE|DESIGN:WORK,DESIGN:UPLOAD_ASSET,operations.md
+design,POST,/api/design/assets,yes,ANY,DESIGN:WRITE|DESIGN:WORK|DESIGN:IDEA_REQUEST,DESIGN:UPLOAD_ASSET|DESIGN:UPLOAD_IDEA_REFERENCE,operations.md
 design,GET,/api/design/assignees,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW,DESIGN:LIST_ASSIGNEES,operations.md
 design,GET,/api/design/files,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:LIST_FILES,operations.md
 design,POST,/api/design/files/_search,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:LIST_FILES,operations.md
@@ -125,6 +125,7 @@ design,POST,/api/design/tasks,yes,ANY,DESIGN:WRITE,DESIGN:CREATE,operations.md
 design,POST,/api/design/tasks/_search,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:LIST,operations.md
 design,DELETE,/api/design/tasks/:taskId,yes,ANY,DESIGN:WRITE,DESIGN:DELETE,operations.md
 design,GET,/api/design/tasks/:taskId,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:READ,operations.md
+design,PATCH,/api/design/tasks/:taskId,yes,ANY,DESIGN:IDEA_REQUEST,DESIGN:UPDATE_IDEA,operations.md
 design,PATCH,/api/design/tasks/:taskId/approve,yes,ANY,DESIGN:WRITE|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:APPROVE,operations.md
 design,PATCH,/api/design/tasks/:taskId/assign,yes,ANY,DESIGN:WRITE,DESIGN:ASSIGN,operations.md
 design,PATCH,/api/design/tasks/:taskId/cancel,yes,ANY,DESIGN:WRITE,DESIGN:CANCEL,operations.md
@@ -143,6 +144,7 @@ design,PATCH,/api/design/tasks/bulk-assign,yes,ANY,DESIGN:WRITE,DESIGN:ASSIGN+DE
 design,GET,/api/design/tasks/export.csv,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW,DESIGN:EXPORT_TASKS+DESIGN:LIST,operations.md
 design,POST,/api/design/tasks/export.csv/_search,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW,DESIGN:EXPORT_TASKS+DESIGN:LIST,operations.md
 design,POST,/api/design/tasks/from-listings/:listingId/variants/:variantId/psd-template,yes,ANY,DESIGN:WRITE,DESIGN:REQUEST_PSD,operations.md
+design,GET,/api/design/tasks/idea-options,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST|DESIGN:IDEA_REQUEST|DESIGN:IDEA_TEAM_READ,DESIGN:LIST,operations.md
 design,GET,/api/design/tasks/psd-export.csv,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:EXPORT_PSD+DESIGN:LIST_PSD,operations.md
 design,POST,/api/design/tasks/psd-export.csv/_search,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:EXPORT_PSD+DESIGN:LIST_PSD,operations.md
 design,GET,/api/design/tasks/psd-export.xlsx,yes,ANY,DESIGN:READ|DESIGN:WRITE|DESIGN:WORK|DESIGN:REVIEW|DESIGN:PSD_REQUEST,DESIGN:EXPORT_PSD+DESIGN:LIST_PSD,operations.md
@@ -155,6 +157,7 @@ finance,GET,/api/finance/ads-shop-mappings,yes,ANY,FINANCE:READ|FINANCE:WRITE|RE
 finance,PUT,/api/finance/ads-shop-mappings,yes,ANY,FINANCE:WRITE,ADS_MAPPINGS:UPSERT,core.md
 finance,GET,/api/finance/ads-unassigned-rows,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,ADS_IMPORTS:READ_UNASSIGNED,core.md
 finance,GET,/api/finance/cash-flow,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,CASH_FLOW:READ,core.md
+finance,GET,/api/finance/cash-flow/forecast,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,CASH_FLOW:READ,core.md
 finance,GET,/api/finance/filter-options,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,FINANCE:LIST_FILTERS,core.md
 finance,GET,/api/finance/health,no,UNANNOTATED,,@HEALTH,core.md
 finance,GET,/api/finance/import-batches,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,FINANCE_IMPORTS:LIST,core.md
@@ -165,6 +168,7 @@ finance,POST,/api/finance/imported-data/:sourceType/_search,yes,ANY,FINANCE:READ
 finance,POST,/api/finance/imports/ads,yes,ANY,FINANCE:WRITE,FINANCE_IMPORTS:IMPORT_ADS|@EXTENSION,core.md
 finance,POST,/api/finance/imports/settlements,yes,ANY,FINANCE:WRITE,FINANCE_IMPORTS:IMPORT_SETTLEMENTS|@EXTENSION,core.md
 finance,GET,/api/finance/imports/settlements/:referenceId/completed,yes,ANY,FINANCE:WRITE,FINANCE_IMPORTS:CHECK_SETTLEMENT|@EXTENSION,core.md
+finance,POST,/api/finance/imports/settlements/open,yes,ANY,FINANCE:WRITE,FINANCE_IMPORTS:IMPORT_SETTLEMENTS|@EXTENSION,core.md
 finance,POST,/api/finance/imports/transactions,yes,ANY,FINANCE:WRITE,FINANCE_IMPORTS:IMPORT_TRANSACTIONS|@EXTENSION,core.md
 finance,GET,/api/finance/monthly-revenue-targets/:month,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,REVENUE_TARGETS:READ,core.md
 finance,PUT,/api/finance/monthly-revenue-targets/:month,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,REVENUE_TARGETS:UPDATE,core.md
@@ -173,6 +177,9 @@ finance,GET,/api/finance/order-items/:orderItemId/snapshot,yes,ANY,FINANCE:READ|
 finance,POST,/api/finance/orders/:orderId/recalculate,yes,ANY,FINANCE:WRITE,FINANCE_SNAPSHOTS:RECALCULATE_ORDER,core.md
 finance,GET,/api/finance/orders/:orderId/summary,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,FINANCE_SNAPSHOTS:READ_SUMMARY,core.md
 finance,POST,/api/finance/orders/recalculate-bulk,yes,ANY,FINANCE:WRITE,FINANCE_SNAPSHOTS:BULK_RECALCULATE+FINANCE_SNAPSHOTS:RECALCULATE_ORDER,core.md
+finance,GET,/api/finance/refund-conflicts/history,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,REFUNDS:READ_CONFLICTS,core.md
+finance,GET,/api/finance/refund-conflicts/preview,yes,ANY,FINANCE:WRITE,REFUNDS:RESOLVE_CONFLICTS,core.md
+finance,POST,/api/finance/refund-conflicts/resolve,yes,ANY,FINANCE:WRITE,REFUNDS:RESOLVE_CONFLICTS,core.md
 finance,POST,/api/finance/refunds/:refundId/allocations,yes,ANY,FINANCE:WRITE,REFUNDS:ALLOCATE,core.md
 finance,POST,/api/finance/refunds/order-items/:orderItemId/confirm,yes,ANY,FINANCE:WRITE,REFUNDS:CONFIRM,core.md
 finance,GET,/api/finance/refunds/reviews,yes,ANY,FINANCE:READ|FINANCE:WRITE|REPORTS:READ,REFUNDS:READ_REVIEWS,core.md
@@ -318,6 +325,7 @@ integration,POST,/api/integration/extension-commands/agent/commands/:commandId/r
 integration,POST,/api/integration/extension-commands/agent/commands/:commandId/start,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,@EXTENSION,commerce.md
 integration,POST,/api/integration/extension-commands/agent/commands/:commandId/tracking-payload,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,@EXTENSION,commerce.md
 integration,POST,/api/integration/extension-commands/agent/commands/:commandId/tracking-submissions/:submissionId/batch,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,@EXTENSION,commerce.md
+integration,POST,/api/integration/extension-commands/agent/commands/:commandId/tracking-submissions/:submissionId/report,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,@EXTENSION,commerce.md
 integration,POST,/api/integration/extension-commands/agent/commands/:commandId/tracking-submissions/:submissionId/submitted,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,@EXTENSION,commerce.md
 integration,POST,/api/integration/extension-commands/agent/commands/:commandId/tracking-submissions/:submissionId/terminal,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,@EXTENSION,commerce.md
 integration,POST,/api/integration/extension-commands/agent/commands/:commandId/tracking-submissions/:submissionId/waiting,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,@EXTENSION,commerce.md
