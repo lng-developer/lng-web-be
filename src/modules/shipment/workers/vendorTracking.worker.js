@@ -21,6 +21,13 @@ function trackingBatch(discoveryId) {
 function classifyError(err, attempt) {
   if (err.trackingBusy) return { outcome: 'CLIENT_BUSY', delay: err.retryMs || 1000, attempt };
   const status = err.details?.statusCode;
+  // A newly accepted BurgerPrints order may not be visible to tracking yet.
+  if (err.details?.provider === 'BURGERPRINTS' && err.missingOrderSubmittedAt && !err.invalidTrackingReference && attempt < 3) {
+    const age = Date.now() - new Date(err.missingOrderSubmittedAt).getTime();
+    if (age >= 0 && age < 15 * 60000) {
+      return { outcome: 'TRANSIENT_FAILURE', delay: 60000 * 2 ** attempt, attempt: attempt + 1 };
+    }
+  }
   if (err.invalidTrackingReference || [400,404].includes(err.statusCode) || [400,401,403,404,422].includes(status)) {
     return { outcome: 'INVALID_REFERENCE', delay: 24 * 3600000, attempt: attempt + 1 };
   }
@@ -41,6 +48,7 @@ async function processTrackingCheck(job, jobToken) {
   let attempt = 0;
   let clearPending = false;
   let admissionBusy = false;
+  let vendorHttpStatus;
   try {
     const result = await shipment.recheckVendorTracking({ vendorSubmissionId: id }, {
       system: true, source: 'VENDOR_TRACKING_WORKER',
@@ -66,6 +74,7 @@ async function processTrackingCheck(job, jobToken) {
   } catch (err) {
     if (err.code === 'TRACKING_LEASE_LOST') return { outcome: 'LEASE_LOST' };
     admissionBusy = Boolean(err.trackingBusy);
+    if (Number.isInteger(err.details?.statusCode)) vendorHttpStatus = err.details.statusCode;
     ({ outcome, delay, attempt } = classifyError(err, state.attempt));
   }
   const now = new Date();
@@ -78,7 +87,9 @@ async function processTrackingCheck(job, jobToken) {
   }
   const finalOutcome = saved ? outcome : 'LEASE_LOST';
   const log = ['INVALID_REFERENCE', 'RATE_LIMITED', 'TRANSIENT_FAILURE'].includes(finalOutcome) ? 'warn' : 'info';
-  logger[log]('vendor_tracking_poll_finished', { vendorSubmissionId: id, outcome: finalOutcome, attempt, nextCheckAt: next });
+  logger[log]('vendor_tracking_poll_finished', {
+    vendorSubmissionId: id, provider: state.provider, vendorHttpStatus, outcome: finalOutcome, attempt, nextCheckAt: next,
+  });
   return { outcome: finalOutcome };
 }
 

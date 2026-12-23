@@ -11,7 +11,9 @@ async function main([file, mode, ...extra]) {
   if (!entries.length) throw new Error('Empty reconciliation manifest');
   for (const [id, options] of entries) {
     if (!/^[a-f\d]{24}$/i.test(id) || !options || typeof options !== 'object' || Array.isArray(options)
-      || Object.keys(options).some(key => !['lineIds', 'shareDuplicateShipping', 'cancelledVendorOrderId', 'reconcileMango'].includes(key))
+      || Object.keys(options).some(key => !['lineIds', 'shareDuplicateShipping', 'cancelledVendorOrderId', 'reconcileMango', 'billedCostCenterId'].includes(key))
+      || ('billedCostCenterId' in options && (typeof options.billedCostCenterId !== 'string' || !/^[a-f\d]{24}$/i.test(options.billedCostCenterId)))
+      || ('cancelledVendorOrderId' in options && (typeof options.cancelledVendorOrderId !== 'string' || !options.cancelledVendorOrderId.trim()))
       || ['shareDuplicateShipping', 'reconcileMango'].some(key => key in options && typeof options[key] !== 'boolean')) {
       throw new Error('Invalid submission or reconciliation options');
     }

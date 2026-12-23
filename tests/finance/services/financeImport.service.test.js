@@ -181,7 +181,7 @@ describe('financeImport.service', () => {
   test('lists imported Ads rows whose seller could not be attributed with an explanation', async () => {
     adsUnassignedRowRepository.list.mockResolvedValue({
       items: [],
-      pagination: { total: 0, page: 1, limit: 100 },
+      total: 0, page: 1, limit: 100,
     });
     repository.listUnassignedSellerAdsRows.mockResolvedValue({
       items: [{
@@ -196,7 +196,7 @@ describe('financeImport.service', () => {
         salesChannelCode: 'AMAZON',
         marketplaceCode: 'US',
       }],
-      pagination: { total: 1, page: 1, limit: 100 },
+      total: 1, page: 1, limit: 100,
     });
 
     const result = await service.listAdsUnassignedRows(
@@ -210,7 +210,14 @@ describe('financeImport.service', () => {
       canMap: false,
       reason: 'Seller is assigned manually; campaign or portfolio name has no recognized employee code.',
     })]);
-    expect(result.pagination.total).toBe(1);
+    expect(result.pagination).toEqual({ total: 1, page: 1, limit: 100 });
+  });
+
+  test('resolved rows only use the shop repository and preserve its normalized pagination', async () => {
+    adsUnassignedRowRepository.list.mockResolvedValue({ items: [], total: 0, page: 1, limit: 50 });
+    await expect(service.listAdsUnassignedRows({ status: 'RESOLVED' }, { permissions: ['FINANCE:READ'] }))
+      .resolves.toEqual({ items: [], pagination: { total: 0, page: 1, limit: 50 } });
+    expect(repository.listUnassignedSellerAdsRows).not.toHaveBeenCalled();
   });
 
   test('checks completed Ads imports by their source reference', async () => {
