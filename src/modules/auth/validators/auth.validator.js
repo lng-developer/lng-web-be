@@ -216,6 +216,8 @@ const scopedRolePermissionSchema = Joi.object({
   permissionIds: Joi.array().items(objectIdSchema).unique().default([]),
 });
 
+const replaceScopedPermissionsSchema = scopedRolePermissionSchema.fork('permissionIds', field => field.required());
+
 const permissionCreateSchema = Joi.object({
   code: Joi.string().trim().min(2).max(80).required(),
   name: Joi.string().trim().max(120).allow(null, '').default(null),
@@ -298,6 +300,7 @@ module.exports = {
   roleUpdateSchema,
   rolePermissionSchema,
   scopedRolePermissionSchema,
+  replaceScopedPermissionsSchema,
   permissionCreateSchema,
   permissionUpdateSchema,
   extensionTokenCreateSchema,

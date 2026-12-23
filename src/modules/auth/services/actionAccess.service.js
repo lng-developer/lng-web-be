@@ -116,6 +116,6 @@ function projectAction(context, expression, legacy = []) {
 }
 
 module.exports = {
-  actionCodes: Object.freeze([...actions].sort()), globalOnly, actionRbacEnabled,
+  actionCodes: Object.freeze([...actions].sort()), globalOnly, ownOnly, actionRbacEnabled,
   canAction, allowedScopes, projectAction, visibleSession, forbidden,
 };

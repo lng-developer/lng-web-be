@@ -61,7 +61,10 @@ const {
   enrichScopesWithMetadata,
 } = require('./authAdmin.enrichment');
 
-const { assertDelegableAssignments, assertGlobalReplacement, permissionDelegationCheck } = require('./delegation.service');
+const {
+  assertDelegableAssignments, assertGlobalReplacement, assertScopedRuleChange,
+  permissionDelegationCheck, scopedDelegationCheck,
+} = require('./delegation.service');
 
 function isSuperAdmin(authContext) {
   return (authContext?.roles || []).includes(roleCodes.SUPER_ADMIN);
@@ -1254,6 +1257,8 @@ async function setScopedRolePermissions(
     const before = await scopedRolePermissionRepository.findByScopeRole(
       normalizedScope.scopeType, normalizedScope.scopeId, roleId, { session },
     );
+    if (authContext?.actionRbac) assertMutableRole(role);
+    await assertScopedRuleChange(authContext, role, normalizedScope, before, permissionIds || [], session);
     const updated = await scopedRolePermissionRepository.upsert({
       scopeType: normalizedScope.scopeType,
       scopeId: normalizedScope.scopeId,
@@ -1444,11 +1449,13 @@ async function listPermissions(query = {}, actor) {
   });
 
   const canDelegate = actor?.actionRbac && permissionDelegationCheck(actor, { scopeType: 'global' });
+  const canDelegateScoped = actor?.actionRbac && scopedDelegationCheck(actor);
   return toPaginatedResponse({
     ...result,
     items: await enrichPermissionsWithUsage(result.items),
   }, permission => toPermissionDto(permission, {
     globalDelegable: canDelegate ? canDelegate(permission.code) : undefined,
+    scopedDelegable: canDelegateScoped ? canDelegateScoped(permission.code) : undefined,
   }));
 }
 

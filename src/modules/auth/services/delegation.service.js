@@ -1,5 +1,5 @@
 const { isSuperAdmin } = require('../middlewares/authorization');
-const { canAction, forbidden } = require('./actionAccess.service');
+const { actionCodes, canAction, forbidden, globalOnly, ownOnly } = require('./actionAccess.service');
 const roles = require('../repositories/role.repository');
 const permissions = require('../repositories/permission.repository');
 const scopedRules = require('../repositories/scopedRolePermission.repository');
@@ -18,12 +18,28 @@ function permissionDelegationCheck(actor, scope) {
     && canAction(actor, code, scope);
 }
 
-async function assertDelegablePermissions(actor, ids, scope, session) {
+// Without a target this is only a picker hint. Writes always supply the exact registry scope.
+function scopedDelegationCheck(actor, scope) {
+  const permitted = permissionDelegationCheck(actor, scope);
+  return code => !globalOnly(code) && !ownOnly(code) && permitted(code);
+}
+
+async function assertDelegablePermissions(actor, ids, scope, session, check = permissionDelegationCheck) {
   if (!restricted(actor)) return;
-  const canDelegate = permissionDelegationCheck(actor, scope);
+  const canDelegate = check(actor, scope);
   const unique = [...new Set(ids.map(String))];
   const docs = await permissions.findByIds(unique, { session });
   if (docs.length !== unique.length || docs.some(({ code }) => !canDelegate(code))) forbidden();
+}
+
+async function assertScopedRuleChange(actor, role, scope, previous, next, session) {
+  if (!restricted(actor)) return;
+  if (['SUPER_ADMIN', 'ADMIN', 'SYSTEM_ADMIN'].includes(role.code)) forbidden();
+  if (await assignments.hasActiveRole(actor.accountId, role._id, { session })) forbidden();
+  // A PUT can revoke just as much as it grants. An explicit empty rule does not inherit.
+  const current = previous?.permissions ?? role.permissions ?? [];
+  if (!current.length && !next.length && !actionCodes.some(scopedDelegationCheck(actor, scope))) forbidden();
+  await assertDelegablePermissions(actor, [...current, ...next], scope, session, scopedDelegationCheck);
 }
 
 async function assertDelegableAssignments(actor, grants, session) {
@@ -93,19 +109,24 @@ async function assertAdminRequest(req) {
     if (before) await assertManageableAccount(actor, before.accountId);
   }
   if (policy === 'ACCESS_ASSIGNMENTS:GRANT') await assertManageableAccount(actor, body.accountId);
-  if (policy.startsWith('ROLES:') || policy.startsWith('SCOPED_ROLES:')) {
+  if (policy.startsWith('ROLES:')) {
     const id = roleId || body.roleId;
     if (id) {
-      const owners = await assignments.findAccountIdsByRole(id);
-      if (owners.some(owner => String(owner.accountId ?? owner) === String(actor.accountId))) forbidden();
+      if (await assignments.hasActiveRole(actor.accountId, id)) forbidden();
       const role = await roles.findById(id);
       if (['SUPER_ADMIN', 'ADMIN', 'SYSTEM_ADMIN'].includes(role?.code)) forbidden();
       await assertDelegablePermissions(actor, role?.permissions || [], { scopeType: 'global' });
     }
-    const ids = body.permissionIds ?? (body.permissionId ? [body.permissionId] : []);
-    if (!Array.isArray(ids)) forbidden();
-    await assertDelegablePermissions(actor, ids, { scopeType: body.scopeType || 'global', scopeId: body.scopeId });
+    // Check the exact field consumed by this route, regardless of unrelated payload keys.
+    let ids = body.permissionIds ?? [];
+    if (policy === 'ROLES:GRANT_PERMISSION') ids = [body.permissionId];
+    if (policy === 'ROLES:REVOKE_PERMISSION') ids = [permissionId];
+    if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{24}$/i.test(id))) forbidden();
+    await assertDelegablePermissions(actor, ids, { scopeType: 'global' });
   }
 }
 
-module.exports = { assertAdminRequest, assertDelegableAssignments, assertGlobalReplacement, permissionDelegationCheck };
+module.exports = {
+  assertAdminRequest, assertDelegableAssignments, assertGlobalReplacement, assertScopedRuleChange,
+  permissionDelegationCheck, scopedDelegationCheck,
+};

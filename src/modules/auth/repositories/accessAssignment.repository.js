@@ -213,6 +213,12 @@ async function deactivateActiveByAccountId(accountId, { session } = {}) {
   );
 }
 
+async function hasActiveRole(accountId, roleId, { session } = {}) {
+  return Boolean(await AccessAssignment.exists({
+    accountId, roleId, status: accessAssignmentStatuses.ACTIVE,
+  }).session(session));
+}
+
 async function findAccountIdsByRole(roleId) {
   return AccessAssignment.find({
     roleId,
@@ -304,6 +310,7 @@ module.exports = {
   deactivateActiveByAccountRoleScope,
   deactivateActiveByAccountScope,
   deactivateActiveByAccountId,
+  hasActiveRole,
   findAccountIdsByRole,
   findAccountIdsByRoles,
   countByRole,

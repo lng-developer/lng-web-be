@@ -25,6 +25,7 @@ const {
   roleUpdateSchema,
   rolePermissionSchema,
   scopedRolePermissionSchema,
+  replaceScopedPermissionsSchema,
   permissionCreateSchema,
   permissionUpdateSchema,
   validate,
@@ -319,7 +320,8 @@ async function listScopedRolePermissions(req, res) {
 }
 
 async function setScopedRolePermissions(req, res) {
-  const payload = assertValid(scopedRolePermissionSchema, req.body);
+  const schema = req.auth?.actionRbac ? replaceScopedPermissionsSchema : scopedRolePermissionSchema;
+  const payload = assertValid(schema, req.body);
   const result = await authAdmin.setScopedRolePermissions({
     scopeType: payload.scopeType,
     scopeId: payload.scopeId,
