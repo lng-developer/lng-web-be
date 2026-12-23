@@ -10,6 +10,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
 const authPublic = require('../../auth/public');
+const { getPaginationOffset } = require('../../../shared/utils/pagination');
 const mediaPublic = require('../../media/public');
 const orderPublic = require('../../order/public');
 const auditPublic = require('../../audit/public');
@@ -34,6 +35,8 @@ const {
   refundGross,
   splitRefundKey,
 } = require('./financeImport.parser');
+
+const { prepareTransactions, reconcileSettlement } = require('./refundConflictImport');
 
 const importSourceTypes = Object.freeze({
   TRANSACTIONS: 'TRANSACTIONS',
@@ -471,6 +474,9 @@ async function importTransactions(text, rawContext = {}, authContext, onProgress
   const context = normalizeContext(rawContext, authContext);
   const parsed = parseTransactionCsv(text);
   const refundAmounts = reportRefundAmounts(parsed.rows);
+  const resolved = await prepareTransactions(context, parsed.rows, retryRows);
+  const reviewOrders = new Set(parsed.rows.filter(row => row.refundConflict).map(row => row.externalOrderId));
+  const casesToOpen = new Set();
   if (retryRows) {
     parsed.rows = parsed.rows.filter(row => retryRows.has(row.importKey));
     if (parsed.errors.length || parsed.rows.length !== retryRows.size) {
@@ -483,7 +489,17 @@ async function importTransactions(text, rawContext = {}, authContext, onProgress
   let lastReportedAt = Date.now();
   await onProgress({ processedRows: 0, validRows: 0, skippedRows: 0, errorCount: summary.errors.length });
   for (const row of rows) {
-    await processTransactionRow(row, context, summary, authContext, verifiedLedgerSource, refundAmounts.get(row.dedupKey));
+    if (resolved.has(row.importKey)) {
+      summary.validRows += 1;
+    } else if (row.refundConflict) {
+      // Preserve the source rows for review without posting a refund, fee or ledger line.
+      (summary.refundReviewRows ??= []).push(row.importKey);
+      casesToOpen.add(row.externalOrderId);
+      summary.validRows += 1;
+      summary.unlinkedRows += 1;
+    } else {
+      await processTransactionRow(row, context, summary, authContext, verifiedLedgerSource, refundAmounts.get(row.dedupKey));
+    }
     completed += 1;
     if (completed === 1 || completed === rows.length || completed % 25 === 0 || Date.now() - lastReportedAt >= 10000) {
       await onProgress({ processedRows: completed, validRows: summary.validRows, skippedRows: summary.skippedRows, errorCount: summary.errors.length });
@@ -492,7 +508,20 @@ async function importTransactions(text, rawContext = {}, authContext, onProgress
   }
 
   if (!context.dryRun) {
+    const { shopId, salesChannelCode, marketplaceCode } = context;
+    for (const externalOrderId of casesToOpen) {
+      const order = await orderPublic.findByExternalIdentity({ shopId, salesChannelCode, marketplaceCode, externalOrderId });
+      if (!order) continue;
+      await orderPublic.ensureOpenOrderCase({
+        orderId: String(order._id || order.id),
+        caseType: 'REFUND',
+        severity: 'MEDIUM',
+        title: 'Matching refund rows need review',
+        description: 'Multiple refunds have the same order and amount. Check the original transactions or settlement before allocating them.',
+      }, authContext || { system: true, source: 'FINANCE_IMPORT' });
+    }
     for (const identity of summary.refundOrderIdentities.values()) {
+      if (reviewOrders.has(identity.externalOrderId)) continue;
       const reconciledRows = await autoConfirmExactOrderRefund(identity, summary, authContext);
       summary.unlinkedRows = Math.max(summary.unlinkedRows - reconciledRows, 0);
     }
@@ -550,7 +579,9 @@ async function processSettlementRow(row, context, summary, verifiedLedgerSource)
   }
 }
 
-async function importSettlements(text, rawContext = {}, authContext, onProgress = async () => {}, { verifiedLedgerSource = false } = {}) {
+async function importSettlements(text, rawContext = {}, authContext, onProgress = async () => {}, {
+  verifiedLedgerSource = false, contentHash,
+} = {}) {
   const context = normalizeContext(rawContext, authContext);
   const parsed = parseSettlementTxt(text);
   const { rows } = parsed;
@@ -568,6 +599,10 @@ async function importSettlements(text, rawContext = {}, authContext, onProgress 
     }
   }
 
+  if (!context.dryRun && !summary.errors.length && (verifiedLedgerSource
+    || (contentHash && crypto.createHash('sha256').update(text).digest('hex') === contentHash))) {
+    await reconcileSettlement(context, rows);
+  }
   return summary;
 }
 
@@ -702,6 +737,7 @@ function duplicateImportResult(batch) {
     skippedRows: batch.skippedRows || 0,
     upserted: batch.upserted || {},
     unlinkedRows: batch.unlinkedRows || 0,
+    refundReviewRows: batch.refundReviewRows || [],
     errors: batch.errors || [],
     importBatchId: toId(batch),
     status: batch.status,
@@ -861,7 +897,7 @@ async function runImportBatch({
       { ...context, importBatchId },
       authContext,
       (progress) => repository.updateImportProgress(importBatchId, progress),
-      { hasStoredReport, verifiedLedgerSource: verifiedReport !== null, retryRows },
+      { hasStoredReport, verifiedLedgerSource: verifiedReport !== null, retryRows, contentHash },
     );
     if (sourceType === importSourceTypes.TRANSACTIONS) {
       await scheduleSnapshotRecalculations(importBatchId, context, summary);
@@ -1097,7 +1133,8 @@ async function listRefundReviews(query, authContext) {
       : refund.orderItemId ? [{ orderItemId: refund.orderItemId, amount: refund.totalRefundAmount }] : [];
     allocations.forEach((allocation) => {
       const orderItemId = String(allocation.orderItemId);
-      const current = grouped.get(orderItemId) || { orderItemId, allocatedAmount: 0, refundRecordIds: [] };
+      const current = grouped.get(orderItemId) || { orderItemId, allocatedAmount: 0, refundRecordIds: [], conflictOnly: true };
+      current.conflictOnly &&= Boolean(refund.rawReference?.refundConflictId);
       current.allocatedAmount += allocation.amount;
       current.refundRecordIds.push(String(refund._id));
       grouped.set(orderItemId, current);
@@ -1105,12 +1142,14 @@ async function listRefundReviews(query, authContext) {
   });
   return Promise.all([...grouped.values()].map(async (entry) => {
     const item = await orderPublic.findItemById(entry.orderItemId);
-    const originalCustomerChargeAmount = expectedCustomerChargeAmount(item);
+    const originalCustomerChargeAmount = entry.conflictOnly
+      ? (item?.price?.itemPriceAmount || 0) + (item?.price?.shippingPriceAmount || 0)
+      : expectedCustomerChargeAmount(item);
     const reviewStatus = entry.allocatedAmount === originalCustomerChargeAmount
       ? 'EXACT_FULL'
       : entry.allocatedAmount > originalCustomerChargeAmount ? 'OVER' : 'PARTIAL';
     return {
-      ...entry,
+      orderItemId: entry.orderItemId, allocatedAmount: entry.allocatedAmount, refundRecordIds: entry.refundRecordIds,
       orderId: item?.orderId ? String(item.orderId) : null,
       currency: item?.price?.currency || 'USD',
       expectedCustomerChargeAmount: originalCustomerChargeAmount,
@@ -1259,11 +1298,13 @@ async function hasCompletedSettlementImport(referenceId, authContext = {}, reque
 
 async function listAdsUnassignedRows(query = {}, authContext = {}) {
   assertGlobalAccess(financePermissions.READ, authContext);
-  // Shop mappings precede seller rows in one paginated result.
-  const { items, total, page, limit } = await adsUnassignedRowRepository.list(query);
+  const shopMappingRows = await adsUnassignedRowRepository.list(query);
+  const { page, limit, total } = shopMappingRows;
+  // Seller rows follow all shop mappings in the same paginated list.
+  const sellerOffset = Math.max(0, getPaginationOffset({ page, limit }) - total);
   const sellerAttributionRows = query.status === 'RESOLVED'
     ? { items: [], total: 0 }
-    : await repository.listUnassignedSellerAdsRows(query, total);
+    : await repository.listUnassignedSellerAdsRows(query, sellerOffset);
   const sellerItems = sellerAttributionRows.items.map((row) => ({
     ...row,
     _id: `ads-spend:${row._id}`,
@@ -1275,7 +1316,7 @@ async function listAdsUnassignedRows(query = {}, authContext = {}) {
       : 'Campaign or portfolio name has no recognized employee code.',
   }));
   return {
-    items: [...items, ...sellerItems].slice(0, limit),
+    items: [...shopMappingRows.items, ...sellerItems].slice(0, limit),
     pagination: { page, limit, total: total + sellerAttributionRows.total },
   };
 }

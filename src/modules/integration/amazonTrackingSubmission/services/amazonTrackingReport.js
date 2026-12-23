@@ -47,6 +47,13 @@ function getSubmittedRows(submission) {
 function getAmazonTrackingOutcomes(submission) {
   const rows = getSubmittedRows(submission);
   const result = submission.result || {};
+  if (result.parseFailed) {
+    return {
+      rows, importedCount: 0, failedCount: 0, hasCompleteReportCounts: false,
+      issues: [{ severity: 'ERROR', message: submission.errorMessage }],
+      outcomes: rows.map(() => ({ status: 'UNREPORTED', issues: [] })),
+    };
+  }
   const diagnostics = (result.diagnostics || []).filter(Boolean);
   const report = result.processingReport || diagnostics[0] || '';
   const lines = report.split(/\r?\n/).map(line => line.split('\t').map(field => field.trim()));

@@ -144,7 +144,23 @@ const listImportedDataQuerySchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100),
 });
 
+const cents = Joi.number().integer().strict().required();
+const openStatementSchema = Joi.object({
+  startDate: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).required(),
+  observedAt: Joi.date().iso().required(),
+  currency: Joi.string().valid('USD').required(),
+  beginningBalance: cents, sales: cents, refunds: cents, expenses: cents, others: cents, payout: cents,
+}).custom((value, helpers) => {
+  const start = new Date(value.startDate);
+  const total = value.beginningBalance + value.sales + value.refunds + value.expenses + value.others;
+  if (!Number.isFinite(+start) || start.toISOString().slice(0, 10) !== value.startDate
+    || start > value.observedAt || +value.observedAt > Date.now() + 300000
+    || !Number.isSafeInteger(total) || total !== value.payout) return helpers.error('any.invalid');
+  return value;
+});
+
 const listSettlementsQuerySchema = Joi.object({
+  includeOpen: Joi.boolean(),
   timeZone: Joi.string().valid(...ALLOWED_REPORT_TIMEZONES),
   shopId: objectId,
   salesChannelCode: Joi.string().trim().uppercase(),
@@ -155,7 +171,7 @@ const listSettlementsQuerySchema = Joi.object({
   hasUnlinkedRows: Joi.boolean(),
   dateFrom: Joi.date().iso(),
   dateTo: Joi.date().iso().min(Joi.ref('dateFrom')),
-  dateBasis: Joi.string().trim().uppercase().valid('ORDERED_AT', 'CALCULATED_AT'),
+  dateBasis: Joi.string().trim().uppercase().valid('PERIOD_END', 'DEPOSIT'),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
 });
@@ -191,6 +207,7 @@ module.exports = {
   listAdsUnassignedRowsQuerySchema,
   listImportedDataQuerySchema,
   listSettlementsQuerySchema,
+  openStatementSchema,
   settlementParamsSchema,
   settlementOrderReconciliationQuerySchema,
   reconcileSettlementSchema,

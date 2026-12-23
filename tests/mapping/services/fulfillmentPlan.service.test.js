@@ -1284,6 +1284,7 @@ describe('fulfillmentPlan.service', () => {
     }, { permissions: ['MAPPING:WRITE'] }, { waitForSideEffects })).rejects.toMatchObject({
       statusCode: 409,
       message: name + ' SKU is out of stock',
+      ...(name === 'BurgerPrints' && { details: expect.objectContaining({ outOfStock: true }) }),
     });
     expect(vendorPublic.filterAvailableVendorCostCenters).toHaveBeenCalledWith(
       expect.objectContaining({ _id: vendorId }), [costCenter], expect.objectContaining({ product: expect.any(Object), fresh: true }),

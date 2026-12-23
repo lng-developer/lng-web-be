@@ -23,11 +23,12 @@ function scaleKey(task, output) {
   };
 }
 
-async function backfillWorkScores({ dryRun = false, limit = 100 } = {}) {
+async function backfillWorkScores({ designTaskId, dryRun = designTaskId !== undefined, limit = 100 } = {}) {
+  if (designTaskId !== undefined && !/^[a-f0-9]{24}$/i.test(designTaskId)) throw new Error('Invalid designTaskId');
   if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new Error('limit must be between 1 and 1000');
   const [designRows, productionTasks] = await Promise.all([
-    designPublic.listWorkScoreCandidates({ limit }, { system: true }),
-    productionPublic.listWorkScoreCandidates({ limit }, { system: true }),
+    designPublic.listWorkScoreCandidates({ limit, ...(designTaskId && { designTaskId }) }, { system: true }),
+    designTaskId ? [] : productionPublic.listWorkScoreCandidates({ limit }, { system: true }),
   ]);
   const result = {
     eligible: designRows.length + productionTasks.reduce((sum, task) => sum + task.outputs.length, 0),
@@ -83,12 +84,15 @@ async function backfillWorkScores({ dryRun = false, limit = 100 } = {}) {
 }
 
 async function main() {
+  const target = process.argv.find(arg => arg.startsWith('--design-task-id'));
+  if (target && !/^--design-task-id=[a-f0-9]{24}$/i.test(target)) throw new Error('Expected --design-task-id=<ObjectId>');
   const limitArg = process.argv.find((arg) => arg.startsWith('--limit='));
   const limit = limitArg ? Number(limitArg.split('=')[1]) : 100;
   await connectDatabase();
   try {
     process.stdout.write(`${JSON.stringify(await backfillWorkScores({
-      dryRun: process.argv.includes('--dry-run'), limit,
+      designTaskId: target?.split('=')[1],
+      dryRun: process.argv.includes('--dry-run') || Boolean(target && !process.argv.includes('--apply')), limit,
     }))}\n`);
   } finally {
     await disconnectDatabase();

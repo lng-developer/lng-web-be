@@ -17,6 +17,20 @@ const importedDataSources = Object.freeze({
 
 const transactionFeeTypes = Object.freeze(['SELLING_FEES', 'FBA_FEES', 'OTHER_TRANSACTION_FEES']);
 
+function listForecastEvidence(batch) {
+  return MarketplaceSettlementLedgerLine.find({
+    shopId: batch.shopId, salesChannelCode: 'AMAZON', marketplaceCode: batch.marketplaceCode, currency: 'USD',
+    importBatchId: batch._id, ledgerCategory: 'TRANSACTION',
+  }).select('rawReference -_id').limit(batch.processedRows + 1).lean();
+}
+
+function listForecastBatches(shopIds, batchIds) {
+  return FinanceImportBatch.find({
+    shopId: { $in: shopIds }, _id: { $in: batchIds }, salesChannelCode: 'AMAZON',
+    sourceType: 'TRANSACTIONS', dryRun: false,
+  }).select('shopId marketplaceCode sourceAssetId contentHash sourceRef status processedRows validRows skippedRows errorCount').lean();
+}
+
 function toObjectId(value) {
   if (!value) return null;
   if (value instanceof mongoose.Types.ObjectId) return value;
@@ -34,12 +48,13 @@ function cleanNulls(payload) {
   return Object.fromEntries(Object.entries(payload).filter(([, value]) => value !== undefined));
 }
 
-function upsert(model, filter, payload, overwrite = false, returnDocument = 'after') {
+function upsert(model, filter, payload, overwrite = false, returnDocument = 'after', session) {
   return model.findOneAndUpdate(
     filter,
     overwrite ? { $set: cleanNulls(payload) } : { $setOnInsert: cleanNulls(payload) },
     {
       returnDocument,
+      session,
       runValidators: true,
       setDefaultsOnInsert: true,
       timestamps: false,
@@ -392,41 +407,61 @@ async function listImportedData(sourceType, query = {}) {
   return batchMatched ? { ...result, batchMatched } : result;
 }
 
-async function settlementLedgerSummary(filter) {
-  const [result] = await MarketplaceSettlementLedgerLine.aggregate([
-    { $match: filter },
-    {
-      $group: {
-        _id: null,
-        inflowAmount: { $sum: { $cond: [{ $gt: ['$amount', 0] }, '$amount', 0] } },
-        outflowAmount: { $sum: { $cond: [{ $lt: ['$amount', 0] }, '$amount', 0] } },
-        netAmount: { $sum: '$amount' },
-        lineCount: { $sum: 1 },
-        linkedCount: { $sum: { $cond: [{ $ne: ['$orderItemId', null] }, 1, 0] } },
-      },
-    },
-  ]);
-  const summary = result || {};
-  return {
-    inflowAmount: summary.inflowAmount || 0,
-    outflowAmount: summary.outflowAmount || 0,
-    netAmount: summary.netAmount || 0,
-    lineCount: summary.lineCount || 0,
-    linkedCount: summary.linkedCount || 0,
-    unlinkedCount: Math.max((summary.lineCount || 0) - (summary.linkedCount || 0), 0),
-  };
+// Account advertising deductions have no order to link. Keep other unmatched charges reviewable.
+const accountAdvertising = {
+  $and: [
+    { $eq: ['$salesChannelCode', 'AMAZON'] },
+    { $eq: ['$transactionType', 'ServiceFee'] },
+    { $eq: ['$amountType', 'Cost of Advertising'] },
+    ...['orderId', 'orderItemId', 'externalOrderId', 'externalItemId'].map(field => ({
+      $in: [{ $ifNull: [`$${field}`, ''] }, ['', '---']],
+    })),
+  ],
+};
+
+const ledgerTotals = {
+  inflowAmount: { $sum: { $cond: [{ $gt: ['$amount', 0] }, '$amount', 0] } },
+  outflowAmount: { $sum: { $cond: [{ $lt: ['$amount', 0] }, '$amount', 0] } },
+  netAmount: { $sum: '$amount' },
+  lineCount: { $sum: 1 },
+  linkedCount: { $sum: { $cond: [{ $ifNull: ['$orderItemId', false] }, 1, 0] } },
+  accountFeeCount: { $sum: { $cond: [accountAdvertising, 1, 0] } },
+  accountFeeAmount: { $sum: { $cond: [accountAdvertising, '$amount', 0] } },
+};
+
+function summarizeLedger(groups) {
+  const totals = {};
+  for (const field of Object.keys(ledgerTotals)) {
+    totals[field] = groups.reduce((sum, group) => sum + (group[field] || 0), 0);
+  }
+  totals.unlinkedCount = Math.max(totals.lineCount - totals.linkedCount - totals.accountFeeCount, 0);
+  return totals;
 }
+
+async function settlementLedgerSummary(filter) {
+  return summarizeLedger(await MarketplaceSettlementLedgerLine.aggregate([
+    { $match: filter },
+    { $group: { _id: null, ...ledgerTotals } },
+  ]));
+}
+
+const periodFields = {
+  shopId: '$shopId', marketplaceCode: '$marketplaceCode', salesChannelCode: '$salesChannelCode',
+  settlementId: '$settlementId', currency: '$currency',
+};
+const periodKey = row => JSON.stringify(Object.keys(periodFields).map(field => row[field]));
 
 async function listSettlements(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
-  const filter = withDateRange(buildScopeFilter(query), 'depositAt', query);
+  const dateField = query.dateBasis === 'DEPOSIT' ? 'depositAt' : 'periodEndAt';
+  const filter = withDateRange(buildScopeFilter(query), dateField, query);
   if (query.settlementId) filter.settlementId = String(query.settlementId);
   if (query.reconciliationStatus) filter.reconciliationStatus = query.reconciliationStatus;
 
   if (query.hasVariance || query.hasUnlinkedRows) {
     // ponytail: this scans the filtered settlement IDs; move this predicate into a Mongo lookup when a shop has enough settlements to make it material.
     const candidates = await MarketplaceSettlement.find(filter)
-      .select({ settlementId: 1, totalAmount: 1, netSettlementAmount: 1 })
+      .select({ shopId: 1, marketplaceCode: 1, salesChannelCode: 1, currency: 1, settlementId: 1, totalAmount: 1, netSettlementAmount: 1 })
       .lean();
     const settlementIds = candidates.map((item) => item.settlementId).filter(Boolean);
     const ledgerGroups = settlementIds.length
@@ -434,30 +469,28 @@ async function listSettlements(query = {}) {
         { $match: { ...buildScopeFilter(query), settlementId: { $in: settlementIds }, ledgerCategory: 'SETTLEMENT_ACTIVITY' } },
         {
           $group: {
-            _id: '$settlementId',
-            netAmount: { $sum: '$amount' },
-            lineCount: { $sum: 1 },
-            linkedCount: { $sum: { $cond: [{ $ne: ['$orderItemId', null] }, 1, 0] } },
+            _id: periodFields,
+            ...ledgerTotals,
           },
         },
       ])
       : [];
-    const ledgerBySettlement = new Map(ledgerGroups.map((group) => [String(group._id), group]));
-    filter.settlementId = {
+    const ledgerBySettlement = new Map(ledgerGroups.map(group => [periodKey(group._id), summarizeLedger([group])]));
+    filter._id = {
       $in: candidates
         .filter((item) => {
-          const group = ledgerBySettlement.get(String(item.settlementId)) || {};
+          const group = ledgerBySettlement.get(periodKey(item)) || {};
           const hasVariance = (group.netAmount || 0) !== (item.totalAmount ?? item.netSettlementAmount ?? 0);
-          const hasUnlinkedRows = (group.lineCount || 0) > (group.linkedCount || 0);
+          const hasUnlinkedRows = group.unlinkedCount > 0;
           return (!query.hasVariance || hasVariance) && (!query.hasUnlinkedRows || hasUnlinkedRows);
         })
-        .map((item) => item.settlementId),
+        .map((item) => item._id),
     };
   }
 
   const [items, total, currencySummary] = await Promise.all([
     MarketplaceSettlement.find(filter)
-      .sort({ depositAt: -1, _id: -1 })
+      .sort({ [dateField]: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
@@ -468,6 +501,9 @@ async function listSettlements(query = {}) {
         $group: {
           _id: '$currency',
           settlementCount: { $sum: 1 },
+          bankConfirmedAmount: {
+            $sum: { $cond: [{ $eq: ['$reconciliationStatus', 'RECONCILED'] }, { $ifNull: ['$totalAmount', '$netSettlementAmount'] }, 0] },
+          },
           totalAmount: { $sum: { $ifNull: ['$totalAmount', 0] } },
           netSettlementAmount: {
             $sum: { $cond: [{ $ne: ['$netSettlementAmount', 0] }, '$netSettlementAmount', '$totalAmount'] },
@@ -490,33 +526,21 @@ async function listSettlements(query = {}) {
       },
       {
         $group: {
-          _id: '$settlementId',
-          inflowAmount: { $sum: { $cond: [{ $gt: ['$amount', 0] }, '$amount', 0] } },
-          outflowAmount: { $sum: { $cond: [{ $lt: ['$amount', 0] }, '$amount', 0] } },
-          netAmount: { $sum: '$amount' },
-          lineCount: { $sum: 1 },
-          linkedCount: { $sum: { $cond: [{ $ne: ['$orderItemId', null] }, 1, 0] } },
+          _id: {
+            ...periodFields, transactionType: '$transactionType',
+            amountType: '$amountType', amountDescription: '$amountDescription',
+          },
+          ...ledgerTotals,
         },
       },
     ])
     : [];
-  const ledgerBySettlement = new Map(ledgerGroups.map((group) => [String(group._id), group]));
-  const enriched = items.map((item) => ({
-      ...item,
-      ledgerSummary: (() => {
-        const group = ledgerBySettlement.get(String(item.settlementId)) || {};
-        const lineCount = group.lineCount || 0;
-        const linkedCount = group.linkedCount || 0;
-        return {
-          inflowAmount: group.inflowAmount || 0,
-          outflowAmount: group.outflowAmount || 0,
-          netAmount: group.netAmount || 0,
-          lineCount,
-          linkedCount,
-          unlinkedCount: Math.max(lineCount - linkedCount, 0),
-        };
-      })(),
-    }));
+  const bySettlement = Map.groupBy(ledgerGroups, group => periodKey(group._id));
+  const enriched = items.map(item => {
+    const components = bySettlement.get(periodKey(item)) || [];
+    const ledgerSummary = summarizeLedger(components);
+    return { ...item, ledgerSummary, components: components.map(group => ({ ...group._id, amount: group.netAmount })) };
+  });
   return {
     ...toPaginatedResult({
       items: enriched,
@@ -527,6 +551,7 @@ async function listSettlements(query = {}) {
     summaryByCurrency: currencySummary.map((row) => ({
       currency: row._id || 'USD',
       settlementCount: row.settlementCount || 0,
+      bankConfirmedAmount: row.bankConfirmedAmount || 0,
       totalAmount: row.totalAmount || 0,
       netSettlementAmount: row.netSettlementAmount || 0,
     })),
@@ -547,13 +572,30 @@ function escapeLedgerRegex(value) {
 
 async function listSettlementLedgerLines(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
-  const filter = withDateRange(buildScopeFilter(query), 'postedAt', query);
-  filter.settlementId = String(query.settlementId);
-  filter.ledgerCategory = 'SETTLEMENT_ACTIVITY';
-  if (query.linkState === 'UNLINKED') filter.orderItemId = null;
+  const periodFilter = {
+    ...buildScopeFilter(query),
+    settlementId: String(query.settlementId),
+    ledgerCategory: 'SETTLEMENT_ACTIVITY',
+    ...(query.currency && { currency: query.currency }),
+  };
+  const filter = withDateRange({ ...periodFilter }, 'postedAt', query);
+  if (query.linkState === 'UNLINKED') {
+    filter.orderItemId = null;
+    filter.$expr = { $not: [accountAdvertising] };
+  }
   if (query.externalOrderId) {
     filter.externalOrderId = { $regex: escapeLedgerRegex(query.externalOrderId), $options: 'i' };
   }
+
+  // A search narrows the visible lines only. Bank reconciliation always uses the full period.
+  const summaries = async () => {
+    const filtered = query.dateFrom || query.dateTo || query.externalOrderId || query.linkState === 'UNLINKED';
+    const [summary, periodSummary] = await Promise.all([
+      settlementLedgerSummary(filter),
+      filtered ? settlementLedgerSummary(periodFilter) : null,
+    ]);
+    return { summary, periodSummary: periodSummary || summary };
+  };
 
   if (query.groupBy === 'ORDER') {
     const hasOrderExpr = {
@@ -659,12 +701,12 @@ async function listSettlementLedgerLines(query = {}) {
           },
         },
       ]),
-      settlementLedgerSummary(filter),
+      summaries(),
     ]);
     const facet = groupedResult?.[0] || { items: [], total: [] };
     return {
       ...toPaginatedResult({ items: facet.items || [], total: facet.total?.[0]?.count || 0, page, limit }),
-      summary,
+      ...summary,
     };
   }
 
@@ -675,9 +717,9 @@ async function listSettlementLedgerLines(query = {}) {
       .limit(limit)
       .lean(),
     MarketplaceSettlementLedgerLine.countDocuments(filter),
-    settlementLedgerSummary(filter),
+    summaries(),
   ]);
-  return { ...toPaginatedResult({ items, total, page, limit }), summary };
+  return { ...toPaginatedResult({ items, total, page, limit }), ...summary };
 }
 
 async function loadSettlementOrderEvidence(settlement) {
@@ -729,6 +771,7 @@ async function completeImportBatch(batchId, summary) {
       validRows: summary.validRows,
       skippedRows: summary.skippedRows,
       unlinkedRows: summary.unlinkedRows,
+      refundReviewRows: summary.refundReviewRows,
       upserted: summary.upserted,
       errorCount: summary.errors.length,
       errors: summary.errors,
@@ -765,7 +808,7 @@ async function findTransactionLedgerLineByDedupKey({
   }).select('transactionStatus postedAt expectedReleaseAt deferralReason').lean();
 }
 
-async function upsertLedgerLine(payload) {
+async function upsertLedgerLine(payload, { session } = {}) {
   const dedupKey = payload.rawReference?.dedupKey;
   const transaction = payload.ledgerCategory === 'TRANSACTION' && dedupKey;
   const settlementActivity = payload.ledgerCategory === 'SETTLEMENT_ACTIVITY' && dedupKey;
@@ -776,7 +819,7 @@ async function upsertLedgerLine(payload) {
     ...(transaction || settlementActivity
       ? { ledgerCategory: payload.ledgerCategory, 'rawReference.dedupKey': dedupKey }
       : { sourceRef: payload.sourceRef, 'rawReference.importKey': payload.rawReference?.importKey }),
-  }, transaction ? useStableSourceIdentity(payload) : payload, Boolean(transaction || settlementActivity));
+  }, transaction ? useStableSourceIdentity(payload) : payload, Boolean(transaction || settlementActivity), 'after', session);
 }
 
 function ledgerEvidenceFilter(restore) {
@@ -821,7 +864,7 @@ function feeLineChanged(previous, payload) {
     || serializeAllocations(previous.allocations) !== serializeAllocations(payload.allocations);
 }
 
-async function upsertFeeLine(payload) {
+async function upsertFeeLine(payload, { session } = {}) {
   const dedupKey = payload.rawReference?.dedupKey;
   const nextPayload = dedupKey ? useStableSourceIdentity(payload) : payload;
   const previous = await upsert(MarketplaceFeeLine, {
@@ -831,17 +874,17 @@ async function upsertFeeLine(payload) {
     ...(dedupKey
       ? { feeType: payload.feeType, 'rawReference.dedupKey': dedupKey }
       : { sourceRef: payload.sourceRef, 'rawReference.importKey': payload.rawReference?.importKey }),
-  }, nextPayload, Boolean(dedupKey), 'before');
+  }, nextPayload, Boolean(dedupKey), 'before', session);
   return { previous, changed: feeLineChanged(previous, nextPayload) };
 }
 
-async function upsertRefundRecord(payload) {
+async function upsertRefundRecord(payload, { session } = {}) {
   return upsert(RefundRecord, {
     shopId: payload.shopId,
     salesChannelCode: payload.salesChannelCode,
     marketplaceCode: payload.marketplaceCode,
     externalRefundId: payload.externalRefundId,
-  }, payload, Boolean(payload.rawReference?.dedupKey));
+  }, payload, Boolean(payload.rawReference?.dedupKey), 'after', session);
 }
 
 async function findRefundByExternalId({ shopId, salesChannelCode, marketplaceCode, externalRefundId }) {
@@ -963,13 +1006,13 @@ async function reconcileMissingAdsSpendToZero({
   return result?.modifiedCount || 0;
 }
 
-async function listUnassignedSellerAdsRows(query = {}, precedingRows = 0) {
+async function listUnassignedSellerAdsRows(query = {}, offset) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit: 100 });
   const filter = { sellerAttributionSource: 'UNASSIGNED' };
   if (query.advertiserAccountId) filter.advertiserAccountId = query.advertiserAccountId;
   const [items, total] = await Promise.all([
     AdsSpendDaily.find(filter).sort({ reportDate: -1, _id: -1 })
-      .skip(Math.max(0, getPaginationOffset({ page, limit }) - precedingRows)).limit(limit).lean(),
+      .skip(offset ?? getPaginationOffset({ page, limit })).limit(limit).lean(),
     AdsSpendDaily.countDocuments(filter),
   ]);
   return toPaginatedResult({ items, total, page, limit });
@@ -1076,6 +1119,8 @@ module.exports = {
   findImportBatchByContentHash,
   findImportBatchByIdempotency,
   findImportBatchById,
+  listForecastBatches,
+  listForecastEvidence,
   findCompletedImportBatchBySourceRef,
   findCompletedSettlementImport,
   listSourceReferencesByOrderItem,

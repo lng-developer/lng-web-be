@@ -1700,7 +1700,9 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
     product: vendorProduct, quantity: preview.item.quantity, fresh: true, orderedAt: preview.order?.orderedAt,
   });
   if (!available.length) {
-    if (vendorPublic.isBurgerprintsVendor(vendor)) throw conflict('BurgerPrints SKU is out of stock', { sku: costCenter.sku });
+    if (vendorPublic.isBurgerprintsVendor(vendor)) {
+      throw conflict('BurgerPrints SKU is out of stock', { sku: costCenter.sku, outOfStock: true });
+    }
     const name = vendor.code === 'BEEFUL' || vendor.providerKey === 'BEEFUL' ? 'BeeFul' : 'TwinklPrint';
     throw conflict(name + ' SKU is out of stock', { sku: costCenter.sku });
   }

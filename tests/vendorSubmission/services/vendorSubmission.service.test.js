@@ -1682,14 +1682,14 @@ describe('vendorSubmission.service', () => {
       [config.mapping.manualApplyJobsEnabled, config.redis.enabled] = previous;
     });
 
-    test.each([1, 2])('sends a ready LNG order with %i stored production tasks', async (itemCount) => {
+    function prepareLngOrder(skus) {
       const vendorProduct = { ...readyTask.vendorProduct, vendor: { id: vendorId, code: 'LNG_GROUP' } };
-      const tasks = Array.from({ length: itemCount }, (_, index) => ({
+      const tasks = skus.map((sku, index) => ({
         _id: index === 0 ? productionTaskId : '660000000000000000120020',
         orderItemId: index === 0 ? orderItemId : '660000000000000000120021',
         status: readyTask.status,
         vendorProductSnapshot: vendorProduct,
-        vendorCostCenterSnapshot: { id: vendorCostCenterId, sku: `LNG-SKU-${index}` },
+        vendorCostCenterSnapshot: { id: index === 0 ? vendorCostCenterId : '660000000000000000120022', sku },
       }));
       productionPublic.getTasksByOrderId.mockResolvedValue(tasks);
       orderPublic.listItemsByOrder.mockResolvedValue(tasks.map(task => ({ _id: task.orderItemId, quantity: 1 })));
@@ -1705,6 +1705,15 @@ describe('vendorSubmission.service', () => {
         submitPayload: jest.fn().mockResolvedValue({ externalId: 'LNG-ORDER-1', response: { success: true } }),
       };
       submitRegistry.getAdapter.mockReturnValue(adapter);
+      return { tasks, adapter, ready };
+    }
+
+    test.each([
+      ['one SKU', ['LNG-SKU-0']],
+      ['a null SKU', [null]],
+      ['mixed SKUs', ['LNG-SKU-0', null]],
+    ])('sends a ready LNG order with %s using each task’s cost center', async (_name, skus) => {
+      const { tasks, adapter } = prepareLngOrder(skus);
 
       await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
         .resolves.toMatchObject({ status: 'SUBMITTED', vendorExternalOrderId: 'LNG-ORDER-1' });
@@ -1713,8 +1722,41 @@ describe('vendorSubmission.service', () => {
       }));
       expect(adapter.submitPayload).toHaveBeenCalledTimes(1);
       expect(adapter.submitPayload.mock.calls[0][0].items.map(item => item.costCenterSnapshot)).toEqual(tasks.map(task =>
-        expect.objectContaining({ vendorProductId, vendorProductSKU: task.vendorCostCenterSnapshot.sku })));
+        expect.objectContaining({
+          vendorProductId,
+          vendorCostCenterId: task.vendorCostCenterSnapshot.id,
+          vendorProductSKU: task.vendorCostCenterSnapshot.sku,
+        })));
     });
+
+    test.each(['LNG-SKU', null])('rejects a sibling remapped under the lock even with unchanged SKU %s', async (sku) => {
+      const { tasks, adapter } = prepareLngOrder(['PRIMARY', sku]);
+      withDistributedLock.mockImplementation(async (_key, run) => {
+        productionPublic.getTasksByOrderId.mockResolvedValue([
+          tasks[0],
+          { ...tasks[1], vendorCostCenterSnapshot: { id: 'different-center', sku } },
+        ]);
+        return run();
+      });
+      await expect(service.submitToVendor(submissionId, { dryRun: false }, { system: true }))
+        .rejects.toMatchObject({ statusCode: 409, details: { reason: 'VENDOR_SELECTION_CHANGED' } });
+      expect(repository.claimReadyForSubmit).not.toHaveBeenCalled();
+      expect(adapter.submitPayload).not.toHaveBeenCalled();
+    });
+
+    test.each([['LEGACY', true], ['OLD-SKU', false], [null, false]])(
+      'requires a matching SKU when the saved LNG item has no center ID (%s)', async (sku, allowed) => {
+        const { ready, adapter } = prepareLngOrder(['LEGACY']);
+        orderPublic.listItemsByOrder.mockResolvedValue([]);
+        ready.payloadSnapshot.fulfillmentOrder = {
+          items: [{ metadata: { productionTaskId }, costCenterSnapshot: { vendorProductId, vendorProductSKU: sku } }],
+        };
+        const result = service.submitToVendor(submissionId, { dryRun: false }, { system: true });
+        if (allowed) await expect(result).resolves.toMatchObject({ status: 'SUBMITTED' });
+        else await expect(result).rejects.toMatchObject({ details: { reason: 'VENDOR_SELECTION_CHANGED' } });
+        expect(adapter.submitPayload).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      },
+    );
 
     test('blocks actual dispatch for the order while a selection is pending', async () => {
       mappingPublic.isVendorSelectionSyncPending.mockResolvedValue(true);
@@ -2463,6 +2505,7 @@ describe('buildCostCenterSnapshot', () => {
           name: 'Custom Shape Acrylic Ornament Copy',
         },
         vendorCostCenter: {
+          _id: '6afa5c4206fe3db47d616e60',
           sku: 'PW-CSAONMT-3.93X3.93 INCHES-TWO SIDES',
           vendorSize: '3.93X3.93 INCHES/TWO SIDES',
           vendorColor: null,
@@ -2472,6 +2515,7 @@ describe('buildCostCenterSnapshot', () => {
       })
     ).toEqual({
       vendorProductId: '6afa5c4206fe3db47d616e5f',
+      vendorCostCenterId: '6afa5c4206fe3db47d616e60',
       vendorProductDisplayName: 'Custom Shape Acrylic Ornament Copy',
       vendorProductSKU: 'PW-CSAONMT-3.93X3.93 INCHES-TWO SIDES',
       sizeValue: '3.93X3.93 INCHES/TWO SIDES',

@@ -33,6 +33,9 @@ function objectKey(extension) {
 async function initiateUpload(input, auth = {}) {
   const extension = validateInitiate(input);
   if (!auth.accountId) fail('Unauthorized', httpStatus.UNAUTHORIZED, 'AUTHENTICATION_ERROR');
+  if (input.assetPurpose === 'IDEA_OUTPUT') {
+    await require('../../design/public').assertIdeaOutputUpload(input.taskId, auth);
+  }
   const mimeType = {
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
     '.pdf': 'application/pdf', '.psd': 'image/vnd.adobe.photoshop',
@@ -53,6 +56,7 @@ async function initiateUpload(input, auth = {}) {
     providerAssetId: key,
     resourceType: 'raw',
     assetPurpose: input.assetPurpose,
+    ...(input.assetPurpose === 'IDEA_OUTPUT' && { ownerType: 'DESIGN_TASK', ownerId: input.taskId }),
     uploadStatus: 'UPLOADING',
     metadata: {
       privateStorage: true,
@@ -88,6 +92,7 @@ function assertOwned(asset, auth) {
 async function presignParts(assetId, partNumbers, auth) {
   const asset = await repository.findById(assetId);
   assertOwnedActiveUpload(asset, auth);
+  if (asset.assetPurpose === 'IDEA_OUTPUT') await require('../../design/public').assertIdeaOutputUpload(asset.ownerId, auth);
   const unique = [...new Set(partNumbers)];
   if (!unique.length || unique.length > 20 || unique.some((part) => (
     !Number.isInteger(part) || part < 1 || part > asset.metadata.totalParts
@@ -145,6 +150,7 @@ function hasValidSignature(filename, bytes) {
 async function completeUpload(assetId, parts, auth) {
   const asset = await repository.findById(assetId);
   assertOwned(asset, auth);
+  if (asset.assetPurpose === 'IDEA_OUTPUT') await require('../../design/public').assertIdeaOutputUpload(asset.ownerId, auth);
   if (asset.uploadStatus === 'READY') return asset;
   assertOwnedActiveUpload(asset, auth);
   validateCompletedParts(parts, asset.metadata.totalParts);
@@ -191,4 +197,4 @@ async function abortUpload(assetId, auth) {
   return repository.transitionUploadStatus(assetId, asset.uploadStatus, 'ABORTED');
 }
 
-module.exports = { abortUpload, completeUpload, initiateUpload, presignParts };
+module.exports = { abortUpload, completeUpload, initiateUpload, presignParts, hasValidSignature };

@@ -1,6 +1,7 @@
 jest.mock('../../../src/modules/media/repositories/mediaAsset.repository');
 jest.mock('../../../src/modules/media/services/wasabiStorage.service');
 
+jest.mock('../../../src/modules/design/public', () => ({ assertIdeaOutputUpload: jest.fn() }));
 const repository = require('../../../src/modules/media/repositories/mediaAsset.repository');
 const wasabi = require('../../../src/modules/media/services/wasabiStorage.service');
 const service = require('../../../src/modules/media/services/multipartUpload.service');
@@ -138,4 +139,25 @@ describe('multipartUpload service', () => {
     await expect(service.abortUpload('asset-1', auth)).resolves.toMatchObject({ uploadStatus: 'ABORTED' });
     expect(wasabi.abortMultipartUpload).toHaveBeenCalledWith({ key: 'media/key.zip', uploadId: 'upload-1' });
   });
+});
+
+test('idea uploads require a current task assignment when initiating, presigning and completing', async () => {
+  const design = require('../../../src/modules/design/public');
+  const auth = { accountId: 'worker' };
+  const taskId = '660000000000000000000011';
+  const input = { taskId, assetPurpose: 'IDEA_OUTPUT', filename: 'art.psd', size: 512 };
+  const { validate, initiateMultipartSchema } = require('../../../src/modules/media/validators/mediaAsset.validator');
+  expect(validate(initiateMultipartSchema, input).value.taskId).toBe(taskId);
+  expect(validate(initiateMultipartSchema, { ...input, taskId: undefined }).details).toBeDefined();
+  wasabi.createMultipartUpload.mockResolvedValue({ uploadId: 'uid' });
+  repository.create.mockImplementation(async asset => ({ ...asset, _id: 'a' }));
+  await service.initiateUpload(input, auth);
+  expect(design.assertIdeaOutputUpload).toHaveBeenCalledWith(taskId, auth);
+  const asset = repository.create.mock.calls.at(-1)[0];
+  expect(asset).toMatchObject({ ownerId: taskId, ownerType: 'DESIGN_TASK', assetPurpose: 'IDEA_OUTPUT' });
+  repository.findById.mockResolvedValue(asset);
+  design.assertIdeaOutputUpload.mockRejectedValue(new Error('reassigned'));
+  await expect(service.presignParts('a', [1], auth)).rejects.toThrow('reassigned');
+  await expect(service.completeUpload('a', [{ partNumber: 1, etag: 'ok' }], auth)).rejects.toThrow('reassigned');
+  await expect(service.initiateUpload(input, auth)).rejects.toThrow('reassigned');
 });

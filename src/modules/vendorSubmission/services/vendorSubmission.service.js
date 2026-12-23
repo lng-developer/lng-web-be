@@ -62,7 +62,7 @@ async function assertCurrentVendorSelection(submission) {
   ));
   const fulfillmentGroupMatches = (snapshot.fulfillmentOrder?.items || []).every((item) => matches(
     item.metadata?.productionTaskId, String(item.costCenterSnapshot?.vendorProductId || ''),
-    null, item.costCenterSnapshot?.vendorProductSKU,
+    String(item.costCenterSnapshot?.vendorCostCenterId || ''), item.costCenterSnapshot?.vendorProductSKU,
   ));
   if (!primaryMatches || !bundleMatches || !fulfillmentGroupMatches) {
     throw conflict('Vendor selection changed before dispatch. Refresh the production task and rebuild the submission.', {
@@ -1008,6 +1008,7 @@ function buildCostCenterSnapshot(task) {
 
   const result = {
     vendorProductId: vendorProduct?.id || (vendorProduct?._id ? String(vendorProduct._id) : null),
+    vendorCostCenterId: snapshotId(costCenter) || null,
     vendorProductDisplayName: vendorProduct?.name || null,
     vendorProductSKU: costCenter?.sku || null,
     sizeValue: costCenter?.vendorSize || costCenter?.standardSize || null,

@@ -22,6 +22,14 @@ function skippedImportArchiveKey(jobId, sha256) {
   return `archives/${database}/externalorderrawrecords/skipped/${jobId}/${sha256}.bson.gz`;
 }
 
+function trackingReportKey(submissionId, sha256) {
+  if (!/^[a-f0-9]{24}$/.test(submissionId) || !/^[a-f0-9]{64}$/.test(sha256)) {
+    throw new Error('Invalid tracking report reference');
+  }
+  const environment = process.env.APP_ENV === 'production' ? 'production' : 'development';
+  return `archives/${environment}/amazon-tracking/${submissionId}/${sha256}.txt`;
+}
+
 function isAllowedUpload(file = {}) {
   const extension = path.extname(file.originalname || '').toLowerCase();
   const mimeType = String(file.mimetype || '').toLowerCase();
@@ -35,7 +43,9 @@ async function storeUploadedFile(file, metadata = {}, ownership = {}) {
     if (!isAllowedUpload(file)) {
       throw new AppError('file type is not allowed', httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR);
     }
+    if (ownership.assetPurpose) await mediaAssetService.validateIdeaUpload(file, ownership.assetPurpose);
     return await mediaAssetService.storeAsset({
+      ...(ownership.assetPurpose && { assetPurpose: ownership.assetPurpose }),
       stream: fs.createReadStream(file.path), filename: file.originalname,
       mimeType: file.mimetype || null, metadata, maxBytes: file.size,
       shopId: ownership.shopId || null,
@@ -61,6 +71,16 @@ const publicPort = {
   getPublicAssetUrl: mediaAssetService.getPublicAssetUrl,
   getPublicDownloadUrl: mediaAssetService.getPublicDownloadUrl,
   getStorageProvider: mediaAssetService.getStorageProvider,
+  storeTrackingReport(submissionId, sha256, body) {
+    return require('./services/wasabiStorage.service').putObject({
+      key: trackingReportKey(submissionId, sha256), body, contentType: 'text/plain', contentLength: body.length,
+    });
+  },
+  readTrackingReport(submissionId, { sha256, size }) {
+    return require('./services/wasabiStorage.service').readObjectRange({
+      key: trackingReportKey(submissionId, sha256), start: 0, end: size - 1,
+    });
+  },
   storeSkippedImportArchive(jobId, sha256, body) {
     return require('./services/wasabiStorage.service').putObject({
       key: skippedImportArchiveKey(jobId, sha256), body, contentType: 'application/gzip', contentLength: body.length,
@@ -81,6 +101,7 @@ const publicPort = {
   assertMediaAssetExists: mediaAssetService.assertMediaAssetExists,
   assertAttachableAsset: mediaAssetService.assertAttachableAsset,
   assertMediaAssetReady: mediaAssetService.assertMediaAssetReady,
+  assertIdeaAssetReady: mediaAssetService.assertIdeaAssetReady,
 };
 
 module.exports = publicPort;

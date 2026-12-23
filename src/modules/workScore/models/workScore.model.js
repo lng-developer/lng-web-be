@@ -26,7 +26,17 @@ const workScoreSchema = new Schema({
   sourceTaskId: { type: Schema.Types.ObjectId, required: true, index: true },
   sourceUnitId: { type: Schema.Types.ObjectId, required: true, index: true },
   assetId: { type: Schema.Types.ObjectId, ref: 'MediaAsset', required: true, index: true },
-  shopId: { type: Schema.Types.ObjectId, ref: 'Shop', required: true, index: true },
+  shopId: {
+    type: Schema.Types.ObjectId,
+    ref: 'Shop',
+    index: true,
+    required() {
+      const row = this.getUpdate?.()?.$setOnInsert || this;
+      const context = row.contextSnapshot;
+      return row.sourceType !== workScoreSourceTypes.DESIGN_SUBMISSION || context?.taskType !== 'IDEA'
+        || context.ideaScope !== 'TEAM' || !context.requestedByAccountId || !context.ownerTeamId || !context.designTeamId;
+    },
+  },
   workerId: { type: Schema.Types.ObjectId, required: true, index: true },
   workerName: { type: String, trim: true, default: null },
   teamId: { type: Schema.Types.ObjectId, default: null, index: true },

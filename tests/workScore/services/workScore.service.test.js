@@ -191,3 +191,23 @@ describe('workScore.service', () => {
     expect(saved.adjustments[1]).toMatchObject({ type: 'VOID', oldStatus: 'ACTIVE', newStatus: 'VOIDED' });
   });
 });
+
+test('only a fully scoped IDEA can earn one score without a shop', async () => {
+  const contextSnapshot = { taskType: 'IDEA', ideaScope: 'TEAM', requestedByAccountId: baseDesign.workerId,
+    ownerTeamId: baseDesign.designTaskId, designTeamId: baseDesign.submissionId, title: 'Fishing' };
+  const idea = { ...baseDesign, shopId: null, taskType: 'IDEA', priority: 'NORMAL', contextSnapshot };
+  mockRuleRepository.findActive.mockResolvedValue(null);
+  mockRepository.upsertSourceScore.mockImplementation(async row => row);
+  const score = await service.recordDesignSubmissionScore(idea);
+  expect(score).toMatchObject({ shopId: null, finalPoints: 2, contextSnapshot, workerId: idea.workerId });
+  const WorkScore = require('../../../src/modules/workScore/models/workScore.model');
+  await expect(new WorkScore(score).validate()).resolves.toBeUndefined();
+  for (const invalid of [{ ...idea, taskType: 'PSD_TEMPLATE' }, { ...idea, contextSnapshot: {} },
+    { ...idea, contextSnapshot: { ...contextSnapshot, ownerTeamId: null } }]) {
+    await expect(service.recordDesignSubmissionScore(invalid)).rejects.toMatchObject({ statusCode: 400 });
+  }
+  await expect(new WorkScore({ ...score, sourceType: 'PRODUCTION_SCALE' }).validate()).rejects.toThrow(/shopId/);
+  await expect(new WorkScore({ ...score, contextSnapshot: {} }).validate()).rejects.toThrow(/shopId/);
+  mockRuleRepository.findActive.mockResolvedValueOnce({ points: 8 });
+  await expect(service.recordDesignSubmissionScore(idea)).resolves.toMatchObject({ finalPoints: 8 });
+});

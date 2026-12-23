@@ -2,6 +2,10 @@ function toId(value) {
   return value === undefined || value === null ? null : String(value._id || value.id || value);
 }
 
+function toReportReceiptDto(submission) {
+  return { status: 'REPORT_RECEIVED', amazonBatchId: submission.amazonBatchId };
+}
+
 function toSubmissionDto(sub) {
   if (!sub) return null;
   return {
@@ -155,6 +159,7 @@ function toCommandTrackingResultDto(sub, { importedCount, failedCount, issues, r
 }
 
 module.exports = {
+  toReportReceiptDto,
   toSubmissionDto,
   toSubmissionDetailDto,
   toLeasedPayloadDto,

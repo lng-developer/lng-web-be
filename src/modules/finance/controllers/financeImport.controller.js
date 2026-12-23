@@ -12,6 +12,7 @@ const {
   listImportBatchesQuerySchema,
   listImportedDataQuerySchema,
   listSettlementsQuerySchema,
+  openStatementSchema,
   settlementParamsSchema,
   settlementOrderReconciliationQuerySchema,
   reconcileSettlementSchema,
@@ -142,6 +143,12 @@ async function listImportedData(req, res) {
   });
 }
 
+async function saveOpenStatement(req, res) {
+  const statement = assertValid(openStatementSchema, req.body);
+  const data = await settlementService.saveOpenStatement(statement, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
 async function listSettlements(req, res) {
   const query = assertValid(listSettlementsQuerySchema, req.query);
   res.status(httpStatus.OK).json({
@@ -203,6 +210,7 @@ module.exports = {
   listImportBatches,
   listImportedData,
   listSettlements,
+  saveOpenStatement,
   getSettlement,
   getSettlementOrderReconciliation,
   reconcileSettlement,

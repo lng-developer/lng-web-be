@@ -58,7 +58,23 @@ function matches(row, shipment) {
     && (!row.vendorExternalOrderId || row.vendorExternalOrderId === shipment.vendorExternalOrderId);
 }
 
-async function preview({ rows, shopIds, sellerOrderItemIds }, context) {
+function samePackage(entries) {
+  const { shipment: first, submission } = entries[0];
+  if (!first.orderId || !first.externalOrderId || !submission?.vendorId) return false;
+  const fields = ['orderId', 'shopId', 'externalOrderId', 'provider', 'vendorExternalOrderId',
+    'status', 'trackingNumber', 'carrier', 'vendorShipMethod', 'vendorShipDate', 'marketplaceConfirmationStatus'];
+  return new Set(entries.map(entry => String(entry.shipment.orderItemId))).size === entries.length
+    && entries.every(entry => entry.submission.vendorId === submission.vendorId
+      && fields.every(key => String(entry.shipment[key] ?? '') === String(first[key] ?? '')));
+}
+
+function canReplace(shipment) {
+  return shipment.status === 'SHIPPED' && shipment.trackingNumber?.trim()
+    && (shipment.provider === 'MANUAL' || shipment.awaitingVendorTracking)
+    && ['PENDING', 'FAILED', 'CONFIRMED'].includes(shipment.marketplaceConfirmationStatus || 'PENDING');
+}
+
+async function preview({ rows, shopIds, sellerOrderItemIds, replaceExisting }, context) {
   const shipments = await repository.findManualCandidates({ rows, shopIds, sellerOrderItemIds });
   // Never allocate from a truncated result, even if the first page has only one match.
   if (shipments.length > 500) return { items: rows.map(() => ({ issue: 'TOO_MANY_MATCHES', candidates: [] })) };
@@ -77,30 +93,59 @@ async function preview({ rows, shopIds, sellerOrderItemIds }, context) {
     const canRead = context.permissions?.includes('VENDOR_SUBMISSIONS:READ') || auth.canAccessScope(
       context, 'VENDOR_SUBMISSIONS:READ', { scopeType: 'shop', scopeId: source.shopId },
     );
-    candidates.push({ shipment, dto: toManualCandidateDto(shipment, canRead ? source : null) });
+    candidates.push({ shipment, submission: source, dto: toManualCandidateDto(shipment, canRead ? source : null) });
   }
+  const replacements = [];
   const seen = new Map();
   const items = rows.map(row => {
     if (!row.externalOrderId && !row.vendorExternalOrderId) return { issue: 'MISSING_ORDER', candidates: [] };
     const found = candidates.filter(({ shipment }) => matches(row, shipment));
     const item = { issue: null, candidates: found.map(entry => entry.dto) };
     if (!found.length) item.issue = 'NOT_FOUND';
-    else if (found.length > 1) item.issue = 'AMBIGUOUS';
+    else if (shipments.filter(s => matches(row, s)).length !== found.length) item.issue = 'LOCKED';
+    else if (found.length > 1 && (!row.externalOrderId || !samePackage(found))) item.issue = 'AMBIGUOUS';
     else {
-      const { shipment, dto } = found[0];
-      if (isLocked(shipment) || shipment.status === 'SHIPPED') item.issue = 'LOCKED';
-      else if (shipment.trackingNumber) item.issue = 'ALREADY_TRACKED';
-      else if (seen.has(dto.id)) {
-        seen.get(dto.id).issue = 'DUPLICATE';
-        item.issue = 'DUPLICATE';
-      } else {
-        seen.set(dto.id, item);
-        item.issue = normalizeManualTracking(row, orderedAt.get(String(shipment.orderId))).issue || null;
+      const { shipment } = found[0];
+      const replacing = replaceExisting && found.every(entry => canReplace(entry.shipment));
+      if (found.length > 1) item.grouped = true;
+      if (!replacing && (isLocked(shipment) || shipment.status === 'SHIPPED')) item.issue = 'LOCKED';
+      else if (!replacing && shipment.trackingNumber) item.issue = 'ALREADY_TRACKED';
+      else if (replacing && !row.shipDate) item.issue = 'INVALID_DATE';
+      else {
+        const { issue, patch } = normalizeManualTracking(row, orderedAt.get(String(shipment.orderId)));
+        item.issue = issue || null;
+        if (replacing && patch) {
+          if (patch.trackingNumber.toUpperCase() === shipment.trackingNumber.trim().toUpperCase()) {
+            item.issue = 'ALREADY_TRACKED';
+          } else {
+            item.replace = true;
+            replacements.push({ item, shipment, trackingNumber: patch.trackingNumber });
+            if (shipment.marketplaceConfirmationStatus === 'CONFIRMED') item.reopenConfirmed = true;
+          }
+        }
+        for (const { dto } of found) {
+          if (seen.has(dto.id)) {
+            seen.get(dto.id).issue = 'DUPLICATE';
+            item.issue = 'DUPLICATE';
+          } else seen.set(dto.id, item);
+        }
       }
     }
     return item;
   });
+  if (replacements.length) {
+    const owners = await repository.findTrackingOwners(
+      [...new Set(replacements.map(x => String(x.shipment.shopId)))],
+      [...new Set(replacements.map(x => x.trackingNumber))], sellerOrderItemIds,
+    );
+    for (const { item, shipment, trackingNumber } of replacements) {
+      if (owners.some(owner => owner.trackingNumber === trackingNumber
+        && String(owner.shopId) === String(shipment.shopId) && String(owner.orderId) !== String(shipment.orderId))) {
+        item.trackingInUse = true;
+      }
+    }
+  }
   return { items };
 }
 
-module.exports = { normalizeManualTracking, isLocked, matchesSubmission, preview };
+module.exports = { normalizeManualTracking, isLocked, matchesSubmission, samePackage, canReplace, preview };

@@ -295,18 +295,21 @@ function optionDimension(value, standardField, vendorField) {
   ] };
 }
 
-function listOptionDimensionsByProduct(vendorProductId, skus, requirePrice = false) {
+function listOptionDimensionsByProduct(vendorProductId, { skus, requirePrice, includeSkus } = {}) {
   const dimension = (standard, fallback) => ({
     $cond: [{ $in: [{ $ifNull: [standard, null] }, [null, '']] }, { $ifNull: [fallback, null] }, standard],
   });
   return VendorCostCenter.aggregate([
     { $match: { vendorProductId: maybeObjectId(vendorProductId), status: recordStatuses.ACTIVE,
       ...(skus && { sku: { $in: skus } }), ...(requirePrice && { baseCostAmount: { $gt: 0 } }) } },
-    { $group: { _id: {
-      size: dimension('$standardSize', '$vendorSize'),
-      color: dimension('$standardColor', '$vendorColor'),
-    } } },
-    { $project: { _id: 0, size: '$_id.size', color: '$_id.color' } },
+    { $group: {
+      _id: {
+        size: dimension('$standardSize', '$vendorSize'),
+        color: dimension('$standardColor', '$vendorColor'),
+      },
+      ...(includeSkus && { skus: { $addToSet: '$sku' } }),
+    } },
+    { $project: { _id: 0, size: '$_id.size', color: '$_id.color', ...(includeSkus && { skus: 1 }) } },
     { $sort: { size: 1, color: 1 } },
   ]);
 }

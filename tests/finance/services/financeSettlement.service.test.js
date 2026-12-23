@@ -69,6 +69,6 @@ test('cannot reconcile a settlement with an unresolved variance', async () => {
   repository.getSettlement.mockResolvedValue({ _id: 'settlement-1', shopId: 'shop-a', totalAmount: 100 });
   repository.listSettlementLedgerLines.mockResolvedValue({ summary: { netAmount: 90, lineCount: 1, linkedCount: 1 } });
 
-  await expect(service.reconcileSettlement('settlement-1', { status: 'RECONCILED' }, { permissions: [] }, {}))
+  await expect(service.reconcileSettlement('settlement-1', { status: 'RECONCILED' }, { accountId: 'account-1', permissions: ['FINANCE:WRITE'] }, {}))
     .rejects.toMatchObject({ statusCode: 409 });
 });

@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   activeDesignTaskStatuses,
+  ideaOutputKinds,
   designTaskPriorities,
   designTaskSubmissionStatuses,
   designTaskStatuses,
@@ -82,6 +83,13 @@ const designInternalTemplateSnapshotSchema = new Schema({
 }, { _id: false, strict: false });
 
 const designTaskSubmissionSchema = new Schema({
+  outputs: {
+    type: [new Schema({
+      kind: { type: String, enum: ideaOutputKinds, required: true },
+      assetId: { type: Schema.Types.ObjectId, ref: 'MediaAsset', required: true },
+    }, { _id: false })],
+    default: undefined,
+  },
   version: {
     type: Number,
     required: true,
@@ -145,10 +153,43 @@ const designTaskSubmissionSchema = new Schema({
   },
 }, { _id: true });
 
+function isTeamIdea() {
+  return this.ideaScope === 'TEAM' && this.taskType === designTaskTypes.IDEA;
+}
+
 const designTaskSchema = new Schema({
+  salesChannelCode: { type: String, enum: ['AMAZON', 'ETSY'], immutable: true },
+  ideaScope: {
+    type: String, enum: ['TEAM'],
+    validate() { return isTeamIdea.call(this) && !this.listingId && !this.shopId; },
+  },
+  revision: { type: Number, default() { return isTeamIdea.call(this) ? 0 : undefined; }, min: 0, validate: Number.isInteger },
+  ownerTeamId: { type: Schema.Types.ObjectId, ref: 'Team', required: isTeamIdea },
+  designTeamId: { type: Schema.Types.ObjectId, ref: 'Team', required: isTeamIdea },
+  title: { type: String, trim: true, maxlength: 160, required: isTeamIdea },
+  productTypeName: { type: String, trim: true },
+  referenceLink: { type: String, trim: true },
+  dueAt: Date,
+  cancelReason: String,
+  requestedOutputs: {
+    type: [{ type: String, enum: ideaOutputKinds }],
+    default() { return isTeamIdea.call(this) ? [] : undefined; },
+    validate: (values) => values.length === new Set(values).size,
+  },
+  history: {
+    type: [new Schema({
+      action: { type: String, required: true },
+      actorId: { type: Schema.Types.ObjectId, required: true },
+      at: { type: Date, required: true },
+      revision: { type: Number, required: true },
+      reason: String,
+      assignedDesignerId: Schema.Types.ObjectId,
+    }, { _id: false })],
+    default: undefined,
+  },
   listingId: {
     type: Schema.Types.ObjectId,
-    required: true,
+    required() { return !isTeamIdea.call(this); },
     ref: 'Listing',
     index: true,
   },
@@ -160,11 +201,11 @@ const designTaskSchema = new Schema({
   },
   orderId: { type: Schema.Types.ObjectId, ref: 'Order', default: null, index: true },
   orderItemId: { type: Schema.Types.ObjectId, ref: 'OrderItem', default: null, index: true },
-  requestedByAccountId: { type: Schema.Types.ObjectId, ref: 'Account', default: null, index: true },
+  requestedByAccountId: { type: Schema.Types.ObjectId, ref: 'Account', required: isTeamIdea, default: null, index: true },
   requestNote: { type: String, trim: true, default: null },
   shopId: {
     type: Schema.Types.ObjectId,
-    required: true,
+    required() { return !isTeamIdea.call(this); },
     ref: 'Shop',
     index: true,
   },
@@ -204,6 +245,7 @@ const designTaskSchema = new Schema({
   },
   brief: {
     type: String,
+    required: isTeamIdea,
     trim: true,
     default: null,
   },
@@ -311,11 +353,21 @@ designTaskSchema.index(
   { listingId: 1, listingVariantId: 1, taskType: 1 },
   {
     unique: true,
+    name: 'unique_active_listing_variant_task',
     partialFilterExpression: {
+      listingId: { $type: 'objectId' },
       status: { $in: activeDesignTaskStatuses },
     },
   },
 );
 designTaskSchema.index({ shopId: 1, status: 1, updatedAt: -1 });
+
+for (const field of ['ownerTeamId', 'designTeamId', 'requestedByAccountId', 'assignedDesignerId']) {
+  designTaskSchema.index({ [field]: 1, status: 1, createdAt: -1 }, { partialFilterExpression: { ideaScope: 'TEAM' } });
+}
+
+for (const field of ['referenceAssetIds', 'submissions.assetIds']) {
+  designTaskSchema.index({ [field]: 1 }, { partialFilterExpression: { ideaScope: 'TEAM' } });
+}
 
 module.exports = mongoose.model('DesignTask', designTaskSchema);

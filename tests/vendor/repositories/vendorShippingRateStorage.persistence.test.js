@@ -232,6 +232,18 @@ test('packs validated writes and switches to inline safely with the flag disable
   expect(restored.costRateHistory).toHaveLength(2);
 });
 
+test('groups active facility SKUs by effective size and color for stock filtering', async () => {
+  const fields = { vendorId: vendor._id, vendorProductId: product._id, status: 'ACTIVE', vendorSize: 'XL', vendorColor: 'Forest' };
+  await VendorCostCenter.collection.insertMany([
+    { ...fields, code: 'A', sku: 'ONE' },
+    { ...fields, code: 'B', sku: 'TWO', vendorSize: 'L', standardSize: 'XL' },
+    { ...fields, code: 'C', sku: 'THREE', status: 'INACTIVE' },
+  ]);
+  const rows = await repository.listOptionDimensionsByProduct(product._id, { includeSkus: true });
+  expect(rows).toEqual([{ size: 'XL', color: 'Forest', skus: expect.arrayContaining(['ONE', 'TWO']) }]);
+  expect(rows[0].skus).toHaveLength(2);
+});
+
 test('reads a shared packed quote history once and preserves inline and legacy rates', async () => {
   const { packBsonFields } = require('../../../src/shared/utils/packedBson');
   const quoteHistory = history.map((row, index) => ({
