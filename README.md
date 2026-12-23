@@ -50,13 +50,18 @@ GET /api/mapping/health
 
 Each runtime uses the existing Mongoose client. These limits apply to each MongoDB server in the replica set.
 
-| Runtime | Maximum pool size | Idle timeout |
-| --- | ---: | ---: |
-| Production API, worker or combined | 20 | 120 s |
-| Production scheduler | 10 | 60 s |
-| Development | 5 | 60 s |
+| Runtime | Minimum | Maximum | Idle timeout |
+| --- | ---: | ---: | ---: |
+| Production API | 1 | 20 | 300 s |
+| Production worker or combined | 0 | 20 | 120 s |
+| Production scheduler | 0 | 10 | 60 s |
+| Development | 0 | 5 | 60 s |
 
-The minimum pool size is zero. Development defaults apply when `NODE_ENV=development`. For a local process using production settings, set `MONGODB_MAX_POOL_SIZE=5` and `MONGODB_MAX_IDLE_TIME_MS=60000` in that process's environment. Keep these overrides out of shared production settings. To restore the previous limits, use `20` and `0` respectively and restart the affected runtime.
+The driver opens up to two connections concurrently per pool (`maxConnecting`). Each API slot has its own client, so blue-green deployments briefly keep two sets of pools. Driver monitoring sockets are separate.
+
+For split processes, set `MONGODB_<ROLE>_MIN_POOL_SIZE`, `MONGODB_<ROLE>_MAX_POOL_SIZE` or `MONGODB_<ROLE>_MAX_IDLE_TIME_MS` with `API`, `WORKER` or `SCHEDULER` as the role. Role settings take priority over shared `MONGODB_MAX_POOL_SIZE` and `MONGODB_MAX_IDLE_TIME_MS`, then the defaults above. A zero idle timeout disables idle eviction. The minimum cannot exceed the effective maximum.
+
+To restore the previous API defaults, set `MONGODB_API_MIN_POOL_SIZE=0` and `MONGODB_API_MAX_IDLE_TIME_MS=120000` for the next API startup. When running a local API with production settings, use a minimum of 0, maximum of 5 and idle timeout of 60000 ms in that process only.
 
 Every 60 seconds each runtime logs `mongo_pool_metrics` with its role and PID. Set `MONGODB_POOL_METRICS_ENABLED=false` to disable it independently of HTTP metrics. One-off scripts do not start the monitor.
 

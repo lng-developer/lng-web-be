@@ -11,7 +11,8 @@ async function connectDatabase({ monitorPool = false } = {}) {
     autoIndex: config.env !== 'production',
     maxPoolSize: config.database.maxPoolSize,
     maxIdleTimeMS: config.database.maxIdleTimeMS,
-    minPoolSize: 0,
+    minPoolSize: config.database.minPoolSize,
+    maxConnecting: 2,
     serverSelectionTimeoutMS: 10000,
   });
 
