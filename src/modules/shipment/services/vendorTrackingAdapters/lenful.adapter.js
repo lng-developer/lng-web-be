@@ -28,13 +28,20 @@ module.exports = Object.freeze({
     return normalizeVendorTrackingPayload(provider, payload);
   },
 
-  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal } = {}) {
+  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal, reviewOrderStatus } = {}) {
     const baseUrl = credential?.baseUrl;
     const token = credential?.accessToken;
     if (!baseUrl || !token) {
       const error = new Error('LENFUL tracking credentials are not configured');
       error.vendorHttpStatus = null;
       throw error;
+    }
+    if (reviewOrderStatus) {
+      const order = await require('../../../vendor/public').getLenfulOrder(credential.vendorId, externalOrderId);
+      return {
+        provider: 'LENFUL', externalOrderId,
+        vendorOrderStatus: cleanString(order.status),
+      };
     }
 
     const url = new URL(`${baseUrl.replace(/\/+$/, '')}/order/trackings`);

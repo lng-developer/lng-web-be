@@ -24,7 +24,7 @@ module.exports = Object.freeze({
     return normalizeVendorTrackingPayload(provider, payload);
   },
 
-  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal } = {}) {
+  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal, reviewOrderStatus } = {}) {
     const baseUrl = String(credential?.baseUrl || '').replace(/\/+$/, '');
     const apiKey = credential?.apiKey;
     const apiSecret = credential?.apiSecret;
@@ -43,6 +43,7 @@ module.exports = Object.freeze({
       error.vendorMessage = body.message || null;
       throw error;
     }
+    if (reviewOrderStatus) return { provider: 'MERCHFOX', externalOrderId, vendorOrderStatus: cleanString(body.data?.status) };
     return normalizeMerchfoxTracking(externalOrderId, body);
   },
 });

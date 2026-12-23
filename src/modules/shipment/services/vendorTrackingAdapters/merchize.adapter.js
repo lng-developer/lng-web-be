@@ -101,6 +101,25 @@ module.exports = Object.freeze({
       ? [{ code: '', external_number: reference, identifier }]
       : [{ code: vendorOrderCode, external_number: '', identifier: '' }];
 
+    const detailUrl = new URL(`${baseUrl.replace(/\/+$/, '')}/order/external/orders/list-orders-detail`);
+    if (options.reviewOrderStatus) {
+      const result = await requestJson(detailUrl, {
+        method: 'POST', token, ...(options.signal && { signal: options.signal }),
+        body: { orders: candidateOrders },
+      });
+      if (result.statusCode < 200 || result.statusCode >= 300 || result.json?.success === false) {
+        throw new Error('MERCHIZE order detail request failed');
+      }
+      const row = matchingOrder(reference || vendorOrderCode, result.json || {}, vendorOrderCode);
+      if (vendorOrderCode && row.code && cleanString(row.code) !== vendorOrderCode) {
+        throw new Error('Merchize returned a different vendor order');
+      }
+      return {
+        provider: 'MERCHIZE', externalOrderId: reference || vendorOrderCode,
+        vendorOrderStatus: cleanString(row.order_status || row.production_status || row.status),
+      };
+    }
+
     const trackingUrl = new URL(
       credential?.trackingEndpointUrl || `${baseUrl.replace(/\/+$/, '')}/order/external/orders/list-orders-tracking`,
     );
@@ -115,7 +134,6 @@ module.exports = Object.freeze({
     const trackingOk = result.statusCode >= 200 && result.statusCode < 300 && result.json?.success !== false;
     if (trackingOk && tracking.trackingNumber && tracking.vendorOrderCode) return tracking;
 
-    const detailUrl = new URL(`${baseUrl.replace(/\/+$/, '')}/order/external/orders/list-orders-detail`);
     let detailResult;
     try {
       detailResult = await requestJson(detailUrl, {

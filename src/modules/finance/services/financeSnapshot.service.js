@@ -1085,7 +1085,7 @@ function conflictForRematch() {
   return appError('Verify the current single-item vendor charge and refund before rematching', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
 }
 
-async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost } = {}) {
+async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost, authContext } = {}) {
   if ((replacesVendorOrderId || previousCost) && typeof persistSource !== 'function') {
     throw appError('Cost reconciliation requires a guarded submission write', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
   }
@@ -1093,12 +1093,16 @@ async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSou
   if (!item) return null;
   return withOrderGuard(item.orderId, async (session) => {
     if (persistSource && !await persistSource(session)) return null;
-    return applyActualVendorCost(orderItemId, vendorCost, { session }, { replacesVendorOrderId, previousCost });
+    return applyActualVendorCost(orderItemId, vendorCost, { session }, { replacesVendorOrderId, previousCost, authContext });
   });
 }
 
-async function applyActualVendorCost(orderItemId, vendorCost, options, { replacesVendorOrderId, previousCost }) {
+async function applyActualVendorCost(orderItemId, vendorCost, options, { replacesVendorOrderId, previousCost, authContext }) {
   let existingSnapshot = await repository.findByOrderItem(orderItemId, options);
+  if (authContext) {
+    if (!existingSnapshot) throw appError('Finance snapshot is unavailable', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+    financeAccess.assertSnapshotAccess(existingSnapshot, authContext, financePermissions.WRITE);
+  }
   if (!existingSnapshot) {
     const { payload } = await buildSnapshotPayload(orderItemId, { system: true });
     existingSnapshot = await repository.upsertByOrderItem(orderItemId, payload, options);

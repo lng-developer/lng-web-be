@@ -6,7 +6,7 @@ Opening a PR as ready, marking a draft ready for review (`gh pr ready PR_NUMBER`
 
 Ready PRs into `develop` select related Jest suites for module and test source edits. Documentation-only changes skip core Jest. If the change includes a deletion, shared code, configuration or an unknown path, or if Jest finds no related tests for a source change, CI runs the full system suite.
 
-The automatic PR run into `develop` excludes Postman collection-generator tests. Run them locally with `npm test -- --testPathPatterns=PostmanCollection` or use a manual workflow run on `develop` to run the full backend suite including these tests.
+Local `npm test` and automatic PR checks into `develop` exclude Postman collection-generator tests. Use `npm run test:full` for all backend tests or `npm run test:full -- --testPathPatterns=PostmanCollection` for the generators alone. Manual workflow runs on `develop` include the generators.
 
 Ready PRs into `develop` split the selected Jest suites across two jobs and run the Windows PowerShell test and startup smoke. The green PR run creates the source artifact. Before deploying develop, `verify-pr-ci` requires the successful jobs and an artifact whose tree exactly matches the merge.
 

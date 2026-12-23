@@ -133,7 +133,13 @@ const Order = require('../../order/models/order.model');
 
 ## Useful Commands
 
-Run all tests:
+Run the core suite locally, excluding Postman collection generators.
+
+```bash
+npm test
+```
+
+Run all tests, including Postman collection generators.
 
 ```bash
 npm run test:full

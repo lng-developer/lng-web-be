@@ -26,4 +26,4 @@ if (require.main === module && process.argv[2] === '--postman-ignore-pattern') {
     process.stdout.write('full');
   }
 }
-module.exports = { classify };
+module.exports = { classify, postmanTests };

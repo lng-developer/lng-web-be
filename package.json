@@ -88,7 +88,7 @@
     "test:architecture": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js tests/architecture/architecture.contract.test.js",
     "load:smoke": "k6 run tests/load/smoke.js",
     "load:expected": "k6 run tests/load/expected-load.js",
-    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --maxWorkers=2",
+    "test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config ./jest.core.cjs --maxWorkers=2",
     "test:full": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --maxWorkers=2",
     "test:changed": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --maxWorkers=2 --findRelatedTests",
     "test:open-handles": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --runInBand --detectOpenHandles",

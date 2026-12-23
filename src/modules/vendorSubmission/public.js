@@ -4,6 +4,7 @@ const { toFulfillmentSubmissionDto, toFulfillmentSubmissionTableDto } = require(
 const { vendorSubmissionPermissions, vendorSubmissionStatuses } = require('./constants/vendorSubmission.constants');
 
 const publicPort = {
+  reviewVendorRefund: (...args) => require('./services/vendorRefund.service').reviewVendorRefund(...args),
   findBatchReferences: repository.findBatchReferences,
   fulfillmentReadSource: {
     findBatchReferences: repository.findBatchReferences,

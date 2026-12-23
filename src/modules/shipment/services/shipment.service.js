@@ -888,7 +888,7 @@ async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, key
     if (!credential) throw validationError('Vendor tracking credentials are not configured', { provider, vendorId });
     const guardKey = config.shipment?.trackingQueueEnabled ? clientGuardKey(credential) : undefined;
     const fetch = async (renewGuard) => {
-      onRequest();
+      onRequest?.();
       let lookup = lookups.get(key);
       if (!lookup) {
         lookup = adapter.fetchTrackingByExternalOrderId(vendorExternalOrderId, {
@@ -1335,9 +1335,42 @@ async function recheckAuthorizedShipment(shipment, authContext, batch) {
   }
 }
 
-async function recheckShipment(shipmentId, authContext) {
+async function reviewShippedVendorRefund(shipment, adjustment, authContext) {
+  if (!SUPPORTED_TRACKING_PROVIDERS.includes(shipment.provider) || shipment.status !== shipmentStatuses.SHIPPED) {
+    throw conflict('Only shipped orders with supported vendor integrations are eligible');
+  }
+  if (!authPublic.canAccessScope(authContext, 'FINANCE:WRITE', {
+    scopeType: SHOP_SCOPE_TYPE, scopeId: String(shipment.shopId),
+  })) throw forbidden();
+
+  const submissionId = String(shipment.vendorSubmissionId);
+  const submission = await vendorSubmissionPublic.getById(submissionId, undefined, { forTracking: true });
+  if (!submission || submission.provider !== shipment.provider || submission.status !== 'SUBMITTED'
+    || String(submission.orderItemId) !== String(shipment.orderItemId)) {
+    throw conflict('Vendor submission is no longer eligible for refund review');
+  }
+  assertCanAccessShop(submission.shopId, shipmentPermissions.WRITE, authContext);
+  const identity = deriveTrackingIdentity(submission);
+  return fetchVendorTracking(identity, {
+    lookups: new Map(), snapshot: submission.payloadSnapshot,
+    key: trackingOrderKey(identity, submission.vendorExternalOrderId),
+    waitForAdmission: true, vendorOrderCode: submission.vendorOrderCode, reviewOrderStatus: true,
+  }, async tracking => {
+    const current = await repository.findActiveByVendorSubmission(submissionId);
+    if (current?.status !== shipmentStatuses.SHIPPED || String(current._id) !== String(shipment._id)) {
+      throw conflict('Shipment is no longer eligible for refund review');
+    }
+    const refund = await vendorSubmissionPublic.reviewVendorRefund(submissionId, {
+      ...tracking, vendorExternalOrderId: submission.vendorExternalOrderId,
+    }, adjustment, authContext);
+    return { applied: false, reason: 'VENDOR_REFUND_REVIEW', tracking, refund, shipment: toShipmentDto(current) };
+  });
+}
+
+async function recheckShipment(shipmentId, authContext, payload = {}) {
   const shipment = await loadShipment(shipmentId);
   assertCanAccessShop(shipment.shopId, shipmentPermissions.WRITE, authContext);
+  if (payload.refundReview) return reviewShippedVendorRefund(shipment, payload.refundReview.adjustment, authContext);
   return recheckAuthorizedShipment(shipment, authContext);
 }
 

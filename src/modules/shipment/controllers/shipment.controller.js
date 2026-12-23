@@ -10,6 +10,7 @@ const {
   listWebhookLogsQuerySchema,
   listShipmentsQuerySchema,
   recheckSelectedShipmentsSchema,
+  recheckShipmentSchema,
   summaryQuerySchema,
   marketplaceConfirmationSchema,
   manualTrackingSchema,
@@ -123,9 +124,10 @@ async function recheckVendorTracking(req, res) {
 }
 
 async function recheckShipment(req, res) {
+  const payload = assertValid(recheckShipmentSchema, req.body || {});
   res.status(httpStatus.OK).json({
     success: true,
-    data: await service.recheckShipment(req.params.id, auditAuth(req)),
+    data: await service.recheckShipment(req.params.id, auditAuth(req), payload),
   });
 }
 

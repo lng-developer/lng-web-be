@@ -59,10 +59,20 @@ async function readOrder(url, credential, signal) {
 
 module.exports = Object.freeze({
   normalizeTracking: normalizeVendorTrackingPayload,
-  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal, orderExternalOrderId } = {}) {
+  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal, orderExternalOrderId, reviewOrderStatus } = {}) {
     const base = String(credential?.baseUrl || 'https://api.burgerprints.com/v2').replace(/\/+$/, '');
     if (!credential?.accessToken) throw new Error('BURGERPRINTS tracking credentials are not configured');
     const url = base + '/order/' + encodeURIComponent(externalOrderId);
+    if (reviewOrderStatus) {
+      const order = await readOrder(url, credential, signal);
+      if (order.id !== externalOrderId || (orderExternalOrderId && order.reference_id !== orderExternalOrderId)) {
+        throw new Error('BurgerPrints returned a different order');
+      }
+      return {
+        provider: 'BURGERPRINTS', externalOrderId,
+        vendorOrderStatus: cleanString(order.state || order.status || order.fulfill_state),
+      };
+    }
     const rows = await readOrder(url + '/tracking', credential, signal);
     if (!Array.isArray(rows)) throw new Error('BURGERPRINTS tracking request failed');
     const numbers = new Set(rows.map(row => cleanString(row.tracking_code)).filter(Boolean));

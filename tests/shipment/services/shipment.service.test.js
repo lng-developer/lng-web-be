@@ -5,6 +5,7 @@ jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   recordVendorOrderCode: jest.fn(),
   listSubmittedForTracking: jest.fn(),
   cancelAfterExternalCancellation: jest.fn(),
+  reviewVendorRefund: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/vendor/public', () => ({
@@ -2375,6 +2376,33 @@ describe('shipment.service', () => {
       statusCode: 400,
       code: 'VALIDATION_ERROR',
     });
+  });
+
+  test.each(['TWINKLPRINT', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LENFUL', 'MERCHFOX', 'LNG_GROUP', 'BURGERPRINTS', 'BEEFUL'])(
+    '%s manual shipped refund review reuses tracking lookup without changing shipment',
+    async provider => {
+    const shipped = { ...shipment, provider, status: 'SHIPPED', trackingNumber: 'OLD' };
+    repository.findById.mockResolvedValue(shipped);
+    repository.findActiveByVendorSubmission.mockResolvedValue(shipped);
+    vendorSubmissionPublic.getById.mockResolvedValue({
+      ...submittedSubmission, provider,
+      payloadSnapshot: { vendorClientOrderId: submittedSubmission.externalOrderId, vendorProduct: { vendor: { id: vendorId, providerKey: provider } } },
+    });
+    vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: provider, status: 'CONNECTED' });
+    const tracking = { provider, externalOrderId: submittedSubmission.vendorExternalOrderId, vendorOrderStatus: 'Cancel', rawStatus: 'InfoReceived' };
+    const fetchTrackingByExternalOrderId = jest.fn().mockResolvedValue(tracking);
+    getTrackingAdapter.mockReturnValue({ fetchTrackingByExternalOrderId });
+    vendorSubmissionPublic.reviewVendorRefund.mockResolvedValue({ canAdjust: true, originalAmount: 1110 });
+    const auth = { permissions: ['SHIPMENTS:WRITE', 'FINANCE:WRITE'], accountId: actorId };
+    const result = await service.recheckShipment(shipmentId, auth, { refundReview: {} });
+    expect(fetchTrackingByExternalOrderId).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ reason: 'VENDOR_REFUND_REVIEW', refund: { originalAmount: 1110 }, shipment: { status: 'SHIPPED' } });
+    expect(vendorSubmissionPublic.reviewVendorRefund).toHaveBeenCalledWith(vendorSubmissionId, { ...tracking, vendorExternalOrderId: submittedSubmission.vendorExternalOrderId }, undefined, auth);
+    expect(repository.updateStatusIfCurrent).not.toHaveBeenCalled();
+    expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+    authPublic.canAccessScope.mockReturnValue(false);
+    await expect(service.recheckShipment(shipmentId, auth, { refundReview: {} })).rejects.toThrow();
+    expect(fetchTrackingByExternalOrderId).toHaveBeenCalledTimes(1);
   });
 
   test('vendor tracking recheck applies CANCELLED status when vendor cancelled production', async () => {
