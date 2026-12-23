@@ -5,6 +5,7 @@ const catalogPublic = require('../../catalog/public');
 const auditPublic = require('../../audit/public');
 const crypto = require('crypto');
 const logger = require('../../../shared/utils/logger');
+const vendorCache = require('../../../shared/utils/referenceCache')('vendors', 300);
 const errorCodes = require('../../../shared/constants/errorCodes');
 const { printMethodValues } = require('../../../shared/constants/printMethods');
 const {
@@ -342,15 +343,19 @@ async function assertProductTypeGroupActive(productTypeGroupId) {
 }
 
 async function listVendors(query = {}) {
-  const result = await vendorRepository.list(query);
-  return toPaginatedResponse(result, toVendorDto);
+  return vendorCache.read(['list', query], async () => (
+    toPaginatedResponse(await vendorRepository.list(query), toVendorDto)
+  ));
 }
 
 async function getVendor(vendorId) {
   assertValidObjectId(vendorId, 'vendorId');
-  const vendor = await vendorRepository.findById(vendorId);
-  if (!vendor) throw notFound('Vendor not found');
-  return toVendorDto(vendor, { detail: true });
+  // Free-form vendor metadata can contain private integration settings.
+  return vendorCache.read(['detail', vendorId], async () => {
+    const vendor = await vendorRepository.findById(vendorId);
+    if (!vendor) throw notFound('Vendor not found');
+    return toVendorDto(vendor, { detail: true });
+  }, dto => isDeepStrictEqual(dto.metadata, {}));
 }
 
 async function createVendor(payload, authContext) {
@@ -360,6 +365,7 @@ async function createVendor(payload, authContext) {
       code: normalizeCode(payload.code),
       fulfillmentType: normalizeCode(payload.fulfillmentType),
     });
+    await vendorCache.invalidate();
     await recordVendorOperation({
       action: 'VENDOR_CREATED', entityType: 'VENDOR', entity: vendor, authContext,
       metadata: { code: vendor.code || normalizeCode(payload.code) },
@@ -385,6 +391,7 @@ async function updateVendor(vendorId, patch, authContext) {
   try {
     const vendor = await vendorRepository.update(vendorId, updatePatch);
     if (!vendor) throw notFound('Vendor not found');
+    await vendorCache.invalidate();
     await recordVendorOperation({
       action: 'VENDOR_UPDATED', entityType: 'VENDOR', entity: vendor, authContext,
       changes: { fields: Object.keys(updatePatch) },
@@ -2276,15 +2283,17 @@ async function importVendorProductsUnified({ vendorId, rows = [] } = {}, authCon
 }
 
 async function searchActiveVendors({ q, limit = 20 } = {}) {
-  const rows = await vendorRepository.listActive({ q, limit: limit + 1 });
-  return {
-    items: rows.slice(0, limit).map((vendor) => ({
-      id: String(vendor._id || vendor.id),
-      code: vendor.code,
-      name: vendor.name,
-    })),
-    hasMore: rows.length > limit,
-  };
+  return vendorCache.read(['active', q, limit], async () => {
+    const rows = await vendorRepository.listActive({ q, limit: limit + 1 });
+    return {
+      items: rows.slice(0, limit).map((vendor) => ({
+        id: String(vendor._id || vendor.id),
+        code: vendor.code,
+        name: vendor.name,
+      })),
+      hasMore: rows.length > limit,
+    };
+  });
 }
 
 async function listActiveVendorProductsByVendor(vendorId, { productTypeGroupId } = {}) {

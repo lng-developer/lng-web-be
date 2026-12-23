@@ -46,6 +46,49 @@ GET /api/integration/health
 GET /api/mapping/health
 ```
 
+## MongoDB connection pools
+
+Each runtime uses the existing Mongoose client. These limits apply to each MongoDB server in the replica set.
+
+| Runtime | Maximum pool size | Idle timeout |
+| --- | ---: | ---: |
+| Production API, worker or combined | 20 | 120 s |
+| Production scheduler | 10 | 60 s |
+| Development | 5 | 60 s |
+
+The minimum pool size is zero. Development defaults apply when `NODE_ENV=development`. For a local process using production settings, set `MONGODB_MAX_POOL_SIZE=5` and `MONGODB_MAX_IDLE_TIME_MS=60000` in that process's environment. Keep these overrides out of shared production settings. To restore the previous limits, use `20` and `0` respectively and restart the affected runtime.
+
+Every 60 seconds each runtime logs `mongo_pool_metrics` with its role and PID. Set `MONGODB_POOL_METRICS_ENABLED=false` to disable it independently of HTTP metrics. One-off scripts do not start the monitor.
+
+- `open`, `inUse` and `idle` count ready application connections across servers at the end of the minute. Driver monitoring sockets are excluded.
+- `peakInUsePerServer` and `peakPoolPct` use the busiest single pool in that minute. A peak of 75% triggers a warning and 90% triggers an error.
+- `createdPerMinute` counts connection attempts. `checkouts` and `checkoutP95Ms` cover successful checkouts. A P95 of 50 ms triggers a warning and 200 ms triggers an error. P95 is null when there are no checkouts.
+- `checkoutFailures` triggers a warning for one affected minute and an error for consecutive affected minutes.
+
+Compare peak and quiet periods over 48–72 hours. Watch connection creation, API P95 and job duration at comparable traffic. Revert the limits if checkout failures appear or latency rises by more than 10%. Monitor cluster-wide connection limits separately in Atlas, with suggested warning and critical thresholds of 60% and 80%.
+
+## Redis reference cache
+
+The API, worker and scheduler reuse the existing Redis connection when `REDIS_ENABLED` and `REFERENCE_CACHE_ENABLED` are true. Set `REFERENCE_CACHE_ENABLED=false` on all runtimes to disable reference caching without disabling BullMQ.
+
+| Cached data | Maximum TTL | Reads that stay live |
+| --- | ---: | --- |
+| Tracking schedule enabled flag, interval and batch size | 60 s | Run timestamps, provider monitoring and tracking state |
+| Vendor list, selector and detail without custom metadata | 5 min | Credentials, integration settings, dispatch, prices for fulfillment and stock checks |
+| Product group and template lists, catalog options and per-listing variant views | 10 min | Shop access, assignment checks, template validation and production decisions |
+
+The cache stores display DTOs after access checks. Listing options always fetch permitted shops separately. Each variant read checks listing access first and includes the shop, listing and fallback PSD in its key.
+
+Service writes invalidate the affected group across processes. Old entries expire automatically. Simultaneous misses for the same key share one database read per process. Redis operations time out individually after 200 ms. A cache failure falls back to MongoDB. If invalidation fails or a script writes directly to MongoDB, a cached view can remain stale until its TTL expires. Watch for `reference_cache_invalidation_failed` and `reference_cache_fill_failed` in runtime logs.
+
+Each runtime logs `reference_cache_metrics` once per minute for caches with reads in that window. Hit rate is hits divided by hits, misses and Redis-unavailable fallbacks combined. Aggregate counts across runtime processes before calculating the overall percentage. The scheduler (or combined runtime) also logs `redis_cache_metrics` with server-wide used, peak and maximum memory and the number of reference-cache keys in the configured Redis database, including version keys. A null memory percentage indicates no configured Redis memory limit or unavailable usage. A null key count indicates an incomplete bounded SCAN. Other Redis keys are excluded from the count.
+
+The administrator Monitoring health page reads `GET /api/system/runtime-metrics` every minute. MongoDB, cache and Redis snapshots expire after 180 seconds. The scheduler also samples BullMQ queue counts using read-only Redis commands. Completed and failed counts reflect the jobs retained in Redis. Missing samples mean telemetry is unavailable, and do not prove a process has stopped. Runtime metrics require a global ADMIN or SUPER_ADMIN role.
+
+The responding API selects its own blue/green slot. Each role publishes a heartbeat independently of reference caching. Samples from another PID are discarded. A delayed or missing heartbeat is a telemetry warning, not a process diagnosis. The cache hit rate uses only the current minute of samples.
+
+Queue totals are retained Redis records. Failed in 24h counts retained failures by finish time. Overdue counts delayed jobs whose due time has arrived. Active age uses the oldest processedOn. Missing locks are checked separately from distinct jobs with stalled events in the last minute. Sampling is read-only (Redis 7+ EVAL_RO), capped at 128 active jobs and 2,048 events per queue. Unavailable or over-budget measurements are shown as unknown.
+
 ## First Admin
 
 Seed baseline RBAC and the bootstrap admin:

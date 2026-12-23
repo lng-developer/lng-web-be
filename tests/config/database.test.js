@@ -5,19 +5,34 @@ jest.mock('mongoose', () => ({
   modelNames: jest.fn(),
   set: jest.fn(),
 }));
-jest.mock('../../src/config', () => ({ database: { uri: 'mongodb://test' }, env: 'test' }));
-
+const { EventEmitter } = require('node:events');
 const mongoose = require('mongoose');
-const { connectDatabase, initializeModels } = require('../../src/config/database');
+const config = require('../../src/config');
+const { connectDatabase, disconnectDatabase, initializeModels } = require('../../src/config/database');
 
 describe('database startup', () => {
   test('bounds the Mongo connection pool used by the API process', async () => {
     await connectDatabase();
 
-    expect(mongoose.connect).toHaveBeenCalledWith('mongodb://test', expect.objectContaining({
+    expect(mongoose.connect).toHaveBeenCalledWith(config.database.uri, expect.objectContaining({
       maxPoolSize: 20,
       minPoolSize: 0,
+      maxIdleTimeMS: 120000,
+      serverSelectionTimeoutMS: 10000,
     }));
+  });
+
+  test('detaches pool monitoring after failed startup and shutdown, without duplicate listeners', async () => {
+    const client = new EventEmitter();
+    mongoose.connection = { getClient: () => client };
+    mongoose.connect.mockRejectedValueOnce(new Error('db unavailable'));
+    await expect(connectDatabase({ monitorPool: true })).rejects.toThrow('db unavailable');
+    expect(client.eventNames()).toEqual([]);
+    await connectDatabase({ monitorPool: true });
+    await connectDatabase({ monitorPool: true });
+    expect(client.listenerCount('connectionCheckedOut')).toBe(1);
+    await disconnectDatabase();
+    expect(client.eventNames()).toEqual([]);
   });
 
   test('waits for every registered model to initialize', async () => {

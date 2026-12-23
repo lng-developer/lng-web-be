@@ -24,6 +24,7 @@ jest.mock('../../src/modules/auth/public', () => {
       return next(new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR));
     },
     isSuperAdmin: () => false,
+    isGlobalAdmin: auth => (auth.roles || []).some(role => ['ADMIN', 'SUPER_ADMIN'].includes(role)),
   };
 });
 
@@ -73,6 +74,12 @@ describe('system routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.body.data).toEqual({ status: 'ok' });
+  });
+
+  test('runtime metrics require an administrator role', async () => {
+    expect((await request(createServer(), '/runtime-metrics')).statusCode).toBe(401);
+    expect((await request(createServer(), '/runtime-metrics', { permissions: ['AUDIT:READ'] })).statusCode).toBe(403);
+    expect((await request(createServer(), '/runtime-metrics', { roles: ['ADMIN'] })).statusCode).toBe(200);
   });
 
   test('logs require global AUDIT:READ and forward validated query', async () => {
