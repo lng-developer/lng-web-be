@@ -12,6 +12,6 @@ describe('aggregate Postman handoff', () => {
   });
 
   test('publishes the current totals in the endpoint index', () => {
-    expect(buildIndex()).toContain('**557 endpoints** across **24 modules**');
+    expect(buildIndex()).toContain('**606 endpoints** across **24 modules**');
   });
 });

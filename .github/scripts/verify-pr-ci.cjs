@@ -27,7 +27,15 @@ module.exports = async function verifyPrCi({
       commit_sha: sha,
       per_page: 100,
     });
-    const candidates = prs.filter((pr) => pr.merge_commit_sha === sha && pr.base.ref === base);
+    const matches = (pr) => pr.merge_commit_sha === sha && pr.base.ref === base;
+    let candidates = prs.filter(matches);
+    // After promotion GitHub may associate the develop commit only with the main PR.
+    if (production && base === 'develop' && candidates.length === 0) {
+      const { data } = await github.rest.pulls.list({
+        ...repo, base, state: 'closed', sort: 'updated', direction: 'desc', per_page: 100,
+      });
+      candidates = data.filter(matches);
+    }
     if (candidates.length !== 1) fail('No unique merged PR for ' + base);
     const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: candidates[0].number });
     if (!pr.merged || pr.merge_commit_sha !== sha || pr.base.ref !== base || pr.head.repo?.full_name !== fullName)
