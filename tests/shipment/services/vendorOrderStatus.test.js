@@ -82,3 +82,18 @@ test('Lenful rejects a different order number', async () => {
   vendor.getLenfulOrder.mockResolvedValueOnce({ orderNumber: 'another', status: 'Refunded' });
   await expect(review('LENFUL')).rejects.toThrow('different order');
 });
+
+test('Merchize distinguishes the import receipt from the verified order and rejects duplicate matches', async () => {
+  const receipt = '660000000000000000000001';
+  const row = { _id: '660000000000000000000002', code: 'RM-1', external_number: 'order',
+    identifier: 'our-store', status: 'cancelled' };
+  const lookup = () => getTrackingAdapter('MERCHIZE').fetchTrackingByExternalOrderId(receipt,
+    { ...options, vendorOrderCode: 'RM-1' });
+  requestJson.mockResolvedValueOnce({ statusCode: 200, json: { data: [row] } });
+  await expect(lookup()).resolves.toMatchObject({ externalOrderId: receipt, vendorOrderStatus: 'cancelled' });
+  requestJson.mockResolvedValueOnce({ statusCode: 200, json: { data: [row, row] } });
+  await expect(lookup()).rejects.toThrow('different or ambiguous');
+  requestJson.mockResolvedValueOnce({ statusCode: 200, json: { data: [row] } });
+  await expect(getTrackingAdapter('MERCHIZE').fetchTrackingByExternalOrderId(receipt,
+    { ...options, orderExternalOrderId: '', vendorOrderCode: 'RM-1' })).rejects.toThrow('different or ambiguous');
+});

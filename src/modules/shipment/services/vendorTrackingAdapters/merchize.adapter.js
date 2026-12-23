@@ -111,12 +111,13 @@ module.exports = Object.freeze({
         throw new Error('MERCHIZE order detail request failed');
       }
       const rows = Array.isArray(result.json?.data) ? result.json.data : [];
+      // For an exact reference the stored ID can be an import receipt, not the vendor order ID.
       const matches = rows.filter(row => reference
         ? row?.external_number === reference && row.identifier === identifier
-        : row?.code === vendorOrderCode && (!row.identifier || row.identifier === identifier));
+        : row?.code === vendorOrderCode && (!row.identifier || row.identifier === identifier)
+          && (externalOrderId === vendorOrderCode || row._id === externalOrderId));
       const [row] = matches;
-      if (matches.length !== 1 || !cleanString(row.code) || (vendorOrderCode && row.code !== vendorOrderCode)
-        || (/^[a-f0-9]{24}$/i.test(externalOrderId) && row._id !== externalOrderId)) {
+      if (matches.length !== 1 || !cleanString(row.code) || (vendorOrderCode && row.code !== vendorOrderCode)) {
         throw new Error('Merchize returned a different or ambiguous order');
       }
       return {
