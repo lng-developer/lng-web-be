@@ -107,6 +107,27 @@ function promotion() {
   return f;
 }
 
+test('promotion can recover the exact develop PR when GitHub associates only the release', async () => {
+  const { args, state, pr } = promotion();
+  const { github } = args;
+  const paginate = github.paginate;
+  github.paginate = (method, params) =>
+    method === 'prs' ? [state.prs[1]] : paginate(method, params);
+  let closed = [{ ...pr, merge_commit_sha: 'other' }, pr];
+  github.rest.pulls.list = async ({ base, state, per_page }) => {
+    assert.deepEqual([base, state, per_page], ['develop', 'closed', 100]);
+    return { data: closed };
+  };
+  assert.equal((await verify(args)).prNumber, pr.number);
+  closed = [pr, { ...pr, number: 44 }];
+  await assert.rejects(verify(args), /No unique merged PR/);
+  closed = [pr];
+  pr.merged = false;
+  await assert.rejects(verify(args), /provenance/);
+  closed = [];
+  await assert.rejects(verify(args), /No unique merged PR/);
+});
+
 test('a deliberately offline dev server still requires original PR CI and the production package', async () => {
   const f = promotion();
   f.state.deployJobs.push({ name: 'dev-offline', conclusion: 'success' });

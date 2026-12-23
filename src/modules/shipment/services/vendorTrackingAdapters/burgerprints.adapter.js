@@ -51,6 +51,10 @@ async function readOrder(url, credential, signal) {
   if (!response.ok || !body?.data || (body.code != null && Number(body.code) !== 200)) {
     const error = new Error('BURGERPRINTS tracking request failed');
     error.vendorHttpStatus = response.status;
+    const code = Number(body?.code);
+    const missingOrder = code === 404 || /^order[ _-]not[ _-]found[.!]?$/i.test(String(body?.message || '').trim());
+    error.vendorOrderNotFound = ![401, 403].includes(code) && (response.status === 404
+      || ([400, 422].includes(response.status) && missingOrder));
     error.retryAfter = response.headers?.get?.('retry-after');
     throw error;
   }

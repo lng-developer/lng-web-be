@@ -9,6 +9,7 @@ const logger = require('../../../shared/utils/logger');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { assertValidObjectId } = require('../../../shared/utils/objectId');
+const { getPaginationOffset } = require('../../../shared/utils/pagination');
 const mediaPublic = require('../../media/public');
 const orderPublic = require('../../order/public');
 const auditPublic = require('../../audit/public');
@@ -1290,12 +1291,13 @@ async function hasCompletedSettlementImport(referenceId, authContext = {}) {
 
 async function listAdsUnassignedRows(query = {}, authContext = {}) {
   assertGlobalAccess(financePermissions.READ, authContext);
-  const [shopMappingRows, sellerAttributionRows] = await Promise.all([
-    adsUnassignedRowRepository.list(query),
-    query.status === 'RESOLVED'
-      ? Promise.resolve({ items: [], pagination: { total: 0, page: query.page || 1, limit: query.limit || 50 } })
-      : repository.listUnassignedSellerAdsRows(query),
-  ]);
+  const shopMappingRows = await adsUnassignedRowRepository.list(query);
+  const { page, limit, total } = shopMappingRows;
+  // Seller rows follow all shop mappings in the same paginated list.
+  const sellerOffset = Math.max(0, getPaginationOffset({ page, limit }) - total);
+  const sellerAttributionRows = query.status === 'RESOLVED'
+    ? { items: [], total: 0 }
+    : await repository.listUnassignedSellerAdsRows(query, sellerOffset);
   const sellerItems = sellerAttributionRows.items.map((row) => ({
     ...row,
     _id: `ads-spend:${row._id}`,
@@ -1307,11 +1309,8 @@ async function listAdsUnassignedRows(query = {}, authContext = {}) {
       : 'Campaign or portfolio name has no recognized employee code.',
   }));
   return {
-    items: [...shopMappingRows.items, ...sellerItems].slice(0, query.limit || 50),
-    pagination: {
-      ...shopMappingRows.pagination,
-      total: shopMappingRows.pagination.total + sellerAttributionRows.pagination.total,
-    },
+    items: [...shopMappingRows.items, ...sellerItems].slice(0, limit),
+    pagination: { page, limit, total: total + sellerAttributionRows.total },
   };
 }
 
