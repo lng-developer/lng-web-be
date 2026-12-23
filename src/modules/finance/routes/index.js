@@ -68,6 +68,8 @@ router.post(
   asyncHandler(importController.importSettlements),
 );
 
+router.post('/imports/settlements/open', authPublic.authenticate, requireWrite, asyncHandler(importController.saveOpenStatement));
+
 router.get(
   '/imports/settlements/:referenceId/completed',
   authPublic.authenticate,
@@ -164,6 +166,17 @@ router.get(
   requireRead,
   asyncHandler(cashFlowController.list),
 );
+
+router.get(
+  '/cash-flow/forecast',
+  authPublic.authenticate,
+  requireRead,
+  asyncHandler(cashFlowController.forecast),
+);
+
+router.get('/refund-conflicts/history', authPublic.authenticate, requireRead, asyncHandler(cashFlowController.conflictHistory));
+router.get('/refund-conflicts/preview', authPublic.authenticate, requireWrite, asyncHandler(cashFlowController.refundConflict));
+router.post('/refund-conflicts/resolve', authPublic.authenticate, requireWrite, asyncHandler(cashFlowController.resolveConflict));
 
 registerSearchRoute(router,
   '/imported-data/:sourceType',

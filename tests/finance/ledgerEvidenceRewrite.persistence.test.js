@@ -34,6 +34,80 @@ test.each([listImportedDataQuerySchema, listImportBatchesQuerySchema, listSettle
   },
 );
 
+test('distinguishes account ads from unresolved deductions and keeps bank confirmation scoped to one period', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri('bank_receipts'));
+    const scope = { shopId: new mongoose.Types.ObjectId(), salesChannelCode: 'AMAZON', marketplaceCode: 'US', currency: 'USD', settlementId: 'A' };
+    const auth = { permissions: ['FINANCE:READ', 'FINANCE:WRITE'], accountId: new mongoose.Types.ObjectId() };
+    const { reconcileSettlement } = require('../../src/modules/finance/services/financeSettlement.service');
+    const { insertedId } = await settlement.collection.insertOne({ ...scope, totalAmount: 800, reconciliationStatus: 'OPEN' });
+    const base = { ...scope, ledgerCategory: 'SETTLEMENT_ACTIVITY', postedAt: new Date() };
+    await ledger.collection.insertMany([
+      { ...base, transactionType: 'Order', amount: 1000, externalOrderId: 'A1', orderItemId: new mongoose.Types.ObjectId() },
+      { ...base, transactionType: 'ServiceFee', amountType: 'Cost of Advertising', amountDescription: 'TransactionTotalAmount', amount: -200 },
+      { ...base, shopId: new mongoose.Types.ObjectId(), amount: 125 },
+      { ...base, currency: 'EUR', amount: 88 },
+    ]);
+    const detail = await getSettlement(insertedId, { groupBy: 'ORDER', externalOrderId: 'A1' }, auth);
+    expect(detail.settlement.ledgerSummary).toMatchObject({ netAmount: 800, cashVarianceAmount: 0, accountFeeCount: 1, accountFeeAmount: -200, unlinkedCount: 0 });
+    expect(detail.settlement.reconciliation.status).toBe('OPEN');
+    expect((await listSettlements({}, auth)).summaryByCurrency).toMatchObject([{ bankConfirmedAmount: 0 }]);
+    expect((await listSettlements({ hasUnlinkedRows: true }, auth)).total).toBe(0);
+    expect((await listSettlements({ hasVariance: true }, auth)).total).toBe(0);
+    await ledger.collection.insertOne({ ...base, transactionType: 'Chargeback Refund', externalOrderId: 'A2', amount: -50 });
+    await settlement.collection.updateOne({ _id: insertedId }, { $set: { totalAmount: 750 } });
+    expect((await listSettlements({ hasUnlinkedRows: true }, auth)).total).toBe(1);
+    expect((await getSettlement(insertedId, { linkState: 'UNLINKED' }, auth)).ledger.items).toMatchObject([{ externalOrderId: 'A2' }]);
+    await expect(reconcileSettlement(insertedId, { status: 'RECONCILED' }, auth)).rejects.toMatchObject({ statusCode: 409 });
+    await ledger.collection.updateOne({ externalOrderId: 'A2' }, { $set: { orderItemId: new mongoose.Types.ObjectId() } });
+    const confirmed = await reconcileSettlement(insertedId, { status: 'RECONCILED' }, auth);
+    expect((await listSettlements({}, auth)).summaryByCurrency).toMatchObject([{ bankConfirmedAmount: 750 }]);
+    expect(confirmed.settlement.reconciliation).toMatchObject({ status: 'RECONCILED', reconciledByAccountId: String(auth.accountId) });
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+});
+
+test('filters and totals by period end by default and by transfer date on request', async () => {
+  const mongo = await MongoMemoryServer.create();
+  try {
+    await mongoose.connect(mongo.getUri('settlement_basis'));
+    const shopId = new mongoose.Types.ObjectId();
+    const auth = { permissions: ['FINANCE:READ'] };
+    const query = { shopId, timeZone: 'America/Los_Angeles',
+      dateFrom: new Date('2026-12-15T08:00:00Z'), dateTo: new Date('2026-12-22T07:59:59.999Z') };
+    const period = (settlementId, end, transfer, totalAmount, raw = {}) => ({
+      shopId, currency: 'USD', settlementId, totalAmount, netSettlementAmount: totalAmount,
+      periodEndAt: new Date(end), depositAt: new Date(transfer), rawReference: { raw },
+    });
+    await settlement.collection.insertMany([
+      period('A', '2026-12-17T09:55:41Z', '2026-12-19T09:55:41Z', 63423),
+      period('B', '2026-12-19T08:57:27Z', '2026-12-21T08:57:27Z', 226303),
+      period('C', '2026-12-20T12:45:22Z', '2026-12-22T12:45:22Z', 253461),
+    ]);
+    const periods = await listSettlements(query, auth);
+    expect(periods.items.map(row => row.settlementId)).toEqual(['C', 'B', 'A']);
+    expect(periods.summaryByCurrency).toMatchObject([{ settlementCount: 3, netSettlementAmount: 543187 }]);
+    const transfers = await listSettlements({ ...query, dateBasis: 'DEPOSIT' }, auth);
+    expect(transfers.items.map(row => row.settlementId)).toEqual(['B', 'A']);
+    expect(transfers.summaryByCurrency).toMatchObject([{ settlementCount: 2, netSettlementAmount: 289726 }]);
+    await settlement.collection.insertMany([
+      period('date', '2026-12-15', '2026-12-23', 1, { 'settlement-end-date': '2026-12-15' }),
+      period('instant', '2026-12-15T00:00:00Z', '2026-12-23', 1, { 'deposit-date': '2026-12-23' }),
+    ]);
+    const single = { ...query, dateTo: new Date('2026-12-16T07:59:59.999Z'), dateBasis: 'PERIOD_END' };
+    expect((await listSettlements(single, auth)).items.map(row => row.settlementId)).toEqual(['date']);
+    expect((await listSettlements({ ...single, timeZone: 'Asia/Ho_Chi_Minh',
+      dateFrom: new Date('2026-12-14T17:00:00Z'), dateTo: new Date('2026-12-15T16:59:59.999Z') }, auth)).total).toBe(2);
+    expect((await listSettlements({ shopId }, auth)).total).toBe(5);
+  } finally {
+    await mongoose.disconnect();
+    await mongo.stop();
+  }
+});
+
 test('distinguishes calendar dates from midnight timestamps in imported rows, settlements, ads and cash flow', async () => {
   const mongo = await MongoMemoryServer.create();
   try {
@@ -70,7 +144,7 @@ test('distinguishes calendar dates from midnight timestamps in imported rows, se
     expect((await finance.listImportedData('ads', day, auth)).items.map(row => row.reportDate)).toEqual([midday, timestamp]);
     await settlement.collection.insertOne({ shopId, settlementId: 'test', depositAt: timestamp, totalAmount: 345,
       currency: 'USD', rawReference: { raw: { 'deposit-date': '2026-03-08' } } });
-    expect((await listSettlements(day, auth)).items).toMatchObject([{ depositDate: '2026-03-08' }]);
+    expect((await listSettlements({ ...day, dateBasis: 'DEPOSIT' }, auth)).items).toMatchObject([{ depositDate: '2026-03-08' }]);
     const flow = await cashFlowDto(day, auth);
     expect(flow.summaryByCurrency).toMatchObject([{ transactionNetAmount: 35, settlementPayoutAmount: 345 }]);
     expect(flow.items[0]).not.toHaveProperty('occurredDate');
@@ -159,6 +233,18 @@ test('preserves money, settlement links and raw evidence through rewrite, reproc
     const day = { timeZone, dateFrom: new Date('2026-11-29T08:00:00Z'), dateTo: new Date('2026-11-30T07:59:59.999Z') };
     const detail = await getSettlement(settlementId, day, auth);
     expect(detail.ledger.summary).toMatchObject({ lineCount: 1, netAmount: 610 });
+    expect(detail.settlement.ledgerSummary).toMatchObject({ lineCount: 2, netAmount: 510, cashVarianceAmount: 0 });
+    const cash = await cashFlowDto({ ...day, shopId, workspace: 'CASH_FLOW' }, auth);
+    expect(cash.items.map(row => row.sourceKind)).toEqual(['TRANSACTION']);
+    expect(cash.summaryByCurrency).toMatchObject([{ transactionNetAmount: 1234, feeAmount: 0, settlementPayoutAmount: 0 }]);
+    expect(cash.dailySettlementActivity).toEqual([]);
+    expect(cash.payoutByDepositDate).toEqual([]);
+    const fee = await cashFlowDto({ ...day, shopId, workspace: 'CASH_FLOW', sourceKind: 'FEE' }, auth);
+    expect(fee.items.map(row => row.sourceKind)).toEqual(['FEE']);
+    expect(fee.summaryByCurrency).toMatchObject([{ transactionNetAmount: 0, feeAmount: -125 }]);
+    const payouts = await cashFlowDto({ ...day, shopId, workspace: 'SETTLEMENTS' }, auth);
+    expect(payouts.items.map(row => row.sourceKind)).toEqual(['SETTLEMENT_ACTIVITY']);
+    expect(payouts.dailyTransactions).toEqual([]);
     expect(detail.ledger.items[0]).toMatchObject({ postedDate: '2026-11-29' });
     const imported = await finance.listImportedData('transactions', { ...day, importBatchId: saved.importBatchId }, auth);
     expect(imported.items).toMatchObject([{ amount: 1234, postedDate: '2026-11-29' }]);

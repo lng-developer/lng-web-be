@@ -861,7 +861,7 @@ async function applyStatusEffects(updated, authContext, poll) {
   }
 }
 
-async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, key, ...options }, apply) {
+async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, key, submittedAt, ...options }, apply) {
   let applicationError;
   const { provider, vendorId, vendorExternalOrderId, orderExternalOrderId } = identity;
   try {
@@ -921,6 +921,7 @@ async function fetchVendorTracking(identity, { onRequest, lookups, snapshot, key
     wrapped.trackingBusy = error.trackingBusy;
     wrapped.retryMs = error.retryMs;
     wrapped.invalidTrackingReference = error.code === errorCodes.VALIDATION_ERROR;
+    if (error.vendorOrderNotFound) wrapped.missingOrderSubmittedAt = submittedAt;
     throw wrapped;
   }
 }
@@ -1284,7 +1285,7 @@ async function recheckVendorTracking(payload = {}, authContext, poll, batch = { 
       return await apply({ trackingNumber, carrier, trackingUrl, vendorShipMethod, vendorShipDate, reportedShippedAt, vendorOrderCode });
     }
     const result = await fetchVendorTracking(identity, {
-      lookups: batch.lookups, snapshot, key,
+      lookups: batch.lookups, snapshot, key, submittedAt: submission.submittedAt,
       onRequest: () => { requestedAt = new Date(); },
       waitForAdmission: !poll,
       vendorOrderCode: submission.vendorOrderCode,

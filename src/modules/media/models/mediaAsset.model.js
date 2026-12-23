@@ -50,7 +50,7 @@ const mediaAssetSchema = new mongoose.Schema(
     },
     assetPurpose: {
       type: String,
-      enum: ['PSD_TEMPLATE', 'DESIGN_PACKAGE', 'PRINT_READY', 'PREVIEW', 'OTHER'],
+      enum: ['PSD_TEMPLATE', 'DESIGN_PACKAGE', 'PRINT_READY', 'IDEA_OUTPUT', 'IDEA_REFERENCE', 'PREVIEW', 'OTHER'],
       default: 'OTHER',
       index: true,
     },

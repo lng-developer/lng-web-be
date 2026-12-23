@@ -13,10 +13,12 @@ afterAll(async () => { await mongoose.disconnect(); await server?.stop(); });
 
 test.each(['BURGERPRINTS', null, 'LNG_GROUP'])('tracking projection preserves required packed fields for %s', async provider => {
   const snapshot = { vendorCostCenter: { sku: 'TEST', detail: 'x'.repeat(1000) }, orderItem: { externalOrderId: 'external' } };
+  const submittedAt = new Date();
   const { insertedId } = await VendorSubmission.collection.insertOne({
-    provider, submittedResponse: { details: 'full response' }, payloadSnapshot: packBsonFields(snapshot, ['vendorCostCenter']),
+    provider, submittedAt, submittedResponse: { details: 'full response' }, payloadSnapshot: packBsonFields(snapshot, ['vendorCostCenter']),
   });
   const tracking = await repository.findTrackingContextById(insertedId);
+  expect(tracking.submittedAt).toEqual(submittedAt);
   expect(tracking.payloadSnapshot.orderItem.externalOrderId).toBe('external');
   expect(tracking.payloadSnapshot.vendorCostCenter?.sku).toBe(provider === 'LNG_GROUP' ? undefined : 'TEST');
   expect(tracking.submittedResponse).toBeUndefined();

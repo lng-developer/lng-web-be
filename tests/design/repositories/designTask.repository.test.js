@@ -20,7 +20,7 @@ describe('designTask.repository', () => {
     mockFindOne.mockReturnValueOnce({ select: () => ({ lean: async () => null }) });
     await repository.findApprovedPsdTaskByAsset('asset-a', { shopIds: ['shop-a'] });
     expect(mockFindOne).toHaveBeenCalledWith({
-      taskType: 'PSD_TEMPLATE', status: 'APPROVED', approvedAssetId: 'asset-a',
+      taskType: 'PSD_TEMPLATE', status: 'APPROVED', approvedAssetId: 'asset-a', ideaScope: { $ne: 'TEAM' },
       shopId: { $in: ['shop-a'] },
     });
   });
@@ -218,5 +218,5 @@ test('urgent design queue uses explicit priority rank then age before pagination
 test('unassigned filter cannot override an own-designer access restriction', () => {
   expect(repository.buildFilter({ assignedDesignerId: 'own', unassigned: true })).toEqual({ _id: null });
   expect(repository.buildFilter({ assignedDesignerIds: ['team'], unassigned: true })).toEqual({ _id: null });
-  expect(repository.buildFilter({ assignedDesignerIds: ['team'], includeUnassignedDesigner: true, unassigned: true })).toEqual({ assignedDesignerId: null });
+  expect(repository.buildFilter({ assignedDesignerIds: ['team'], includeUnassignedDesigner: true, unassigned: true })).toEqual({ assignedDesignerId: null, ideaScope: { $ne: 'TEAM' } });
 });

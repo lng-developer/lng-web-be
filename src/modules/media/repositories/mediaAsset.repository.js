@@ -90,13 +90,19 @@ async function findByProviderAssetIds(provider, providerAssetIds = []) {
 async function findIdsByOriginalFilename(search, limit = 5000) {
   const regex = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(search));
   if (!regex) return [];
-  const rows = await MediaAsset.find({ originalFilename: regex, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }).select('_id').limit(limit).lean();
+  const rows = await MediaAsset.find({
+    originalFilename: regex, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' },
+    assetPurpose: { $nin: ['IDEA_REFERENCE', 'IDEA_OUTPUT'] },
+  }).select('_id').limit(limit).lean();
   return rows.map((row) => String(row._id));
 }
 
 async function list(input = {}) {
   const { page, limit } = normalizePagination(input);
-  const query = { $and: [{ ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }] };
+  const query = {
+    $and: [{ ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } }],
+    assetPurpose: { $nin: ['IDEA_REFERENCE', 'IDEA_OUTPUT'] },
+  };
   const filename = buildCaseInsensitivePrefixRegex(normalizeSearchTerm(input.q));
   if (filename) query.originalFilename = filename;
 

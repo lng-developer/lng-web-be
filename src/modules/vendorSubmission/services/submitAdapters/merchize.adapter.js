@@ -237,26 +237,47 @@ async function fetchImportResult(receiptId, { credential, reference } = {}) {
   return { status: 'pending' };
 }
 
-async function fetchOrderDetail(_externalId, { credential, reference, vendorOrderCode, identifier: submittedIdentifier } = {}) {
+async function fetchOrderDetail(externalId, {
+  credential, reference, vendorOrderCode, identifier: submittedIdentifier, allowCodeLookup = false,
+} = {}) {
   const base = String(credential?.baseUrl || '').replace(/\/+$/, '');
   const token = credential?.accessToken;
   if (!base || !token || !reference) throw new Error('Merchize cost lookup needs credentials and an order reference');
   const identifier = String(submittedIdentifier || credential.metadata?.identifier || process.env.MERCHIZE_IDENTIFIER || 'lng-web-be').trim();
-  const response = await fetch(`${base}/order/external/orders/list-orders-detail`, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ orders: [{ code: '', external_number: reference, identifier }] }),
-    signal: AbortSignal.timeout(6000),
-  });
-  const body = await response.json().catch(() => null);
-  if (!response.ok || body?.success === false || !Array.isArray(body?.data)) {
-    throw new Error('Merchize order detail is unavailable');
+  async function lookup(order) {
+    const response = await fetch(`${base}/order/external/orders/list-orders-detail`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ orders: [order] }),
+      signal: AbortSignal.timeout(6000),
+    });
+    const body = await response.json().catch(() => null);
+    if (!response.ok || !body) throw new Error('Merchize order detail is unavailable');
+    return { status: response.status, body };
   }
+  const { status, body } = await lookup({ code: '', external_number: reference, identifier });
+  const referenceMiss = status === 200 && body.success === false
+    && /^(Order import failed:|Order not found\.?$)/i.test(body.message)
+    && (body.data == null || (Array.isArray(body.data) && !body.data.length));
+  if (referenceMiss && allowCodeLookup === true && externalId && vendorOrderCode) {
+    const { body: byCode } = await lookup({ code: vendorOrderCode, external_number: '', identifier: '' });
+    if (byCode.success !== true || !Array.isArray(byCode.data)) throw new Error('Merchize order detail is unavailable');
+    const [matched] = byCode.data;
+    if (byCode.data.length !== 1 || matched?._id !== externalId || matched.code !== vendorOrderCode
+      || (matched.external_number && matched.external_number !== reference)
+      || (matched.identifier && matched.identifier !== identifier)
+      || [matched.order_status, matched.production_status, matched.status].some(status => /^(cancelled|canceled|refunded)/i.test(status))) {
+      throw new Error('Merchize order detail does not match submission');
+    }
+    return { ...matched, matchedByCode: true };
+  }
+  if (body.success === false || !Array.isArray(body.data)) throw new Error('Merchize order detail is unavailable');
   const matches = body.data.filter((row) => row.external_number === reference && row.identifier === identifier);
   if (matches.length !== 1 || !matches[0].code || (vendorOrderCode && matches[0].code !== vendorOrderCode)) {
     throw new Error('Merchize order detail does not match submission');
   }
-  return matches[0];
+  const { matchedByCode: _ignored, ...detail } = matches[0];
+  return detail;
 }
 
 module.exports = {

@@ -10,7 +10,7 @@ const repository = require('../repositories/extensionCommand.repository');
 const { extensionCommandTypes, extensionCommandStatuses } = require('../constants/extensionCommand.constants');
 const { calculateNextRunAt } = require('./scheduleTimeUtils');
 const { toManagementAgentDto } = require('../dtos/extensionCommand.dto');
-const { transactionWindow, yesterday, adsWindow } = require('./transactionScheduleWindow');
+const { transactionWindow, yesterday, adsWindow, fullTransactionWindow } = require('./transactionScheduleWindow');
 
 const LEASE_MS = 5 * 60 * 1000;
 // Allow the five-minute inactivity window plus renewal throttling and request latency.
@@ -548,7 +548,28 @@ async function dispatchDueTrackingSchedules(now = new Date()) {
   }
 }
 
+async function getScheduledTransactionCoverage(shopIds, now = new Date()) {
+  const [runs, enabledShops] = await Promise.all([
+    repository.listScheduledTransactionRuns(shopIds),
+    repository.enabledTransactionShops(shopIds),
+  ]);
+  const windows = [];
+  const through = yesterday(now);
+  for (const run of runs) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(run.dateTo) || run.dateTo > through || !Number.isFinite(Date.parse(run.dateTo))) continue;
+    const expected = fullTransactionWindow(run.dateTo);
+    if (run.dateFrom !== expected.dateFrom || run.deferredDateFrom !== expected.deferredDateFrom) continue;
+    windows.push({
+      ...expected, shopId: String(run.shopId), batchId: run.importJobId && String(run.importJobId),
+      completedAt: run.completedAt, importedCount: run.result?.importedCount,
+      succeeded: run.status === extensionCommandStatuses.SUCCEEDED && !run.result?.failedCount,
+    });
+  }
+  return { through, windows, shopIds: [...new Set([...enabledShops, ...runs.map(run => run.shopId)].map(String))] };
+}
+
 module.exports = {
+  getScheduledTransactionCoverage,
   heartbeat,
   listAgents,
   listManagementAgents,

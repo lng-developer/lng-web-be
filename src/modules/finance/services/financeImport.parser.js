@@ -201,6 +201,14 @@ function parseTransactionCsv(text) {
     else rows.push(toTransactionRow(raw, `transaction:${row}`));
   });
 
+  // Equal order-level refunds can represent separate items. A change of status alone is a lifecycle update.
+  for (const [key, group] of Map.groupBy(rows, splitRefundKey)) {
+    if (!key || group.length < 2) continue;
+    const statuses = new Set(group.map(row => row.transactionStatus?.toUpperCase()));
+    if (statuses.size < group.length) {
+      for (const row of group) row.refundConflict = true;
+    }
+  }
   return { rows, errors };
 }
 

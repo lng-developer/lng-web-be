@@ -84,8 +84,8 @@ function reconciliationExpression() {
   return {
     $switch: {
       branches: [
-        { case: { $ne: ['$orderItemId', null] }, then: 'LINKED' },
-        { case: { $ne: ['$orderId', null] }, then: 'NEEDS_REVIEW' },
+        { case: { $ifNull: ['$orderItemId', false] }, then: 'LINKED' },
+        { case: { $ifNull: ['$orderId', false] }, then: 'NEEDS_REVIEW' },
       ],
       default: 'UNLINKED',
     },
@@ -291,6 +291,8 @@ function movementGroupByOrderStages(c) {
 function movementPipeline(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const ledgerFilter = withDateRange(scopeFilter(query), 'postedAt', query);
+  if (query.workspace) ledgerFilter.ledgerCategory = query.workspace === 'CASH_FLOW' ? 'TRANSACTION' : 'SETTLEMENT_ACTIVITY';
+  const feesOnly = query.workspace === 'CASH_FLOW' && query.sourceKind === 'FEE';
   const feeFilter = withDateRange(scopeFilter(query), 'postedAt', query);
   const feeCollection = MarketplaceFeeLine.collection.name;
   const c = movementClassifications();
@@ -317,7 +319,7 @@ function movementPipeline(query = {}) {
       }),
     },
     { $addFields: { reconciliationStatus: reconciliationExpression() } },
-    {
+    ...(!query.workspace || feesOnly ? [{
       $unionWith: {
         coll: feeCollection,
         pipeline: [
@@ -331,7 +333,7 @@ function movementPipeline(query = {}) {
           { $addFields: { reconciliationStatus: reconciliationExpression() } },
         ],
       },
-    },
+    }] : []),
     {
       $addFields: {
         txTypeUpper: UPPER_TRIM('$transactionType'),
@@ -348,6 +350,7 @@ function movementPipeline(query = {}) {
       },
     },
   ];
+  if (feesOnly) stages.push({ $match: { sourceKind: 'FEE' } });
   if (query.status) stages.push({ $match: { reconciliationStatus: query.status } });
   stages.push({
     $facet: {
@@ -383,6 +386,7 @@ function movementPipeline(query = {}) {
             settlementAdsAmount: sumIf(c.isSetAds),
             settlementOtherAmount: sumIf(c.isSetOther),
             unlinkedCount: sumIf({ $eq: ['$reconciliationStatus', 'UNLINKED'] }, 1),
+            needsReviewCount: sumIf({ $eq: ['$reconciliationStatus', 'NEEDS_REVIEW'] }, 1),
           },
         },
         { $sort: { _id: 1 } },
@@ -566,6 +570,7 @@ function emptyCurrencySummary(currency) {
 
 async function importErrorCount(query = {}) {
   const filter = withDateRange(scopeFilter(query), 'createdAt', query);
+  if (query.workspace) filter.sourceType = query.workspace === 'CASH_FLOW' ? 'TRANSACTIONS' : 'SETTLEMENTS';
   filter.status = { $in: ['FAILED', 'PARTIAL_FAILED'] };
   const [result] = await FinanceImportBatch.aggregate([
     { $match: filter },
@@ -578,7 +583,7 @@ async function getCashFlow(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const [movementResult, settlementData, errors] = await Promise.all([
     MarketplaceSettlementLedgerLine.aggregate(movementPipeline(query)),
-    settlementSummary(query),
+    query.workspace === 'CASH_FLOW' ? {} : settlementSummary(query),
     importErrorCount(query),
   ]);
   const movement = movementResult?.[0] || {
