@@ -133,19 +133,17 @@ const Order = require('../../order/models/order.model');
 
 ## Useful Commands
 
-Run all tests:
+For a focused regression, run `npm test -- --runTestsByPath path/to/file.test.js`. For module work, choose one of these examples.
 
 ```bash
-npm run test:full
+npm run test:modules -- finance
+npm run test:modules -- shipment integration
+npm run test:modules -- integration --listTests
 ```
 
-Run tests related to changed source files, then the required boundary and API checks:
+Use exact folder names from `src/modules`. This includes tests under both `tests/<module>/` and `src/modules/<module>/`. Add relevant consumer or end-to-end suites for changes across boundaries. See [test selection](AGENTS.md#testing-and-verification).
 
-```bash
-npm run test:changed -- src/modules/finance/services/financeImport.service.js
-npm run test:architecture -- --runInBand
-npm run api:contracts:check
-```
+Use `npm run test:changed -- path/to/source.js` to investigate transitive dependencies. Use `npm run test:full` for an explicit full run.
 
 Investigate a suite that leaves handles open; do not use `--forceExit` as a permanent workaround:
 
