@@ -1,6 +1,14 @@
 require('./loadEnv');
 const Joi = require('joi');
 
+const poolRoles = ['api', 'worker', 'scheduler'];
+const poolOverrides = {};
+for (const role of poolRoles) {
+  const prefix = 'MONGODB_' + role.toUpperCase();
+  poolOverrides[prefix + '_MIN_POOL_SIZE'] = Joi.number().integer().min(0);
+  poolOverrides[prefix + '_MAX_POOL_SIZE'] = Joi.number().integer().positive();
+  poolOverrides[prefix + '_MAX_IDLE_TIME_MS'] = Joi.number().integer().min(0);
+}
 
 const schema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
@@ -43,6 +51,7 @@ const schema = Joi.object({
   WASABI_MAX_ASSET_BYTES: Joi.number().integer().min(1).max(2 * 1024 * 1024 * 1024).default(2 * 1024 * 1024 * 1024),
   BOOTSTRAP_ADMIN_EMAIL: Joi.string().email().optional(),
   BOOTSTRAP_ADMIN_PASSWORD: Joi.string().min(8).optional(),
+  ...poolOverrides,
   MONGODB_MAX_POOL_SIZE: Joi.number().integer().positive(),
   MONGODB_MAX_IDLE_TIME_MS: Joi.number().integer().min(0),
   MONGODB_POOL_METRICS_ENABLED: Joi.boolean().default(true),
@@ -93,8 +102,22 @@ if (error) {
   throw new Error(`Environment validation failed: ${error.details.map((detail) => detail.message).join(', ')}`);
 }
 
-const local = value.NODE_ENV === 'development';
-const scheduler = value.RUNTIME_ROLE === 'scheduler';
+function mongoPoolOptions(env) {
+  const role = env.RUNTIME_ROLE;
+  const prefix = 'MONGODB_' + role.toUpperCase();
+  const override = key => poolRoles.includes(role) ? env[prefix + '_' + key] : undefined;
+  const local = env.NODE_ENV === 'development';
+  const api = role === 'api' && env.NODE_ENV === 'production';
+  const scheduler = role === 'scheduler';
+  const minPoolSize = override('MIN_POOL_SIZE') ?? (api ? 1 : 0);
+  const maxPoolSize = override('MAX_POOL_SIZE') ?? env.MONGODB_MAX_POOL_SIZE ?? (local ? 5 : scheduler ? 10 : 20);
+  const maxIdleTimeMS = override('MAX_IDLE_TIME_MS') ?? env.MONGODB_MAX_IDLE_TIME_MS
+    ?? (api ? 300000 : local || scheduler ? 60000 : 120000);
+  if (minPoolSize > maxPoolSize) {
+    throw new Error('Environment validation failed: ' + prefix + '_MIN_POOL_SIZE exceeds the effective maximum');
+  }
+  return { minPoolSize, maxPoolSize, maxIdleTimeMS };
+}
 
 module.exports = {
   env: value.NODE_ENV,
@@ -151,8 +174,7 @@ module.exports = {
   },
   database: {
     uri: value.MONGODB_URI,
-    maxPoolSize: value.MONGODB_MAX_POOL_SIZE ?? (local ? 5 : scheduler ? 10 : 20),
-    maxIdleTimeMS: value.MONGODB_MAX_IDLE_TIME_MS ?? (local || scheduler ? 60000 : 120000),
+    ...mongoPoolOptions(value),
     poolMetricsEnabled: value.MONGODB_POOL_METRICS_ENABLED,
   },
   referenceCacheEnabled: value.REFERENCE_CACHE_ENABLED,

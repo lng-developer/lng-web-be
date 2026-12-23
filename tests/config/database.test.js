@@ -11,15 +11,19 @@ const config = require('../../src/config');
 const { connectDatabase, disconnectDatabase, initializeModels } = require('../../src/config/database');
 
 describe('database startup', () => {
-  test('bounds the Mongo connection pool used by the API process', async () => {
-    await connectDatabase();
-
-    expect(mongoose.connect).toHaveBeenCalledWith(config.database.uri, expect.objectContaining({
-      maxPoolSize: 20,
-      minPoolSize: 0,
-      maxIdleTimeMS: 120000,
-      serverSelectionTimeoutMS: 10000,
-    }));
+  test('passes the selected runtime pool limits to Mongoose', async () => {
+    const pool = jest.replaceProperty(config, 'database', {
+      ...config.database, minPoolSize: 1, maxPoolSize: 20, maxIdleTimeMS: 300000,
+    });
+    try {
+      await connectDatabase();
+      expect(mongoose.connect).toHaveBeenCalledWith(config.database.uri, expect.objectContaining({
+        minPoolSize: 1, maxPoolSize: 20, maxIdleTimeMS: 300000, maxConnecting: 2,
+        serverSelectionTimeoutMS: 10000,
+      }));
+    } finally {
+      pool.restore();
+    }
   });
 
   test('detaches pool monitoring after failed startup and shutdown, without duplicate listeners', async () => {
