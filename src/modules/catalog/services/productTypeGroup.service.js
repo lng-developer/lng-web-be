@@ -3,6 +3,7 @@ const productTypeGroupRepository = require('../repositories/productTypeGroup.rep
 const { recordStatuses } = require('../constants/catalog.constants');
 const { toProductTypeGroupDto, toPaginatedResponse } = require('../dtos/catalog.dto');
 const { conflict, mapDuplicate, notFound } = require('./catalogError.helpers');
+const { catalog, invalidateCatalog } = require('./catalogCache');
 
 async function assertProductTypeGroupActive(productTypeGroupId) {
   assertValidObjectId(productTypeGroupId, 'productTypeGroupId');
@@ -13,13 +14,16 @@ async function assertProductTypeGroupActive(productTypeGroupId) {
 }
 
 async function listProductTypeGroups(query = {}) {
-  const result = await productTypeGroupRepository.list(query);
-  return toPaginatedResponse(result, toProductTypeGroupDto);
+  return catalog.read(['groups', query], async () => (
+    toPaginatedResponse(await productTypeGroupRepository.list(query), toProductTypeGroupDto)
+  ));
 }
 
 async function createProductTypeGroup(payload) {
   try {
-    return toProductTypeGroupDto(await productTypeGroupRepository.create(payload));
+    const group = await productTypeGroupRepository.create(payload);
+    await invalidateCatalog();
+    return toProductTypeGroupDto(group);
   } catch (error) {
     await mapDuplicate(error, 'Product type group code already exists');
   }
@@ -30,6 +34,7 @@ async function updateProductTypeGroup(groupId, patch) {
   try {
     const group = await productTypeGroupRepository.update(groupId, patch);
     if (!group) throw notFound('Product type group not found');
+    await invalidateCatalog();
     return toProductTypeGroupDto(group);
   } catch (error) {
     await mapDuplicate(error, 'Product type group code already exists');

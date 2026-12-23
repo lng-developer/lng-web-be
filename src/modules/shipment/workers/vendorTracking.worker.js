@@ -37,7 +37,7 @@ function classifyError(err, attempt) {
 }
 
 async function processTrackingCheck(job, jobToken) {
-  const settings = await settingsService.get();
+  const settings = await settingsService.get({ scheduleOnly: true });
   if (!settings.enabled) return { outcome: 'PAUSED' };
   const id = job.data.vendorSubmissionId;
   const token = randomUUID();

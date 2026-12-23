@@ -43,6 +43,9 @@ const schema = Joi.object({
   WASABI_MAX_ASSET_BYTES: Joi.number().integer().min(1).max(2 * 1024 * 1024 * 1024).default(2 * 1024 * 1024 * 1024),
   BOOTSTRAP_ADMIN_EMAIL: Joi.string().email().optional(),
   BOOTSTRAP_ADMIN_PASSWORD: Joi.string().min(8).optional(),
+  MONGODB_MAX_POOL_SIZE: Joi.number().integer().positive(),
+  MONGODB_MAX_IDLE_TIME_MS: Joi.number().integer().min(0),
+  MONGODB_POOL_METRICS_ENABLED: Joi.boolean().default(true),
   MONGODB_URI: Joi.string()
     .trim()
     .pattern(/^mongodb(\+srv)?:\/\/\S+$/)
@@ -52,6 +55,7 @@ const schema = Joi.object({
     }),
   DASHBOARD_PROJECTION_MODE: Joi.string().valid('off', 'shadow', 'read').default('off'),
   REDIS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
+  REFERENCE_CACHE_ENABLED: Joi.boolean().default(true),
   REDIS_HOST: Joi.string().hostname().default('127.0.0.1'),
   REDIS_PORT: Joi.number().port().default(6379),
   REDIS_PASSWORD: Joi.string().allow('').default(''),
@@ -88,6 +92,9 @@ const { value, error } = schema.validate(process.env, {
 if (error) {
   throw new Error(`Environment validation failed: ${error.details.map((detail) => detail.message).join(', ')}`);
 }
+
+const local = value.NODE_ENV === 'development';
+const scheduler = value.RUNTIME_ROLE === 'scheduler';
 
 module.exports = {
   env: value.NODE_ENV,
@@ -144,7 +151,11 @@ module.exports = {
   },
   database: {
     uri: value.MONGODB_URI,
+    maxPoolSize: value.MONGODB_MAX_POOL_SIZE ?? (local ? 5 : scheduler ? 10 : 20),
+    maxIdleTimeMS: value.MONGODB_MAX_IDLE_TIME_MS ?? (local || scheduler ? 60000 : 120000),
+    poolMetricsEnabled: value.MONGODB_POOL_METRICS_ENABLED,
   },
+  referenceCacheEnabled: value.REFERENCE_CACHE_ENABLED,
   redis: {
     enabled: value.REDIS_ENABLED,
     host: value.REDIS_HOST,

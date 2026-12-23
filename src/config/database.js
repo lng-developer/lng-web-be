@@ -1,20 +1,38 @@
 const mongoose = require('mongoose');
 const config = require('./index');
+const { monitorMongoPool } = require('./mongoPoolMetrics');
 
-async function connectDatabase() {
+let stopPoolMonitor;
+
+async function connectDatabase({ monitorPool = false } = {}) {
   mongoose.set('strictQuery', true);
 
-  await mongoose.connect(config.database.uri, {
+  const connecting = mongoose.connect(config.database.uri, {
     autoIndex: config.env !== 'production',
-    maxPoolSize: 20,
+    maxPoolSize: config.database.maxPoolSize,
+    maxIdleTimeMS: config.database.maxIdleTimeMS,
     minPoolSize: 0,
     serverSelectionTimeoutMS: 10000,
   });
 
-  return mongoose.connection;
+  // Subscribe before the driver's initial handshake opens the first pooled connection.
+  const client = monitorPool && mongoose.connection.getClient();
+  if (client && !stopPoolMonitor) {
+    stopPoolMonitor = monitorMongoPool(client, config.runtime.role, config.database.maxPoolSize);
+  }
+  try {
+    await connecting;
+    return mongoose.connection;
+  } catch (error) {
+    stopPoolMonitor?.();
+    stopPoolMonitor = undefined;
+    throw error;
+  }
 }
 
 async function disconnectDatabase() {
+  stopPoolMonitor?.();
+  stopPoolMonitor = undefined;
   await mongoose.disconnect();
 }
 
