@@ -46,11 +46,22 @@ test('does not report a partial key count as complete', async () => {
 });
 
 test('counts queue jobs using read-only commands', async () => {
-  const pipeline = { llen: jest.fn(), zcard: jest.fn(), exec: jest.fn().mockResolvedValue(
-    [2, 1, 3, 4, 5, 6, 0].map(count => [null, count])
+  const pipeline = { llen: jest.fn(), zcard: jest.fn(), zcount: jest.fn(), eval_ro: jest.fn(), exec: jest.fn().mockResolvedValue(
+    [2, 1, 3, 4, 5, 6, 0, 2, 1, [12345, 1, 3]].map(count => [null, count])
   ) };
   const redis = { scan: jest.fn().mockResolvedValue(['0', ['bull:orders:meta']]), pipeline: () => pipeline };
-  expect(await collectQueueMetrics(redis)).toEqual([{ name: 'orders', wait: 2, active: 1, prioritized: 3, delayed: 4, completed: 5, failed: 6, paused: 0 }]);
+  expect(await collectQueueMetrics(redis)).toEqual([{
+    name: 'orders', wait: 2, active: 1, prioritized: 3, delayed: 4, completed: 5, failed: 6, paused: 0,
+    failed24h: 2, overdue: 1, oldestActiveMs: 12345, lockless: 1, stalled: 3,
+  }]);
+  const now = pipeline.eval_ro.mock.calls[0][5];
+  expect(pipeline.zcount).toHaveBeenCalledWith('bull:orders:failed', now - 86400000, '+inf');
+  expect(pipeline.zcount).toHaveBeenCalledWith('bull:orders:delayed', '-inf', (now + 1) * 4096 - 1);
+  expect(pipeline.eval_ro.mock.calls[0].slice(1)).toEqual([
+    2, 'bull:orders:active', 'bull:orders:events', 'bull:orders:', now, now - 60000,
+  ]);
+  pipeline.exec.mockResolvedValueOnce([...Array(9).fill([null, 1]), [null, [-1, -1, -1]]]);
+  expect((await collectQueueMetrics(redis))[0]).toMatchObject({ oldestActiveMs: null, lockless: null, stalled: null });
   expect(pipeline.llen).toHaveBeenCalledWith('bull:orders:wait');
   expect(pipeline.zcard).toHaveBeenCalledWith('bull:orders:failed');
 });

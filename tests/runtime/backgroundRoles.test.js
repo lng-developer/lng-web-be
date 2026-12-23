@@ -1,4 +1,8 @@
 const mockDisconnectDatabase = jest.fn();
+const mockStartMetrics = jest.fn(() => () => {});
+jest.mock('../../src/config/redisCacheMetrics', () => ({
+  startRedisCacheMetrics: (...args) => mockStartMetrics(...args),
+}));
 const mockDisconnectRedis = jest.fn();
 const mockConnectRedis = jest.fn();
 const mockConnectDatabase = jest.fn();
@@ -121,6 +125,12 @@ test.each([
   expect(mockStartScheduler).toHaveBeenCalledTimes(Number(scheduler));
   await shutdown('test');
   expect(mockDetachListener).toHaveBeenCalledTimes(Number(http));
+});
+
+test('turning off reference caching preserves scheduler and queue monitoring', async () => {
+  const { shutdown } = await boot('scheduler', { referenceCacheEnabled: false });
+  expect(mockStartMetrics.mock.calls.at(-1)[1]).toBe('scheduler');
+  await shutdown();
 });
 
 test('combined mode retains Mongo-only startup', async () => {

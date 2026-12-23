@@ -85,6 +85,10 @@ Each runtime logs `reference_cache_metrics` once per minute for caches with read
 
 The administrator Monitoring health page reads `GET /api/system/runtime-metrics` every minute. MongoDB, cache and Redis snapshots expire after 180 seconds. The scheduler also samples BullMQ queue counts using read-only Redis commands. Completed and failed counts reflect the jobs retained in Redis. Missing samples mean telemetry is unavailable, and do not prove a process has stopped. Runtime metrics require a global ADMIN or SUPER_ADMIN role.
 
+The responding API selects its own blue/green slot. Each role publishes a heartbeat independently of reference caching. Samples from another PID are discarded. A delayed or missing heartbeat is a telemetry warning, not a process diagnosis. The cache hit rate uses only the current minute of samples.
+
+Queue totals are retained Redis records. Failed in 24h counts retained failures by finish time. Overdue counts delayed jobs whose due time has arrived. Active age uses the oldest processedOn. Missing locks are checked separately from distinct jobs with stalled events in the last minute. Sampling is read-only (Redis 7+ EVAL_RO), capped at 128 active jobs and 2,048 events per queue. Unavailable or over-budget measurements are shown as unknown.
+
 ## First Admin
 
 Seed baseline RBAC and the bootstrap admin:

@@ -40,6 +40,40 @@ async function collectRedisMetrics(redis) {
   };
 }
 
+// BullMQ's stalled set includes healthy active jobs. Count distinct jobs with
+// actual stalled events in the past minute, and sample active locks atomically.
+const activityScript = `
+  local ids = redis.call('LRANGE', KEYS[1], 0, 128)
+  local oldest, lockless = 0, 0
+  if #ids > 128 then
+    oldest, lockless = -1, -1
+  else
+    for _, id in ipairs(ids) do
+      if string.sub(id, 1, 2) ~= '0:' then
+        local key = ARGV[1] .. id
+        local started = tonumber(redis.call('HGET', key, 'processedOn'))
+        if not started then oldest = -1
+        elseif oldest >= 0 then oldest = math.max(oldest, tonumber(ARGV[2]) - started) end
+        if redis.call('EXISTS', key .. ':lock') == 0 then lockless = lockless + 1 end
+      end
+    end
+  end
+  local events = redis.call('XRANGE', KEYS[2], ARGV[3], '+', 'COUNT', 2049)
+  if #events > 2048 then return {oldest, lockless, -1} end
+  local seen, stalled = {}, 0
+  for _, row in ipairs(events) do
+    local event, id
+    for i = 1, #row[2], 2 do
+      if row[2][i] == 'event' then event = row[2][i+1] end
+      if row[2][i] == 'jobId' then id = row[2][i+1] end
+    end
+    if event == 'stalled' and id and not seen[id] then
+      seen[id], stalled = true, stalled + 1
+    end
+  end
+  return {oldest, lockless, stalled}
+`;
+
 async function collectQueueMetrics(redis) {
   const names = new Set();
   let cursor = '0';
@@ -55,26 +89,44 @@ async function collectQueueMetrics(redis) {
   if (names.size > 200) return null;
   const fields = ['wait', 'active', 'prioritized', 'delayed', 'completed', 'failed', 'paused'];
   const pipeline = redis.pipeline();
-  for (const name of names) for (const field of fields) {
-    const key = `bull:${name}:${field}`;
-    if (['wait', 'active', 'paused'].includes(field)) pipeline.llen(key);
-    else pipeline.zcard(key);
+  const now = Date.now();
+  for (const name of names) {
+    const prefix = `bull:${name}:`;
+    for (const field of fields) {
+      if (['wait', 'active', 'paused'].includes(field)) pipeline.llen(prefix + field);
+      else pipeline.zcard(prefix + field);
+    }
+    pipeline.zcount(prefix + 'failed', now - 86400000, '+inf');
+    pipeline.zcount(prefix + 'delayed', '-inf', (now + 1) * 4096 - 1);
+    pipeline.eval_ro(activityScript, 2, prefix + 'active', prefix + 'events', prefix, now, now - 60000);
   }
   const result = await readMetric(pipeline.exec());
   let index = 0;
-  return [...names].map(name => ({
-    name,
-    ...Object.fromEntries(fields.map(field => {
-      const [error, count] = result[index++];
-      return [field, error ? null : count];
-    })),
-  }));
+  function next() {
+    const [error, value] = result[index++];
+    return error ? null : value;
+  }
+  return [...names].map(name => {
+    const row = Object.fromEntries(fields.map(field => [field, next()]));
+    const failed24h = next();
+    const overdue = next();
+    const [age, lockless, stalled] = next() || [];
+    return {
+      name, ...row, failed24h, overdue,
+      oldestActiveMs: row.active && age >= 0 ? age : null,
+      lockless: lockless >= 0 ? lockless : null,
+      stalled: stalled >= 0 ? stalled : null,
+    };
+  });
 }
 
 function startRedisCacheMetrics(redis, role) {
   let running = false;
   let stopped = false;
+  const heartbeat = () => publishSnapshot('runtime', role, { pid: process.pid });
+  heartbeat();
   const timer = setInterval(async () => {
+    heartbeat();
     publishSnapshot('cache', role, reportCacheReads(role));
     if (running || stopped || !['scheduler', 'combined'].includes(role)) return;
     running = true;
