@@ -307,6 +307,17 @@ describe('financeSnapshot.service', () => {
     },
   };
 
+  test('refund preview requires a matching finance snapshot and scoped write access', async () => {
+    const auth = { scopes: [{ scopeType: 'shop', scopeId: 'shop-a', permissions: ['FINANCE:WRITE'] }] };
+    repository.findByOrderItem.mockResolvedValue({ shopId: 'shop-a' });
+    await expect(service.assertVendorRefundAccess(orderItemId, 'shop-a', auth)).resolves.toBeUndefined();
+    await expect(service.assertVendorRefundAccess(orderItemId, 'shop-b', auth)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.assertVendorRefundAccess(orderItemId, 'shop-a', { permissions: ['FINANCE:READ'] }))
+      .rejects.toMatchObject({ statusCode: 403 });
+    repository.findByOrderItem.mockResolvedValueOnce(null);
+    await expect(service.assertVendorRefundAccess(orderItemId, 'shop-a', auth)).rejects.toMatchObject({ statusCode: 403 });
+  });
+
   describe('shipped vendor rematch', () => {
     const charge = { currency: 'USD', totalAmount: 770, allocation: { vendorOrderId: 'old' } };
     const input = { expectedAmount: 770, currency: 'USD', shipmentId: 'shipment' };
@@ -333,6 +344,32 @@ describe('financeSnapshot.service', () => {
       const actual = { ...next, actualVendorTotalAmount: 900 };
       expect(calculateSnapshotFinancials(actual).profitBeforeAdsAmount).toBe(1578 - retained);
       expect(calculateSnapshotFinancials({ ...actual, ...calculateSnapshotFinancials(actual) }).effectiveFulfillmentCostAmount).toBe(900 + retained);
+    });
+
+    test.each([
+      [false, 0, 'current', false], [true, 100, 'current', false],
+      [true, 0, 'stale', false], [true, 0, 'current', true],
+    ])('reviewed refund confirmed=%s extra=%i revision=%s allows rematch=%s', async (confirmed, extra, version, allowed) => {
+      const capturedAt = new Date('2026-12-20T12:00:00.000Z');
+      const review = { originalAmount: 1270, refundAmount: 500, confirmed, reason: 'private', actorId: 'operator' };
+      const allocation = { ...charge.allocation, cancellationRefundHistory: [review] };
+      const snapshot = { actualVendorTotalAmount: 770, actualVendorCurrency: 'USD', currency: 'USD',
+        actualVendorCapturedAt: capturedAt, actualVendorSource: 'MANUAL_VENDOR_REFUND', actualVendorAllocation: allocation };
+      repository.findByOrderItem.mockResolvedValueOnce(snapshot);
+      const { toFinanceSnapshotDto } = require('../../../src/modules/finance/dtos/financeSnapshot.dto');
+      const dto = toFinanceSnapshotDto(snapshot).actualVendorCost;
+      expect(dto.refundReview).toEqual({ confirmed, originalAmount: 1270, refundAmount: 500 });
+      expect(dto.allocation).not.toHaveProperty('cancellationRefundHistory');
+      const call = service.releaseVendorCostForRematch(orderItemId,
+        { vendorCost: { ...charge, capturedAt, allocation, source: 'MANUAL_VENDOR_REFUND' } },
+        { ...input, refundAmount: extra, refundRevision: version === 'current' ? capturedAt.toISOString() : 'stale' },
+        writer, transactionSession);
+      if (allowed) {
+        await expect(call).resolves.toBe(770);
+      } else {
+        await expect(call).rejects.toMatchObject({ statusCode: 409 });
+        expect(repository.updateActualVendorCost).not.toHaveBeenCalled();
+      }
     });
 
     test('rejects unverified, excessive and stale refunds', async () => {

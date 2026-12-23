@@ -84,6 +84,11 @@ module.exports = Object.freeze({
       throw error;
     }
 
+    if (options.reviewOrderStatus) {
+      const rows = Array.isArray(result.json?.data) ? result.json.data : [result.json?.data || {}];
+      const matches = rows.filter(row => cleanString(row.order_name) === externalOrderId || cleanString(row.pw_order_id) === externalOrderId);
+      return { provider: 'PRINTWAY', externalOrderId, vendorOrderStatus: matches.length === 1 ? cleanString(matches[0].status) : '' };
+    }
     return normalizePrintwayTracking(externalOrderId, result.json || {});
   },
 });

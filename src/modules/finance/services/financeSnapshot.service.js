@@ -524,6 +524,12 @@ async function listFilterOptionsByQuery(query = {}) {
   return repository.listFilterOptions(query);
 }
 
+async function assertVendorRefundAccess(orderItemId, shopId, authContext) {
+  const snapshot = await repository.findByOrderItem(orderItemId);
+  if (!snapshot || String(snapshot.shopId) !== String(shopId)) throw forbidden();
+  financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.WRITE);
+}
+
 async function getSnapshotByOrderItem(orderItemId, authContext) {
   assertValidObjectId(orderItemId, 'orderItemId');
   const snapshot = await repository.findByOrderItem(orderItemId);
@@ -1054,6 +1060,17 @@ async function releaseVendorCostForRematch(orderItemId, submission, shipped, aut
   financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.WRITE);
   const { expectedAmount, currency, refundAmount, shipmentId } = shipped;
   const charge = submission.vendorCost;
+  const review = snapshot.actualVendorAllocation?.cancellationRefundHistory?.at(-1);
+  const submittedReview = charge?.allocation?.cancellationRefundHistory?.at(-1);
+  // A reviewed charge is already net. Never apply a second refund during rematch.
+  if (review || submittedReview || snapshot.actualVendorSource === 'MANUAL_VENDOR_REFUND'
+    || charge?.source === 'MANUAL_VENDOR_REFUND' || shipped.refundRevision) {
+    if (review?.confirmed !== true || submittedReview?.confirmed !== true || refundAmount !== 0
+      || review.originalAmount !== submittedReview.originalAmount || review.refundAmount !== submittedReview.refundAmount
+      || review.originalAmount - review.refundAmount !== expectedAmount
+      || !shipped.refundRevision || snapshot.actualVendorCapturedAt?.toISOString() !== shipped.refundRevision
+      || charge.capturedAt?.toISOString() !== shipped.refundRevision) throw conflictForRematch();
+  }
   if (!Number.isSafeInteger(expectedAmount) || !Number.isSafeInteger(refundAmount)
     || refundAmount < 0 || refundAmount > expectedAmount
     || snapshot.actualVendorTotalAmount !== expectedAmount || charge?.totalAmount !== expectedAmount
@@ -1085,7 +1102,7 @@ function conflictForRematch() {
   return appError('Verify the current single-item vendor charge and refund before rematching', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
 }
 
-async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost } = {}) {
+async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSource, replacesVendorOrderId, previousCost, authContext } = {}) {
   if ((replacesVendorOrderId || previousCost) && typeof persistSource !== 'function') {
     throw appError('Cost reconciliation requires a guarded submission write', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
   }
@@ -1093,12 +1110,16 @@ async function updateActualVendorCost(orderItemId, vendorCost = {}, { persistSou
   if (!item) return null;
   return withOrderGuard(item.orderId, async (session) => {
     if (persistSource && !await persistSource(session)) return null;
-    return applyActualVendorCost(orderItemId, vendorCost, { session }, { replacesVendorOrderId, previousCost });
+    return applyActualVendorCost(orderItemId, vendorCost, { session }, { replacesVendorOrderId, previousCost, authContext });
   });
 }
 
-async function applyActualVendorCost(orderItemId, vendorCost, options, { replacesVendorOrderId, previousCost }) {
+async function applyActualVendorCost(orderItemId, vendorCost, options, { replacesVendorOrderId, previousCost, authContext }) {
   let existingSnapshot = await repository.findByOrderItem(orderItemId, options);
+  if (authContext) {
+    if (!existingSnapshot) throw appError('Finance snapshot is unavailable', httpStatus.CONFLICT, errorCodes.CONFLICT_ERROR);
+    financeAccess.assertSnapshotAccess(existingSnapshot, authContext, financePermissions.WRITE);
+  }
   if (!existingSnapshot) {
     const { payload } = await buildSnapshotPayload(orderItemId, { system: true });
     existingSnapshot = await repository.upsertByOrderItem(orderItemId, payload, options);
@@ -1280,6 +1301,7 @@ module.exports = {
   calculateOrderPnl,
   calculateRevenue,
   getOrderSummary,
+  assertVendorRefundAccess,
   getSnapshotByOrderItem,
   exportSnapshotsCsv,
   listSnapshots,

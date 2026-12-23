@@ -70,6 +70,9 @@ function calculateSnapshotFinancials(snapshot = {}) {
     // Only explicit internal charges are additive; rate-card vendor components are replaced.
     internalCosts: (snapshot.costLines || []).filter(line => line.code === 'LNG_FULFILLMENT_FEE'),
   });
+  if (snapshot.actualVendorAllocation?.cancellationRefundHistory?.at(-1)?.confirmed === false && result.profitStatus === 'ACTUAL') {
+    result.profitStatus = 'ESTIMATED';
+  }
   // Old vendor charges belong to this item, independent of the new quote or actual charge.
   const retained = money(snapshot.retainedVendorCostAmount);
   if (retained && result.effectiveFulfillmentCostAmount != null) {

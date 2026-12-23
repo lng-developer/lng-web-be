@@ -19,6 +19,7 @@ const publicPort = {
   assertBeefulStock: service.assertBeefulStock,
   createBeefulOrder: service.createBeefulOrder,
   getBeefulSubmittedOrder: service.getBeefulSubmittedOrder,
+  getLenfulOrder: service.getLenfulOrder,
   filterAvailableVendorCostCenters: service.filterAvailableVendorCostCenters,
   assertTwinklprintStock: service.assertTwinklprintStock,
   resolveBurgerprintsCatalogSkus: service.resolveBurgerprintsCatalogSkus,

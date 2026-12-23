@@ -353,6 +353,7 @@ function persistSubmittedVendorCost(source) {
   return financePublic.updateActualVendorCost(source.orderItemId, source.vendorCost, {
     ...(source.cancelledVendorOrderId && { replacesVendorOrderId: source.cancelledVendorOrderId }),
     ...(source.previousCost && { previousCost: source.previousCost }),
+    ...(source.authContext && { authContext: source.authContext }),
     persistSource: (session) => repository.saveSubmittedVendorCost(source, session),
   });
 }
