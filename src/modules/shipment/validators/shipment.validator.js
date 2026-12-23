@@ -152,6 +152,17 @@ const recheckSelectedShipmentsSchema = Joi.object({
   shipmentIds: Joi.array().items(objectId.lowercase()).min(1).max(100).unique().required(),
 }).required();
 
+const recheckShipmentSchema = Joi.object({
+  refundReview: Joi.object({
+    adjustment: Joi.object({
+      revision: Joi.string().isoDate().required(),
+      refundAmount: Joi.number().strict().integer().min(0).max(Number.MAX_SAFE_INTEGER).required(),
+      confirmed: Joi.boolean().strict().required(),
+      reason: Joi.string().trim().max(1000).required(),
+    }),
+  }),
+});
+
 const trackingSyncConfigSchema = Joi.object({
   enabled: Joi.boolean().required(),
   intervalMinutes: Joi.number().integer().valid(5, 15, 30, 60).required(),
@@ -165,6 +176,7 @@ module.exports = {
   listWebhookLogsQuerySchema,
   listShipmentsQuerySchema,
   recheckSelectedShipmentsSchema,
+  recheckShipmentSchema,
   summaryQuerySchema,
   trackingSyncConfigSchema,
   marketplaceConfirmationSchema,

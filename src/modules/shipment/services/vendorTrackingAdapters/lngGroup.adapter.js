@@ -45,7 +45,7 @@ module.exports = Object.freeze({
     return normalizeVendorTrackingPayload(provider, payload);
   },
 
-  async fetchTrackingByExternalOrderId(externalOrderId, { credential, orderExternalOrderId, signal } = {}) {
+  async fetchTrackingByExternalOrderId(externalOrderId, { credential, orderExternalOrderId, signal, reviewOrderStatus } = {}) {
     const baseUrl = credential?.baseUrl;
     const token = credential?.accessToken;
     if (!baseUrl || !token) {
@@ -74,6 +74,12 @@ module.exports = Object.freeze({
       throw error;
     }
 
+    if (reviewOrderStatus) {
+      const order = payload.data || payload;
+      const reference = cleanString(order.externalOrderId);
+      if (!reference || (reference !== targetOrderId && reference !== externalOrderId)) throw new Error('LNG Group returned a different order');
+      return { provider: 'LNG_GROUP', externalOrderId: reference, vendorOrderStatus: cleanString(order.orderStatus || order.status) };
+    }
     return normalizeLngGroupTracking(externalOrderId, payload);
   },
 });

@@ -1,4 +1,4 @@
-const { calculateFinancials } = require('../../../src/modules/finance/services/financeCalculation.service');
+const { calculateFinancials, calculateSnapshotFinancials } = require('../../../src/modules/finance/services/financeCalculation.service');
 
 const input = (overrides = {}) => ({
   revenue: { customerPaidAmount: 9240, netRevenueAmount: 9240, currency: 'USD' },
@@ -9,6 +9,16 @@ const input = (overrides = {}) => ({
 });
 
 describe('canonical financial calculation', () => {
+  test('a provisional vendor cancellation refund leaves customer revenue unchanged and uses net vendor cost', () => {
+    const snapshot = { customerPaidAmount: 3000, feeAmount: 300, feeConfidence: 'ACTUAL', currency: 'USD',
+      totalCostAmount: 1110, estimatedCostCurrency: 'USD', actualVendorTotalAmount: 0, actualVendorCurrency: 'USD',
+      actualVendorAllocation: { cancellationRefundHistory: [{ confirmed: false }] } };
+    expect(calculateSnapshotFinancials(snapshot)).toMatchObject({ effectiveFulfillmentCostAmount: 0, profitBeforeAdsAmount: 2700, profitStatus: 'ESTIMATED' });
+    expect(calculateSnapshotFinancials({ ...snapshot, actualVendorTotalAmount: 310, refundAmount: 3000,
+      actualVendorAllocation: { cancellationRefundHistory: [{ confirmed: true }] } })).toMatchObject({
+      effectiveFulfillmentCostAmount: 310, profitBeforeAdsAmount: -610, profitStatus: 'ACTUAL',
+    });
+  });
   test('withholds foreign estimate and internal fee profit and variance', () => {
     const revenue = { customerPaidAmount: 2000, currency: 'EUR' };
     expect(calculateFinancials({ revenue, estimate: { totalAmount: 1500, currency: 'USD' } }))

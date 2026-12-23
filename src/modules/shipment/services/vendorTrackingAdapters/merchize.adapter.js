@@ -101,6 +101,31 @@ module.exports = Object.freeze({
       ? [{ code: '', external_number: reference, identifier }]
       : [{ code: vendorOrderCode, external_number: '', identifier: '' }];
 
+    const detailUrl = new URL(`${baseUrl.replace(/\/+$/, '')}/order/external/orders/list-orders-detail`);
+    if (options.reviewOrderStatus) {
+      const result = await requestJson(detailUrl, {
+        method: 'POST', token, ...(options.signal && { signal: options.signal }),
+        body: { orders: candidateOrders },
+      });
+      if (result.statusCode < 200 || result.statusCode >= 300 || result.json?.success === false) {
+        throw new Error('MERCHIZE order detail request failed');
+      }
+      const rows = Array.isArray(result.json?.data) ? result.json.data : [];
+      // For an exact reference the stored ID can be an import receipt, not the vendor order ID.
+      const matches = rows.filter(row => reference
+        ? row?.external_number === reference && row.identifier === identifier
+        : row?.code === vendorOrderCode && (!row.identifier || row.identifier === identifier)
+          && (externalOrderId === vendorOrderCode || row._id === externalOrderId));
+      const [row] = matches;
+      if (matches.length !== 1 || !cleanString(row.code) || (vendorOrderCode && row.code !== vendorOrderCode)) {
+        throw new Error('Merchize returned a different or ambiguous order');
+      }
+      return {
+        provider: 'MERCHIZE', externalOrderId,
+        vendorOrderStatus: cleanString(row.order_status || row.production_status || row.status),
+      };
+    }
+
     const trackingUrl = new URL(
       credential?.trackingEndpointUrl || `${baseUrl.replace(/\/+$/, '')}/order/external/orders/list-orders-tracking`,
     );
@@ -115,7 +140,6 @@ module.exports = Object.freeze({
     const trackingOk = result.statusCode >= 200 && result.statusCode < 300 && result.json?.success !== false;
     if (trackingOk && tracking.trackingNumber && tracking.vendorOrderCode) return tracking;
 
-    const detailUrl = new URL(`${baseUrl.replace(/\/+$/, '')}/order/external/orders/list-orders-detail`);
     let detailResult;
     try {
       detailResult = await requestJson(detailUrl, {
