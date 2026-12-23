@@ -1337,6 +1337,7 @@ async function recheckAuthorizedShipment(shipment, authContext, batch) {
 }
 
 async function reviewShippedVendorRefund(shipment, adjustment, authContext) {
+  if (!authContext || authContext.tokenType === 'EXTENSION') throw forbidden();
   if (!SUPPORTED_TRACKING_PROVIDERS.includes(shipment.provider) || shipment.status !== shipmentStatuses.SHIPPED) {
     throw conflict('Only shipped orders with supported vendor integrations are eligible');
   }
@@ -1344,9 +1345,15 @@ async function reviewShippedVendorRefund(shipment, adjustment, authContext) {
     scopeType: SHOP_SCOPE_TYPE, scopeId: String(shipment.shopId),
   })) throw forbidden();
 
+  const itemId = String(shipment.orderItemId);
+  const allowed = await orderPublic.personalSellerItemIds(authContext, shipmentPermissions.WRITE);
+  if (allowed !== undefined && !allowed.map(String).includes(itemId)) throw forbidden();
+  await require('../../finance/public').assertVendorRefundAccess(itemId, shipment.shopId, authContext);
+
   const submissionId = String(shipment.vendorSubmissionId);
   const submission = await vendorSubmissionPublic.getById(submissionId, undefined, { forTracking: true });
-  if (!submission || submission.provider !== shipment.provider || submission.status !== 'SUBMITTED'
+  if (!submission || String(submission.shopId) !== String(shipment.shopId)
+    || submission.provider !== shipment.provider || submission.status !== 'SUBMITTED'
     || String(submission.orderItemId) !== String(shipment.orderItemId)) {
     throw conflict('Vendor submission is no longer eligible for refund review');
   }
@@ -1357,8 +1364,12 @@ async function reviewShippedVendorRefund(shipment, adjustment, authContext) {
     key: trackingOrderKey(identity, submission.vendorExternalOrderId),
     waitForAdmission: true, vendorOrderCode: submission.vendorOrderCode, reviewOrderStatus: true,
   }, async tracking => {
+    if (tracking.provider !== identity.provider || tracking.externalOrderId !== identity.vendorExternalOrderId) {
+      throw conflict('Vendor order identity does not match the shipment');
+    }
     const current = await repository.findActiveByVendorSubmission(submissionId);
-    if (current?.status !== shipmentStatuses.SHIPPED || String(current._id) !== String(shipment._id)) {
+    if (current?.status !== shipmentStatuses.SHIPPED || String(current._id) !== String(shipment._id)
+      || String(current.orderItemId) !== itemId || String(current.shopId) !== String(shipment.shopId)) {
       throw conflict('Shipment is no longer eligible for refund review');
     }
     const refund = await vendorSubmissionPublic.reviewVendorRefund(submissionId, {

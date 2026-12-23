@@ -43,7 +43,11 @@ module.exports = Object.freeze({
       error.vendorMessage = body.message || null;
       throw error;
     }
-    if (reviewOrderStatus) return { provider: 'MERCHFOX', externalOrderId, vendorOrderStatus: cleanString(body.data?.status) };
+    if (reviewOrderStatus) {
+      const returnedId = cleanString(body.data?.id);
+      if (!returnedId || returnedId !== externalOrderId) throw new Error('Merchfox returned a different order');
+      return { provider: 'MERCHFOX', externalOrderId: returnedId, vendorOrderStatus: cleanString(body.data.status) };
+    }
     return normalizeMerchfoxTracking(externalOrderId, body);
   },
 });

@@ -1,3 +1,5 @@
+jest.mock('../../../src/modules/finance/public', () => ({ assertVendorRefundAccess: jest.fn() }));
+
 jest.mock('../../../src/modules/vendorSubmission/public', () => ({
   getById: jest.fn(),
   listTrackingSiblingIds: jest.fn(),
@@ -68,6 +70,7 @@ jest.mock('../../../src/modules/shipment/services/vendorTrackingAdapterRegistry.
 const vendorSubmissionPublic = require('../../../src/modules/vendorSubmission/public');
 const vendorPublic = require('../../../src/modules/vendor/public');
 const orderPublic = require('../../../src/modules/order/public');
+const financePublic = require('../../../src/modules/finance/public');
 const authPublic = require('../../../src/modules/auth/public');
 const notificationPublic = require('../../../src/modules/notification/public');
 const auditPublic = require('../../../src/modules/audit/public');
@@ -2378,6 +2381,19 @@ describe('shipment.service', () => {
     });
   });
 
+  test.each([{}, { adjustment: { refundAmount: 100 } }])('denies another seller before vendor refund lookup (%j)', async refundReview => {
+    const auth = { permissions: ['SHIPMENTS:WRITE', 'FINANCE:WRITE'], accountId: actorId };
+    repository.findById.mockResolvedValue({ ...shipment, status: 'SHIPPED', provider: 'MERCHIZE' });
+    authPublic.canAccessScope.mockReturnValue(true);
+    orderPublic.personalSellerItemIds.mockResolvedValueOnce(['other-item']);
+    await expect(service.recheckShipment(shipmentId, auth, { refundReview })).rejects.toMatchObject({ statusCode: 403 });
+    expect(vendorSubmissionPublic.getById).not.toHaveBeenCalled();
+    expect(vendorPublic.getVendorIntegrationAssignment).not.toHaveBeenCalled();
+    financePublic.assertVendorRefundAccess.mockRejectedValueOnce(Object.assign(new Error('Forbidden'), { statusCode: 403 }));
+    await expect(service.recheckShipment(shipmentId, auth, { refundReview })).rejects.toMatchObject({ statusCode: 403 });
+    expect(vendorPublic.getVendorIntegrationAssignment).not.toHaveBeenCalled();
+  });
+
   test.each(['TWINKLPRINT', 'MERCHIZE', 'PRINTWAY', 'MANGOTEE', 'LENFUL', 'MERCHFOX', 'LNG_GROUP', 'BURGERPRINTS', 'BEEFUL'])(
     '%s manual shipped refund review reuses tracking lookup without changing shipment',
     async provider => {
@@ -2400,9 +2416,13 @@ describe('shipment.service', () => {
     expect(vendorSubmissionPublic.reviewVendorRefund).toHaveBeenCalledWith(vendorSubmissionId, { ...tracking, vendorExternalOrderId: submittedSubmission.vendorExternalOrderId }, undefined, auth);
     expect(repository.updateStatusIfCurrent).not.toHaveBeenCalled();
     expect(repository.touchLastCheckedAtByVendorSubmission).not.toHaveBeenCalled();
+    expect(financePublic.assertVendorRefundAccess).toHaveBeenCalledWith(String(shipped.orderItemId), shipped.shopId, auth);
+    fetchTrackingByExternalOrderId.mockResolvedValueOnce({ ...tracking, externalOrderId: 'wrong-order' });
+    await expect(service.recheckShipment(shipmentId, auth, { refundReview: {} })).rejects.toMatchObject({ statusCode: 409 });
+    expect(vendorSubmissionPublic.reviewVendorRefund).toHaveBeenCalledTimes(1);
     authPublic.canAccessScope.mockReturnValue(false);
     await expect(service.recheckShipment(shipmentId, auth, { refundReview: {} })).rejects.toThrow();
-    expect(fetchTrackingByExternalOrderId).toHaveBeenCalledTimes(1);
+    expect(fetchTrackingByExternalOrderId).toHaveBeenCalledTimes(2);
   });
 
   test('vendor tracking recheck applies CANCELLED status when vendor cancelled production', async () => {

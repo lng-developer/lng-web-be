@@ -38,6 +38,7 @@ module.exports = Object.freeze({
     }
     if (reviewOrderStatus) {
       const order = await require('../../../vendor/public').getLenfulOrder(credential.vendorId, externalOrderId);
+      if (cleanString(order.orderNumber) !== externalOrderId) throw new Error('Lenful returned a different order');
       return {
         provider: 'LENFUL', externalOrderId,
         vendorOrderStatus: cleanString(order.status),

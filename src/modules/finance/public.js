@@ -10,6 +10,7 @@ const publicPort = {
     const result = await require('./services/monthlyRevenueTarget.service').getTarget(month, auth);
     return require('./dtos/monthlyRevenueTarget.dto').toMonthlyRevenueTargetDto(month, result);
   },
+  assertVendorRefundAccess: service.assertVendorRefundAccess,
   getSnapshotByOrderItem: service.getSnapshotByOrderItem,
   listFilterOptions: service.listFilterOptionsByQuery,
   listSnapshotsByOrderItemIds: service.listSnapshotsByOrderItemIds,

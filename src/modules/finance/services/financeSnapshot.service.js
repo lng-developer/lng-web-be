@@ -524,6 +524,12 @@ async function listFilterOptionsByQuery(query = {}) {
   return repository.listFilterOptions(query);
 }
 
+async function assertVendorRefundAccess(orderItemId, shopId, authContext) {
+  const snapshot = await repository.findByOrderItem(orderItemId);
+  if (!snapshot || String(snapshot.shopId) !== String(shopId)) throw forbidden();
+  financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.WRITE);
+}
+
 async function getSnapshotByOrderItem(orderItemId, authContext) {
   assertValidObjectId(orderItemId, 'orderItemId');
   const snapshot = await repository.findByOrderItem(orderItemId);
@@ -1054,6 +1060,17 @@ async function releaseVendorCostForRematch(orderItemId, submission, shipped, aut
   financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.WRITE);
   const { expectedAmount, currency, refundAmount, shipmentId } = shipped;
   const charge = submission.vendorCost;
+  const review = snapshot.actualVendorAllocation?.cancellationRefundHistory?.at(-1);
+  const submittedReview = charge?.allocation?.cancellationRefundHistory?.at(-1);
+  // A reviewed charge is already net. Never apply a second refund during rematch.
+  if (review || submittedReview || snapshot.actualVendorSource === 'MANUAL_VENDOR_REFUND'
+    || charge?.source === 'MANUAL_VENDOR_REFUND' || shipped.refundRevision) {
+    if (review?.confirmed !== true || submittedReview?.confirmed !== true || refundAmount !== 0
+      || review.originalAmount !== submittedReview.originalAmount || review.refundAmount !== submittedReview.refundAmount
+      || review.originalAmount - review.refundAmount !== expectedAmount
+      || !shipped.refundRevision || snapshot.actualVendorCapturedAt?.toISOString() !== shipped.refundRevision
+      || charge.capturedAt?.toISOString() !== shipped.refundRevision) throw conflictForRematch();
+  }
   if (!Number.isSafeInteger(expectedAmount) || !Number.isSafeInteger(refundAmount)
     || refundAmount < 0 || refundAmount > expectedAmount
     || snapshot.actualVendorTotalAmount !== expectedAmount || charge?.totalAmount !== expectedAmount
@@ -1284,6 +1301,7 @@ module.exports = {
   calculateOrderPnl,
   calculateRevenue,
   getOrderSummary,
+  assertVendorRefundAccess,
   getSnapshotByOrderItem,
   exportSnapshotsCsv,
   listSnapshots,

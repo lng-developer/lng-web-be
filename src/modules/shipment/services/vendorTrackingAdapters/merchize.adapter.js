@@ -110,12 +110,17 @@ module.exports = Object.freeze({
       if (result.statusCode < 200 || result.statusCode >= 300 || result.json?.success === false) {
         throw new Error('MERCHIZE order detail request failed');
       }
-      const row = matchingOrder(reference || vendorOrderCode, result.json || {}, vendorOrderCode);
-      if (vendorOrderCode && row.code && cleanString(row.code) !== vendorOrderCode) {
-        throw new Error('Merchize returned a different vendor order');
+      const rows = Array.isArray(result.json?.data) ? result.json.data : [];
+      const matches = rows.filter(row => reference
+        ? row?.external_number === reference && row.identifier === identifier
+        : row?.code === vendorOrderCode && (!row.identifier || row.identifier === identifier));
+      const [row] = matches;
+      if (matches.length !== 1 || !cleanString(row.code) || (vendorOrderCode && row.code !== vendorOrderCode)
+        || (/^[a-f0-9]{24}$/i.test(externalOrderId) && row._id !== externalOrderId)) {
+        throw new Error('Merchize returned a different or ambiguous order');
       }
       return {
-        provider: 'MERCHIZE', externalOrderId: reference || vendorOrderCode,
+        provider: 'MERCHIZE', externalOrderId,
         vendorOrderStatus: cleanString(row.order_status || row.production_status || row.status),
       };
     }

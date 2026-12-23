@@ -8,7 +8,7 @@ jest.mock('../../../src/modules/shipment/services/vendorTrackingAdapters/request
 const vendor = require('../../../src/modules/vendor/public');
 const requestJson = require('../../../src/modules/shipment/services/vendorTrackingAdapters/requestJson');
 const { getTrackingAdapter } = require('../../../src/modules/shipment/services/vendorTrackingAdapterRegistry.service');
-const credential = { vendorId: 'vendor', baseUrl: 'https://example.invalid', accessToken: 'test', apiKey: 'test', apiSecret: 'test' };
+const credential = { vendorId: 'vendor', metadata: { identifier: 'our-store' }, baseUrl: 'https://example.invalid', accessToken: 'test', apiKey: 'test', apiSecret: 'test' };
 const options = { credential, orderExternalOrderId: 'order', reviewOrderStatus: true };
 const review = provider => getTrackingAdapter(provider).fetchTrackingByExternalOrderId('order', options);
 
@@ -29,7 +29,7 @@ test('BeeFul and Lenful use their order APIs', async () => {
 
 test('Merchize reads order detail and does not call the tracking endpoint', async () => {
   requestJson.mockClear().mockResolvedValue({ statusCode: 200, json: { success: true, data: [{
-    external_number: 'order', order_status: 'cancelled_production', code: 'RM-1',
+    external_number: 'order', identifier: 'our-store', order_status: 'cancelled_production', code: 'RM-1',
   }] } });
   await expect(review('MERCHIZE')).resolves.toMatchObject({ vendorOrderStatus: 'cancelled_production' });
   expect(requestJson).toHaveBeenCalledTimes(1);
@@ -49,7 +49,7 @@ test('Printway only accepts an unambiguous matched order status', async () => {
 
 test.each([
   ['MANGOTEE', { status: true, data: { order_id: 'order', status: 'cancelled', tracking_status: 'shipped' } }, 'cancelled'],
-  ['MERCHFOX', { code: 0, data: { status: 'Refunded' } }, 'Refunded'],
+  ['MERCHFOX', { code: 0, data: { id: 'order', status: 'Refunded' } }, 'Refunded'],
   ['LNG_GROUP', { data: { externalOrderId: 'order', orderStatus: 'CANCELLED', shipment: { status: 'SHIPPED' } } }, 'CANCELLED'],
   ['BURGERPRINTS', { code: 200, data: { id: 'order', reference_id: 'order', state: 'cancelled' } }, 'cancelled'],
 ])('%s reads its order status without requiring a live tracking label', async (provider, payload, status) => {
@@ -63,4 +63,22 @@ test('MangoTee rejects a mismatched returned vendor order', async () => {
     data: { order_id: 'different', status: 'cancelled' },
   }) });
   await expect(review('MANGOTEE')).rejects.toThrow('different order');
+});
+
+test.each([{ identifier: 'other' }, { code: '' }, { code: 'OTHER' }, { external_number: 'other' }])(
+  'Merchize rejects mismatched order detail %j', async mismatch => {
+    const row = { external_number: 'order', identifier: 'our-store', code: 'RM-1', status: 'cancelled', ...mismatch };
+    requestJson.mockResolvedValueOnce({ statusCode: 200, json: { data: [row] } });
+    await expect(getTrackingAdapter('MERCHIZE').fetchTrackingByExternalOrderId('order',
+      { ...options, vendorOrderCode: 'RM-1' })).rejects.toThrow('different or ambiguous');
+  });
+
+test.each(['other', undefined])('Merchfox rejects an unverified id %s', async id => {
+  jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true, json: async () => ({ code: 0, data: { id, status: 'Refunded' } }) });
+  await expect(review('MERCHFOX')).rejects.toThrow('different order');
+});
+
+test('Lenful rejects a different order number', async () => {
+  vendor.getLenfulOrder.mockResolvedValueOnce({ orderNumber: 'another', status: 'Refunded' });
+  await expect(review('LENFUL')).rejects.toThrow('different order');
 });
