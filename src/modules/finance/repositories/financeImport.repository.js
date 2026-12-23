@@ -1006,13 +1006,13 @@ async function reconcileMissingAdsSpendToZero({
   return result?.modifiedCount || 0;
 }
 
-async function listUnassignedSellerAdsRows(query = {}) {
+async function listUnassignedSellerAdsRows(query = {}, offset) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 50, maxLimit: 100 });
   const filter = { sellerAttributionSource: 'UNASSIGNED' };
   if (query.advertiserAccountId) filter.advertiserAccountId = query.advertiserAccountId;
   const [items, total] = await Promise.all([
     AdsSpendDaily.find(filter).sort({ reportDate: -1, _id: -1 })
-      .skip(getPaginationOffset({ page, limit })).limit(limit).lean(),
+      .skip(offset ?? getPaginationOffset({ page, limit })).limit(limit).lean(),
     AdsSpendDaily.countDocuments(filter),
   ]);
   return toPaginatedResult({ items, total, page, limit });

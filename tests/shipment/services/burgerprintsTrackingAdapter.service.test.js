@@ -2,6 +2,18 @@ const adapter = require('../../../src/modules/shipment/services/vendorTrackingAd
 
 describe('BurgerPrints tracking adapter', () => {
   afterEach(() => { delete global.fetch; });
+  test.each([
+    [400, { message: 'Invalid order ID' }],
+    [422, { message: 'Invalid order' }],
+    [401, { message: 'Order not found' }],
+    [403, { code: 404 }],
+    [404, { code: 403 }],
+    [429, { code: 404 }],
+  ])('does not flag auth, validation or rate limiting as a missing order (%i)', async (status, body) => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status, json: async () => body });
+    await expect(adapter.fetchTrackingByExternalOrderId('B1', { credential: { accessToken: 'key' } }))
+      .rejects.toMatchObject({ vendorHttpStatus: status, vendorOrderNotFound: false });
+  });
   test('uses vendor ID and maps tracking', async () => {
     global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ code: 200, data: [{ tracking_code: '940013620855', tracking_carrier: 'usps', shipping_method: 'USPS Priority Mail', url: 'https://example.com/track' }] }) });
     const result = await adapter.fetchTrackingByExternalOrderId('B/1', { credential: { baseUrl: 'https://api.burgerprints.com/v2', accessToken: 'key' } });

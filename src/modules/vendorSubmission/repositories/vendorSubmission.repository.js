@@ -121,7 +121,7 @@ async function findById(submissionId) {
 
 // Polling needs vendor identity and BurgerPrints item allocation, not artwork or response history.
 const trackingFields = {
-  shopId: 1, orderId: 1, orderItemId: 1, status: 1, provider: 1,
+  shopId: 1, orderId: 1, orderItemId: 1, status: 1, provider: 1, submittedAt: 1,
   vendorExternalOrderId: 1, vendorOrderCode: 1,
   'payloadSnapshot.vendorProduct.vendor': 1,
   'payloadSnapshot.orderItem.externalOrderId': 1, 'payloadSnapshot.orderItem.quantity': 1,

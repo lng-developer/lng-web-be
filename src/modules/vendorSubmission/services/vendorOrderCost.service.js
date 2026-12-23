@@ -68,7 +68,7 @@ function memberSku(row, bundle) {
   return sku;
 }
 
-function buildBurgerprintsCosts(detail, members, externalId, reference, capturedAt, { lineIds, shareDuplicateShipping } = {}) {
+function buildBurgerprintsCosts(detail, members, externalId, reference, capturedAt, { lineIds, shareDuplicateShipping } = {}, substitution) {
   const currency = detail.currency;
   if (detail.id !== externalId || detail.reference_id !== reference || !/^[A-Z]{3}$/.test(currency ?? '')
     || !Array.isArray(detail.items) || detail.items.length !== members.length) {
@@ -106,7 +106,7 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
 
   const orderItemIds = members.map((row) => String(row.orderItemId)).sort();
   if (new Set(orderItemIds).size !== members.length) throw new Error('Ambiguous BurgerPrints order membership');
-  const allocation = { vendorOrderId: externalId, currency, basis: 'VENDOR_ITEM_DETAIL', orderItemIds };
+  const allocation = { vendorOrderId: externalId, currency, basis: 'VENDOR_ITEM_DETAIL', orderItemIds, ...substitution };
   const sharedShipping = new Map();
   for (const [key, group] of lines) {
     if (group.every(cost => isDeepStrictEqual(cost, group[0]))) continue;
@@ -122,7 +122,7 @@ function buildBurgerprintsCosts(detail, members, externalId, reference, captured
     const item = snapshot.orderItemSnapshot || snapshot.orderItem;
     const expectedCurrency = item?.price?.currency || item?.currency || snapshot.vendorCostCenter?.currency;
     if (expectedCurrency && expectedCurrency !== currency) throw new Error('BurgerPrints order currency mismatch');
-    const sku = memberSku(row, bundle);
+    const sku = substitution?.billedSku || memberSku(row, bundle);
     const key = lineKey(sku, Number(snapshot.fulfillQty ?? item?.quantity));
     const vendorLineId = lineIds?.[submissionId(row)];
     const group = lines.get(lineIds ? JSON.stringify([key, vendorLineId]) : key);
@@ -182,10 +182,14 @@ function buildBeefulCosts(detail, submission, members, capturedAt) {
 function buildOrderTotalCost(detail, submission, members, capturedAt) {
   const { provider, vendorExternalOrderId, payloadSnapshot } = submission;
   const merchize = provider === 'MERCHIZE';
-  const correctOrder = merchize
-    ? detail.external_number === payloadSnapshot.vendorClientOrderId && detail.code
-      && (!submission.vendorOrderCode || detail.code === submission.vendorOrderCode)
-    : String(detail.order_id) === vendorExternalOrderId;
+  const reference = payloadSnapshot.vendorClientOrderId;
+  let correctOrder = String(detail.order_id) === vendorExternalOrderId;
+  if (merchize) {
+    correctOrder = detail.matchedByCode
+      ? detail._id === vendorExternalOrderId && detail.code && detail.code === submission.vendorOrderCode
+        && (!detail.external_number || detail.external_number === reference) && matchesVendorItems(members, detail.items)
+      : detail.external_number === reference && detail.code && (!submission.vendorOrderCode || detail.code === submission.vendorOrderCode);
+  }
   if (!correctOrder || /^(cancelled|canceled|refunded)$/i.test(detail.order_status || detail.status)) {
     throw new Error('Vendor order detail does not match an active submission');
   }
@@ -219,6 +223,41 @@ function vendorIdFor(snapshot) {
   return String(vendor?.id || vendor?._id || '');
 }
 
+// A reviewed facility change applies to one paid line, never to the catalog or a future order.
+async function verifyBilledVariant(row, detail, billedCostCenterId) {
+  const centers = await vendorPublic.listActiveVendorCostCentersByIds([row.vendorCostCenterId, billedCostCenterId]);
+  const find = id => centers.find(center => String(center._id) === String(id));
+  const original = find(row.vendorCostCenterId);
+  const billed = find(billedCostCenterId);
+  const submittedSku = row.payloadSnapshot.vendorCostCenter?.sku;
+  if (!original || !billed || original === billed || !submittedSku || !billed.sku
+    || !original.standardSize || !original.standardColor || !row.vendorProductId
+    || original.sku !== submittedSku || original.sku === billed.sku
+    || String(original.vendorId) !== vendorIdFor(row.payloadSnapshot)
+    || String(original.vendorProductId) !== String(row.vendorProductId)
+    || original.currency !== detail.currency
+    || ['vendorId', 'vendorProductId', 'standardSize', 'standardColor', 'currency'].some(key =>
+      String(original[key]) !== String(billed[key]))) {
+    throw new Error('Unverified BurgerPrints billed variant');
+  }
+  return { submittedSku, billedSku: billed.sku, billedCostCenterId };
+}
+
+async function verifyRefundedOrder(row, previousId, credential) {
+  const prior = await repository.listCostBundle({ ...row, vendorExternalOrderId: previousId });
+  const old = prior[0];
+  if (prior.length !== 1 || old.status !== vendorSubmissionStatuses.CANCELLED
+    || previousId === row.vendorExternalOrderId || String(old.orderItemId) !== String(row.orderItemId)
+    || !old.payloadSnapshot?.vendorClientOrderId || vendorIdFor(old.payloadSnapshot) !== vendorIdFor(row.payloadSnapshot)) {
+    throw new Error('Unverified cancelled BurgerPrints order');
+  }
+  const receipt = await adapter.getAdapter(row.provider).fetchOrderDetail(previousId, { credential });
+  if (receipt.id !== previousId || receipt.reference_id !== old.payloadSnapshot.vendorClientOrderId
+    || !/^cancelled$/i.test(receipt.status) || !/^refunded$/i.test(receipt.payment_state)) {
+    throw new Error('Original BurgerPrints charge is not confirmed refunded');
+  }
+}
+
 async function syncSubmittedCosts(submission, members, options = {}) {
   const { provider, vendorExternalOrderId: externalId, payloadSnapshot: snapshot } = submission;
   const reference = snapshot?.vendorClientOrderId;
@@ -234,9 +273,12 @@ async function syncSubmittedCosts(submission, members, options = {}) {
     || (provider !== 'MANGOTEE' && row.payloadSnapshot?.vendorClientOrderId !== reference)
   ))) throw new Error('Vendor cost bundle needs reconciliation');
 
-  const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider);
+  const credential = await vendorPublic.getVendorIntegrationCredential(vendorId, provider, {
+    refreshIfExpiring: !options.preview,
+  });
   const detail = await adapter.getAdapter(provider).fetchOrderDetail(externalId, {
     credential, reference, vendorOrderCode: submission.vendorOrderCode || owner?.vendorOrderCode,
+    ...(provider === 'MERCHIZE' && submission.vendorOrderCode && { allowCodeLookup: true }),
     ...(options.allowPendingCost && { allowPendingCost: true }),
   });
   if (detail.pendingCost) {
@@ -254,12 +296,21 @@ async function syncSubmittedCosts(submission, members, options = {}) {
       throw new Error('Unverified vendor order membership');
     }
   }
-  const costs = provider === 'BURGERPRINTS' ? buildBurgerprintsCosts(detail, members, externalId, reference, now, options)
+  let substitution;
+  if (options.billedCostCenterId || (provider === 'BURGERPRINTS' && options.cancelledVendorOrderId)) {
+    if (provider !== 'BURGERPRINTS' || members.length !== 1 || !/^paid$/i.test(detail.payment_state)) {
+      throw new Error('Expected one paid BurgerPrints order item');
+    }
+    if (options.billedCostCenterId) substitution = await verifyBilledVariant(members[0], detail, options.billedCostCenterId);
+    if (options.cancelledVendorOrderId) await verifyRefundedOrder(members[0], options.cancelledVendorOrderId, credential);
+  }
+  const costs = provider === 'BURGERPRINTS' ? buildBurgerprintsCosts(detail, members, externalId, reference, now, options, substitution)
     : provider === 'BEEFUL' ? buildBeefulCosts(detail, submission, members, now)
       : buildOrderTotalCost(detail, submission, members, now);
   const fields = ['totalAmount', 'vendorBaseCostAmount', 'shippingAmount', 'taxAmount', 'currency'];
   for (const entry of costs) {
     const { row, cost } = entry;
+    if (provider === 'MERCHIZE' && detail.matchedByCode) cost.allocation.matchedByCode = true;
     if (options.cancelledVendorOrderId) cost.allocation = { ...cost.allocation, replacesVendorOrderId: options.cancelledVendorOrderId };
     if (row.vendorCost?.totalAmount == null || fields.every(key => (row.vendorCost[key] ?? null) === (cost[key] ?? null))) continue;
     const previous = row.submittedResponse?.data;
