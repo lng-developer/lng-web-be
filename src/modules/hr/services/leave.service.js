@@ -4,14 +4,18 @@ const { Readable } = require('stream');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
+const { getPaginationOffset, normalizePagination } = require('../../../shared/utils/pagination');
 const authPublic = require('../../auth/public');
 const auditPublic = require('../../audit/public');
 const notificationPublic = require('../../notification/public');
 const logger = require('../../../shared/utils/logger');
 const organizationPublic = require('../../organization/public');
 const {
+  editableLeaveRequestStatuses,
   hrAttendanceStatuses,
   hrEmployeeStatuses,
+  hrLeaveRequestStatuses,
+  hrLeaveReviewStatuses,
   hrLeaveTypes,
   hrRequestStatuses,
   hrTimePermissions,
@@ -24,7 +28,11 @@ const {
 } = require('../dtos/leave.dto');
 const profileRepository = require('../repositories/employeeProfile.repository');
 const repository = require('../repositories/leave.repository');
+const payrollRepository = require('../repositories/payroll.repository');
 const attendanceService = require('./attendance.service');
+const {
+  approvedWorkingDates, loadLeaveReviews, localDateKey, reviewedResult,
+} = require('./leaveReview.service');
 const { loadApprovalProfiles } = require('./requestApprovalProfiles.service');
 const scheduleResolver = require('./scheduleResolver.service');
 
@@ -186,9 +194,12 @@ function canCancelRequestAccess(request, authContext) {
   return isRequester(request, authContext) || canApproveRequest(request, authContext);
 }
 
-function requestCapabilities(request, authContext) {
-  const canApprove = request.status === hrRequestStatuses.PENDING && canActOnCurrentApprovalStep(request, authContext);
-  let canCancel = request.status === hrRequestStatuses.PENDING && isRequester(request, authContext);
+function requestCapabilities(request, authContext, review) {
+  const editable = editableLeaveRequestStatuses.includes(request.status);
+  const canDecide = (request.status === hrRequestStatuses.PENDING || review?.status === hrLeaveReviewStatuses.OVERDUE)
+    && canActOnCurrentApprovalStep(request, authContext);
+  const canEdit = editable && !review && isRequester(request, authContext);
+  let canCancel = editable && review?.status !== hrLeaveReviewStatuses.VOID && isRequester(request, authContext);
   const activeWorkingDates = (request.workingDateSnapshots || [])
     .filter(({ dateKey }) => !(request.refundedDateKeys || []).includes(dateKey));
   if (request.status === hrRequestStatuses.APPROVED && canApproveRequest(request, authContext)) {
@@ -198,12 +209,11 @@ function requestCapabilities(request, authContext) {
   }
   return {
     view: true,
-    edit: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext),
-    approve: canApprove,
-    reject: canApprove,
+    edit: canEdit,
+    approve: canDecide && (review?.canApprove ?? true),
+    reject: canDecide && review?.status !== hrLeaveReviewStatuses.VOID,
     cancel: canCancel,
-    attach: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext)
-      && hasGlobalPermission(authContext, [hrTimePermissions.LEAVE_WRITE]),
+    attach: canEdit && hasGlobalPermission(authContext, [hrTimePermissions.LEAVE_WRITE]),
     refund: request.status === hrRequestStatuses.APPROVED
       && request.leaveType === hrLeaveTypes.ANNUAL
       && canApproveRequest(request, authContext)
@@ -247,6 +257,15 @@ async function prepareRequest(payload, authContext = {}, excludeRequestId = null
     workDateKey,
     context: await scheduleResolver.resolveWorkContext({ profileId: toId(profile), workDateKey }),
   })));
+  const now = new Date();
+  const pastPeriods = [...new Set(
+    contexts
+      .filter(({ workDateKey, context }) => workDateKey < localDateKey(now, context?.workLocation?.timezone))
+      .map(({ workDateKey }) => workDateKey.slice(0, 7)),
+  )];
+  if (pastPeriods.length) {
+    await assertPayrollOpenForPeriods(pastPeriods);
+  }
   const workingDateSnapshots = [];
   for (const { workDateKey, context } of contexts) {
     if (context?.status === 'SCHEDULE_UNRESOLVED') {
@@ -316,22 +335,27 @@ async function previewRequest(payload, authContext = {}) {
   };
 }
 
-async function notifyLeaveAction(request, action = request.status) {
+async function notifyLeaveAction(request, action = request.status, reviewerId = null) {
   const requestId = toId(request);
-  const next = (request.approvalChain || [])
-    .filter((step) => step.status === 'PENDING')
-    .sort((left, right) => left.level - right.level)[0];
-  const recipientAccountId = action === hrRequestStatuses.PENDING
-    ? toId(next?.approverAccountId)
+  const needsChanges = action === hrLeaveRequestStatuses.CHANGES_REQUESTED;
+  const resubmitted = action === 'RESUBMITTED';
+  const awaitingApproval = action === hrRequestStatuses.PENDING || resubmitted;
+  const next = awaitingApproval ? currentApprovalStep(request) : null;
+  const recipientAccountId = awaitingApproval
+    ? toId(next?.approverAccountId) || reviewerId
     : toId(request.requesterSnapshot?.accountId || request.accountId);
   if (!recipientAccountId) return;
+  const revisionDate = needsChanges ? request.decision?.occurredAt : request.resubmittedAt;
+  const revision = revisionDate ? `:${new Date(revisionDate).toISOString()}` : '';
   await notificationPublic.notify({
     recipientAccountId,
     type: `LEAVE_${action}`,
-    title: action === hrRequestStatuses.PENDING ? 'Leave request awaiting approval' : `Leave request ${action.toLowerCase()}`,
-    message: `Leave request ${requestId} is ${action.toLowerCase()}.`,
+    title: needsChanges ? 'Leave request needs changes'
+      : awaitingApproval ? 'Leave request awaiting approval' : `Leave request ${action.toLowerCase()}`,
+    message: needsChanges && request.decision?.reason
+      ? request.decision.reason : `Leave request ${requestId} is ${action.toLowerCase()}.`,
     relatedResource: { type: 'leaveRequest', id: requestId },
-    deduplicationKey: `leave:${requestId}:${action}:${recipientAccountId}`,
+    deduplicationKey: `leave:${requestId}:${action}:${recipientAccountId}${revision}`,
   });
 }
 
@@ -434,14 +458,52 @@ async function createRequest(payload, authContext = {}) {
 async function updateRequest(requestId, payload, authContext = {}) {
   const current = await getRequestOrThrow(requestId);
   if (!isRequester(current, authContext)) throw forbidden();
-  if (current.status !== hrRequestStatuses.PENDING) throw conflict('Only pending leave requests can be updated');
-  const { draft, overlaps } = await prepareRequest(payload, authContext, requestId);
+  if (!editableLeaveRequestStatuses.includes(current.status)) {
+    throw conflict('Only pending or returned leave requests can be updated');
+  }
+  if (await reviewRequest(current)) throw conflict('Overdue leave requests can no longer be edited');
+  const { draft, overlaps, profile } = await prepareRequest(payload, authContext, requestId);
   if (overlaps.length) throw conflict('Leave request overlaps an existing request');
   const { attachments: _attachments, status: _status, ...patch } = draft;
-  const updated = await repository.updatePendingRequest(requestId, authContext.accountId, patch);
-  if (!updated) throw conflict('Leave request changed before update');
-  await recordLeaveAudit(updated, authContext.accountId, 'HR_LEAVE_REQUEST_UPDATED');
-  return toLeaveRequestDto(updated);
+
+  try {
+    if (current.status === hrLeaveRequestStatuses.CHANGES_REQUESTED) {
+      const originalScope = leaveAuditScope(current);
+      const newScope = leaveAuditScope(patch);
+      const sameScope = originalScope.scopeType === newScope.scopeType && originalScope.scopeId === newScope.scopeId;
+      const approvalChain = sameScope && current.approvalChain?.length
+        ? current.approvalChain.map(({ level, approverAccountId }) => (
+          { level, approverAccountId, status: hrRequestStatuses.PENDING }
+        ))
+        : await buildApprovalChain(profile);
+      const firstLevel = Math.min(...approvalChain.map(({ level }) => level));
+      const updated = await runTransaction(async (session) => {
+        const submitted = await repository.transitionRequest(requestId, current.status, {
+          ...patch,
+          status: hrRequestStatuses.PENDING,
+          approvalChain,
+          currentApprovalLevel: Number.isFinite(firstLevel) ? firstLevel : 1,
+          decision: null,
+          resubmittedAt: new Date(),
+        }, { session, expectedUpdatedAt: current.updatedAt });
+        if (!submitted) throw conflict('Leave request changed before update');
+        await recordLeaveAudit(
+          submitted, authContext.accountId, 'HR_LEAVE_REQUEST_RESUBMITTED', leaveMutationIdentity(submitted), { session },
+        );
+        return submitted;
+      });
+      await notifyLeaveAction(updated, 'RESUBMITTED', sameScope ? toId(current.decision?.actorId) : null);
+      return toLeaveRequestDto(updated);
+    }
+
+    const updated = await repository.updatePendingRequest(requestId, authContext.accountId, patch);
+    if (!updated) throw conflict('Leave request changed before update');
+    await recordLeaveAudit(updated, authContext.accountId, 'HR_LEAVE_REQUEST_UPDATED');
+    return toLeaveRequestDto(updated);
+  } catch (error) {
+    if (isDuplicateKey(error)) throw conflict('Leave request overlaps an existing request');
+    throw error;
+  }
 }
 
 function leaveScopeFilters(authContext, permissions, { snapshot = false } = {}) {
@@ -458,19 +520,21 @@ function leaveScopeFilters(authContext, permissions, { snapshot = false } = {}) 
   });
 }
 
-async function requestPage(result, authContext) {
+async function requestPage(result, authContext, reviews = null) {
   const snapshots = (result.items || []).map((request) => request.requesterSnapshot || {});
   const departmentIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.departmentId)).filter(Boolean))];
   const teamIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.teamId)).filter(Boolean))];
-  const [departments, teams, approvalProfiles] = await Promise.all([
+  const [departments, teams, approvalProfiles, activeReviews] = await Promise.all([
     organizationPublic.listDepartmentsByIds(departmentIds),
     organizationPublic.listTeamsByIds(teamIds),
     loadApprovalProfiles(result.items),
+    reviews || loadLeaveReviews(result.items || []),
   ]);
   const departmentsById = new Map(departments.map((department) => [toId(department), department]));
   const teamsById = new Map(teams.map((team) => [toId(team), team]));
   const page = toPaginatedLeaveRequestsDto(result, (request) => ({
-    capabilities: requestCapabilities(request, authContext),
+    capabilities: requestCapabilities(request, authContext, activeReviews.get(toId(request))),
+    review: activeReviews.get(toId(request)) || reviewedResult(request),
     approvalProfiles,
     requesterOrganization: {
       department: departmentsById.get(toId(request.requesterSnapshot?.departmentId)) || null,
@@ -480,26 +544,41 @@ async function requestPage(result, authContext) {
   return result.summary ? { ...page, summary: result.summary } : page;
 }
 
+async function readRequestPage(query, authContext) {
+  const { status } = query;
+  if ([...editableLeaveRequestStatuses, hrLeaveReviewStatuses.OVERDUE, hrLeaveReviewStatuses.VOID].includes(status)) {
+    const statuses = editableLeaveRequestStatuses.includes(status) ? [status] : editableLeaveRequestStatuses;
+    const candidates = await repository.listReviewCandidates(query, statuses);
+    const reviews = await loadLeaveReviews(candidates);
+    const matches = candidates.filter((item) => (reviews.get(toId(item))?.status || item.status) === status);
+    const { page, limit } = normalizePagination(query);
+    const offset = getPaginationOffset({ page, limit });
+    return requestPage({
+      items: matches.slice(offset, offset + limit),
+      pagination: { page, limit, total: matches.length },
+      summary: { total: matches.length, statusCounts: { [status]: matches.length } },
+    }, authContext, reviews);
+  }
+  return requestPage(await repository.listRequests(query), authContext);
+}
+
 async function listRequests(query = {}, authContext = {}) {
   if (query.own) {
     const profile = await getRequiredSelfProfile(authContext);
     const { own: _own, ...safeQuery } = query;
-    const result = await repository.listRequests({
+    return readRequestPage({
       ...safeQuery,
       profileId: toId(profile),
-    });
-    return requestPage(result, authContext);
+    }, authContext);
   }
 
   const permissions = [hrTimePermissions.LEAVE_READ, hrTimePermissions.LEAVE_APPROVE];
   if (hasGlobalPermission(authContext, permissions)) {
-    const result = await repository.listRequests(query);
-    return requestPage(result, authContext);
+    return readRequestPage(query, authContext);
   }
   const scopeFilters = leaveScopeFilters(authContext, permissions, { snapshot: true });
   if (!scopeFilters.length) throw forbidden();
-  const result = await repository.listRequests({ ...query, scopeFilters });
-  return requestPage(result, authContext);
+  return readRequestPage({ ...query, scopeFilters }, authContext);
 }
 
 async function getMyBalances(year, authContext = {}) {
@@ -699,8 +778,8 @@ async function attachReferences(requestId, payload, authContext = {}) {
       if (!updated) {
         const refreshed = await getRequestOrThrow(requestId, { session });
         if (!isRequester(refreshed, authContext)) throw forbidden();
-        if (refreshed.status !== hrRequestStatuses.PENDING) {
-          throw conflict('Attachments can only be added to a pending request');
+        if (!editableLeaveRequestStatuses.includes(refreshed.status)) {
+          throw conflict('Attachments can only be added to a pending or returned request');
         }
         const previousCount = attachments.length;
         const persistedMediaIds = new Set(
@@ -729,8 +808,8 @@ async function attachReferences(requestId, payload, authContext = {}) {
 async function uploadAttachment(requestId, file, authContext = {}) {
   const request = await getRequestOrThrow(requestId);
   if (!isRequester(request, authContext)) throw forbidden();
-  if (request.status !== hrRequestStatuses.PENDING) {
-    throw conflict('Attachments can only be added to a pending request');
+  if (!editableLeaveRequestStatuses.includes(request.status)) {
+    throw conflict('Attachments can only be added to a pending or returned request');
   }
   if (!Buffer.isBuffer(file?.buffer) || !file.buffer.length || file.buffer.length > leaveAttachmentMaxBytes) {
     throw invalid('Select a non-empty attachment up to 10 MB');
@@ -818,7 +897,28 @@ function actedStepRetry(request, authContext) {
     ));
 }
 
-async function approveRequest(requestId, authContext = {}) {
+async function reviewRequest(request, options) {
+  return (await loadLeaveReviews([request], options)).get(toId(request));
+}
+
+async function assertPayrollOpenForPeriods(periods, session = null) {
+  for (const period of periods) {
+    const [year, month] = period.split('-').map(Number);
+    const run = await payrollRepository.findRunByPeriod(month, year, session ? { session } : {});
+    if (run && ['FINALIZED', 'PAID'].includes(run.status)) {
+      throw conflict(`Payroll is closed for late leave in ${period}`);
+    }
+  }
+}
+
+async function assertPayrollOpenForLateLeave(review, session) {
+  const periods = [...new Set(review.parts
+    .filter(({ status }) => status === hrLeaveReviewStatuses.OVERDUE)
+    .map(({ dateKey }) => dateKey.slice(0, 7)))];
+  await assertPayrollOpenForPeriods(periods, session);
+}
+
+async function approveRequest(requestId, authContext = {}, payload = {}) {
   const request = await getRequestOrThrow(requestId);
   assertCanApprove(request, authContext);
   if (actedStepRetry(request, authContext)) {
@@ -826,11 +926,11 @@ async function approveRequest(requestId, authContext = {}) {
     return toLeaveRequestDto(request);
   }
   assertCurrentApprover(request, authContext);
-  if (![hrRequestStatuses.PENDING, hrRequestStatuses.APPROVED].includes(request.status)) {
+  if (![...editableLeaveRequestStatuses, hrRequestStatuses.APPROVED].includes(request.status)) {
     throw conflict('Leave request is already decided');
   }
-  const decision = request.status === hrRequestStatuses.PENDING
-    ? await actorSnapshot(authContext)
+  const decision = editableLeaveRequestStatuses.includes(request.status)
+    ? await actorSnapshot(authContext, payload.reason?.trim() || null)
     : null;
 
   const approved = await runTransaction(async (session) => {
@@ -843,8 +943,19 @@ async function approveRequest(requestId, authContext = {}) {
       await recordLeaveAudit(current, authContext.accountId, hrRequestStatuses.APPROVED, null, { session });
       return current;
     }
-    if (current.status !== hrRequestStatuses.PENDING) {
+    const review = await reviewRequest(current, { session });
+    if (current.status !== hrRequestStatuses.PENDING
+      && !(current.status === hrLeaveRequestStatuses.CHANGES_REQUESTED && review?.status === hrLeaveReviewStatuses.OVERDUE)) {
       throw conflict('Leave request is already decided');
+    }
+    if (review) {
+      if (!review.canApprove) throw conflict(review.status === hrLeaveReviewStatuses.VOID
+        ? 'Leave request is void because the requested sessions were worked'
+        : 'Attendance must be reconciled before late leave can be approved');
+      if (review.requiresReason && !decision.reason) throw invalid('A reason is required for late leave approval');
+      if (payload.approvalKey !== review.approvalKey) {
+        throw conflict('Leave review changed; refresh the request before approval');
+      }
     }
 
     const step = currentApprovalStep(current);
@@ -854,6 +965,7 @@ async function approveRequest(requestId, authContext = {}) {
         status: 'APPROVED',
         actedByAccountId: authContext.accountId,
         actedAt: new Date(),
+        ...(review?.requiresReason ? { comment: decision.reason } : {}),
       }
     ));
     if (isGlobalApprover(authContext)) {
@@ -862,12 +974,14 @@ async function approveRequest(requestId, authContext = {}) {
           candidate.status = 'APPROVED';
           candidate.actedByAccountId = authContext.accountId;
           candidate.actedAt = new Date();
+          if (review?.requiresReason) candidate.comment = decision.reason;
         }
       });
     }
     const next = approvalChain.find((candidate) => candidate.status === 'PENDING');
     if (next) {
-      const updated = await repository.transitionRequest(requestId, hrRequestStatuses.PENDING, {
+      const updated = await repository.transitionRequest(requestId, current.status, {
+        status: hrRequestStatuses.PENDING,
         approvalChain,
         currentApprovalLevel: next.level,
       }, {
@@ -892,27 +1006,45 @@ async function approveRequest(requestId, authContext = {}) {
       return updated;
     }
 
-    await attendanceService.reconcileApprovedLeave(current, { session });
+    let projection = current;
+    let outcome = {};
+    if (review) {
+      await assertPayrollOpenForLateLeave(review, session);
+      const workingDateSnapshots = approvedWorkingDates(current, review);
+      outcome = {
+        workingDateSnapshots,
+        workingDateKeys: workingDateSnapshots.map(({ dateKey }) => dateKey),
+        conflictKeys: workingDateSnapshots.flatMap(({ dateKey, portion }) => conflictKeysFor([dateKey], portion)),
+        requestedUnits: review.approvedUnits,
+        lateApproval: review.requiresReason,
+        reviewedParts: review.parts.map((part) => ({
+          ...part, status: part.status === hrLeaveReviewStatuses.VOID ? part.status : hrRequestStatuses.APPROVED,
+        })),
+      };
+      projection = { ...current, ...outcome };
+    }
+    await attendanceService.reconcileApprovedLeave(projection, { session });
     const history = {
       ...decision,
       requestId,
       action: 'CONSUME',
-      units: current.requestedUnits,
-      reason: 'Leave request approved',
+      units: projection.requestedUnits,
+      reason: review?.requiresReason ? decision.reason : 'Leave request approved',
     };
     if (current.leaveType === 'ANNUAL') {
       const consumed = await repository.consumeBalanceUnits(
         toId(current.profileId),
         current.year,
         current.leaveType,
-        current.requestedUnits,
+        projection.requestedUnits,
         history,
         { session },
       );
       if (consumed.modifiedCount !== 1) throw conflict('Insufficient leave balance');
     }
 
-    const updated = await repository.transitionRequest(requestId, hrRequestStatuses.PENDING, {
+    const updated = await repository.transitionRequest(requestId, current.status, {
+      ...outcome,
       status: hrRequestStatuses.APPROVED,
       approvalChain,
       decision,
@@ -921,11 +1053,48 @@ async function approveRequest(requestId, authContext = {}) {
       ...((current.approvalChain || []).length ? { expectedApprovalLevel: current.currentApprovalLevel || 1 } : {}),
     });
     if (!updated) throw conflict('Leave request changed before approval');
-    await recordLeaveAudit(updated, authContext.accountId, hrRequestStatuses.APPROVED, null, { session });
+    await recordLeaveAudit(updated, authContext.accountId, hrRequestStatuses.APPROVED, null, {
+      session,
+      ...(review?.requiresReason ? {
+        metadata: { profileId: toId(updated.profileId), leaveType: updated.leaveType, lateApproval: true, reason: decision.reason },
+      } : {}),
+    });
     return updated;
   });
-  await notifyLeave(approved);
-  return toLeaveRequestDto(approved);
+  await notifyLeaveAction(approved, approved.lateApproval ? 'APPROVED_LATE' : approved.status);
+  return toLeaveRequestDto(approved, { review: reviewedResult(approved) });
+}
+
+async function requestChanges(requestId, payload, authContext = {}) {
+  const request = await getRequestOrThrow(requestId);
+  assertCurrentApprover(request, authContext);
+  if (request.status === hrLeaveRequestStatuses.CHANGES_REQUESTED
+    && toId(request.decision?.actorId) === String(authContext.accountId)) {
+    await notifyLeave(request);
+    return toLeaveRequestDto(request);
+  }
+  if (request.status !== hrRequestStatuses.PENDING
+    || (payload.updatedAt && new Date(request.updatedAt).getTime() !== new Date(payload.updatedAt).getTime())) {
+    throw conflict('Leave request changed before changes could be requested');
+  }
+  if (await reviewRequest(request)) throw conflict('Overdue leave requests can no longer be edited');
+  const decision = await actorSnapshot(authContext, payload.reason);
+  const updated = await runTransaction(async (session) => {
+    const returned = await repository.transitionRequest(requestId, hrRequestStatuses.PENDING, {
+      status: hrLeaveRequestStatuses.CHANGES_REQUESTED,
+      decision,
+    }, { session, expectedUpdatedAt: request.updatedAt });
+    if (!returned) throw conflict('Leave request changed before changes could be requested');
+    await recordLeaveAudit(
+      returned, authContext.accountId, 'HR_LEAVE_CHANGES_REQUESTED', decision.occurredAt.toISOString(), {
+        session,
+        metadata: { profileId: toId(returned.profileId), approvalLevel: returned.currentApprovalLevel || 1 },
+      },
+    );
+    return returned;
+  });
+  await notifyLeave(updated);
+  return toLeaveRequestDto(updated);
 }
 
 async function rejectRequest(requestId, payload, authContext = {}) {
@@ -936,11 +1105,18 @@ async function rejectRequest(requestId, payload, authContext = {}) {
     await notifyLeave(request);
     return toLeaveRequestDto(request);
   }
-  if (request.status !== hrRequestStatuses.PENDING) throw conflict('Leave request is already decided');
+  const review = await reviewRequest(request);
+  if (review?.status === hrLeaveReviewStatuses.VOID || (
+    request.status !== hrRequestStatuses.PENDING
+    && !(request.status === hrLeaveRequestStatuses.CHANGES_REQUESTED && review?.status === hrLeaveReviewStatuses.OVERDUE)
+  )) throw conflict('Leave request is already decided');
   const decision = await actorSnapshot(authContext, payload.reason);
-  let rejected = await repository.transitionRequest(requestId, hrRequestStatuses.PENDING, {
+  let rejected = await repository.transitionRequest(requestId, request.status, {
     status: hrRequestStatuses.REJECTED,
     decision,
+    ...(review ? { reviewedParts: review.parts.map((part) => ({
+      ...part, status: part.status === hrLeaveReviewStatuses.VOID ? part.status : hrRequestStatuses.REJECTED,
+    })) } : {}),
   });
   if (!rejected) {
     rejected = await getRequestOrThrow(requestId);
@@ -951,17 +1127,7 @@ async function rejectRequest(requestId, payload, authContext = {}) {
   }
   await recordLeaveAudit(rejected, authContext.accountId);
   await notifyLeave(rejected);
-  return toLeaveRequestDto(rejected);
-}
-
-function localDateKey(instant, timezone) {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: timezone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(instant).reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
-  return `${parts.year}-${parts.month}-${parts.day}`;
+  return toLeaveRequestDto(rejected, { review: reviewedResult(rejected) });
 }
 
 async function refundRequest(requestId, payload, authContext = {}) {
@@ -1006,7 +1172,7 @@ async function refundRequest(requestId, payload, authContext = {}) {
       endDateKey: workingDateKeys[workingDateKeys.length - 1],
       workingDateSnapshots: remaining,
       workingDateKeys,
-      conflictKeys: conflictKeysFor(workingDateKeys, current.portion),
+      conflictKeys: remaining.flatMap(({ dateKey, portion }) => conflictKeysFor([dateKey], portion || current.portion)),
       requestedUnits: current.requestedUnits - units,
       refundedDateKeys: [...new Set([...(current.refundedDateKeys || []), ...activeDateKeys])],
       refunds: [...(current.refunds || []), {
@@ -1039,11 +1205,18 @@ async function cancelRequest(requestId, payload, authContext = {}) {
   }
   const cancellation = await actorSnapshot(authContext, payload.reason);
 
-  if (request.status === hrRequestStatuses.PENDING) {
+  if (editableLeaveRequestStatuses.includes(request.status)) {
     if (String(request.requesterSnapshot.accountId) !== String(authContext.accountId)) throw forbidden();
-    let cancelled = await repository.transitionRequest(requestId, hrRequestStatuses.PENDING, {
+    const review = await reviewRequest(request);
+    if (review?.status === hrLeaveReviewStatuses.VOID) {
+      throw conflict('Leave request is void because the requested sessions were worked');
+    }
+    let cancelled = await repository.transitionRequest(requestId, request.status, {
       status: hrRequestStatuses.CANCELLED,
       cancellation,
+      ...(review ? { reviewedParts: review.parts.map((part) => ({
+        ...part, status: part.status === hrLeaveReviewStatuses.VOID ? part.status : hrRequestStatuses.CANCELLED,
+      })) } : {}),
     });
     if (!cancelled) {
       cancelled = await getRequestOrThrow(requestId);
@@ -1054,7 +1227,7 @@ async function cancelRequest(requestId, payload, authContext = {}) {
     }
     await recordLeaveAudit(cancelled, authContext.accountId);
     await notifyLeave(cancelled);
-    return toLeaveRequestDto(cancelled);
+    return toLeaveRequestDto(cancelled, { review: reviewedResult(cancelled) });
   }
 
   if (request.status !== hrRequestStatuses.APPROVED) throw conflict('Leave request cannot be cancelled');
@@ -1120,6 +1293,7 @@ module.exports = {
   previewRequest,
   refundRequest,
   rejectRequest,
+  requestChanges,
   resetBalances,
   upsertBalance,
   updateRequest,

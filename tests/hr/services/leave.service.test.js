@@ -33,6 +33,12 @@ jest.mock('../../../src/modules/hr/services/attendance.service', () => ({
   reconcileApprovedLeave: jest.fn(),
   reverseApprovedLeave: jest.fn(),
 }));
+jest.mock('../../../src/modules/hr/repositories/attendance.repository', () => ({
+  listForLeaveReview: jest.fn().mockResolvedValue([]),
+}));
+jest.mock('../../../src/modules/hr/repositories/payroll.repository', () => ({
+  findRunByPeriod: jest.fn().mockResolvedValue(null),
+}));
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
   getCurrentAccount: jest.fn(),
@@ -53,6 +59,7 @@ const notificationPublic = require('../../../src/modules/notification/public');
 const organizationPublic = require('../../../src/modules/organization/public');
 const profileRepository = require('../../../src/modules/hr/repositories/employeeProfile.repository');
 const repository = require('../../../src/modules/hr/repositories/leave.repository');
+const payrollRepository = require('../../../src/modules/hr/repositories/payroll.repository');
 const attendanceService = require('../../../src/modules/hr/services/attendance.service');
 const resolver = require('../../../src/modules/hr/services/scheduleResolver.service');
 const service = require('../../../src/modules/hr/services/leave.service');
@@ -151,6 +158,7 @@ function mockSession() {
 
 describe('leave service', () => {
   beforeEach(() => {
+    jest.useFakeTimers({ now: new Date('2026-07-18T00:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout'] });
     jest.clearAllMocks();
     profileRepository.findByAccountId.mockResolvedValue(profile);
     profileRepository.findById.mockResolvedValue(profile);
@@ -174,7 +182,34 @@ describe('leave service', () => {
     organizationPublic.listTeamMembers.mockResolvedValue({ leaders: [] });
     attendanceService.reconcileApprovedLeave.mockResolvedValue([]);
     attendanceService.reverseApprovedLeave.mockResolvedValue([]);
+    payrollRepository.findRunByPeriod.mockResolvedValue(null);
     mockSession();
+  });
+  afterEach(() => jest.useRealTimers());
+
+  test('allows past leave dates while payroll for that period is open', async () => {
+    jest.setSystemTime(new Date('2026-07-19T17:05:00.000Z'));
+    payrollRepository.findRunByPeriod.mockResolvedValue({ status: 'DRAFT' });
+
+    const created = await service.createRequest({
+      leaveType: 'ANNUAL', portion: 'FULL_DAY', startDateKey: '2026-07-19',
+      endDateKey: '2026-07-19', reason: 'Past date',
+    }, requester);
+
+    expect(payrollRepository.findRunByPeriod).toHaveBeenCalledWith(7, 2026, {});
+    expect(repository.createRequest).toHaveBeenCalledTimes(1);
+    expect(created.startDateKey).toBe('2026-07-19');
+  });
+
+  test('rejects past leave dates when payroll for that period is closed', async () => {
+    jest.setSystemTime(new Date('2026-07-19T17:05:00.000Z'));
+    payrollRepository.findRunByPeriod.mockResolvedValue({ status: 'FINALIZED' });
+
+    await expect(service.createRequest({
+      leaveType: 'ANNUAL', portion: 'FULL_DAY', startDateKey: '2026-07-19',
+      endDateKey: '2026-07-19', reason: 'Past date',
+    }, requester)).rejects.toMatchObject({ message: 'Payroll is closed for late leave in 2026-07' });
+    expect(repository.createRequest).not.toHaveBeenCalled();
   });
 
   test('calculates full-day units from working dates and omits rest days', async () => {
