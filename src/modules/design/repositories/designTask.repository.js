@@ -65,7 +65,7 @@ function ideaAccessFilter(scope = {}) {
   if (scope.designTeamIds?.length) grants.push({ designTeamId: { $in: scope.designTeamIds.map(toObjectId) } });
   if (scope.workerId && scope.workerTeamIds?.length) grants.push({
     designTeamId: { $in: scope.workerTeamIds.map(toObjectId) },
-    $or: [{ assignedDesignerId: toObjectId(scope.workerId) }, { assignedDesignerId: null, status: 'REQUESTED' }],
+    assignedDesignerId: toObjectId(scope.workerId),
   });
   return grants.length ? { $and: [{ $or: grants }] } : emptyFilter();
 }
@@ -105,6 +105,10 @@ function buildFilter(query = {}) {
     if (!query.shopIds.length) return emptyFilter();
     filter.shopId = { $in: query.shopIds.map(toObjectId) };
   }
+  if (query.claimableBy) (filter.$and ??= []).push({ $or: [
+    { assignedDesignerId: toObjectId(query.claimableBy) },
+    { assignedDesignerId: null, status: { $in: [designTaskStatuses.REQUESTED, designTaskStatuses.OPEN] } },
+  ] });
   if (query.assignedDesignerId) filter.assignedDesignerId = toObjectId(query.assignedDesignerId);
   if (query.assignedDesignerIds) {
     if (!query.assignedDesignerIds.length) return emptyFilter();
@@ -166,10 +170,6 @@ async function findById(taskId) {
   return DesignTask.findById(taskId).lean();
 }
 
-async function deleteById(taskId) {
-  return DesignTask.findByIdAndDelete(taskId).lean();
-}
-
 async function findActiveByListingAndType(listingId, taskType) {
   return DesignTask.findOne({
     listingId,
@@ -220,6 +220,7 @@ async function findCancelableAutoRequestedPsdTasksByListing(listingId) {
 const submissions = { $ifNull: ['$submissions', []] };
 const hasSubmissions = { $gt: [{ $size: submissions }, 0] };
 const workbenchProjection = {
+  submittedBy: 1, startedAt: 1, expectedOutputs: 1,
   taskType: 1, status: 1, priority: 1, listingId: 1, targetListingId: 1, shopId: 1,
   assignedDesignerId: 1, requestedByAccountId: 1, createdAt: 1, updatedAt: 1, approvedAssetId: 1,
   'listingSnapshot.sku': 1, 'listingSnapshot.title': 1, 'listingSnapshot.salesChannelCode': 1,
@@ -239,7 +240,7 @@ const workbenchProjection = {
       ] }, '$$this', '$$value'] },
     } } },
     in: { $cond: ['$$latest', [{
-      version: '$$latest.version', assetIds: '$$latest.assetIds', status: '$$latest.status',
+      version: '$$latest.version', outputs: '$$latest.outputs', assetIds: '$$latest.assetIds', status: '$$latest.status',
       approvedAssetId: '$$latest.approvedAssetId', note: '$$latest.note',
     }], []] },
   } },
@@ -636,7 +637,6 @@ module.exports = {
   buildSort,
   countActiveByDesigner,
   create,
-  deleteById,
   findActiveByListingAndType,
   findActiveByListingVariantAndType,
   findActiveListingIdsByType,
