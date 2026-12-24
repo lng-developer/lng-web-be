@@ -40,7 +40,7 @@ test('owner team access and design review grants are independent and additive', 
   expect(allowedIdeaActions({ ...task, status: 'SUBMITTED' }, lead, scope)).toEqual(['APPROVE', 'REJECT']);
   const admin = { accountId: 'worker', permissions: ['DESIGN:WRITE'] };
   const adminScope = await resolveIdeaScope(admin);
-  expect(allowedIdeaActions(task, admin, adminScope)).toContain('ASSIGN');
+  expect(allowedIdeaActions(task, admin, adminScope)).not.toContain('ASSIGN');
   expect(allowedIdeaActions({ ...task, status: 'SUBMITTED' }, admin, adminScope)).not.toContain('APPROVE');
 });
 
@@ -53,18 +53,31 @@ test('legacy own-scope designers only work their assigned Ideas in a current tea
 });
 
 test.each([designer, auth('worker', { scopeType: 'own', scopeId: null, permissions: ['DESIGN:WORK'] }),
-  { accountId: 'worker', permissions: ['DESIGN:WORK'] }])('a team member can complete available requests only in their current team', async actor => {
+  { accountId: 'worker', permissions: ['DESIGN:WORK'] }])('a designer cannot see or claim unassigned requests', async actor => {
   const scope = await resolveIdeaScope(actor);
   const open = { ...task, assignedDesignerId: null };
-  expect(allowedIdeaActions(open, actor, scope)).toEqual(['SUBMIT']);
+  expect(canReadIdea(open, scope)).toBe(false);
+  expect(allowedIdeaActions(open, actor, scope)).toEqual([]);
   expect(canReadIdea({ ...open, designTeamId: 'other' }, scope)).toBe(false);
   expect(canReadIdea({ ...open, status: 'CANCELLED' }, scope)).toBe(false);
   expect(canReadIdea({ ...open, status: 'APPROVED', assignedDesignerId: 'other' }, scope)).toBe(false);
 });
 
+test('assignment-only access keeps independent review grants and requires assign to claim', async () => {
+  const open = { ...task, assignedDesignerId: null };
+  const worker = auth('worker', team('design', 'DESIGN:WORK', 'DESIGN:SELF_ASSIGN'));
+  expect(canReadIdea(open, await resolveIdeaScope(worker))).toBe(false);
+  const reviewer = { ...worker, permissions: ['DESIGN:REVIEW'] };
+  const reviewScope = await resolveIdeaScope(reviewer);
+  expect(canReadIdea(open, reviewScope)).toBe(true);
+  expect(allowedIdeaActions(open, reviewer, reviewScope)).toEqual([]);
+  const leader = auth('worker', ...worker.scopes, team('design', 'DESIGN:ASSIGN'));
+  expect(allowedIdeaActions(open, leader, await resolveIdeaScope(leader))).toEqual(['ASSIGN', 'SELF_ASSIGN']);
+});
+
 test('assigned designer needs live membership and cannot see peers through bundled READ', async () => {
   const scope = await resolveIdeaScope(designer);
-  expect(allowedIdeaActions({ ...task, status: 'ASSIGNED' }, designer, scope)).toEqual(['START', 'SUBMIT']);
+  expect(allowedIdeaActions({ ...task, status: 'ASSIGNED' }, designer, scope)).toEqual(['START']);
   expect(canReadIdea({ ...task, assignedDesignerId: 'other' }, scope)).toBe(false);
   organization.listAccountOrganizationSummaries.mockResolvedValue([]);
   expect(canReadIdea(task, await resolveIdeaScope(designer))).toBe(false);

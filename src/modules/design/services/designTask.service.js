@@ -25,6 +25,7 @@ const {
 const scoreRepository = require('../repositories/designSubmissionScore.repository');
 const repository = require('../repositories/designTask.repository');
 const idea = require('./ideaTask.service');
+const { allowedActions } = require('./designWorkflow');
 const { designScoreInput } = require('./designWorkScore.service');
 const { recordDesignOperation } = require('./designOperationAudit.service');
 const designNotificationService = require('./designNotification.service');
@@ -39,6 +40,8 @@ const TEAM_SCOPE_TYPE = 'team';
 const PSD_MISSING_STATUS = 'MISSING';
 const DESIGN_READ_SCOPE_PERMISSIONS = [
   designPermissions.READ,
+  designPermissions.ASSIGN,
+  designPermissions.CANCEL,
   designPermissions.WRITE,
   designPermissions.REVIEW,
 ];
@@ -99,7 +102,7 @@ function hasTeamScopedPermission(authContext = {}, permission) {
 
 function hasTeamQueueScope(authContext = {}) {
   return authPublic.hasTeamQueueScope(authContext, {
-    permissions: [designPermissions.REVIEW, designPermissions.WRITE],
+    permissions: [designPermissions.REVIEW, designPermissions.WRITE, designPermissions.ASSIGN, designPermissions.CANCEL],
   });
 }
 
@@ -148,8 +151,7 @@ function isAssignedToActor(task, authContext = {}) {
 }
 
 function hasFullRead(authContext = {}) {
-  return hasPermission(authContext, designPermissions.READ)
-    || hasPermission(authContext, designPermissions.REVIEW);
+  return DESIGN_READ_SCOPE_PERMISSIONS.some(permission => hasPermission(authContext, permission));
 }
 
 function hasPsdRequesterPermission(authContext = {}) {
@@ -175,7 +177,7 @@ async function assertCanAccessPsdRequesterTask(task, authContext = {}) {
   if (!requesterAccountIds.includes(String(task.requestedByAccountId))) throw forbidden();
 }
 
-async function assertCanReadTask(task, authContext = {}) {
+async function assertCanReadTask(task, authContext = {}, scopedQuery = {}, actionsFor) {
   if (authPublic.personalSellerAccountId?.(authContext)) {
     const scope = await sellerPsdScope(authContext);
     if (task.taskType !== designTaskTypes.PSD_TEMPLATE || !scope
@@ -183,7 +185,15 @@ async function assertCanReadTask(task, authContext = {}) {
         && !scope.sellerListingIds.map(String).includes(String(task.listingId)))) throw forbidden();
     return;
   }
+  if (!task.assignedDesignerId && canClaim(authContext)
+    && (actionsFor ?? await taskActionsFor(authContext))(task).includes('SELF_ASSIGN')) return;
   if (hasFullRead(authContext)) {
+    if (task.assignedDesignerId && hasTeamQueueScope(authContext)
+      && !hasGlobalAnyPermission(authContext, DESIGN_READ_SCOPE_PERMISSIONS)
+      && !DESIGN_READ_SCOPE_PERMISSIONS.some(permission => authPublic.canAccessScope(authContext, permission, { scopeType: 'shop', scopeId: task.shopId }))) {
+      const members = scopedQuery.assignedDesignerIds ?? await authPublic.listTeamScopedAccountIds(authContext, DESIGN_READ_SCOPE_PERMISSIONS);
+      if (!members.includes(String(task.assignedDesignerId))) throw forbidden();
+    }
     assertCanAccessShopAny(task.shopId, DESIGN_READ_SCOPE_PERMISSIONS, authContext);
     return;
   }
@@ -197,16 +207,52 @@ async function assertCanReadTask(task, authContext = {}) {
   await assertCanAccessPsdRequesterTask(task, authContext);
 }
 
-function assertCanWorkTask(task, authContext = {}) {
-  if (!isAssignedToActor(task, authContext)) throw forbidden();
-  if (hasPermission(authContext, designPermissions.WRITE)) {
-    assertCanAccessShopAny(task.shopId, [designPermissions.WRITE], authContext);
-    return;
-  }
-  if (hasPermission(authContext, designPermissions.WORK)) {
-    return;
-  }
-  throw forbidden();
+function canClaim(auth) {
+  return hasExplicitPermission(auth, designPermissions.SELF_ASSIGN)
+    && hasExplicitPermission(auth, designPermissions.WORK);
+}
+
+async function taskActionsFor(auth = {}) {
+  const teams = new Map();
+  const { ASSIGN, REVIEW, CANCEL, WORK, SELF_ASSIGN } = designPermissions;
+  await Promise.all([ASSIGN, REVIEW, CANCEL, WORK, SELF_ASSIGN].map(async permission => {
+    if (hasTeamScopedPermission(auth, permission)) {
+      teams.set(permission, new Set(await authPublic.listTeamScopedAccountIds(auth, [permission])));
+    }
+  }));
+  return (task) => {
+    const has = (permission, accountId = task.assignedDesignerId) => {
+      if (authPublic.canAccessScope(auth, permission, { scopeType: 'shop', scopeId: task.shopId })) return true;
+      const members = teams.get(permission);
+      return Boolean(members && (accountId ? members.has(String(accountId)) : members.size));
+    };
+    return allowedActions(task, {
+      actorId: auth.accountId,
+      assign: has(ASSIGN),
+      selfAssign: has(SELF_ASSIGN, auth.accountId),
+      work: has(WORK, auth.accountId) || authPublic.canAccessScope(auth, WORK, { scopeType: 'own', scopeId: auth.accountId }),
+      review: has(REVIEW),
+      cancel: has(CANCEL),
+    });
+  };
+}
+
+async function requireAction(task, auth, action) {
+  if (auth?.system && action === 'CANCEL') return;
+  if (authPublic.personalSellerAccountId?.(auth)) await assertCanReadTask(task, auth);
+  if (!(await taskActionsFor(auth))(task).includes(action)) throw forbidden();
+}
+
+async function transitionTask(task, patch) {
+  const updated = await repository.updateById(toId(task), patch, {
+    ...(task.status === designTaskStatuses.SUBMITTED && {
+      $or: [{ reviewLockUntil: null }, { reviewLockUntil: { $lte: new Date() } }],
+    }),
+    status: task.status, assignedDesignerId: task.assignedDesignerId || null,
+    ...(task.updatedAt && { updatedAt: task.updatedAt }),
+  });
+  if (!updated) throw conflict('Task changed. Refresh before trying again.');
+  return updated;
 }
 
 function assertCanCreatePsdTask(listing, payload = {}, authContext = {}) {
@@ -217,17 +263,6 @@ function assertCanCreatePsdTask(listing, payload = {}, authContext = {}) {
     return;
   }
   assertCanAccessShop(listing.shopId, designPermissions.WRITE, authContext);
-}
-
-async function assertCanReviewTask(task, authContext = {}) {
-  if (authPublic.personalSellerAccountId?.(authContext)
-    && !hasExplicitPermission(authContext, designPermissions.REVIEW)
-    && !hasExplicitPermission(authContext, designPermissions.WRITE)) throw forbidden();
-  if (hasPermission(authContext, designPermissions.REVIEW)) {
-    assertCanAccessShopAny(task.shopId, [designPermissions.REVIEW, designPermissions.WRITE], authContext);
-    return;
-  }
-  await assertCanAccessPsdRequesterTask(task, authContext);
 }
 
 async function sellerPsdScope(authContext) {
@@ -241,12 +276,20 @@ async function sellerPsdScope(authContext) {
 }
 
 async function applyReadAccessFilter(query = {}, authContext = {}, { fileReport = false } = {}) {
-  if (query.ideaScope === 'TEAM') return idea.scopedQuery(query, authContext);
   const normalizedQuery = normalizeQueryAliases(query);
   const sellerScope = await sellerPsdScope(authContext);
   if (!fileReport && query.taskType === designTaskTypes.IDEA && (sellerScope
     || (!hasFullRead(authContext) && hasPsdRequesterPermission(authContext)))) throw forbidden();
   if (sellerScope) return { ...normalizedQuery, ...sellerScope, taskType: designTaskTypes.PSD_TEMPLATE };
+  if (!fileReport && canClaim(authContext) && !hasTeamQueueScope(authContext)
+    && !hasGlobalAnyPermission(authContext, DESIGN_READ_SCOPE_PERMISSIONS)
+    && (hasGlobalAnyPermission(authContext, [designPermissions.WORK])
+      || hasTeamScopedPermission(authContext, designPermissions.WORK)
+      || authPublic.canAccessScope(authContext, designPermissions.WORK, { scopeType: 'own', scopeId: authContext.accountId }))
+    && !normalizedQuery.assignedDesignerId && (hasTeamScopedPermission(authContext, designPermissions.SELF_ASSIGN)
+      || (authContext.permissions || []).includes(designPermissions.SELF_ASSIGN))) {
+    return { ...normalizedQuery, claimableBy: authContext.accountId };
+  }
   if (hasFullRead(authContext)) {
     if (normalizedQuery.shopId) {
       assertCanAccessShopAny(normalizedQuery.shopId, DESIGN_READ_SCOPE_PERMISSIONS, authContext);
@@ -355,9 +398,11 @@ function assertTaskPayload(payload = {}) {
 }
 
 function expectedOutputsForTask(payload = {}) {
-  if (payload.taskType === designTaskTypes.MOCKUP) return [designTaskOutputTypes.MOCKUP];
-  if (payload.taskType === designTaskTypes.PNG_ASSET) return [designTaskOutputTypes.PNG_ASSET];
-  return [...new Set(payload.expectedOutputs || [])];
+  const outputs = new Set(payload.expectedOutputs || []);
+  if ([designTaskTypes.MOCKUP, designTaskTypes.PNG_ASSET, designTaskTypes.PSD_TEMPLATE].includes(payload.taskType)) {
+    outputs.add(payload.taskType);
+  }
+  return [...outputs];
 }
 
 async function assertMediaAssetsExist(mediaAssetIds = []) {
@@ -382,6 +427,32 @@ function isPsdLikeAsset(asset) {
     || mimeType.includes('x-photoshop')
     || mimeType.includes('zip')
     || mimeType.includes('rar');
+}
+
+async function validateOutputs(task, ids, outputs) {
+  const required = expectedOutputsForTask(task).map(type => ({
+    PSD_TEMPLATE: 'PSD', PNG_ASSET: 'PNG', MOCKUP: 'MOCKUP',
+  })[type]).filter(Boolean);
+  const assets = await Promise.all(ids.map(id => mediaPublic.assertMediaAssetReady(id)));
+  const byId = new Map((outputs || []).map(file => [String(file.assetId), file.kind]));
+  if (outputs && (outputs.length !== ids.length || byId.size !== ids.length || ids.some(id => !byId.has(String(id))))) {
+    throw validationError('Each submitted file must have exactly one output type');
+  }
+  const files = assets.map((asset, index) => {
+    const assetId = ids[index];
+    const png = /[.]png$/i.test(asset.originalFilename || '') || asset.mimeType === 'image/png';
+    const image = png || /[.](jpe?g|webp)$/i.test(asset.originalFilename || '') || /^image\//.test(asset.mimeType || '');
+    const kind = byId.get(String(assetId)) || (isPsdLikeAsset(asset) ? 'PSD'
+      : png && (!required.includes('MOCKUP') || required.includes('PNG')) ? 'PNG' : 'MOCKUP');
+    if ((kind === 'PSD' && !isPsdLikeAsset(asset)) || (kind === 'PNG' && !png)
+      || (kind === 'MOCKUP' && (!image || isPsdLikeAsset(asset)))) throw validationError('Invalid output file type');
+    return { assetId, kind };
+  });
+  if (required.some(kind => !files.some(file => file.kind === kind))
+    || (required.length && files.some(file => !required.includes(file.kind)))) {
+    throw validationError('Provide all requested output types');
+  }
+  return files;
 }
 
 function listingSnapshot(listing) {
@@ -508,6 +579,7 @@ function normalizeSubmission(submission = {}) {
     ...(submission.id && !submission._id ? { id: submission.id } : {}),
     version: submission.version,
     assetIds: uniqueIds(submission.assetIds),
+    outputs: submission.outputs,
     submittedBy: submission.submittedBy || null,
     submittedAt: submission.submittedAt || null,
     note: submission.note || null,
@@ -558,6 +630,7 @@ function selectSubmittedSubmission(submissions = [], payload = {}) {
       : [...submissions].reverse().find((submission) => submission.status === designTaskSubmissionStatuses.SUBMITTED);
 
   if (!selected) throw validationError('Submitted submission not found');
+  if (selected !== submissions.at(-1)) throw conflict('Only the latest submission can be reviewed');
   if (selected.status !== designTaskSubmissionStatuses.SUBMITTED) {
     throw conflict(`Submission cannot be reviewed from ${selected.status}`, { status: selected.status });
   }
@@ -573,15 +646,20 @@ function updateSubmission(submissions = [], target, patch = {}) {
   });
 }
 
-async function listTasks(query = {}, authContext, { paginate = true, includePriorityTotals = false, includeDesignerTotals = false, maxLimit } = {}) {
+async function listTasks(query = {}, authContext, options) {
+  if (query.taskType === designTaskTypes.IDEA) return idea.list(await idea.scopedQuery(query, authContext), authContext);
+  return listListingTasks(query, authContext, options);
+}
+
+async function listListingTasks(query, authContext, { paginate = true, includePriorityTotals = false, includeDesignerTotals = false, maxLimit } = {}) {
   const scopedQuery = await applyOrderIdFilter(await applyReadAccessFilter(query, authContext));
-  if (scopedQuery.ideaScope === 'TEAM') return idea.list(scopedQuery, authContext);
   const sortByFileCount = query.sortBy === 'totalFileCount';
   const result = sortByFileCount || !paginate
     ? await repository.list(scopedQuery, { paginate: false })
     : maxLimit ? await repository.list(scopedQuery, { maxLimit }) : await repository.list(scopedQuery);
+  const actionsFor = await taskActionsFor(authContext);
   if (authContext && !scopedQuery.sellerRequestedByAccountId) {
-    await Promise.all(result.items.map((task) => assertCanReadTask(task, authContext)));
+    await Promise.all(result.items.map((task) => assertCanReadTask(task, authContext, scopedQuery, actionsFor)));
   }
   const includeOrderCount = includePriorityTotals || includeDesignerTotals;
   const workbench = query.view === 'workbench';
@@ -614,7 +692,7 @@ async function listTasks(query = {}, authContext, { paginate = true, includePrio
   const response = toPaginatedResponse({
     ...result,
     items,
-    dtoOptions: { ...(pageDtoOptions || await buildDtoOptions(items, { batchOrderContext: true, table, workbench })), scaleFileSummariesByChannel, table, workbench },
+    dtoOptions: { actionsFor, ...(pageDtoOptions || await buildDtoOptions(items, { batchOrderContext: true, table, workbench })), scaleFileSummariesByChannel, table, workbench },
   });
   if (includeOrderCount) response.priorityTotals = await summarizePsdPriorityTotals(items, scopedQuery);
   if (includeDesignerTotals) {
@@ -870,7 +948,7 @@ async function exportPsdTasksXlsx(query = {}, authContext) {
 }
 
 async function exportTasksCsv(query = {}, authContext) {
-  const result = await listTasks({ ...query, page: 1, limit: query.limit || 5000 }, authContext, { maxLimit: 5000 });
+  const result = await listListingTasks({ ...query, page: 1, limit: query.limit || 5000 }, authContext, { maxLimit: 5000 });
   const headers = [
     'Task ID',
     'Task type',
@@ -1044,7 +1122,7 @@ async function getTask(taskId, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.detail(task, authContext);
   await assertCanReadTask(task, authContext);
-  return toDesignTaskDto(task, { detail: true, ...(await buildDtoOptions([task], { includeScores: true })) });
+  return toDesignTaskDto(task, { actionsFor: await taskActionsFor(authContext), detail: true, ...(await buildDtoOptions([task], { includeScores: true })) });
 }
 
 async function listSubmissions(taskId, authContext) {
@@ -1056,7 +1134,9 @@ async function getWorkload(query = {}, authContext) {
 }
 
 async function summarizeTasks(query = {}, authContext) {
-  const workload = await getWorkload(query, authContext);
+  const workload = query.taskType === designTaskTypes.IDEA
+    ? await repository.getWorkload(await idea.scopedQuery(query, authContext))
+    : await getWorkload(query, authContext);
   const byStatus = workload.totals?.byStatus || {};
   return {
     total: Object.values(byStatus).reduce((sum, count) => sum + count, 0),
@@ -1081,8 +1161,12 @@ async function getAssignees(query = {}, authContext) {
   if (query.taskType === 'IDEA' && query.designTeamId) return idea.assignees(query, authContext);
   const { search, ...taskQuery } = normalizeQueryAliases(query);
   const accessFilter = await applyReadAccessFilter(taskQuery, authContext);
+  const teamOnly = hasTeamScopedPermission(authContext, designPermissions.ASSIGN)
+    && !(authContext.permissions || []).includes(designPermissions.ASSIGN);
+  const accountIds = teamOnly ? await authPublic.listTeamScopedAccountIds(authContext, [designPermissions.ASSIGN]) : undefined;
+  if (accountIds && !accountIds.length) return { items: [] };
   const [profiles, counts] = await Promise.all([
-    hrPublic.listAssignableProfiles({ search, limit: 100, teamIds: await designTeamIds() }),
+    hrPublic.listAssignableProfiles({ search, limit: 100, teamIds: await designTeamIds(), ...(accountIds && { accountIds }) }),
     repository.countActiveByDesigner(accessFilter),
   ]);
   const countByAccountId = Object.fromEntries((counts || [])
@@ -1163,7 +1247,7 @@ async function createTask(payload = {}, authContext) {
     note: payload.note || null,
     orderId: payload.orderId || null,
     orderItemId: payload.orderItemId || null,
-    requestedByAccountId: payload.requestedByAccountId || null,
+    requestedByAccountId: payload.requestedByAccountId || (authContext?.system ? null : authContext?.accountId) || null,
     requestNote: payload.requestNote || null,
     ...snapshots,
   };
@@ -1248,7 +1332,7 @@ async function createPsdTemplateTaskFromListingVariant(
     note: payload.note || null,
     orderId: payload.orderId || null,
     orderItemId: payload.orderItemId || null,
-    requestedByAccountId: payload.requestedByAccountId || null,
+    requestedByAccountId: payload.requestedByAccountId || (authContext?.system ? null : authContext?.accountId) || null,
     requestNote: payload.requestNote || null,
     ...snapshots,
   };
@@ -1321,7 +1405,7 @@ async function createPsdTemplateTaskFromListing(
     note: payload.note || null,
     orderId: payload.orderId || null,
     orderItemId: payload.orderItemId || null,
-    requestedByAccountId: payload.requestedByAccountId || null,
+    requestedByAccountId: payload.requestedByAccountId || (authContext?.system ? null : authContext?.accountId) || null,
     requestNote: payload.requestNote || null,
     ...snapshots,
   };
@@ -1418,7 +1502,12 @@ async function assignTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'ASSIGN', payload, authContext);
   if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
-  assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
+  const self = String(payload.assignedDesignerId).toLowerCase() === String(authContext.accountId).toLowerCase();
+  await requireAction(task, authContext, self ? 'SELF_ASSIGN' : 'ASSIGN');
+  if (!self && !authPublic.canAccessScope(authContext, designPermissions.ASSIGN, { scopeType: 'shop', scopeId: task.shopId })) {
+    const members = await authPublic.listTeamScopedAccountIds(authContext, [designPermissions.ASSIGN]);
+    if (!members.includes(String(payload.assignedDesignerId))) throw forbidden();
+  }
   assertStatus(task, [designTaskStatuses.REQUESTED, designTaskStatuses.OPEN, designTaskStatuses.ASSIGNED], 'assigned');
   if (task.status === designTaskStatuses.ASSIGNED
     && toId(task.assignedDesignerId) === toId(payload.assignedDesignerId)) {
@@ -1463,7 +1552,7 @@ async function assignTask(taskId, payload = {}, authContext) {
       deduplicationScope: updated.updatedAt ? new Date(updated.updatedAt).toISOString() : updated.status,
     });
   }
-  return toDesignTaskDto(updated, { detail: true });
+  return toDesignTaskDto(updated, { detail: true, actionsFor: await taskActionsFor(authContext) });
 }
 
 async function updateTaskPriority(taskId, priority, authContext) {
@@ -1481,7 +1570,7 @@ async function updateTaskPriority(taskId, priority, authContext) {
     designTaskStatuses.SUBMITTED,
     designTaskStatuses.REJECTED,
   ], 'reprioritized');
-  const updated = await repository.updateById(taskId, { priority });
+  const updated = await transitionTask(task, { priority });
   await recordDesignOperation({
     action: 'DESIGN_TASK_PRIORITY_UPDATED',
     entityId: taskId,
@@ -1489,7 +1578,7 @@ async function updateTaskPriority(taskId, priority, authContext) {
     authContext,
     changes: { priority: { from: task.priority, to: priority } },
   });
-  return toDesignTaskDto(updated, { detail: true });
+  return toDesignTaskDto(updated, { detail: true, actionsFor: await taskActionsFor(authContext) });
 }
 
 async function bulkAssignTasks(payload = {}, authContext) {
@@ -1513,7 +1602,7 @@ async function startTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'START', payload, authContext);
   if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
-  assertCanWorkTask(task, authContext);
+  await requireAction(task, authContext, 'START');
   assertStatus(task, [designTaskStatuses.ASSIGNED], 'started');
   const updated = await repository.updateById(taskId, {
     note: Object.prototype.hasOwnProperty.call(payload, 'note') ? payload.note || null : task.note || null,
@@ -1532,22 +1621,22 @@ async function startTask(taskId, payload = {}, authContext) {
     authContext,
     changes: { status: { from: task.status, to: designTaskStatuses.IN_PROGRESS } },
   });
-  return toDesignTaskDto(updated, { detail: true });
+  return toDesignTaskDto(updated, { detail: true, actionsFor: await taskActionsFor(authContext) });
 }
 
 async function submitTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'SUBMIT', payload, authContext);
   if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
-  assertCanWorkTask(task, authContext);
+  await requireAction(task, authContext, 'SUBMIT');
   assertStatus(task, [designTaskStatuses.IN_PROGRESS, designTaskStatuses.REJECTED], 'submitted');
   const submittedAssetIds = uniqueIds(payload.submittedAssetIds);
   if (!submittedAssetIds.length) throw validationError('submittedAssetIds is required');
-  await assertMediaAssetsReady(submittedAssetIds);
+  const outputs = await validateOutputs(task, submittedAssetIds, payload.outputs);
   const submissions = getSubmissions(task);
   const submittedAt = new Date();
 
-  const updated = await repository.updateById(taskId, {
+  const updated = await transitionTask(task, {
     submittedAssetIds,
     submittedBy: authContext?.accountId || null,
     submittedAt,
@@ -1558,6 +1647,7 @@ async function submitTask(taskId, payload = {}, authContext) {
       {
         version: nextSubmissionVersion(submissions),
         assetIds: submittedAssetIds,
+        outputs,
         submittedBy: authContext?.accountId || null,
         submittedAt,
         note: payload.note || null,
@@ -1574,62 +1664,14 @@ async function submitTask(taskId, payload = {}, authContext) {
     changes: { status: { from: task.status, to: designTaskStatuses.SUBMITTED } },
     metadata: { submittedAssetCount: submittedAssetIds.length },
   });
-  return toDesignTaskDto(updated, { detail: true });
-}
-
-async function replacePsdTaskAsset(taskId, payload = {}, authContext = {}) {
-  const task = await loadTask(taskId);
-  assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
-  if (task.taskType !== designTaskTypes.PSD_TEMPLATE) throw validationError('Only PSD tasks support direct PSD replacement');
-  if (task.status === designTaskStatuses.CANCELLED) throw conflict('Cancelled tasks cannot receive PSD files');
-  const assetId = String(payload.approvedAssetId);
-  await mediaPublic.assertMediaAssetReady(assetId);
-  if (!isPsdLikeAsset(await mediaPublic.getAsset(assetId))) throw validationError('A PSD, ZIP or RAR file is required');
-  const context = { ...authContext, source: 'DESIGN_TASK', taskId };
-  if (task.listingVariantId) {
-    await catalogPublic.setListingVariantPsdTemplateAsset(task.listingVariantId, assetId, context);
-  } else {
-    await catalogPublic.setListingPsdTemplateAsset(task.targetListingId || task.listingId, assetId, context);
-  }
-  const now = new Date();
-  const submissions = getSubmissions(task);
-  const updated = await repository.updateById(taskId, {
-    approvedAssetId: assetId,
-    approvedBy: authContext.accountId || null,
-    approvedAt: now,
-    submittedAssetIds: [assetId],
-    submittedBy: authContext.accountId || null,
-    submittedAt: now,
-    rejectReason: null,
-    status: designTaskStatuses.APPROVED,
-    submissions: [...submissions, {
-      version: nextSubmissionVersion(submissions),
-      assetIds: [assetId],
-      submittedBy: authContext.accountId || null,
-      submittedAt: now,
-      approvedAssetId: assetId,
-      approvedBy: authContext.accountId || null,
-      approvedAt: now,
-      status: designTaskSubmissionStatuses.APPROVED,
-      note: payload.note || null,
-    }],
-  }, { updatedAt: task.updatedAt });
-  if (!updated) throw conflict('Task changed. Refresh before replacing PSD.');
-  await recordDesignOperation({
-    action: 'DESIGN_TASK_PSD_REPLACED', entityId: taskId, shopId: task.shopId, authContext,
-    changes: { approvedAssetId: { from: toId(task.approvedAssetId), to: assetId } },
-  });
-  const dto = toDesignTaskDto(updated, { detail: true });
-  const warnings = await recheckProductionAfterPsdApproval(task, authContext);
-  if (warnings.length) dto.warnings = warnings;
-  return dto;
+  return toDesignTaskDto(updated, { detail: true, actionsFor: await taskActionsFor(authContext) });
 }
 
 async function approveTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'APPROVE', payload, authContext);
   if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
-  await assertCanReviewTask(task, authContext);
+  await requireAction(task, authContext, 'APPROVE');
   assertStatus(task, [designTaskStatuses.SUBMITTED], 'approved');
   const approvedAssetId = String(payload.approvedAssetId || '');
   const submissions = getSubmissions(task);
@@ -1637,7 +1679,7 @@ async function approveTask(taskId, payload = {}, authContext) {
   if (!(submission.assetIds || []).map(String).includes(approvedAssetId)) {
     throw validationError('approvedAssetId must be one of submittedAssetIds');
   }
-  await mediaPublic.assertMediaAssetReady(approvedAssetId);
+  await assertMediaAssetsReady(submission.assetIds);
 
   let shouldUpdateListingPsd = task.taskType === designTaskTypes.PSD_TEMPLATE
     || (
@@ -1647,26 +1689,14 @@ async function approveTask(taskId, payload = {}, authContext) {
   if (!shouldUpdateListingPsd && task.taskType === designTaskTypes.CLONE) {
     shouldUpdateListingPsd = isPsdLikeAsset(await mediaPublic.getAsset(approvedAssetId));
   }
+  if (shouldUpdateListingPsd && submission.outputs?.length
+    && !submission.outputs.some(file => file.kind === 'PSD' && String(file.assetId) === approvedAssetId)) {
+    throw validationError('The listing template must be a submitted PSD file');
+  }
   const targetListingId = task.targetListingId || task.listingId;
 
-  if (shouldUpdateListingPsd) {
-    if (task.listingVariantId) {
-      await catalogPublic.setListingVariantPsdTemplateAsset(task.listingVariantId, approvedAssetId, {
-        source: 'DESIGN_TASK',
-        taskId,
-        accountId: authContext?.accountId || null,
-      });
-    } else {
-      await catalogPublic.setListingPsdTemplateAsset(targetListingId, approvedAssetId, {
-        source: 'DESIGN_TASK',
-        taskId,
-        accountId: authContext?.accountId || null,
-      });
-    }
-  }
-
   const approvedAt = new Date();
-  const updated = await repository.updateById(taskId, {
+  const approval = {
     approvedAssetId,
     approvedBy: authContext?.accountId || null,
     approvedAt,
@@ -1677,7 +1707,29 @@ async function approveTask(taskId, payload = {}, authContext) {
       approvedAt,
     }),
     status: designTaskStatuses.APPROVED,
-  });
+  };
+  let updated;
+  if (shouldUpdateListingPsd) {
+    // Reserve this submission before the Catalog write so a concurrent reject or cancel cannot win.
+    const reviewLockUntil = new Date(Date.now() + 5 * 60_000);
+    await transitionTask(task, { reviewLockUntil });
+    const reservation = { status: designTaskStatuses.SUBMITTED, reviewLockUntil };
+    try {
+      const context = { source: 'DESIGN_TASK', taskId, accountId: authContext.accountId };
+      if (task.listingVariantId) {
+        await catalogPublic.setListingVariantPsdTemplateAsset(task.listingVariantId, approvedAssetId, context);
+      } else {
+        await catalogPublic.setListingPsdTemplateAsset(targetListingId, approvedAssetId, context);
+      }
+    } catch (error) {
+      await repository.updateById(taskId, { reviewLockUntil: null }, reservation);
+      throw error;
+    }
+    updated = await repository.updateById(taskId, { ...approval, reviewLockUntil: null }, reservation);
+    if (!updated) throw conflict('Review changed while updating the listing');
+  } else {
+    updated = await transitionTask(task, approval);
+  }
   const submissionId = toId(submission._id || submission.id);
   const updatedSubmission = getSubmissions(updated).find((candidate) => (
     submissionId
@@ -1729,71 +1781,13 @@ async function approveTask(taskId, payload = {}, authContext) {
   return dto;
 }
 
-async function resolveActivePsdTaskForListing(listingId, assetId, authContext = {}) {
-  assertValidObjectId(listingId, 'listingId');
-  assertValidObjectId(assetId, 'assetId');
-  await mediaPublic.assertMediaAssetExists(assetId);
-
-  const task = await repository.findActiveByListingAndType(listingId, designTaskTypes.PSD_TEMPLATE);
-  if (!task) {
-    return { resolved: false, reason: 'NO_ACTIVE_TASK' };
-  }
-
-  assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
-  const approvedAt = new Date();
-  const submissions = getSubmissions(task);
-  const submitted = [...submissions].reverse().find((submission) => (
-    submission.status === designTaskSubmissionStatuses.SUBMITTED
-    && (submission.assetIds || []).map(String).includes(String(assetId))
-  ));
-  const nextSubmissions = submitted
-    ? updateSubmission(submissions, submitted, {
-      status: designTaskSubmissionStatuses.APPROVED,
-      approvedAssetId: assetId,
-      approvedBy: authContext?.accountId || null,
-      approvedAt,
-    })
-    : [
-      ...submissions,
-      normalizeSubmission({
-        version: nextSubmissionVersion(submissions),
-        assetIds: [assetId],
-        submittedBy: authContext?.accountId || null,
-        submittedAt: approvedAt,
-        note: 'Resolved by listing PSD upload',
-        status: designTaskSubmissionStatuses.APPROVED,
-        approvedAssetId: assetId,
-        approvedBy: authContext?.accountId || null,
-        approvedAt,
-      }),
-    ];
-
-  const updated = await repository.updateById(task._id || task.id, {
-    submittedAssetIds: [assetId],
-    submittedBy: authContext?.accountId || null,
-    submittedAt: approvedAt,
-    approvedAssetId: assetId,
-    approvedBy: authContext?.accountId || null,
-    approvedAt,
-    rejectReason: null,
-    submissions: nextSubmissions,
-    status: designTaskStatuses.APPROVED,
-  });
-
-  return {
-    resolved: true,
-    taskId: toId(updated._id || updated.id),
-    status: updated.status,
-  };
-}
-
 async function rejectTask(taskId, payload = {}, authContext) {
   const rejectReason = String(payload.rejectReason || '').trim();
   if (!rejectReason) throw validationError('rejectReason is required');
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'REJECT', payload, authContext);
   if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
-  await assertCanReviewTask(task, authContext);
+  await requireAction(task, authContext, 'REJECT');
   assertStatus(task, [designTaskStatuses.SUBMITTED], 'rejected');
   const submissions = getSubmissions(task);
   const submission = selectSubmittedSubmission(submissions, payload);
@@ -1806,7 +1800,7 @@ async function rejectTask(taskId, payload = {}, authContext) {
   }
   const rejectedAt = new Date();
 
-  const updated = await repository.updateById(taskId, {
+  const updated = await transitionTask(task, {
     rejectedBy: authContext?.accountId || null,
     rejectedAt,
     rejectReason,
@@ -1835,105 +1829,15 @@ async function rejectTask(taskId, payload = {}, authContext) {
     message: 'Your design submission needs changes.',
     deduplicationScope: toId(submission._id || submission.id),
   });
-  return toDesignTaskDto(updated, { detail: true });
-}
-
-async function reopenTask(taskId, payload = {}, authContext) {
-  const reason = String(payload.reason || '').trim();
-  if (!reason) throw validationError('reason is required');
-  const task = await loadTask(taskId);
-  if (!hasPermission(authContext, designPermissions.REVIEW)) throw forbidden();
-  assertCanAccessShopAny(task.shopId, [designPermissions.REVIEW, designPermissions.WRITE], authContext);
-  assertStatus(task, [designTaskStatuses.APPROVED], 'reopened');
-
-  const reopenedAt = new Date();
-  const updated = await repository.updateById(taskId, {
-    approvedAssetId: null,
-    approvedBy: null,
-    approvedAt: null,
-    submittedAssetIds: [],
-    submittedBy: null,
-    submittedAt: null,
-    rejectedBy: authContext?.accountId || null,
-    rejectedAt: reopenedAt,
-    rejectReason: reason,
-    status: designTaskStatuses.REJECTED,
-  });
-  await recordDesignOperation({
-    action: 'DESIGN_TASK_REOPENED',
-    entityId: taskId,
-    shopId: task.shopId,
-    authContext,
-    changes: { status: { from: task.status, to: designTaskStatuses.REJECTED } },
-    metadata: { reasonProvided: true },
-  });
-  await designNotificationService.notifyAccount({
-    recipientAccountId: task.assignedDesignerId,
-    actorAccountId: authContext?.accountId || null,
-    task: updated,
-    type: 'DESIGN_TASK_REOPENED',
-    title: 'Design task reopened',
-    message: 'Your approved design needs a revised submission.',
-    deduplicationScope: reopenedAt.toISOString(),
-  });
-  return toDesignTaskDto(updated, { detail: true });
-}
-
-async function deleteTask(taskId, authContext) {
-  const task = await loadTask(taskId);
-  assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
-
-  if (task.approvedAssetId || getSubmissions(task).some((submission) => (
-    submission.status === designTaskSubmissionStatuses.APPROVED
-  ))) {
-    throw conflict('Task with an approved PSD cannot be deleted');
-  }
-
-  const deleted = await repository.deleteById(taskId);
-  if (!deleted) throw notFound('Design task not found');
-
-  await recordDesignOperation({
-    action: 'DESIGN_TASK_DELETED',
-    entityId: taskId,
-    shopId: task.shopId,
-    authContext,
-    metadata: { taskType: task.taskType, status: task.status },
-  });
-  return { id: String(taskId), deleted: true };
-}
-
-async function removeSubmission(taskId, submissionId, authContext) {
-  assertValidObjectId(submissionId, 'submissionId');
-  const task = await loadTask(taskId);
-  assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
-  const submissions = getSubmissions(task);
-  const submission = submissions.find((item) => String(item._id || item.id) === String(submissionId));
-  if (!submission) throw notFound('Submission not found');
-  if (submission.status === designTaskSubmissionStatuses.APPROVED) {
-    throw conflict('Approved submission cannot be removed');
-  }
-  const updated = await repository.updateById(taskId, {
-    submissions: updateSubmission(submissions, submission, {
-      status: designTaskSubmissionStatuses.REMOVED,
-      removedBy: authContext?.accountId || null,
-      removedAt: new Date(),
-    }),
-  });
-  await recordDesignOperation({
-    action: 'DESIGN_SUBMISSION_REMOVED',
-    entityId: taskId,
-    shopId: task.shopId,
-    authContext,
-    metadata: { submissionId },
-  });
-  return toDesignTaskDto(updated, { detail: true });
+  return toDesignTaskDto(updated, { detail: true, actionsFor: await taskActionsFor(authContext) });
 }
 
 async function cancelTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'CANCEL', payload, authContext);
   if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
-  assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
+  await requireAction(task, authContext, 'CANCEL');
+  if (!payload.cancelReason?.trim()) throw validationError('Cancellation reason is required');
   assertStatus(task, [
     designTaskStatuses.OPEN,
     designTaskStatuses.REQUESTED,
@@ -1942,10 +1846,10 @@ async function cancelTask(taskId, payload = {}, authContext) {
     designTaskStatuses.SUBMITTED,
     designTaskStatuses.REJECTED,
   ], 'cancelled');
-  const updated = await repository.updateById(taskId, {
+  const updated = await transitionTask(task, {
     cancelledBy: authContext?.accountId || null,
     cancelledAt: new Date(),
-    note: payload.cancelReason || task.note || null,
+    cancelReason: payload.cancelReason.trim(),
     status: designTaskStatuses.CANCELLED,
   });
   await recordDesignOperation({
@@ -1954,7 +1858,7 @@ async function cancelTask(taskId, payload = {}, authContext) {
     shopId: task.shopId,
     authContext,
     changes: { status: { from: task.status, to: designTaskStatuses.CANCELLED } },
-    metadata: { reasonProvided: Boolean(payload.cancelReason) },
+    metadata: { cancelReason: payload.cancelReason.trim() },
   });
   await designNotificationService.notifyAccount({
     recipientAccountId: task.assignedDesignerId,
@@ -1965,7 +1869,7 @@ async function cancelTask(taskId, payload = {}, authContext) {
     message: 'An assigned design task was cancelled.',
     deduplicationScope: updated.updatedAt ? new Date(updated.updatedAt).toISOString() : updated.status,
   });
-  return toDesignTaskDto(updated, { detail: true });
+  return toDesignTaskDto(updated, { detail: true, actionsFor: await taskActionsFor(authContext) });
 }
 
 async function cancelAutoRequestedPsdTasksForListing(listingId, payload = {}, authContext = {}) {
@@ -2026,7 +1930,6 @@ module.exports = {
   getIdeaOptions: idea.getIdeaOptions,
   authorizeIdeaUpload, assertIdeaOutputUpload, canReadIdeaAsset: idea.canReadIdeaAsset,
   updateIdeaTask,
-  replacePsdTaskAsset,
   listAsinSummary,
   canReadSellerAsset,
   canReadApprovedPsdAsset,
@@ -2039,7 +1942,6 @@ module.exports = {
   createPsdTemplateTaskFromListing,
   createPsdTemplateTaskFromListingVariant,
   createTask,
-  deleteTask,
   exportPsdTasksCsv,
   exportPsdTasksXlsx,
   exportTasksCsv,
@@ -2054,10 +1956,7 @@ module.exports = {
   listDesignFiles,
   exportDesignFilesCsv,
   listTasks,
-  removeSubmission,
   rejectTask,
-  reopenTask,
-  resolveActivePsdTaskForListing,
   startTask,
   submitTask,
   summarizeTasks,

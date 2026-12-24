@@ -21,6 +21,7 @@ test('only attached references are readable and the uploader must own the asset'
   expect(media.assertIdeaAssetReady).toHaveBeenCalledWith(reference, { purpose: 'IDEA_REFERENCE', accountId: seller.accountId });
   expect(await canReadIdeaAsset(reference, seller)).toBe(true);
   expect(await canReadIdeaAsset(reference, lead)).toBe(true);
+  expect(await canReadIdeaAsset(reference, designer)).toBe(false);
   expect(await canReadIdeaAsset(reference, { ...other, permissions: ['MEDIA:READ'] })).toBe(false);
   media.assertIdeaAssetReady.mockRejectedValueOnce(new (require('../../../src/shared/errors/appError'))('Forbidden', 403, true));
   await api(other, 'post', '/tasks', payload).expect(403);
@@ -107,7 +108,7 @@ test('access precedes search, counts and pagination, including same-team sellers
   const task = created.body.data;
   await api(other, 'get', '/tasks/' + task.id).expect(403);
   await api(other, 'get', '/tasks/' + task.id + '/submissions').expect(403);
-  for (const [actor, count] of [[other, 0], [seller, 2], [salesLead, 2], [designer, 2], [lead, 2]]) {
+  for (const [actor, count] of [[other, 0], [seller, 2], [salesLead, 2], [designer, 0], [lead, 2]]) {
     const path = queue + '&search=bass&requestedByAccountId=' + seller.accountId;
     const list = await api(actor, 'get', '/tasks' + path + '&limit=1').expect(200);
     expect(list.body.data.pagination.total).toBe(count);
@@ -115,7 +116,9 @@ test('access precedes search, counts and pagination, including same-team sellers
     expect(summary.body.data.total).toBe(count);
     expect(summary.body.data.filterOptions.sellers.map(row => row.id)).toEqual(count ? [seller.accountId] : []);
   }
-  expect((await api(lead, 'get', '/tasks?taskType=IDEA')).body.data.items).toEqual([]);
+  expect(task).not.toHaveProperty('ideaScope');
+  expect((await api(lead, 'get', '/tasks?taskType=IDEA')).body.data.items).toHaveLength(2);
+  expect((await api(lead, 'get', '/tasks?taskType=IDEA&ideaScope=TEAM')).body.data.items).toHaveLength(2);
   expect((await api(lead, 'get', '/tasks/workload')).body.data.totals.activeCount).toBe(0);
   await api({ ...seller, permissions: ['DESIGN:PSD_REQUEST'] }, 'get', '/tasks?taskType=IDEA').expect(403);
   await api(seller, 'get', '/tasks?taskType=PSD_TEMPLATE').expect(403);

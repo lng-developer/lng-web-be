@@ -42,6 +42,7 @@ describe('authAdmin', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    accessAssignmentRepository.findGlobalOverrides.mockResolvedValue([]);
     adminReadRepository.roleUsage.mockResolvedValue(new Map());
     adminReadRepository.permissionUsage.mockResolvedValue({ roles: new Map(), scopedRoles: new Map(), assignments: new Map() });
     adminReadRepository.scopeUsage.mockResolvedValue(new Map());
@@ -412,6 +413,9 @@ describe('authAdmin', () => {
       }],
     });
 
+    accessAssignmentRepository.findGlobalOverrides.mockResolvedValueOnce([
+      { accountId, roleId, overridePermissions: [] },
+    ]);
     const result = await authAdmin.updateAccountAccess(accountId, {
       roles: [roleId],
       customPermissions: [permissionId],
@@ -427,6 +431,7 @@ describe('authAdmin', () => {
       scopeId: null,
       customPermissions: [permissionId],
       status: 'active',
+      overridePermissions: [],
       validFrom,
       validUntil,
     }], { session });
