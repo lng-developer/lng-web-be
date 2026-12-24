@@ -282,6 +282,7 @@ router.patch('/leave-requests/:requestId', authPublic.authenticate, requireLeave
 router.post('/leave-requests/preview', authPublic.authenticate, requireLeaveWrite, asyncHandler(leaveController.previewRequest));
 router.get('/leave-requests/me', authPublic.authenticate, asyncHandler(leaveController.listMyRequests));
 router.post('/leave-requests/:requestId/approve', authPublic.authenticate, requireLeaveDecision, asyncHandler(leaveController.approveRequest));
+router.post('/leave-requests/:requestId/request-changes', authPublic.authenticate, requireLeaveDecision, asyncHandler(leaveController.requestChanges));
 router.post('/leave-requests/:requestId/reject', authPublic.authenticate, requireLeaveDecision, asyncHandler(leaveController.rejectRequest));
 router.post('/leave-requests/:requestId/refund', authPublic.authenticate, requireLeaveApprove, asyncHandler(leaveController.refundRequest));
 router.post('/leave-requests/:requestId/cancel', authPublic.authenticate, requireLeaveWriteOrApprove, asyncHandler(leaveController.cancelRequest));

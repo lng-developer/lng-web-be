@@ -4,6 +4,8 @@ const employeeProfileRepository = require('../repositories/employeeProfile.repos
 const leaveRepository = require('../repositories/leave.repository');
 const overtimeRepository = require('../repositories/overtime.repository');
 const payrollRepository = require('../repositories/payroll.repository');
+const { loadLeaveReviews } = require('./leaveReview.service');
+const { editableLeaveRequestStatuses, hrLeaveReviewStatuses, hrRequestStatuses } = require('../constants/hr.constants');
 
 function rangeDateKeys(dateKey, days) {
   const end = new Date(`${dateKey}T00:00:00.000Z`);
@@ -14,18 +16,28 @@ function rangeDateKeys(dateKey, days) {
   });
 }
 
+async function leaveApprovalCounts() {
+  const requests = await leaveRepository.listReviewCandidates({}, editableLeaveRequestStatuses);
+  const reviews = await loadLeaveReviews(requests);
+  return {
+    pending: requests.filter((request) => request.status === hrRequestStatuses.PENDING
+      && !reviews.has(String(request._id))).length,
+    overdue: [...reviews.values()].filter((review) => review?.status === hrLeaveReviewStatuses.OVERDUE).length,
+  };
+}
+
 async function getDashboard({ dateKey, days }) {
   const [
     employees = {},
     attendance = {},
-    pendingLeaves,
+    leaveApprovals,
     overtime = {},
     latestPayroll,
     announcements = {},
   ] = await Promise.all([
     employeeProfileRepository.aggregateDashboardStatuses(dateKey),
     attendanceRepository.aggregateDashboard(dateKey),
-    leaveRepository.countPendingRequests(),
+    leaveApprovalCounts(),
     overtimeRepository.aggregateDashboard(dateKey),
     payrollRepository.getLatestRunSummary(),
     announcementRepository.aggregateDashboardCounts(),
@@ -58,13 +70,14 @@ async function getDashboard({ dateKey, days }) {
       missingCheckOuts: attendance.missingCheckOuts || 0,
     },
     approvalStats: {
-      pendingLeaves,
+      pendingLeaves: leaveApprovals.pending,
       pendingOvertimes: overtime.pending || 0,
       approvedOvertimesToday: overtime.approvedToday || 0,
     },
     operations: {
       attendanceExceptions: (attendance.late || 0) + (attendance.absent || 0) + (attendance.missingCheckOuts || 0),
-      pendingActions: (pendingLeaves || 0) + (overtime.pending || 0) + (latestPayroll?.pendingAdjustments || 0),
+      pendingActions: leaveApprovals.pending + leaveApprovals.overdue
+        + (overtime.pending || 0) + (latestPayroll?.pendingAdjustments || 0),
     },
     payroll: latestPayroll,
     announcements: {

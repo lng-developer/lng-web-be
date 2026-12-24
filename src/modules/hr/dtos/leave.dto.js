@@ -90,7 +90,7 @@ function toEmployeeDto(request) {
   };
 }
 
-function toLeaveRequestDto(request, { capabilities, requesterOrganization, approvalProfiles } = {}) {
+function toLeaveRequestDto(request, { capabilities, requesterOrganization, approvalProfiles, review } = {}) {
   if (!request) return null;
   return {
     id: toId(request),
@@ -107,6 +107,7 @@ function toLeaveRequestDto(request, { capabilities, requesterOrganization, appro
     workingDateSnapshots: (request.workingDateSnapshots || []).map((entry) => ({
       dateKey: entry.dateKey,
       units: entry.units,
+      ...(entry.portion ? { portion: entry.portion } : {}),
       scheduleSnapshot: toScheduleSnapshotDto(entry.scheduleSnapshot),
     })),
     requester: request.requesterSnapshot ? {
@@ -121,7 +122,9 @@ function toLeaveRequestDto(request, { capabilities, requesterOrganization, appro
       team: requesterOrganization?.team || null,
     } : null,
     reason: request.reason,
-    status: request.status,
+    status: review?.status || request.status,
+    ...(review ? { review } : {}),
+    ...(request.lateApproval ? { lateApproval: true } : {}),
     currentApprovalLevel: request.currentApprovalLevel ?? 1,
     approvalChain: toApprovalChainDto(request.approvalChain, approvalProfiles),
     attachments: (request.attachments || []).map((attachment) => ({

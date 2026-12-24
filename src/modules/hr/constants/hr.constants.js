@@ -61,6 +61,22 @@ const hrRequestStatuses = Object.freeze({
   CANCELLED: 'CANCELLED',
 });
 
+const hrLeaveRequestStatuses = Object.freeze({
+  ...hrRequestStatuses,
+  CHANGES_REQUESTED: 'CHANGES_REQUESTED',
+});
+
+const hrLeaveReviewStatuses = Object.freeze({
+  OVERDUE: 'OVERDUE',
+  VOID: 'VOID',
+  RECONCILE: 'RECONCILE',
+});
+
+const editableLeaveRequestStatuses = Object.freeze([
+  hrLeaveRequestStatuses.PENDING,
+  hrLeaveRequestStatuses.CHANGES_REQUESTED,
+]);
+
 const hrLeaveTypes = Object.freeze({
   ANNUAL: 'ANNUAL',
   SICK: 'SICK',
@@ -121,6 +137,9 @@ module.exports = {
   hrLeaveTypes,
   hrPermissions,
   hrRequestStatuses,
+  hrLeaveRequestStatuses,
+  hrLeaveReviewStatuses,
+  editableLeaveRequestStatuses,
   hrTimePermissions,
   hrWorkModes,
   leaveAttachmentMaxBytes,

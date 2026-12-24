@@ -8,6 +8,7 @@ const service = require('../services/leave.service');
 const {
   accrueBalancesSchema,
   adjustBalanceSchema,
+  approveSchema,
   attachmentParamsSchema,
   attachmentSchema,
   attachmentUploadFieldsSchema,
@@ -17,11 +18,11 @@ const {
   createRequestSchema,
   carryOverBalancesSchema,
   decisionSchema,
-  emptyActionSchema,
   listBalancesQuerySchema,
   listMyRequestsSchema,
   listRequestsSchema,
   requestIdParamsSchema,
+  requestChangesSchema,
   refundSchema,
   resetBalancesSchema,
   upsertBalanceSchema,
@@ -147,8 +148,11 @@ async function listMyRequests(req, res) {
 
 async function approveRequest(req, res) {
   const { requestId } = assertValid(requestIdParamsSchema, req.params);
-  assertValid(emptyActionSchema, req.body);
-  res.status(httpStatus.OK).json({ success: true, data: await service.approveRequest(requestId, req.auth) });
+  const payload = assertValid(approveSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.approveRequest(requestId, req.auth, payload),
+  });
 }
 
 async function rejectRequest(req, res) {
@@ -157,6 +161,15 @@ async function rejectRequest(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.rejectRequest(requestId, payload, req.auth),
+  });
+}
+
+async function requestChanges(req, res) {
+  const { requestId } = assertValid(requestIdParamsSchema, req.params);
+  const payload = assertValid(requestChangesSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.requestChanges(requestId, payload, req.auth),
   });
 }
 
@@ -195,6 +208,7 @@ module.exports = {
   previewRequest,
   rejectRequest,
   refundRequest,
+  requestChanges,
   resetBalances,
   upsertBalance,
   updateRequest,

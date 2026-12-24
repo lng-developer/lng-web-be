@@ -1,5 +1,5 @@
 const Joi = require('joi');
-const { hrLeaveTypes, hrRequestStatuses } = require('../constants/hr.constants');
+const { hrLeaveTypes, hrLeaveRequestStatuses, hrLeaveReviewStatuses } = require('../constants/hr.constants');
 
 const objectId = Joi.string().hex().length(24);
 const dateKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -62,7 +62,7 @@ const listRequestsSchema = Joi.object({
   limit: Joi.number().integer().min(1).max(100),
   profileId: objectId,
   teamId: objectId,
-  status: Joi.string().valid(...Object.values(hrRequestStatuses)),
+  status: Joi.string().valid(...Object.values(hrLeaveRequestStatuses), hrLeaveReviewStatuses.OVERDUE, hrLeaveReviewStatuses.VOID),
   year,
 });
 
@@ -86,8 +86,9 @@ const upsertBalanceSchema = Joi.object({
 });
 const requestIdParamsSchema = Joi.object({ requestId: objectId.required() });
 const decisionSchema = Joi.object({ reason: reason.required() });
+const approveSchema = Joi.object({ reason, approvalKey: Joi.string().hex().length(64) });
+const requestChangesSchema = decisionSchema.keys({ updatedAt: Joi.date().iso() });
 const cancelSchema = Joi.object({ reason });
-const emptyActionSchema = Joi.object({}).max(0);
 const adjustBalanceSchema = Joi.object({
   units: Joi.number().integer().invalid(0).required(),
   reason: reason.required(),
@@ -125,6 +126,7 @@ const refundSchema = Joi.object({
 module.exports = {
   accrueBalancesSchema,
   adjustBalanceSchema,
+  approveSchema,
   attachmentParamsSchema,
   attachmentSchema,
   attachmentUploadFieldsSchema,
@@ -134,11 +136,11 @@ module.exports = {
   carryOverBalancesSchema,
   cancelSchema,
   decisionSchema,
-  emptyActionSchema,
   listBalancesQuerySchema,
   listMyRequestsSchema,
   listRequestsSchema,
   requestIdParamsSchema,
+  requestChangesSchema,
   refundSchema,
   resetBalancesSchema,
   upsertBalanceSchema,

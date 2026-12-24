@@ -47,6 +47,7 @@ jest.mock('../../../src/modules/hr/services/leave.service', () => ({
   previewRequest: jest.fn(),
   rejectRequest: jest.fn(),
   refundRequest: jest.fn(),
+  requestChanges: jest.fn(),
   resetBalances: jest.fn(),
   upsertBalance: jest.fn(),
   updateRequest: jest.fn(),
@@ -290,6 +291,33 @@ describe('leave routes', () => {
     expect(denied.statusCode).toBe(403);
     expect(approved.statusCode).toBe(200);
     expect(balance.statusCode).toBe(200);
+  });
+
+  test('requires a leave approver and a reason to return a request for changes', async () => {
+    const requestId = '660000000000000000000010';
+    const path = `/leave-requests/${requestId}/request-changes`;
+    const authContext = {
+      accountId: '660000000000000000000002',
+      permissions: [],
+      scopes: [{ scopeType: 'team', permissions: ['HR_LEAVE:APPROVE'] }],
+    };
+    service.requestChanges.mockResolvedValue({ id: requestId, status: 'CHANGES_REQUESTED' });
+
+    const denied = await request(createServer(), { method: 'POST', path, body: { reason: 'Check the leave date' } });
+    const missingReason = await request(createServer(), { method: 'POST', path, authContext, body: {} });
+    expect(denied.statusCode).toBe(403);
+    expect(missingReason.statusCode).toBe(400);
+    expect(service.requestChanges).not.toHaveBeenCalled();
+
+    const accepted = await request(createServer(), {
+      method: 'POST', path, authContext,
+      body: { reason: 'Check the leave date', updatedAt: '2026-12-22T04:00:00.000Z' },
+    });
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.body.data.status).toBe('CHANGES_REQUESTED');
+    expect(service.requestChanges).toHaveBeenCalledWith(requestId, {
+      reason: 'Check the leave date', updatedAt: new Date('2026-12-22T04:00:00.000Z'),
+    }, authContext);
   });
 
   test('allows a team-scoped leader to reach leave decisions but not balance management', async () => {

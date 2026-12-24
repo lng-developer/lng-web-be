@@ -1,5 +1,5 @@
 const { getPaginationOffset, normalizePagination } = require('../../../shared/utils/pagination');
-const { hrRequestStatuses } = require('../constants/hr.constants');
+const { editableLeaveRequestStatuses, hrLeaveRequestStatuses, hrRequestStatuses } = require('../constants/hr.constants');
 const LeaveBalance = require('../models/leaveBalance.model');
 const LeaveRequest = require('../models/leaveRequest.model');
 
@@ -181,10 +181,11 @@ function buildRequestFilter({
 async function listRequests(query = {}) {
   const { page, limit } = normalizePagination(query);
   const filter = buildRequestFilter(query);
-  const statuses = Object.values(hrRequestStatuses);
+  const statuses = Object.values(hrLeaveRequestStatuses);
+  const sortDate = query.status === hrLeaveRequestStatuses.CHANGES_REQUESTED ? 'updatedAt' : 'createdAt';
   const [items, total, ...statusTotals] = await Promise.all([
     LeaveRequest.find(filter)
-      .sort({ createdAt: -1, _id: -1 })
+      .sort({ [sortDate]: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
       .lean(),
@@ -201,16 +202,24 @@ async function listRequests(query = {}) {
   };
 }
 
-async function transitionRequest(requestId, expectedStatus, patch, { expectedApprovalLevel, session } = {}) {
+function listReviewCandidates(query, statuses) {
+  return LeaveRequest.find({ ...buildRequestFilter(query), status: { $in: statuses } })
+    .sort(query.status === hrLeaveRequestStatuses.CHANGES_REQUESTED
+      ? { updatedAt: -1, _id: -1 } : { startDateKey: -1, _id: -1 })
+    .lean();
+}
+
+async function transitionRequest(requestId, expectedStatus, patch, { expectedApprovalLevel, expectedUpdatedAt, session } = {}) {
   return LeaveRequest.findOneAndUpdate(
-    { _id: requestId, status: expectedStatus, ...(expectedApprovalLevel ? { currentApprovalLevel: expectedApprovalLevel } : {}) },
+    {
+      _id: requestId,
+      status: expectedStatus,
+      ...(expectedApprovalLevel ? { currentApprovalLevel: expectedApprovalLevel } : {}),
+      ...(expectedUpdatedAt ? { updatedAt: expectedUpdatedAt } : {}),
+    },
     { $set: patch },
     { returnDocument: 'after', runValidators: true, session },
   ).lean();
-}
-
-async function countPendingRequests() {
-  return LeaveRequest.countDocuments({ status: hrRequestStatuses.PENDING });
 }
 
 async function appendAttachments(requestId, accountId, attachments, { session } = {}) {
@@ -219,7 +228,7 @@ async function appendAttachments(requestId, accountId, attachments, { session } 
     {
       _id: requestId,
       accountId,
-      status: hrRequestStatuses.PENDING,
+      status: { $in: editableLeaveRequestStatuses },
       'attachments.mediaId': { $nin: mediaIds },
     },
     { $push: { attachments: { $each: attachments } } },
@@ -232,7 +241,6 @@ module.exports = {
   adjustBalance,
   appendAttachments,
   consumeBalanceUnits,
-  countPendingRequests,
   createRequest,
   ensureBalance,
   findBalance,
@@ -240,6 +248,7 @@ module.exports = {
   findRequestById,
   listBalances,
   listRequests,
+  listReviewCandidates,
   refundBalanceUnits,
   resetBalance,
   setCarryOver,
