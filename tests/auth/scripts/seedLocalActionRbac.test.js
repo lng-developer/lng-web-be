@@ -52,6 +52,8 @@ test('starter roles reference current actions compatible with their intended sco
   expect(grants('USER')).toEqual([]);
   expect(grants('SALES')).not.toContain('ORDERS:CANCEL_ITEM');
   expect(grants('SALES')).toContain('ORDERS:UPDATE_CS_NOTE');
-  expect(grants('PAYROLL_OPERATOR')).not.toContain('HR_PAYROLL:FINALIZE');
-  expect(grants('VENDOR_VIEWER')).not.toContain('VENDOR_PRODUCTS:IMPORT');
+  expect(grants('SALES')).toContain('DESIGN:CREATE');
+  expect(grants('HR_OFFICER')).not.toContain('HR_PAYROLL:FINALIZE');
+  expect(grants('TEAM_LEADER')).toContain('HR_LEAVE:APPROVE');
+  expect(grants('DEPARTMENT_MANAGER')).toContain('HR_EMPLOYEES:READ');
 });
