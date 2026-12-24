@@ -20,6 +20,14 @@ function listAgents({ shopIds, onlineSince }) {
     .sort({ lastSeenAt: -1, _id: -1 }).lean();
 }
 
+function setAgentPaused(agentId, shopId, paused) {
+  return ExtensionAgent.findOneAndUpdate(
+    { _id: agentId, shopId },
+    { $set: { paused } },
+    { returnDocument: 'after', runValidators: true },
+  ).lean();
+}
+
 function findAgentById(agentId) { return ExtensionAgent.findById(agentId).lean(); }
 function findAgentForToken(extensionTokenId, clientId) {
   return ExtensionAgent.findOne({ extensionTokenId, clientId }).lean();
@@ -449,6 +457,7 @@ module.exports = {
   findCommandById,
   releaseUnclaimedImageCommand,
   upsertAgent,
+  setAgentPaused,
   listAgents,
   findAgentById,
   findAgentForToken,

@@ -1208,3 +1208,13 @@ describe('AmazonTrackingSubmission Service', () => {
     });
   });
 });
+
+test('rejects tracking upload through a paused agent before reserving shipments', async () => {
+  jest.clearAllMocks();
+  authPublic.canAccessScope.mockReturnValue(true);
+  extensionCommandRepository.findAgentById.mockResolvedValue({ _id: 'agent', shopId: 'shop', paused: true });
+  await expect(service.createSubmission({ shopId: 'shop', agentId: 'agent', shipmentIds: ['item'] },
+    { tokenType: 'USER' })).rejects.toMatchObject({ statusCode: 409 });
+  expect(shipmentPublic.findByIds).not.toHaveBeenCalled();
+  expect(extensionCommandRepository.createCommand).not.toHaveBeenCalled();
+});
