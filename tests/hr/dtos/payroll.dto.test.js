@@ -10,7 +10,11 @@ describe('toPayrollResultDto', () => {
       },
       inputSnapshot: {
         compensation: { baseSalary: 15000000 },
-        payrollSettings: { workUnitScale: 1000, company: { name: 'LNG Group', currency: 'VND' } },
+        payrollSettings: {
+          workUnitScale: 1000,
+          company: { name: 'LNG Group', currency: 'VND' },
+          payslip: { arrearsPeriod: '10/2026' },
+        },
       },
       workUnits: 22000,
       salaryFromWork: 0,
@@ -20,6 +24,7 @@ describe('toPayrollResultDto', () => {
     expect(result.employee.departmentName).toBe('Design');
     expect(result.employee.jobTitle).toBe('Designer');
     expect(result.company).toEqual({ name: 'LNG Group', currency: 'VND' });
+    expect(result.payslip).toEqual({ arrearsPeriod: '10/2026' });
     expect(result.baseSalary).toBe(15000000);
     expect(result.workDays).toBe(22);
     expect(result.salaryFromWork).toBe(0);
