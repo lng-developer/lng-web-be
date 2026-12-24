@@ -272,3 +272,53 @@ describe('extension command management', () => {
       .resolves.toEqual({ items: [], total: 0, page: 1, limit: 20 });
   });
 });
+
+describe('per-client pause', () => {
+  const user = { accountId: 'u' };
+  const auth = { tokenType: 'EXTENSION', extensionTokenId: 'token', scopes: [{ scopeType: 'shop', scopeId: 'shop' }] };
+  const agent = { _id: 'agent', shopId: 'shop', clientId: 'pc', paused: true, lastSeenAt: new Date() };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    authPublic.canAccessScope.mockReturnValue(true);
+    repository.findAgentById.mockResolvedValue(agent);
+    repository.findAgentForToken.mockResolvedValue(agent);
+  });
+
+  test('requires an operator with write scope on the client shop', async () => {
+    authPublic.canAccessScope.mockReturnValue(false);
+    await expect(service.setAgentPaused('agent', true, user)).rejects.toMatchObject({ statusCode: 403 });
+    expect(authPublic.canAccessScope).toHaveBeenCalledWith(user, 'ORDERS:WRITE', { scopeType: 'shop', scopeId: 'shop' });
+    authPublic.canAccessScope.mockReturnValue(true);
+    await expect(service.setAgentPaused('agent', false, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.setAgentPaused).not.toHaveBeenCalled();
+  });
+
+  test('keeps paused clients manageable and excludes them from active destinations', async () => {
+    const other = { ...agent, _id: 'other', paused: false };
+    repository.listAgents.mockResolvedValue([agent, other]);
+    authPublic.getExtensionTokenMetadataByIds.mockResolvedValue([]);
+    expect((await service.listManagementAgents(user)).items.map(a => a.status)).toEqual(['PAUSED', 'ONLINE']);
+    await expect(service.listAgents(user)).resolves.toEqual([other]);
+  });
+
+  test('blocks new claims and all manual starts, but allows renewal of a running command', async () => {
+    const input = { clientId: 'pc', agentId: 'agent', shopId: 'shop', type: 'IMPORT_NEW_ORDERS' };
+    await expect(service.claimNext(input, auth)).resolves.toBeNull();
+    expect(repository.claimNext).not.toHaveBeenCalled();
+    await expect(service.createCommand(input, user)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.queueCurrentOrderImport(input, auth)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.queueCurrentAdsImport(input, auth)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.requestFinanceScheduleNow('agent', 'ADS', user)).rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.requestTrackingScheduleNow('agent', user)).rejects.toMatchObject({ statusCode: 409 });
+    expect(repository.createCommand).not.toHaveBeenCalled();
+    repository.updateClaimed.mockResolvedValueOnce({ status: 'RUNNING' });
+    await expect(service.renewCommand('cmd', { ...input, leaseToken: 'abc' }, auth)).resolves.toMatchObject({ status: 'RUNNING' });
+  });
+
+  test.each(['Order', 'Finance', 'Tracking'])('leaves the %s schedule intact without retrying offline', async kind => {
+    repository['listDue' + kind + 'Schedules'].mockResolvedValueOnce([{ agentId: 'agent', _id: 'due' }]);
+    await service['dispatchDue' + kind + 'Schedules']();
+    expect(repository['claimDue' + kind + 'Schedule']).not.toHaveBeenCalled();
+    expect(repository['postpone' + kind + 'Schedule']).not.toHaveBeenCalled();
+  });
+});

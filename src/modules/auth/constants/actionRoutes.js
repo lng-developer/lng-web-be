@@ -325,6 +325,7 @@ module.exports = Object.freeze({
   'PUT /api/integration/extension-commands/finance-schedules/:agentId/:source': ['FINANCE_SCHEDULES:UPDATE', 'FINANCE:WRITE'],
   'POST /api/integration/extension-commands/finance-schedules/:agentId/:source/request-now': ['FINANCE_SCHEDULES:RUN', 'FINANCE:WRITE'],
   'GET /api/integration/extension-commands/management-agents': ['EXTENSION_AGENTS:READ_MANAGEMENT', 'ORDERS:READ'],
+  'PATCH /api/integration/extension-commands/management-agents/:agentId/pause': ['EXTENSION_AGENTS:PAUSE', 'ORDERS:WRITE'],
   'GET /api/integration/extension-commands/order-schedules': ['ORDER_SCHEDULES:LIST', 'ORDERS:READ'],
   'PUT /api/integration/extension-commands/order-schedules/:agentId': ['ORDER_SCHEDULES:UPDATE', 'ORDERS:WRITE'],
   'GET /api/integration/extension-commands/tracking-schedules': ['TRACKING_SCHEDULES:LIST', 'ORDERS:READ'],

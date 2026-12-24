@@ -339,6 +339,7 @@ integration,GET,/api/integration/extension-commands/finance-schedules,yes,ANY,FI
 integration,PUT,/api/integration/extension-commands/finance-schedules/:agentId/:source,yes,ANY,FINANCE:WRITE,FINANCE_SCHEDULES:UPDATE,commerce.md
 integration,POST,/api/integration/extension-commands/finance-schedules/:agentId/:source/request-now,yes,ANY,FINANCE:WRITE,FINANCE_SCHEDULES:RUN,commerce.md
 integration,GET,/api/integration/extension-commands/management-agents,yes,ANY,ORDERS:READ|ORDERS:WRITE|FINANCE:READ|FINANCE:WRITE|CATALOG:READ|CATALOG:WRITE,EXTENSION_AGENTS:READ_MANAGEMENT,commerce.md
+integration,PATCH,/api/integration/extension-commands/management-agents/:agentId/pause,yes,ANY,ORDERS:WRITE,EXTENSION_AGENTS:PAUSE,commerce.md
 integration,GET,/api/integration/extension-commands/order-schedules,yes,ANY,ORDERS:READ|ORDERS:WRITE|FINANCE:READ|FINANCE:WRITE,ORDER_SCHEDULES:LIST,commerce.md
 integration,PUT,/api/integration/extension-commands/order-schedules/:agentId,yes,ANY,ORDERS:WRITE|FINANCE:WRITE,ORDER_SCHEDULES:UPDATE,commerce.md
 integration,GET,/api/integration/extension-commands/tracking-schedules,yes,ANY,ORDERS:READ|ORDERS:WRITE|FINANCE:READ|FINANCE:WRITE,TRACKING_SCHEDULES:LIST,commerce.md

@@ -84,12 +84,27 @@ function accessibleShopIds(auth, agents) {
   return [...new Set(agents.filter((agent) => canReadShop(auth, agent.shopId)).map((agent) => String(agent.shopId)))];
 }
 
+function assertAgentEnabled(agent) {
+  if (agent.paused) throw conflict('Extension client is paused');
+}
+
+async function setAgentPaused(agentId, paused, auth) {
+  if (auth?.tokenType === 'EXTENSION') throw forbidden();
+  const agent = await repository.findAgentById(agentId);
+  if (!agent) throw notFound('Extension agent not found');
+  assertUserShopAccess(auth, agent.shopId, 'ORDERS:WRITE');
+  const updated = await repository.setAgentPaused(agentId, agent.shopId, paused);
+  if (!updated) throw conflict('Extension client changed. Refresh and try again.');
+  return updated;
+}
+
 async function heartbeat(input, auth) {
   assertExtension(auth);
   const shopId = auth.scopes?.find((scope) => scope.scopeType === 'shop')?.scopeId;
   if (!shopId) throw forbidden();
   const previous = await repository.findAgentForToken(auth.extensionTokenId, input.clientId);
   const now = new Date();
+  if (previous?.paused) return previous;
   const offlineForMs = previous?.lastSeenAt ? Date.now() - new Date(previous.lastSeenAt).getTime() : 0;
   const reconnected = offlineForMs > ONLINE_MS;
   const agent = await repository.upsertAgent({ extensionTokenId: auth.extensionTokenId, shopId, clientId: input.clientId, label: input.label, version: input.version || null, apiBaseUrl: input.apiBaseUrl || null, listingImageSync: input.listingImageSync === true, lastSeenAt: now, ...(input.provider === 'ETSY' && input.protocolVersion === 1 ? { provider: 'ETSY', protocolVersion: 1 } : {}), ...(reconnected ? { lastReconnectedAt: now } : {}) });
@@ -103,7 +118,10 @@ async function heartbeat(input, auth) {
 async function listAgents(auth) {
   if (auth?.tokenType === 'EXTENSION') throw forbidden();
   const agents = await repository.listAgents({ onlineSince: new Date(Date.now() - ONLINE_MS) });
-  return agents.filter((agent) => authPublic.canAccessScope(auth, 'ORDERS:READ', shopScope(agent.shopId)) || authPublic.canAccessScope(auth, 'ORDERS:WRITE', shopScope(agent.shopId)));
+  return agents.filter(agent => !agent.paused && (
+    authPublic.canAccessScope(auth, 'ORDERS:READ', shopScope(agent.shopId))
+    || authPublic.canAccessScope(auth, 'ORDERS:WRITE', shopScope(agent.shopId))
+  ));
 }
 
 async function listManagementAgents(auth) {
@@ -120,6 +138,7 @@ async function createCommand(input, auth) {
   assertUserShopAccess(auth, input.shopId, financeCommandTypes.includes(input.type) ? 'FINANCE:WRITE' : 'ORDERS:WRITE');
   const agent = await repository.findAgentById(input.agentId);
   if (!agent || String(agent.shopId) !== String(input.shopId)) throw notFound('Extension agent not found for shop');
+  assertAgentEnabled(agent);
   const etsy = agent.provider === 'ETSY';
   const maxOrders = input.maxOrders ?? (input.type === extensionCommandTypes.IMPORT_NEW_ORDERS ? 1 : null);
   if (etsy) {
@@ -164,6 +183,7 @@ async function getCurrentAgent(auth, input) {
 
 async function queueCurrentOrderImport(input, auth) {
   const agent = await getCurrentAgent(auth, input);
+  assertAgentEnabled(agent);
   return createLockedImportCommand({
     origin: 'EXTENSION',
     type: extensionCommandTypes.IMPORT_NEW_ORDERS,
@@ -177,6 +197,7 @@ async function queueCurrentOrderImport(input, auth) {
 
 async function queueCurrentAdsImport(input, auth) {
   const agent = await getCurrentAgent(auth, input);
+  assertAgentEnabled(agent);
   return createLockedImportCommand({
     origin: 'EXTENSION',
     type: extensionCommandTypes.IMPORT_ADS_SPEND,
@@ -192,6 +213,7 @@ async function queueCurrentAdsImport(input, auth) {
 async function claimNext(input, auth) {
   assertOutboundAllowed();
   const agent = await getCurrentAgent(auth, input);
+  if (agent.paused) return null;
   const now = new Date();
   if (agent.provider === 'ETSY') await repository.releaseExpired(agent._id, now, 'ETSY');
   else await repository.releaseExpired(agent._id, now);
@@ -293,6 +315,7 @@ async function dispatchDueOrderSchedules(now = new Date()) {
   for (const schedule of schedules) {
     const agentId = schedule.agentId?._id || schedule.agentId;
     const agent = await repository.findAgentById(agentId);
+    if (agent?.paused) continue;
     const nextRunAt = calculateNextRunAt({
       scheduleType: schedule.scheduleType,
       intervalMinutes: schedule.intervalMinutes,
@@ -327,6 +350,7 @@ async function dispatchDueFinanceSchedules(now = new Date()) {
   for (const schedule of schedules) {
     const agentId = schedule.agentId?._id || schedule.agentId;
     const agent = await repository.findAgentById(agentId);
+    if (agent?.paused) continue;
     const nextRunAt = calculateNextRunAt({
       scheduleType: schedule.scheduleType,
       intervalMinutes: schedule.intervalMinutes,
@@ -449,6 +473,7 @@ async function requestFinanceScheduleNow(agentId, source, auth) {
   if (!agent) throw notFound('Extension agent not found');
   assertUserShopAccess(auth, agent.shopId, 'FINANCE:WRITE');
   assertCommandGrant(auth, agent.shopId, financeCommandTypes.find(type => financeSourceForCommand(type) === source));
+  assertAgentEnabled(agent);
   const schedule = await repository.findFinanceSchedule({ agentId, source });
   if (!schedule?.enabled) throw conflict('Enable this Finance schedule before requesting it');
   const now = new Date();
@@ -498,6 +523,7 @@ async function requestTrackingScheduleNow(agentId, auth) {
   assertUserShopAccess(auth, agent.shopId, 'ORDERS:WRITE');
   assertCommandGrant(auth, agent.shopId, extensionCommandTypes.UPLOAD_TRACKING);
   const now = new Date();
+  assertAgentEnabled(agent);
   if (!isOnline(agent, now)) throw conflict('Extension agent is offline');
   if (await repository.hasActiveTrackingCommand(agentId)) {
     throw conflict('A tracking upload command is already in progress for this extension agent');
@@ -530,6 +556,7 @@ async function dispatchDueTrackingSchedules(now = new Date()) {
   for (const schedule of schedules) {
     const agentId = schedule.agentId?._id || schedule.agentId;
     const agent = await repository.findAgentById(agentId);
+    if (agent?.paused) continue;
     const nextRunAt = calculateNextRunAt({
       scheduleType: schedule.scheduleType,
       intervalMinutes: schedule.intervalMinutes,
@@ -594,6 +621,7 @@ async function getScheduledTransactionCoverage(shopIds, now = new Date()) {
 module.exports = {
   getScheduledTransactionCoverage,
   heartbeat,
+  setAgentPaused,
   listAgents,
   listManagementAgents,
   createCommand,

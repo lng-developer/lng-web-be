@@ -8,7 +8,7 @@ let isAttached = false;
 
 async function handleMessageCreated({ conversation, message, source }) {
   try {
-    if (source === 'TEAMS_INBOUND') return;
+    if (!config.teams.enabled || source === 'TEAMS_INBOUND') return;
     if (conversation?.type !== 'DIRECT') return;
     if (config.teams.outboxEnabled) await outboxService.enqueue({ conversation, message });
     else await teamsSyncService.dispatchMessageToTeams({ conversation, message });
