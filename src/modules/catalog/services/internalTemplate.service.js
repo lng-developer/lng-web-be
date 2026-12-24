@@ -4,6 +4,7 @@ const internalTemplateRepository = require('../repositories/internalTemplate.rep
 const { recordStatuses } = require('../constants/catalog.constants');
 const { toInternalTemplateDto, toPaginatedResponse } = require('../dtos/catalog.dto');
 const { assertProductTypeGroupActive } = require('./productTypeGroup.service');
+const { catalog, invalidateCatalog } = require('./catalogCache');
 const {
   conflict,
   mapDuplicate,
@@ -93,8 +94,9 @@ function mutableTemplatePatch(patch = {}) {
 }
 
 async function listInternalTemplates(query = {}) {
-  const result = await internalTemplateRepository.list(query);
-  return toPaginatedResponse(result, (item) => toInternalTemplateDto(item));
+  return catalog.read(['templates', query], async () => (
+    toPaginatedResponse(await internalTemplateRepository.list(query), item => toInternalTemplateDto(item))
+  ));
 }
 
 async function getInternalTemplate(templateId) {
@@ -113,7 +115,9 @@ async function createInternalTemplate(payload) {
   await validateTemplateDefinition(createPayload);
 
   try {
-    return toInternalTemplateDto(await internalTemplateRepository.create(createPayload), { detail: true });
+    const template = await internalTemplateRepository.create(createPayload);
+    await invalidateCatalog();
+    return toInternalTemplateDto(template, { detail: true });
   } catch (error) {
     await mapDuplicate(error, 'Internal template code already exists');
   }
@@ -132,7 +136,9 @@ async function updateInternalTemplate(templateId, patch) {
   });
 
   try {
-    return toInternalTemplateDto(await internalTemplateRepository.update(templateId, updatePatch), { detail: true });
+    const template = await internalTemplateRepository.update(templateId, updatePatch);
+    await invalidateCatalog();
+    return toInternalTemplateDto(template, { detail: true });
   } catch (error) {
     await mapDuplicate(error, 'Internal template code already exists');
   }

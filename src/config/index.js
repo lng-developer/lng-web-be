@@ -1,6 +1,14 @@
 require('./loadEnv');
 const Joi = require('joi');
 
+const poolRoles = ['api', 'worker', 'scheduler'];
+const poolOverrides = {};
+for (const role of poolRoles) {
+  const prefix = 'MONGODB_' + role.toUpperCase();
+  poolOverrides[prefix + '_MIN_POOL_SIZE'] = Joi.number().integer().min(0);
+  poolOverrides[prefix + '_MAX_POOL_SIZE'] = Joi.number().integer().positive();
+  poolOverrides[prefix + '_MAX_IDLE_TIME_MS'] = Joi.number().integer().min(0);
+}
 
 const schema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'test', 'production').default('development'),
@@ -43,6 +51,10 @@ const schema = Joi.object({
   WASABI_MAX_ASSET_BYTES: Joi.number().integer().min(1).max(2 * 1024 * 1024 * 1024).default(2 * 1024 * 1024 * 1024),
   BOOTSTRAP_ADMIN_EMAIL: Joi.string().email().optional(),
   BOOTSTRAP_ADMIN_PASSWORD: Joi.string().min(8).optional(),
+  ...poolOverrides,
+  MONGODB_MAX_POOL_SIZE: Joi.number().integer().positive(),
+  MONGODB_MAX_IDLE_TIME_MS: Joi.number().integer().min(0),
+  MONGODB_POOL_METRICS_ENABLED: Joi.boolean().default(true),
   MONGODB_URI: Joi.string()
     .trim()
     .pattern(/^mongodb(\+srv)?:\/\/\S+$/)
@@ -52,6 +64,7 @@ const schema = Joi.object({
     }),
   DASHBOARD_PROJECTION_MODE: Joi.string().valid('off', 'shadow', 'read').default('off'),
   REDIS_ENABLED: Joi.boolean().truthy('true').falsy('false').default(true),
+  REFERENCE_CACHE_ENABLED: Joi.boolean().default(true),
   REDIS_HOST: Joi.string().hostname().default('127.0.0.1'),
   REDIS_PORT: Joi.number().port().default(6379),
   REDIS_PASSWORD: Joi.string().allow('').default(''),
@@ -87,6 +100,23 @@ const { value, error } = schema.validate(process.env, {
 
 if (error) {
   throw new Error(`Environment validation failed: ${error.details.map((detail) => detail.message).join(', ')}`);
+}
+
+function mongoPoolOptions(env) {
+  const role = env.RUNTIME_ROLE;
+  const prefix = 'MONGODB_' + role.toUpperCase();
+  const override = key => poolRoles.includes(role) ? env[prefix + '_' + key] : undefined;
+  const local = env.NODE_ENV === 'development';
+  const api = role === 'api' && env.NODE_ENV === 'production';
+  const scheduler = role === 'scheduler';
+  const minPoolSize = override('MIN_POOL_SIZE') ?? (api ? 1 : 0);
+  const maxPoolSize = override('MAX_POOL_SIZE') ?? env.MONGODB_MAX_POOL_SIZE ?? (local ? 5 : scheduler ? 10 : 20);
+  const maxIdleTimeMS = override('MAX_IDLE_TIME_MS') ?? env.MONGODB_MAX_IDLE_TIME_MS
+    ?? (api ? 300000 : local || scheduler ? 60000 : 120000);
+  if (minPoolSize > maxPoolSize) {
+    throw new Error('Environment validation failed: ' + prefix + '_MIN_POOL_SIZE exceeds the effective maximum');
+  }
+  return { minPoolSize, maxPoolSize, maxIdleTimeMS };
 }
 
 module.exports = {
@@ -144,7 +174,10 @@ module.exports = {
   },
   database: {
     uri: value.MONGODB_URI,
+    ...mongoPoolOptions(value),
+    poolMetricsEnabled: value.MONGODB_POOL_METRICS_ENABLED,
   },
+  referenceCacheEnabled: value.REFERENCE_CACHE_ENABLED,
   redis: {
     enabled: value.REDIS_ENABLED,
     host: value.REDIS_HOST,

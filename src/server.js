@@ -38,11 +38,12 @@ async function bootstrap() {
 
   try {
     closeConnections.push(disconnectDatabase);
-    await connectDatabase();
+    await connectDatabase({ monitorPool: config.database.poolMetricsEnabled });
     if (config.redis.enabled) {
       closeConnections.push(disconnectRedis);
       const redis = await connectRedis();
       redis?.on('error', (error) => logger.warn('runtime_redis_error', { role, errorCode: error.code }));
+      stopIntake.push(require('./config/redisCacheMetrics').startRedisCacheMetrics(redis, role));
       if (durableFeatures.some(Boolean) || config.mapping.manualApplyJobsEnabled) {
         const { connectQueueProducers } = require('./config/queue');
         closeConnections.push(await connectQueueProducers(redis));

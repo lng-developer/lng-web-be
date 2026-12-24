@@ -221,6 +221,7 @@ const vendorRematchRecoverySchema = Joi.object({
     currency: Joi.string().pattern(/^[A-Z]{3}$/).required(),
     expectedAmount: Joi.number().strict().integer().min(0).required(),
     refundAmount: Joi.number().strict().integer().min(0).max(Joi.ref('expectedAmount')).required(),
+    refundRevision: Joi.string().isoDate(),
   }),
   externalCancellationConfirmed: Joi.boolean().default(false),
   reason: Joi.string().trim().max(1000).required(),

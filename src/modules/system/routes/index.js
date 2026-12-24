@@ -5,6 +5,7 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const authPublic = require('../../auth/public');
 const dashboardController = require('../controllers/systemDashboard.controller');
+const { getRuntimeMetrics } = require('../controllers/runtimeMetrics.controller');
 const service = require('../services/systemHealth.service');
 
 const router = express.Router();
@@ -27,6 +28,8 @@ router.get('/health', (req, res, next) => {
 }));
 
 router.get('/dashboard', authPublic.authenticate, requireSystemDashboard, asyncHandler(dashboardController.getDashboard));
+
+router.get('/runtime-metrics', authPublic.authenticate, asyncHandler(getRuntimeMetrics));
 
 router.get('/logs', authPublic.authenticate, requireAuditRead, asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, data: await service.getLogs(req.query) });

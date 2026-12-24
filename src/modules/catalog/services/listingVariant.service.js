@@ -9,6 +9,7 @@ const { CATALOG_READ, CATALOG_WRITE, assertCanAccessShop } = require('./catalogA
 const { conflict, mapDuplicate, notFound } = require('./catalogError.helpers');
 const { assertInternalTemplateActive } = require('./internalTemplate.service');
 const { assertProductTypeGroupActive } = require('./productTypeGroup.service');
+const { variants: variantCache } = require('./catalogCache');
 const {
   assertPsdAssetShape,
   canReadAssignedListing,
@@ -177,6 +178,7 @@ async function setListingVariantPsdTemplateAsset(variantId, mediaAssetId) {
   await mediaPublic.assertMediaAssetReady(mediaAssetId);
   assertPsdAssetShape(await mediaPublic.getAsset(mediaAssetId) || {});
   const updated = await repository.update(variantId, { psdTemplateAssetId: mediaAssetId });
+  await variantCache.invalidate();
   const detail = await toDetail(updated);
   await recheckBlockedPlansForVariant({ ...updated, psdReadiness: detail.psdReadiness });
   return detail;
@@ -197,6 +199,7 @@ async function applyListingVariantPsdToCompatible(listingId, variantId, payload 
   const targetIds = targets.map((variant) => variant._id || variant.id);
   if (targetIds.length) {
     await repository.updateManyByIds(targetIds, { psdTemplateAssetId: source.psdTemplateAssetId });
+    await variantCache.invalidate();
     await Promise.all([...new Set(targets.map((variant) => toPlainId(variant.productTypeGroupId)).filter(Boolean))]
       .map((productTypeGroupId) => recheckBlockedPlansForVariant({ listingId, productTypeGroupId }, authContext)));
   }
@@ -234,7 +237,8 @@ async function requestListingVariantPsd(listingId, variantId, authContext) {
 
 async function listListingVariants(listingId, authContext) {
   const listing = await loadListing(listingId, CATALOG_READ, authContext);
-  return toDetailsForListing(await repository.listByListing(listingId), listing);
+  return variantCache.read([toPlainId(listing.shopId), listingId, toPlainId(listing.defaultPsdTemplateAssetId)],
+    async () => toDetailsForListing(await repository.listByListing(listingId), listing));
 }
 
 async function createListingVariant(listingId, payload, authContext) {
@@ -248,6 +252,7 @@ async function createListingVariant(listingId, payload, authContext) {
         psdTemplateAssetId: payload.psdTemplateAssetId || listing.defaultPsdTemplateAssetId || null,
       }, authContext),
     });
+    await variantCache.invalidate();
     await recheckBlockedPlansForVariant(variant, authContext);
     return toListingVariantDto(variant);
   } catch (error) {
@@ -264,6 +269,7 @@ async function updateListingVariant(listingId, variantId, payload, authContext) 
   await validateTemplate(merged);
   try {
     const updated = await repository.update(variantId, withScaleDifficultyMetadata(payload, authContext));
+    await variantCache.invalidate();
     await recheckBlockedPlansForVariant(updated, authContext);
     return toListingVariantDto(updated);
   } catch (error) {

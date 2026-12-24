@@ -13,6 +13,7 @@ module.exports = {
     }
     return {
       provider: 'TWINKLPRINT', externalOrderId, rawStatus, vendorStatus: rawStatus.toUpperCase(),
+      vendorOrderStatus: cleanString(order.Status),
       trackingNumber: cleanString(order.tracking_number), trackingUrl: cleanString(order.tracking_url),
       carrier: cleanString(order.carrier || order.carrier_code),
       ...trackingMethod(order), ...dates,

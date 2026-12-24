@@ -102,43 +102,15 @@ const Order = require('../../order/models/order.model');
 
 ## Testing And Verification
 
-Run the narrowest meaningful verification, then broaden when shared behavior changes.
+Choose the smallest check that covers the change. These are alternatives. Do not run every command on the list.
 
-- Syntax check changed JS files:
-
-```bash
-node -c path/to/file.js
-```
-
-- Architecture-sensitive changes:
-
-```bash
-npm run test:architecture -- --runInBand
-```
-
-- Auth changes:
-
-```bash
-npm run test:auth -- --runInBand
-```
-
-- Organization changes:
-
-```bash
-npm run test:organization -- --runInBand
-```
-
-- Shop changes:
-
-```bash
-npm run test:shop -- --runInBand
-```
-
-- Broad/shared changes:
-
-```bash
-npm test -- --runInBand
-```
+- For one behavior, run its regression test with `npm test -- --runTestsByPath path/to/file.test.js`. Check edited JavaScript with `node --check path/to/file.js`.
+- For a module, use `npm run test:modules -- finance`. For multiple modules, pass their exact folder names, for example `npm run test:modules -- shipment integration`. This covers both `tests/<module>/` and tests inside `src/modules/<module>/`. Use `--listTests` to inspect the selection. An empty selection is not a pass.
+- For public ports, schemas, authorization or shared state transitions, include affected consumers and the relevant architecture, permission, persistence or end-to-end tests. Use `npm run test:architecture -- --runInBand` for module boundaries.
+- For shared runtime or configuration changes, verify the impacted flows and startup as appropriate. Use `npm run test:full` locally only for a requested full run or a broad risk that focused tests and CI cannot cover. Explain why before starting it.
+- Skip unrelated modules, Postman generation, API documentation checks, demo seeds, maintenance tools, diagnostics, benchmarks and load tests unless the task changes them or directly depends on them. For documentation only, review the diff and links. For tooling only, run the relevant tool checks.
+- Follow [the CI guide](.github/CI.md) for releases. When the final revision has green required checks and a matching artifact, proceed with the authorized merge. Do not rerun all Jest suites locally as another gate. Report any unrelated failures separately.
+- Report what ran, the result and any material gaps. Do not claim a full run from focused tests.
 
 ## Data And Seeds
 
@@ -186,7 +158,7 @@ Agents operating on this repository must automatically adopt the following integ
 
 3. **Engineering Rigor & Verification (Superpowers):**
    - **Systematic Debugging:** Inspect logs and trace failure points to the root cause before editing code.
-   - **Strict Verification:** Always run `npm test` on affected test suites before declaring work complete. Evidence before assertions.
+   - **Strict Verification:** Follow [Testing and Verification](#testing-and-verification) and verify the affected behavior before declaring work complete.
 
 ## Agent skills
 

@@ -33,6 +33,17 @@ function stripUnsafe(value) {
   }, {});
 }
 
+function toVendorCostDto(cost) {
+  if (!cost?.allocation?.cancellationRefundHistory) return cost || null;
+  const { cancellationRefundHistory, ...allocation } = cost.allocation;
+  const latest = cancellationRefundHistory.at(-1);
+  if (latest) {
+    const { confirmed, originalAmount, refundAmount } = latest;
+    allocation.cancellationRefundHistory = [{ confirmed, originalAmount, refundAmount }];
+  }
+  return { ...cost, allocation };
+}
+
 function toVendorSubmissionDto(submission, { detail = false } = {}) {
   if (!submission) return null;
   const snapshot = submission.payloadSnapshot || {};
@@ -60,7 +71,7 @@ function toVendorSubmissionDto(submission, { detail = false } = {}) {
     vendorOrderReference: submission.provider === 'MERCHIZE'
       ? firstValue(snapshot.merchizeExternalOrderId, snapshot.vendorClientOrderId, snapshot.orderSnapshot?.externalOrderId, orderItem.externalOrderId)
       : null,
-    vendorCost: submission.vendorCost || null,
+    vendorCost: toVendorCostDto(submission.vendorCost),
     externalOrderId: firstValue(orderItem.externalOrderId, snapshot.externalOrderId),
     listingTitle: firstValue(listing.title, orderItem.title),
     sku: firstValue(orderItem.sku, listing.sku),
