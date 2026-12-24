@@ -368,7 +368,7 @@ async function getAccountStatusCounts() {
 
 async function getAccount(accountId) {
   assertValidObjectId(accountId, 'accountId');
-  const authModel = await accountRepository.findAuthAccountById(accountId);
+  const authModel = await accountRepository.findAuthAccountById(accountId, { includeSources: true });
 
   if (!authModel) {
     throw new AppError('Account not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
@@ -523,6 +523,21 @@ async function archiveAccount(accountId, authContext, httpContext) {
   return toAccountDto(account);
 }
 
+async function replaceGlobalAssignments(accountIds, roles, customPermissions, window, session) {
+  // An empty override explicitly grants nothing. Only a removed role loses its override.
+  const existing = await accessAssignmentRepository.findGlobalOverrides(accountIds, { session });
+  const overrides = new Map(existing.map(row => [String(row.accountId) + ':' + row.roleId, row.overridePermissions]));
+  const assignments = accountIds.flatMap(id => buildGlobalAssignments(id, roles, customPermissions, window));
+  for (const assignment of assignments) {
+    const key = String(assignment.accountId) + ':' + assignment.roleId;
+    if (overrides.has(key)) assignment.overridePermissions = overrides.get(key);
+  }
+  for (const id of accountIds) {
+    await accessAssignmentRepository.deactivateActiveGlobalByAccount(id, { session });
+  }
+  await accessAssignmentRepository.createMany(assignments, { session });
+}
+
 async function updateAccountAccess(accountId, {
   roles,
   customPermissions,
@@ -545,11 +560,7 @@ async function updateAccountAccess(accountId, {
       if (!roleDocs.some((role) => role.code === roleCodes.SUPER_ADMIN)) {
         await assertCanRemoveGlobalSuperAdmin(accountId, session);
       }
-      await accessAssignmentRepository.deactivateActiveGlobalByAccount(accountId, { session });
-      await accessAssignmentRepository.createMany(
-        buildGlobalAssignments(accountId, roles, customPermissions, { validFrom, validUntil }),
-        { session },
-      );
+      await replaceGlobalAssignments([accountId], roles, customPermissions, { validFrom, validUntil }, session);
       await recordAdminAudit({
         action: 'ACCOUNT_ACCESS_UPDATED', entityType: 'AUTH_ACCOUNT', entityId: accountId,
         changes: {
@@ -618,16 +629,7 @@ async function bulkUpdateAccountAccess({
         }
       }
 
-      for (const id of uniqueAccountIds) {
-        await accessAssignmentRepository.deactivateActiveGlobalByAccount(id, { session: activeSession });
-      }
-      await accessAssignmentRepository.createMany(
-        uniqueAccountIds.flatMap((id) => buildGlobalAssignments(id, roleIds, customPermissions, {
-          validFrom,
-          validUntil,
-        })),
-        { session: activeSession },
-      );
+      await replaceGlobalAssignments(uniqueAccountIds, roleIds, customPermissions, { validFrom, validUntil }, activeSession);
 
       return {
         accountIds: uniqueAccountIds,
@@ -944,6 +946,9 @@ async function updateAccessAssignment(assignmentId, payload, authContext, httpCo
       const before = await accessAssignmentRepository.findById(assignmentId, { session });
       if (!before) {
         throw new AppError('Access assignment not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
+      }
+      if (payload.overridePermissions !== undefined && before.status === accessAssignmentStatuses.INACTIVE) {
+        throw new AppError('Access assignment is inactive', httpStatus.CONFLICT, true, errorCodes.CONFLICT_ERROR);
       }
       const update = {};
       if (payload.roleId !== undefined) update.roleId = payload.roleId;

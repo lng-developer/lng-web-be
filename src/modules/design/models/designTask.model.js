@@ -321,6 +321,7 @@ const designTaskSchema = new Schema({
     type: Date,
     default: null,
   },
+  reviewLockUntil: Date,
   approvedBy: {
     type: Schema.Types.ObjectId,
     default: null,

@@ -118,6 +118,15 @@ async function deactivate(assignmentId, { session } = {}) {
   ).lean();
 }
 
+async function findGlobalOverrides(accountIds, { session } = {}) {
+  return AccessAssignment.find({
+    accountId: { $in: accountIds },
+    scopeType: accessScopeTypes.GLOBAL,
+    status: accessAssignmentStatuses.ACTIVE,
+    overridePermissions: { $type: 'array' },
+  }, 'accountId roleId overridePermissions', { session }).lean();
+}
+
 async function deactivateActiveGlobalByAccount(accountId, { session } = {}) {
   return AccessAssignment.updateMany(
     {
@@ -292,6 +301,7 @@ module.exports = {
   findAccountIdsByScopes,
   update,
   deactivate,
+  findGlobalOverrides,
   deactivateActiveGlobalByAccount,
   upsertActiveScopedRole,
   deactivateActiveByAccountRoleScope,

@@ -1,4 +1,4 @@
-const { id, seller, other, designer, colleague, lead, qc, brief, api, queue, DesignTask, catalog, media } = require('../ideaFixture');
+const { id, seller, other, designer, colleague, lead, qc, brief, api, DesignTask, catalog, media } = require('../ideaFixture');
 const design = require('../../../src/modules/design/public');
 const score = require('../../../src/modules/workScore/public');
 const notifications = require('../../../src/modules/notification/public');
@@ -12,58 +12,33 @@ const patch = (task, actor, action, changes = {}, status = 200) => api(actor, 'p
 const assign = task => patch(task, lead, 'assign', { assignedDesignerId: designer.accountId });
 const submit = (task, files = outputs()) => patch(task, designer, 'submit', { outputs: files, note: 'Private notes' });
 
-test('one designer wins the open request and immediately delivers private files to the seller', async () => {
-  const reference = id();
-  const task = (await api(seller, 'post', '/tasks', {
-    taskType: 'IDEA', brief: 'Minimal', referenceAssetIds: [reference],
-  }).expect(201)).body.data;
-  for (const actor of [designer, colleague]) {
-    expect(await design.canReadIdeaAsset(reference, actor)).toBe(true);
-    await expect(design.assertIdeaOutputUpload(task.id, actor)).resolves.toBeUndefined();
-    expect((await api(actor, 'get', '/tasks/' + task.id).expect(200)).body.data.allowedActions).toEqual(['SUBMIT']);
-  }
-  await patch(task, designer, 'submit', { outputs: [] }, 400);
-  const files = [{ kind: 'PSD', assetId: id() }, { kind: 'MOCKUP', assetId: id() }];
-  let unlock;
-  const bothValidated = new Promise(resolve => { unlock = resolve; });
-  media.assertIdeaAssetReady.mockImplementationOnce(() => bothValidated).mockImplementationOnce(() => unlock());
-  const responses = await Promise.all([designer, colleague].map((actor, index) => api(actor, 'patch', '/tasks/' + task.id + '/submit',
-    { revision: 0, outputs: [files[index]] })));
-  expect(responses.map(response => response.status).sort()).toEqual([200, 409]);
-  const index = responses.findIndex(response => response.status === 200);
-  const completed = responses[index].body.data;
-  const winner = [designer, colleague][index];
-  const loser = [colleague, designer][index];
-  expect(completed).toMatchObject({ status: 'APPROVED', assignedDesignerId: winner.accountId, revision: 1,
-    approvedAssetId: files[index].assetId, latestSubmission: { status: 'APPROVED', approvedBy: null, submittedBy: winner.accountId } });
-  expect(completed.history.map(entry => entry.action)).toEqual(['CREATE', 'SUBMIT']);
-  expect(score.recordDesignSubmissionScore).toHaveBeenCalledTimes(1);
-  expect(score.recordDesignSubmissionScore).toHaveBeenCalledWith(expect.objectContaining({
-    assetId: files[index].assetId, workerId: winner.accountId, scoredBy: null,
-  }));
-  expect(notifications.notify).toHaveBeenCalledTimes(1);
-  expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ recipientAccountId: seller.accountId }));
-  const result = (await api(seller, 'get', '/tasks/' + task.id).expect(200)).body.data;
-  expect(result.allowedActions).toEqual(['DOWNLOAD_APPROVED']);
-  expect(await design.canReadIdeaAsset(files[index].assetId, seller)).toBe(true);
-  expect(await design.canReadIdeaAsset(files[1 - index].assetId, seller)).toBe(false);
-  expect(await design.canReadIdeaAsset(reference, loser)).toBe(false);
-  expect(await design.canReadIdeaAsset(files[index].assetId, loser)).toBe(false);
-  await api(loser, 'get', '/tasks/' + task.id).expect(403);
-  expect((await api(loser, 'get', '/tasks/summary' + queue).expect(200)).body.data.total).toBe(0);
-  await patch(task, winner, 'submit', { outputs: files }, 409);
-  expect(score.recordDesignSubmissionScore).toHaveBeenCalledTimes(1);
-});
-
-test('assigned tasks accept immediate submission only from the selected designer', async () => {
-  const assigned = await assign(await create());
-  await patch(assigned, colleague, 'submit', { outputs: outputs() }, 403);
-  const completed = await submit(assigned);
+test('leader assignment and start are required before submitting, and only review completes the task', async () => {
+  const task = await create();
+  await patch(task, colleague, 'assign', { assignedDesignerId: colleague.accountId }, 403);
+  await patch(task, designer, 'submit', { outputs: outputs() }, 403);
+  await api(designer, 'get', '/tasks/' + task.id).expect(403);
+  await patch(task, designer, 'assign', { assignedDesignerId: designer.accountId }, 403);
+  await assign(task);
+  const assigned = (await api(designer, 'get', '/tasks/' + task.id).expect(200)).body.data;
+  await api(colleague, 'get', '/tasks/' + task.id).expect(403);
+  expect(assigned.allowedActions).toEqual(['START']);
+  await expect(design.assertIdeaOutputUpload(task.id, designer)).rejects.toMatchObject({ statusCode: 403 });
+  await patch(assigned, designer, 'submit', { outputs: outputs() }, 403);
+  const started = await patch(assigned, designer, 'start');
+  await patch(started, lead, 'assign', { assignedDesignerId: colleague.accountId }, 403);
+  await patch(started, seller, 'cancel', { cancelReason: 'Late' }, 403);
+  const pending = await submit(started);
+  expect(pending.status).toBe('SUBMITTED');
+  expect(score.recordDesignSubmissionScore).not.toHaveBeenCalled();
+  const review = (await api(seller, 'get', '/tasks/' + task.id).expect(200)).body.data;
+  expect(review.allowedActions).toEqual(['APPROVE', 'REJECT']);
+  const completed = await patch(review, seller, 'approve', {
+    submissionId: review.latestSubmission.id, approvedAssetId: review.latestSubmission.outputs[0].assetId,
+  });
   expect(completed.status).toBe('APPROVED');
   expect(completed.latestSubmission.outputs).toHaveLength(2);
-  expect(media.assertIdeaAssetReady).toHaveBeenCalledWith(completed.approvedAssetId, {
-    purpose: 'IDEA_OUTPUT', taskId: assigned.id, accountId: designer.accountId, kind: 'PNG',
-  });
+  expect(score.recordDesignSubmissionScore).toHaveBeenCalledTimes(1);
+  await patch(completed, lead, 'cancel', { cancelReason: 'Too late' }, 403);
 });
 
 async function previousSubmission(task) {
@@ -109,10 +84,10 @@ test('earlier SUBMITTED tasks preserve rejection history and resubmission comple
   const oldId = v1.latestSubmission.id;
   const oldFile = v1.latestSubmission.outputs[0].assetId;
   expect(v1.latestSubmission.version).toBe(1);
-  expect(await design.canReadIdeaAsset(oldFile, seller)).toBe(false);
+  expect(await design.canReadIdeaAsset(oldFile, seller)).toBe(true);
   expect(await design.canReadIdeaAsset(oldFile, qc)).toBe(true);
   const hidden = await api(seller, 'get', '/tasks/' + task.id + '/submissions').expect(200);
-  expect(JSON.stringify(hidden.body)).not.toContain(oldFile);
+  expect(JSON.stringify(hidden.body)).toContain(oldFile);
   await patch(v1, qc, 'reject', { submissionId: oldId, rejectReason: ' ' }, 400);
   await patch(v1, { ...designer, permissions: ['DESIGN:REVIEW'] }, 'approve',
     { submissionId: oldId, approvedAssetId: oldFile }, 403);
@@ -122,15 +97,16 @@ test('earlier SUBMITTED tasks preserve rejection history and resubmission comple
   const files = [...outputs(), { kind: 'PNG', assetId: id() }];
   const v2 = await submit(rejected, files);
   expect(v2.latestSubmission.version).toBe(2);
-  expect(v2.status).toBe('APPROVED');
-  await patch(v2, qc, 'approve', { submissionId: oldId, approvedAssetId: oldFile }, 403);
+  expect(v2.status).toBe('SUBMITTED');
+  await patch(v2, qc, 'approve', { submissionId: oldId, approvedAssetId: oldFile }, 409);
+  await patch(v2, qc, 'approve', { submissionId: v2.latestSubmission.id, approvedAssetId: files[0].assetId });
   expect(score.recordDesignSubmissionScore).toHaveBeenCalledTimes(1);
   expect(catalog.setListingPsdTemplateAsset).not.toHaveBeenCalled();
   const result = (await api(seller, 'get', '/tasks/' + task.id).expect(200)).body.data;
   expect(result.allowedActions).toEqual(['DOWNLOAD_APPROVED']);
   expect(result.latestSubmission.outputs).toHaveLength(3);
   expect(result.submissions[0]).toMatchObject({ outputs: [], rejectReason: 'Improve contrast' });
-  expect(result.history.map(entry => entry.action)).toEqual(['CREATE', 'ASSIGN', 'START', 'REJECT', 'SUBMIT']);
+  expect(result.history.map(entry => entry.action)).toEqual(['CREATE', 'ASSIGN', 'START', 'REJECT', 'SUBMIT', 'APPROVE']);
   for (const output of files) {
     expect(await design.canReadIdeaAsset(output.assetId, seller)).toBe(true);
     expect(await design.canReadIdeaAsset(output.assetId, other)).toBe(false);
@@ -138,14 +114,14 @@ test('earlier SUBMITTED tasks preserve rejection history and resubmission comple
   expect(await design.canReadIdeaAsset(oldFile, seller)).toBe(false);
   expect(notifications.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'DESIGN_TASK_APPROVED', recipientAccountId: seller.accountId }));
   expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({ scopeType: 'TEAM', scopeId: brief.ownerTeamId }));
-  await api(lead, 'patch', '/tasks/' + task.id + '/reopen', { reason: 'reopen' }).expect(403);
-  await api(lead, 'delete', '/tasks/' + task.id + '/submissions/' + oldId).expect(403);
+  await api(lead, 'patch', '/tasks/' + task.id + '/reopen', { reason: 'reopen' }).expect(404);
+  await api(lead, 'delete', '/tasks/' + task.id + '/submissions/' + oldId).expect(404);
 });
 
 test('cancellation keeps history and notifies the assigned designer and requester', async () => {
   const task = await create();
   const assigned = await assign(task);
-  await patch(assigned, seller, 'cancel', { cancelReason: 'Late' }, 403);
+  await patch(await assign(await create()), seller, 'cancel', { cancelReason: 'Before start' });
   await patch(assigned, lead, 'cancel', {}, 400);
   const cancelled = await patch(assigned, lead, 'cancel', { cancelReason: 'Duplicate' });
   expect(cancelled).toMatchObject({ status: 'CANCELLED', allowedActions: [], revision: 2, cancelReason: 'Duplicate' });
@@ -162,7 +138,10 @@ test('cancellation keeps history and notifies the assigned designer and requeste
 
 test('a scoring outage keeps approval and exact candidate lookup bypasses the first hundred records', async () => {
   score.recordDesignSubmissionScore.mockRejectedValueOnce(new Error('Score unavailable'));
-  const v1 = await submit(await patch(await assign(await create()), designer, 'start'));
+  const pending = await submit(await patch(await assign(await create()), designer, 'start'));
+  const v1 = await patch(pending, qc, 'approve', {
+    submissionId: pending.latestSubmission.id, approvedAssetId: pending.latestSubmission.outputs[0].assetId,
+  });
   const approvedAssetId = v1.latestSubmission.outputs[0].assetId;
   expect(v1).toMatchObject({ status: 'APPROVED', warnings: [{ code: 'SCORE_CREATION_FAILED' }] });
   await DesignTask.collection.insertMany(Array.from({ length: 100 }, (_, index) => ({

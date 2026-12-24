@@ -28,7 +28,8 @@ async function formatIdeas(tasks, auth, scope, detail = false) {
   const teamIds = unique(tasks.flatMap(task => [task.ownerTeamId, task.designTeamId]));
   const assetIds = unique(tasks.flatMap(task => [
     ...(detail ? task.referenceAssetIds : task.referenceAssetIds.slice(0, 1)),
-    ...task.submissions.filter(sub => canReadIdeaWork(task, scope) || sub.status === 'APPROVED').flatMap(sub => sub.assetIds),
+    ...task.submissions.filter(sub => canReadIdeaWork(task, scope) || sub.status === 'APPROVED'
+      || (sub.status === 'SUBMITTED' && scope.requesterId === String(task.requestedByAccountId))).flatMap(sub => sub.assetIds),
   ]));
   const [people, groups, files] = await Promise.all([
     hr.listEmployeeProfilesByAccountIds(accountIds), organization.listTeamsByIds(teamIds),
@@ -52,7 +53,7 @@ async function scopedQuery(query, auth) {
   const ideaAccess = await resolveIdeaScope(auth);
   if (!ideaAccess.allDesign && !ideaAccess.requesterId && !ideaAccess.ownerTeamIds.length
     && !ideaAccess.designTeamIds.length && !ideaAccess.workerTeamIds.length) throw forbidden();
-  return { ...query, ideaAccess };
+  return { ...query, ideaScope: 'TEAM', ideaAccess };
 }
 
 async function filterOptions({ ownerTeams = [], designTeams = [], sellers = [], designers = [] }) {
@@ -83,7 +84,8 @@ async function canReadIdeaAsset(assetId, auth) {
   const scope = await resolveIdeaScope(auth);
   const tasks = await repository.findIdeaAssetLinks(assetId, scope);
   return tasks.some(task => task.referenceAssetIds.map(String).includes(String(assetId))
-    || task.submissions.some(submission => (submission.status === 'APPROVED' || canReadIdeaWork(task, scope))
+    || task.submissions.some(submission => (submission.status === 'APPROVED' || canReadIdeaWork(task, scope)
+      || (submission.status === 'SUBMITTED' && scope.requesterId === String(task.requestedByAccountId)))
       && submission.assetIds.map(String).includes(String(assetId))));
 }
 
@@ -179,8 +181,8 @@ async function eligibleDesigners(designTeamId, { search, accountId } = {}) {
 }
 
 async function assignees({ designTeamId, search }, auth) {
-  if (!authPublic.canAccessScope(auth, P.WRITE, { scopeType: 'team', scopeId: designTeamId })) throw forbidden();
-  const query = await scopedQuery({ taskType: 'IDEA', ideaScope: 'TEAM', designTeamId }, auth);
+  if (!authPublic.canAccessScope(auth, P.ASSIGN, { scopeType: 'team', scopeId: designTeamId })) throw forbidden();
+  const query = await scopedQuery({ taskType: 'IDEA', designTeamId }, auth);
   const [profiles, counts] = await Promise.all([eligibleDesigners(designTeamId, { search }), repository.countActiveByDesigner(query)]);
   const totals = Object.fromEntries(counts.map(row => [row.assignedDesignerId, row.activeTaskCount]));
   return { items: profiles.map(row => ({
@@ -204,8 +206,8 @@ async function checkOutputs(task, outputs, uploader) {
 
 async function transitionPatch(task, action, payload, actorId) {
   const now = new Date();
-  if (action === 'ASSIGN') {
-    const { assignedDesignerId } = payload;
+  if (action === 'ASSIGN' || action === 'SELF_ASSIGN') {
+    const assignedDesignerId = String(payload.assignedDesignerId);
     const designers = await eligibleDesigners(toId(task.designTeamId), { accountId: assignedDesignerId });
     if (!designers.length) throw invalid('Designer is not eligible for this team');
     return { assignedDesignerId, assignedAt: now, status: 'ASSIGNED' };
@@ -221,11 +223,10 @@ async function transitionPatch(task, action, payload, actorId) {
     await checkOutputs(task, outputs, actorId);
     const assetIds = outputs.map(file => file.assetId);
     const fields = {
-      submittedAt: now, submittedBy: actorId, note: note || null, status: 'APPROVED',
-      approvedAssetId: assetIds[0], approvedAt: now, approvedBy: null,
+      submittedAt: now, submittedBy: actorId, note: note || null, status: 'SUBMITTED',
     };
     return {
-      ...fields, assignedDesignerId: actorId, assignedAt: task.assignedAt || now,
+      ...fields,
       submittedAssetIds: assetIds, rejectReason: null, rejectedBy: null, rejectedAt: null,
       submissions: [...submissions, { ...fields, assetIds, outputs, version: submissions.length + 1 }],
     };
@@ -256,8 +257,13 @@ async function notifyTransition(task, previous, actorAccountId) {
       recipients.push(notify(previous.assignedDesignerId, 'REASSIGNED', 'Idea reassigned'));
     }
   }
+  if (task.status === 'SUBMITTED') recipients.push(notify(task.requestedByAccountId, 'SUBMITTED', 'Idea ready for review'));
   if (task.status === 'REJECTED') recipients.push(notify(task.assignedDesignerId, 'REJECTED', 'Idea needs revisions'));
-  if (task.status === 'APPROVED') recipients.push(notify(task.requestedByAccountId, 'APPROVED', 'Idea completed'));
+  if (task.status === 'APPROVED') {
+    for (const recipient of unique([task.requestedByAccountId, task.assignedDesignerId])) {
+      recipients.push(notify(recipient, 'APPROVED', 'Idea completed'));
+    }
+  }
   if (task.status === 'CANCELLED') {
     for (const recipient of unique([task.assignedDesignerId, task.requestedByAccountId])) {
       recipients.push(notify(recipient, 'CANCELLED', 'Idea cancelled'));
@@ -267,6 +273,7 @@ async function notifyTransition(task, previous, actorAccountId) {
 }
 
 async function transition(task, action, payload, auth) {
+  if (action === 'ASSIGN' && String(payload.assignedDesignerId).toLowerCase() === String(auth.accountId).toLowerCase()) action = 'SELF_ASSIGN';
   const scope = await assertAction(task, auth, action, payload.revision);
   const patch = await transitionPatch(task, action, payload, auth.accountId);
   const updated = await save(task, auth, action, patch, payload.rejectReason || payload.cancelReason);

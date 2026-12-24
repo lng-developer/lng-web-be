@@ -20,8 +20,6 @@ const {
   overrideSubmissionScoreSchema,
   psdFilesQuerySchema,
   rejectTaskSchema,
-  reopenTaskSchema,
-  removeSubmissionParamsSchema,
   scoreSummaryQuerySchema,
   submissionScoresQuerySchema,
   submitTaskSchema,
@@ -32,6 +30,10 @@ const {
 } = require('../validators/designTask.validator');
 const { assertValid } = require('./requestValidation');
 
+function isIdeaQuery(query) {
+  return String(query.taskType || '').trim().toUpperCase() === 'IDEA';
+}
+
 function readSearch(req, schema) {
   const query = assertValid(schema, req.query);
   if (req.batchSearch) query.batchSearch = assertValid(designBatchSchema, req.batchSearch);
@@ -39,7 +41,7 @@ function readSearch(req, schema) {
 }
 
 async function listTasks(req, res) {
-  const query = readSearch(req, req.query.ideaScope !== undefined ? ideaListSchema : listTasksQuerySchema);
+  const query = readSearch(req, isIdeaQuery(req.query) ? ideaListSchema : listTasksQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.listTasks(query, req.auth),
@@ -158,7 +160,7 @@ async function getWorkload(req, res) {
 }
 
 async function summarizeTasks(req, res) {
-  const query = readSearch(req, req.query.ideaScope !== undefined ? ideaSummarySchema : workloadQuerySchema);
+  const query = readSearch(req, isIdeaQuery(req.query) ? ideaSummarySchema : workloadQuerySchema);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.summarizeTasks(query, req.auth),
@@ -210,14 +212,6 @@ async function submitTask(req, res) {
   });
 }
 
-async function replacePsdTaskAsset(req, res) {
-  const payload = assertValid(approveTaskSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.replacePsdTaskAsset(req.params.taskId, payload, req.auth),
-  });
-}
-
 async function approveTask(req, res) {
   const payload = assertValid(req.body?.revision !== undefined ? ideaActions.approve : approveTaskSchema, req.body);
   res.status(httpStatus.OK).json({
@@ -234,21 +228,6 @@ async function rejectTask(req, res) {
   });
 }
 
-async function reopenTask(req, res) {
-  const payload = assertValid(reopenTaskSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.reopenTask(req.params.taskId, payload, req.auth),
-  });
-}
-
-async function deleteTask(req, res) {
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.deleteTask(req.params.taskId, req.auth),
-  });
-}
-
 async function cancelTask(req, res) {
   const payload = assertValid(req.body?.revision !== undefined ? ideaActions.cancel : cancelTaskSchema, req.body || {});
   res.status(httpStatus.OK).json({
@@ -262,14 +241,6 @@ async function updateTaskPriority(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.updateTaskPriority(req.params.taskId, payload.priority, req.auth),
-  });
-}
-
-async function removeSubmission(req, res) {
-  const params = assertValid(removeSubmissionParamsSchema, req.params);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.removeSubmission(params.taskId, params.submissionId, req.auth),
   });
 }
 
@@ -329,7 +300,6 @@ async function voidSubmissionScore(req, res) {
 module.exports = {
   authorizeUpload,
   getIdeaOptions, updateIdeaTask,
-  replacePsdTaskAsset,
   listAsinSummary,
   uploadAsset,
   approveTask,
@@ -338,7 +308,6 @@ module.exports = {
   cancelTask,
   createPsdTemplateTaskFromListingVariant,
   createTask,
-  deleteTask,
   exportPsdTasksCsv,
   exportPsdTasksXlsx,
   exportTasksCsv,
@@ -352,9 +321,7 @@ module.exports = {
   listSubmissionScores,
   listTasks,
   overrideSubmissionScore,
-  removeSubmission,
   rejectTask,
-  reopenTask,
   startTask,
   submitTask,
   summarizeScores,

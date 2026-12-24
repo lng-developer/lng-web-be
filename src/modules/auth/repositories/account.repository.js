@@ -360,7 +360,7 @@ function buildScopedAccessStages() {
   ];
 }
 
-function buildAuthAggregation(matchStage, { includePassword = true } = {}) {
+function buildAuthAggregation(matchStage, { includePassword = true, includeSources = false } = {}) {
   return [
     { $match: matchStage },
     ...buildScopedAccessStages(),
@@ -368,6 +368,13 @@ function buildAuthAggregation(matchStage, { includePassword = true } = {}) {
       $project: {
         account: buildAccountProjection({ includePassword }),
         scopes: 1,
+        ...(includeSources ? {
+          'permissionDocs._id': 1,
+          'permissionDocs.code': 1,
+          'permissionDocs.name': 1,
+          'roleDocs._id': 1,
+          'roleDocs.name': 1,
+        } : {}),
         roles: {
           $reduce: {
             input: '$globalScopes.roles',
@@ -821,10 +828,11 @@ async function findMinimalAuthStateById(accountId) {
   return results[0] || null;
 }
 
-async function findAuthAccountById(accountId, { includePassword = false } = {}) {
-  if (includePassword) {
+async function findAuthAccountById(accountId, { includePassword = false, includeSources = false } = {}) {
+  // Admin details need the same snapshot for active assignments and their permission codes.
+  if (includePassword || includeSources) {
     const results = await Account.aggregate(
-      buildAuthAggregation({ _id: toObjectId(accountId) }, { includePassword: true }),
+      buildAuthAggregation({ _id: toObjectId(accountId) }, { includePassword, includeSources }),
     );
     return results[0] || null;
   }

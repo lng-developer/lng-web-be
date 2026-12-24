@@ -29,7 +29,11 @@ const requirePsdRequestRead = authPublic.authorizeAnyPermission(
   designPermissions.PSD_REQUEST,
 );
 const requireTaskRead = authPublic.authorizeAnyPermission(...Object.values(designPermissions));
-const requireCreateOrCancel = authPublic.authorizeAnyPermission(designPermissions.WRITE, designPermissions.IDEA_REQUEST);
+const requireAssign = authPublic.authorizeAnyPermission(designPermissions.ASSIGN, designPermissions.SELF_ASSIGN);
+const requireTaskReview = authPublic.authorizeAnyPermission(
+  designPermissions.REVIEW, designPermissions.IDEA_REQUEST, designPermissions.PSD_REQUEST, designPermissions.WRITE,
+);
+const requireCreate = authPublic.authorizeAnyPermission(designPermissions.WRITE, designPermissions.IDEA_REQUEST);
 const requireIdeaRequest = authPublic.authorizeAnyPermission(designPermissions.IDEA_REQUEST);
 const requirePsdRequestAction = authPublic.authorizeAnyPermission(
   designPermissions.WRITE,
@@ -49,8 +53,6 @@ const upload = multer({
   limits: { fileSize: config.media.uploadMaxBytes },
 });
 
-router.patch('/tasks/:taskId/psd', authPublic.authenticate, requireWrite, asyncHandler(controller.replacePsdTaskAsset));
-
 router.get('/health', (req, res) => {
   res.status(200).json({ module: 'design', status: 'ok' });
 });
@@ -67,7 +69,7 @@ router.post(
 router.get(
   '/assignees',
   authPublic.authenticate,
-  requireRead,
+  authPublic.authorizeAnyPermission(designPermissions.ASSIGN, designPermissions.READ, designPermissions.WRITE, designPermissions.REVIEW, designPermissions.WORK),
   asyncHandler(controller.getAssignees),
 );
 
@@ -172,7 +174,7 @@ registerSearchRoute(router,
 router.post(
   '/tasks',
   authPublic.authenticate,
-  requireCreateOrCancel,
+  requireCreate,
   asyncHandler(controller.createTask),
 );
 
@@ -186,7 +188,7 @@ router.post(
 router.patch(
   '/tasks/bulk-assign',
   authPublic.authenticate,
-  requireWrite,
+  requireAssign,
   asyncHandler(controller.bulkAssignTasks),
 );
 
@@ -210,7 +212,7 @@ router.get(
 router.patch(
   '/tasks/:taskId/assign',
   authPublic.authenticate,
-  requireWrite,
+  requireAssign,
   asyncHandler(controller.assignTask),
 );
 
@@ -238,43 +240,22 @@ router.patch(
 router.patch(
   '/tasks/:taskId/approve',
   authPublic.authenticate,
-  requirePsdRequestAction,
+  requireTaskReview,
   asyncHandler(controller.approveTask),
 );
 
 router.patch(
   '/tasks/:taskId/reject',
   authPublic.authenticate,
-  requirePsdRequestAction,
+  requireTaskReview,
   asyncHandler(controller.rejectTask),
-);
-
-router.patch(
-  '/tasks/:taskId/reopen',
-  authPublic.authenticate,
-  requireReview,
-  asyncHandler(controller.reopenTask),
 );
 
 router.patch(
   '/tasks/:taskId/cancel',
   authPublic.authenticate,
-  requireCreateOrCancel,
+  requireTaskRead,
   asyncHandler(controller.cancelTask),
-);
-
-router.delete(
-  '/tasks/:taskId',
-  authPublic.authenticate,
-  requireWrite,
-  asyncHandler(controller.deleteTask),
-);
-
-router.delete(
-  '/tasks/:taskId/submissions/:submissionId',
-  authPublic.authenticate,
-  requireWrite,
-  asyncHandler(controller.removeSubmission),
 );
 
 module.exports = router;

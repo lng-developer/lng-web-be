@@ -1,3 +1,4 @@
+const { allowedActions } = require('./designWorkflow');
 const authPublic = require('../../auth/public');
 const organization = require('../../organization/public');
 const { designPermissions: P } = require('../constants/design.constants');
@@ -35,6 +36,7 @@ async function resolveIdeaScope(auth = {}) {
   const hasTeam = permission => teams.some(row => row.permissions?.includes(permission));
   // DESIGNER bundles READ with WORK. It must not grant a team-wide queue to every worker.
   const readsQueue = (permissions = []) => permissions.includes(P.WRITE) || permissions.includes(P.REVIEW)
+    || permissions.includes(P.ASSIGN) || permissions.includes(P.CANCEL)
     || (permissions.includes(P.READ) && !permissions.includes(P.WORK));
   if (hasOwn(auth, P.IDEA_REQUEST) || hasTeam(P.IDEA_REQUEST)) scope.requesterId = accountId;
   scope.allDesign = authPublic.isSuperAdmin(auth) || readsQueue(auth.permissions);
@@ -52,7 +54,7 @@ async function resolveIdeaScope(auth = {}) {
 
 function canWorkIdea(task, scope) {
   return scope.workerId && scope.workerTeamIds.includes(String(task.designTeamId))
-    && (scope.workerId === String(task.assignedDesignerId) || (task.status === 'REQUESTED' && !task.assignedDesignerId));
+    && scope.workerId === String(task.assignedDesignerId);
 }
 
 function canReadIdeaWork(task, scope) {
@@ -69,17 +71,17 @@ function allowedIdeaActions(task, auth, scope) {
   const { status, designTeamId } = task;
   if (status === 'APPROVED') return ['DOWNLOAD_APPROVED'];
   if (status === 'CANCELLED') return [];
-  const actions = [];
-  const requester = scope.requesterId === String(task.requestedByAccountId);
-  const writer = has(auth, P.WRITE, designTeamId);
-  const canWork = canWorkIdea(task, scope);
-  if (requester && status === 'REQUESTED') actions.push('EDIT');
-  if (writer || (requester && status === 'REQUESTED')) actions.push('CANCEL');
-  if (writer && ['REQUESTED', 'ASSIGNED'].includes(status)) actions.push('ASSIGN');
-  if (canWork && status === 'ASSIGNED') actions.push('START');
-  if (canWork && ['REQUESTED', 'ASSIGNED', 'IN_PROGRESS', 'REJECTED'].includes(status)) actions.push('SUBMIT');
-  if (status === 'SUBMITTED' && (writer || has(auth, P.REVIEW, designTeamId))
-    && String(task.submittedBy) !== String(auth.accountId)) actions.push('APPROVE', 'REJECT');
+  const assign = has(auth, P.ASSIGN, designTeamId);
+  const mayClaim = assign && !task.assignedDesignerId && scope.workerTeamIds.includes(String(designTeamId));
+  const actions = allowedActions(task, {
+    actorId: auth.accountId,
+    assign,
+    selfAssign: has(auth, P.SELF_ASSIGN, designTeamId) || hasOwn(auth, P.SELF_ASSIGN),
+    work: mayClaim || canWorkIdea(task, scope),
+    review: has(auth, P.REVIEW, designTeamId),
+    cancel: has(auth, P.CANCEL, designTeamId),
+  });
+  if (scope.requesterId === String(task.requestedByAccountId) && status === 'REQUESTED') actions.unshift('EDIT');
   return actions;
 }
 
