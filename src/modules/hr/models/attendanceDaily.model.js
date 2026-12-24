@@ -93,6 +93,7 @@ const attendanceDailySchema = new mongoose.Schema({
   sourceBatchIds: { type: [String], default: [] },
   scheduleSnapshot: { type: scheduleSnapshotSchema, required: true },
   leaveSegments: { type: [leaveSegmentSchema], default: [] },
+  manualAnnualLeaveUnits: { type: Number, min: 0, max: 2, default: 0 },
   manualAdjustments: { type: [manualAdjustmentSchema], default: [] },
 }, { timestamps: true });
 

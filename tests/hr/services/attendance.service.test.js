@@ -21,6 +21,7 @@ jest.mock('../../../src/modules/hr/repositories/attendance.repository', () => ({
   listMatchingProfileIdsByDateRange: jest.fn(),
   listOpenByProfileAndDateRange: jest.fn(),
   removeById: jest.fn(),
+  reviseCheckoutById: jest.fn(),
   summarizeByProfileIdsAndDateRange: jest.fn(),
   updateLeaveProjection: jest.fn(),
   updateById: jest.fn(),
@@ -35,7 +36,11 @@ jest.mock('../../../src/modules/hr/repositories/schedule.repository', () => ({
 jest.mock('../../../src/modules/hr/repositories/overtime.repository', () => ({
   countApprovedByProfileIdsAndDateRange: jest.fn(),
 }));
-jest.mock('../../../src/modules/hr/repositories/leave.repository', () => ({ findBalance: jest.fn() }));
+jest.mock('../../../src/modules/hr/repositories/leave.repository', () => ({
+  findBalance: jest.fn(),
+  consumeBalanceUnits: jest.fn(),
+  refundBalanceUnits: jest.fn(),
+}));
 jest.mock('../../../src/modules/hr/repositories/payroll.repository', () => ({ loadTimeInputs: jest.fn() }));
 jest.mock('../../../src/modules/hr/services/payrollConfig.service', () => ({
   DEFAULT_PAYROLL_SETTINGS: { formulaVersion: 'legacy-v1', workUnitScale: 10000 },
@@ -182,6 +187,8 @@ describe('attendance service', () => {
         standardWorkDayBreakdown: { daysInMonth: 31, sundayCount: 4, offSaturdayCount: 2 },
         workedMinutes: 210,
         leaveTakenDays: 0.5,
+        workDayBreakdown: { attendanceWorkDays: 0.5, paidLeaveTopUpDays: 0, holidayTopUpDays: 0 },
+        approvedOvertimeBreakdown: { byRate: [], unallocatedMinutes: 90 },
       });
     expect(profileRepository.findByAccountId).toHaveBeenCalledWith('account-1');
     expect(payrollRepository.loadTimeInputs).toHaveBeenCalledWith({ year: 2026, month: 7, profileIds: ['profile-1'] });
@@ -198,6 +205,7 @@ describe('attendance service', () => {
     profileRepository.findByAccountId.mockResolvedValue(profile);
     repository.listOpenByProfileAndDateRange.mockResolvedValue([]);
     repository.findByProfileAndWorkDate.mockResolvedValue(null);
+    repository.listByProfileIdsAndDateRange.mockResolvedValue([]);
     repository.createDaily.mockImplementation(async (payload) => ({ _id: '660000000000000000000010', ...payload }));
     repository.updateLeaveProjection.mockImplementation(async (_id, patch) => ({
       _id,
@@ -549,6 +557,64 @@ describe('attendance service', () => {
       .rejects.toMatchObject({ code: 'CONFLICT_ERROR' });
   });
 
+  describe('updating a checkout during the same shift', () => {
+    const record = {
+      _id: '660000000000000000000015',
+      profileId,
+      workDateKey: '2026-07-18',
+      checkInAt: new Date('2026-07-18T01:00:00.000Z'),
+      checkOutAt: new Date('2026-07-18T05:00:00.000Z'),
+      updatedAt: new Date('2026-07-18T05:30:00.000Z'),
+      source: 'SQL_ATTENDANCE',
+      scheduleSnapshot: {
+        ...savedScheduleSnapshot(),
+        plannedStartAt: new Date('2026-07-18T01:00:00.000Z'),
+        plannedEndAt: new Date('2026-07-18T10:00:00.000Z'),
+      },
+    };
+
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(new Date('2026-07-18T10:15:00.000Z'));
+      repository.listByProfileIdsAndDateRange.mockResolvedValue([record]);
+      repository.reviseCheckoutById.mockImplementation(async (_id, _expected, patch) => ({ ...record, ...patch }));
+    });
+
+    test('offers checkout after the device already supplied a checkout', async () => {
+      repository.list.mockResolvedValue({ items: [record] });
+      resolver.resolveWorkContext.mockResolvedValue(context());
+      repository.findByProfileAndWorkDate.mockResolvedValue(record);
+
+      const result = await service.listAttendance({ own: true }, auth);
+
+      expect(result.capabilities).toEqual({ checkIn: false, checkOut: true });
+    });
+
+    test('keeps the original check-in and recalculates attendance using the later checkout', async () => {
+      const result = await service.checkOut(auth, { occurredAt: '2026-07-18T10:00:00.000Z' });
+
+      expect(result).toMatchObject({
+        id: record._id,
+        checkInAt: record.checkInAt,
+        checkOutAt: new Date('2026-07-18T10:00:00.000Z'),
+        workedMinutes: 480,
+        earlyLeaveMinutes: 0,
+      });
+    });
+
+    test.each([
+      ['same timestamp', '2026-07-18T10:15:00.000Z', '2026-07-18T05:00:00.000Z', false],
+      ['earlier timestamp', '2026-07-18T10:15:00.000Z', '2026-07-18T04:00:00.000Z', false],
+      ['past shift', '2026-07-19T10:15:00.000Z', '2026-07-18T10:00:00.000Z', false],
+      ['HR adjustment', '2026-07-18T10:15:00.000Z', '2026-07-18T10:00:00.000Z', true],
+    ])('rejects an update for a %s', async (_case, now, occurredAt, isManualEdited) => {
+      jest.setSystemTime(new Date(now));
+      repository.listByProfileIdsAndDateRange.mockResolvedValue([{ ...record, isManualEdited }]);
+
+      await expect(service.checkOut(auth, { occurredAt })).rejects.toMatchObject({ code: 'CONFLICT_ERROR' });
+      expect(repository.reviseCheckoutById).not.toHaveBeenCalled();
+    });
+  });
+
   test('limits management list to granted team and department scopes', async () => {
     const manager = {
       accountId: '660000000000000000000020',
@@ -568,6 +634,32 @@ describe('attendance service', () => {
         { 'scheduleSnapshot.departmentId': '660000000000000000000003' },
       ]),
     }));
+  });
+
+  test('reports machine origin for adjusted records with a SQL import batch', async () => {
+    const record = {
+      profileId,
+      source: 'MANAGED',
+      scheduleSnapshot: savedScheduleSnapshot(),
+    };
+    repository.list.mockResolvedValue({
+      items: [
+        { ...record, _id: '660000000000000000000040', sourceBatchIds: ['machine-import-1'] },
+        { ...record, _id: '660000000000000000000041', sourceBatchIds: [] },
+      ],
+      pagination: { page: 1, limit: 20, total: 2 },
+    });
+
+    const result = await service.listAttendance({ page: 1, limit: 20 }, {
+      accountId,
+      permissions: ['HR_ATTENDANCE:READ'],
+      scopes: [],
+    });
+
+    expect(result.items).toMatchObject([
+      { source: 'MANAGED', originalSource: 'SQL_ATTENDANCE' },
+      { source: 'MANAGED', originalSource: null },
+    ]);
   });
 
   test('returns summary counts from the full filtered result set', async () => {
@@ -688,12 +780,16 @@ describe('attendance service', () => {
     expect(repository.findByProfileAndWorkDate).not.toHaveBeenCalled();
   });
 
-  test('manual adjustment requires scope and appends actor, reason, before, and after', async () => {
+  test.each([
+    ['SELF_SERVICE', 'MANAGED'],
+    ['SQL_ATTENDANCE', 'SQL_ATTENDANCE'],
+  ])('manual adjustment of %s keeps an audit trail', async (source, expectedSource) => {
     const current = {
       _id: '660000000000000000000013',
       profileId,
       workDateKey: '2026-07-18',
       status: 'PRESENT',
+      source,
       checkInAt: new Date('2026-07-18T01:10:00.000Z'),
       checkOutAt: null,
       scheduleSnapshot: {
@@ -702,7 +798,7 @@ describe('attendance service', () => {
         timezone: 'Asia/Ho_Chi_Minh',
         plannedStartAt: new Date('2026-07-18T01:00:00.000Z'),
         plannedEndAt: new Date('2026-07-18T10:00:00.000Z'),
-        shift: { breakMinutes: 60 },
+        shift: { startTime: '08:00', endTime: '17:00', breakMinutes: 60 },
       },
       manualAdjustments: [],
       updatedAt: new Date('2026-07-18T11:00:00.000Z'),
@@ -725,8 +821,9 @@ describe('attendance service', () => {
       current._id,
       new Date('2026-07-18T11:00:00.000Z'),
       expect.objectContaining({
+        checkInAt: current.checkInAt,
         checkOutAt: new Date('2026-07-18T10:30:00.000Z'),
-        source: 'MANAGED',
+        source: expectedSource,
         isManualEdited: true,
         calculationReason: 'SWIPE',
       }),
@@ -738,6 +835,7 @@ describe('attendance service', () => {
         after: expect.objectContaining({ checkOutAt: new Date('2026-07-18T10:30:00.000Z') }),
       }),
     );
+    expect(result.source).toBe(expectedSource);
     expect(result.manualAdjustments).toHaveLength(1);
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'HR_ATTENDANCE_CORRECTED',
@@ -1230,5 +1328,155 @@ describe('attendance service', () => {
         timezone: expect.any(String),
       }),
     }));
+  });
+
+  test('deducts annual leave units atomically when manual attendance sets PAID_LEAVE with deductAnnualLeave', async () => {
+    const adminAuth = { accountId, permissions: ['HR_ATTENDANCE:MANAGE'], scopes: [] };
+    const session = {
+      withTransaction: jest.fn(async (work) => work()),
+      endSession: jest.fn().mockResolvedValue(undefined),
+    };
+    mongoose.startSession.mockResolvedValue(session);
+    const current = {
+      _id: '660000000000000000000081',
+      profileId,
+      workDateKey: '2026-12-19',
+      status: 'ABSENT',
+      workDayValue: 0,
+      checkInAt: null,
+      checkOutAt: null,
+      source: 'MANAGED',
+      manualAnnualLeaveUnits: 0,
+      leaveSegments: [],
+      scheduleSnapshot: {
+        departmentId: '660000000000000000000003',
+        teamId: '660000000000000000000004',
+        timezone: 'Asia/Ho_Chi_Minh',
+        plannedStartAt: new Date('2026-12-19T01:00:00.000Z'),
+        plannedEndAt: new Date('2026-12-19T10:30:00.000Z'),
+        shift: { startTime: '08:00', endTime: '17:30', durationMinutes: 570, breakMinutes: 90 },
+      },
+      updatedAt: new Date('2026-12-20T00:00:00.000Z'),
+    };
+    repository.findById.mockResolvedValue(current);
+    repository.appendAdjustment.mockImplementation(async (_id, _updatedAt, patch) => ({
+      ...current,
+      ...patch,
+    }));
+    leaveRepository.consumeBalanceUnits.mockResolvedValue({ modifiedCount: 1 });
+
+    const result = await service.adjustAttendance(current._id, {
+      status: 'PAID_LEAVE',
+      workDayValue: 1,
+      deductAnnualLeave: true,
+      reason: 'Nghỉ phép đã báo leader',
+    }, adminAuth);
+
+    expect(result.status).toBe('PAID_LEAVE');
+    expect(result.manualAnnualLeaveUnits).toBe(2);
+    expect(leaveRepository.consumeBalanceUnits).toHaveBeenCalledWith(
+      profileId,
+      2026,
+      'ANNUAL',
+      2,
+      expect.objectContaining({ action: 'CONSUME', units: 2 }),
+      { session },
+    );
+  });
+
+  test('refunds manual annual leave units when PAID_LEAVE is changed back to another status', async () => {
+    const adminAuth = { accountId, permissions: ['HR_ATTENDANCE:MANAGE'], scopes: [] };
+    const session = {
+      withTransaction: jest.fn(async (work) => work()),
+      endSession: jest.fn().mockResolvedValue(undefined),
+    };
+    mongoose.startSession.mockResolvedValue(session);
+    const current = {
+      _id: '660000000000000000000082',
+      profileId,
+      workDateKey: '2026-12-19',
+      status: 'PAID_LEAVE',
+      workDayValue: 1,
+      checkInAt: null,
+      checkOutAt: null,
+      source: 'MANAGED',
+      manualAnnualLeaveUnits: 2,
+      leaveSegments: [],
+      scheduleSnapshot: {
+        departmentId: '660000000000000000000003',
+        teamId: '660000000000000000000004',
+        timezone: 'Asia/Ho_Chi_Minh',
+        plannedStartAt: new Date('2026-12-19T01:00:00.000Z'),
+        plannedEndAt: new Date('2026-12-19T10:30:00.000Z'),
+        shift: { startTime: '08:00', endTime: '17:30', durationMinutes: 570, breakMinutes: 90 },
+      },
+      updatedAt: new Date('2026-12-20T00:00:00.000Z'),
+    };
+    repository.findById.mockResolvedValue(current);
+    repository.appendAdjustment.mockImplementation(async (_id, _updatedAt, patch) => ({
+      ...current,
+      ...patch,
+    }));
+    leaveRepository.refundBalanceUnits.mockResolvedValue({ modifiedCount: 1 });
+
+    const result = await service.adjustAttendance(current._id, {
+      status: 'UNPAID_LEAVE',
+      workDayValue: 0,
+      reason: 'Đổi sang nghỉ không lương',
+    }, adminAuth);
+
+    expect(result.status).toBe('UNPAID_LEAVE');
+    expect(result.manualAnnualLeaveUnits).toBe(0);
+    expect(leaveRepository.refundBalanceUnits).toHaveBeenCalledWith(
+      profileId,
+      2026,
+      'ANNUAL',
+      2,
+      expect.objectContaining({ action: 'REFUND', units: 2 }),
+      { session },
+    );
+  });
+
+  test('rejects manual PAID_LEAVE deduction when annual leave balance is insufficient', async () => {
+    const adminAuth = { accountId, permissions: ['HR_ATTENDANCE:MANAGE'], scopes: [] };
+    const session = {
+      withTransaction: jest.fn(async (work) => work()),
+      endSession: jest.fn().mockResolvedValue(undefined),
+    };
+    mongoose.startSession.mockResolvedValue(session);
+    const current = {
+      _id: '660000000000000000000083',
+      profileId,
+      workDateKey: '2026-12-19',
+      status: 'ABSENT',
+      workDayValue: 0,
+      checkInAt: null,
+      checkOutAt: null,
+      source: 'MANAGED',
+      manualAnnualLeaveUnits: 0,
+      leaveSegments: [],
+      scheduleSnapshot: {
+        departmentId: '660000000000000000000003',
+        teamId: '660000000000000000000004',
+        timezone: 'Asia/Ho_Chi_Minh',
+        plannedStartAt: new Date('2026-12-19T01:00:00.000Z'),
+        plannedEndAt: new Date('2026-12-19T10:30:00.000Z'),
+        shift: { startTime: '08:00', endTime: '17:30', durationMinutes: 570, breakMinutes: 90 },
+      },
+      updatedAt: new Date('2026-12-20T00:00:00.000Z'),
+    };
+    repository.findById.mockResolvedValue(current);
+    repository.appendAdjustment.mockImplementation(async (_id, _updatedAt, patch) => ({
+      ...current,
+      ...patch,
+    }));
+    leaveRepository.consumeBalanceUnits.mockResolvedValue({ modifiedCount: 0 });
+
+    await expect(service.adjustAttendance(current._id, {
+      status: 'PAID_LEAVE',
+      workDayValue: 1,
+      deductAnnualLeave: true,
+      reason: 'Nghỉ phép',
+    }, adminAuth)).rejects.toMatchObject({ code: 'CONFLICT_ERROR', message: 'Insufficient leave balance' });
   });
 });

@@ -16,6 +16,7 @@ const {
 } = require("../dtos/attendance.dto");
 const profileRepository = require("../repositories/employeeProfile.repository");
 const repository = require("../repositories/attendance.repository");
+const leaveRepository = require("../repositories/leave.repository");
 const overtimeRepository = require("../repositories/overtime.repository");
 const scheduleRepository = require("../repositories/schedule.repository");
 const { resolveAttendanceDay, workedSessions } = require("./attendanceResolution.service");
@@ -354,6 +355,15 @@ function workedSchedule(scheduleSnapshot, leaveSegments, officeHours) {
   return scheduleSnapshot;
 }
 
+function officeHoursFor(scheduleSnapshot, standardIn, standardOut) {
+  return isOfficeShift(scheduleSnapshot.shift) ? {
+    standardIn,
+    standardOut,
+    morningEnd: standardIn + OFFICE_MORNING_MINUTES * 60000,
+    afternoonStart: standardOut - OFFICE_AFTERNOON_MINUTES * 60000,
+  } : null;
+}
+
 function metrics({
   checkInAt,
   checkOutAt,
@@ -362,12 +372,7 @@ function metrics({
 }) {
   const standardIn = new Date(scheduleSnapshot.plannedStartAt).getTime();
   const standardOut = new Date(scheduleSnapshot.plannedEndAt).getTime();
-  const officeHours = isOfficeShift(scheduleSnapshot.shift) ? {
-    standardIn,
-    standardOut,
-    morningEnd: standardIn + OFFICE_MORNING_MINUTES * 60000,
-    afternoonStart: standardOut - OFFICE_AFTERNOON_MINUTES * 60000,
-  } : null;
+  const officeHours = officeHoursFor(scheduleSnapshot, standardIn, standardOut);
   const effectiveSchedule = workedSchedule(scheduleSnapshot, leaveSegments, officeHours);
   const graceMinutes = effectiveSchedule.shift?.graceMinutes || 0;
   let plannedStart = new Date(effectiveSchedule.plannedStartAt).getTime();
@@ -1017,7 +1022,7 @@ async function checkIn(authContext, { occurredAt }) {
   }
 }
 
-function isEligibleOpenRecord(record, occurredAt) {
+function isEligibleCheckoutDate(record, occurredAt) {
   const timezone = record.scheduleSnapshot?.timezone;
   if (
     !timezone ||
@@ -1034,15 +1039,32 @@ function isEligibleOpenRecord(record, occurredAt) {
   );
 }
 
-async function findEligibleOpenRecord(profileId, instant) {
+function checkoutDateRange(instant) {
   const utcDateKey = instant.toISOString().slice(0, 10);
   // Local dates can differ from UTC by a day, and an overnight shift can start a day earlier.
+  return [addDateKey(utcDateKey, -2), addDateKey(utcDateKey, 1)];
+}
+
+async function findEligibleOpenRecord(profileId, instant) {
   const records = await repository.listOpenByProfileAndDateRange(
     profileId,
-    addDateKey(utcDateKey, -2),
-    addDateKey(utcDateKey, 1),
+    ...checkoutDateRange(instant),
   );
-  return records.find((record) => isEligibleOpenRecord(record, instant));
+  return records.find((record) => isEligibleCheckoutDate(record, instant));
+}
+
+async function findRevisableCheckout(profileId, instant, now) {
+  const records = await repository.listByProfileIdsAndDateRange(
+    [profileId],
+    ...checkoutDateRange(now),
+  );
+  return records.findLast((record) =>
+    record.checkOutAt &&
+    !record.isManualEdited &&
+    instant > new Date(record.checkOutAt) &&
+    isEligibleCheckoutDate(record, instant) &&
+    isEligibleCheckoutDate(record, now),
+  );
 }
 
 async function selfAttendanceState(profile, instant = new Date()) {
@@ -1052,9 +1074,13 @@ async function selfAttendanceState(profile, instant = new Date()) {
     return { capabilities: { checkIn: false, checkOut: true }, record: open };
   }
 
-  const context = await resolveContextForInstant(profileId, instant);
+  const [context, revisableCheckout] = await Promise.all([
+    resolveContextForInstant(profileId, instant),
+    findRevisableCheckout(profileId, instant, instant),
+  ]);
+  const checkOut = Boolean(revisableCheckout);
   if (!context.isWorkingDay || context.status !== "WORKING_DAY") {
-    return { capabilities: { checkIn: false, checkOut: false }, record: null };
+    return { capabilities: { checkIn: false, checkOut }, record: revisableCheckout };
   }
 
   const current = await repository.findByProfileAndWorkDate(
@@ -1062,29 +1088,33 @@ async function selfAttendanceState(profile, instant = new Date()) {
     context.workDateKey,
   );
   return {
-    capabilities: { checkIn: canCheckInToRecord(current), checkOut: false },
-    record: current,
+    capabilities: { checkIn: canCheckInToRecord(current), checkOut },
+    record: revisableCheckout ?? current,
   };
 }
 
 async function checkOut(authContext, { occurredAt }) {
   const instant = toDate(occurredAt);
   const profile = await getRequiredSelfProfile(authContext);
-  const current = await findEligibleOpenRecord(toId(profile), instant);
+  const profileId = toId(profile);
+  const open = await findEligibleOpenRecord(profileId, instant);
+  const now = new Date();
+  const checkOutAt = !open && instant > now ? now : instant;
+  const current = open || await findRevisableCheckout(profileId, checkOutAt, now);
   if (!current) {
     throw conflict("No eligible open attendance record");
   }
 
   const computed = metrics({
     checkInAt: new Date(current.checkInAt),
-    checkOutAt: instant,
+    checkOutAt,
     scheduleSnapshot: current.scheduleSnapshot,
     leaveSegments: current.leaveSegments,
   });
   const resolved = attendanceResolution({
     existingAttendance: current,
     checkInAt: new Date(current.checkInAt),
-    checkOutAt: instant,
+    checkOutAt,
     scheduleSnapshot: {
       ...current.scheduleSnapshot,
       workDateKey: current.workDateKey,
@@ -1092,17 +1122,22 @@ async function checkOut(authContext, { occurredAt }) {
     leaveSegments: current.leaveSegments,
     workedMinutes: computed.workedMinutes,
   });
-  const closed = await repository.closeOpenById(toId(current), {
-    checkOutAt: instant,
+  const patch = {
+    checkOutAt,
     ...resolutionPatch(resolved),
     ...computed,
-  });
-  if (!closed) throw conflict("Attendance has already been checked out");
+  };
+  const closed = open
+    ? await repository.closeOpenById(toId(current), patch)
+    : await repository.reviseCheckoutById(toId(current), current, patch);
+  if (!closed) {
+    throw conflict(open ? "Attendance has already been checked out" : "Attendance changed before check-out");
+  }
   await recordAttendanceAudit({
     action: "HR_ATTENDANCE_CHECKED_OUT",
     record: closed,
     authContext,
-    metadata: { profileId: toId(profile), workDateKey: closed.workDateKey },
+    metadata: { profileId, workDateKey: closed.workDateKey },
   });
   return toAttendanceDto(closed);
 }
@@ -1281,7 +1316,7 @@ async function listAttendance(query = {}, authContext = {}) {
 
 async function getMyAttendanceSummary(period, authContext = {}) {
   const profile = await getRequiredSelfProfile(authContext);
-  const { getAttendanceSummary } = require('./attendanceSummary.service');
+  const { getAttendanceSummary } = require("./attendanceSummary.service");
   return getAttendanceSummary(profile, period);
 }
 
@@ -1578,6 +1613,16 @@ async function adjustAttendance(attendanceId, payload, authContext = {}) {
     manualWorkDayValue: payload.workDayValue,
   });
   Object.assign(after, resolutionPatch(resolved));
+  const previousManualLeaveUnits = current.manualAnnualLeaveUnits || 0;
+  const shouldDeductAnnualLeave = Object.hasOwn(payload, "deductAnnualLeave")
+    ? Boolean(payload.deductAnnualLeave)
+    : previousManualLeaveUnits > 0;
+  const nextManualLeaveUnits = computeManualAnnualLeaveUnits({
+    status: after.status,
+    workDayValue: after.workDayValue,
+    deductAnnualLeave: shouldDeductAnnualLeave,
+    leaveSegments: current.leaveSegments,
+  });
   const adjustment = {
     actorId: authContext.accountId,
     actorName,
@@ -1586,18 +1631,45 @@ async function adjustAttendance(attendanceId, payload, authContext = {}) {
     before,
     after,
   };
-  const updated = await repository.appendAdjustment(
-    attendanceId,
-    current.updatedAt,
-    {
-      ...after,
-      source: "MANAGED",
-      isManualEdited: true,
-    },
-    adjustment,
-  );
-  if (!updated)
-    throw conflict("Attendance changed before this adjustment was saved");
+  const patch = {
+    ...after,
+    manualAnnualLeaveUnits: nextManualLeaveUnits,
+    source: current.source === "SQL_ATTENDANCE" ? current.source : "MANAGED",
+    isManualEdited: true,
+  };
+  const saveAdjustment = async (session = null) => {
+    const updatedRecord = session
+      ? await repository.appendAdjustment(
+          attendanceId,
+          current.updatedAt,
+          patch,
+          adjustment,
+          { session },
+        )
+      : await repository.appendAdjustment(
+          attendanceId,
+          current.updatedAt,
+          patch,
+          adjustment,
+        );
+    if (!updatedRecord)
+      throw conflict("Attendance changed before this adjustment was saved");
+    await syncManualAnnualLeaveBalance({
+      profileId: toId(current.profileId),
+      workDateKey: current.workDateKey,
+      previousUnits: previousManualLeaveUnits,
+      nextUnits: nextManualLeaveUnits,
+      actorId: authContext.accountId,
+      actorName,
+      reason,
+      session,
+    });
+    return updatedRecord;
+  };
+  const updated =
+    nextManualLeaveUnits !== previousManualLeaveUnits
+      ? await runInTransaction(null, saveAdjustment)
+      : await saveAdjustment();
   await recordAttendanceAudit({
     action: "HR_ATTENDANCE_CORRECTED",
     record: updated,
@@ -1611,6 +1683,84 @@ async function adjustAttendance(attendanceId, payload, authContext = {}) {
     },
   });
   return toAttendanceDto(updated);
+}
+
+function computeManualAnnualLeaveUnits({
+  status,
+  workDayValue,
+  deductAnnualLeave,
+  leaveSegments = [],
+}) {
+  if (!deductAnnualLeave) return 0;
+  if (status !== hrAttendanceStatuses.PAID_LEAVE) return 0;
+  if (
+    leaveSegments.some(
+      (segment) => segment.attendanceStatus === hrAttendanceStatuses.PAID_LEAVE,
+    )
+  ) {
+    return 0;
+  }
+  const value = Number(workDayValue ?? 1);
+  if (!(value > 0)) return 0;
+  return value <= 0.5 ? 1 : 2;
+}
+
+async function syncManualAnnualLeaveBalance({
+  profileId,
+  workDateKey,
+  previousUnits = 0,
+  nextUnits = 0,
+  actorId,
+  actorName,
+  reason,
+  session,
+}) {
+  const delta = nextUnits - previousUnits;
+  if (!delta) return;
+  const year = Number(String(workDateKey).slice(0, 4));
+  const occurredAt = new Date();
+  if (delta > 0) {
+    const consumed = await leaveRepository.consumeBalanceUnits(
+      profileId,
+      year,
+      "ANNUAL",
+      delta,
+      {
+        actorId,
+        actorName,
+        requestId: null,
+        action: "CONSUME",
+        units: delta,
+        reason: `Manual attendance (${workDateKey}): ${reason}`.slice(0, 500),
+        occurredAt,
+      },
+      { session },
+    );
+    if (consumed.modifiedCount !== 1) {
+      throw conflict("Insufficient leave balance");
+    }
+    return;
+  }
+  const refundUnits = Math.abs(delta);
+  await leaveRepository.refundBalanceUnits(
+    profileId,
+    year,
+    "ANNUAL",
+    refundUnits,
+    {
+      actorId,
+      actorName,
+      requestId: null,
+      action: "REFUND",
+      units: refundUnits,
+      reason: `Manual attendance reverted (${workDateKey}): ${reason}`.slice(
+        0,
+        500,
+      ),
+      occurredAt,
+    },
+    { session },
+  );
 }
 
 async function createManualAttendance(payload, authContext = {}) {
@@ -1638,6 +1788,7 @@ async function createManualAttendance(payload, authContext = {}) {
       workDayValue: payload.workDayValue,
       checkInAt: payload.checkInAt,
       checkOutAt: payload.checkOutAt,
+      ...(Object.hasOwn(payload, 'deductAnnualLeave') ? { deductAnnualLeave: payload.deductAnnualLeave } : {}),
       reason: payload.reason,
     }, authContext);
   }
@@ -1692,6 +1843,12 @@ async function createManualAttendance(payload, authContext = {}) {
 
   const calculatedMetrics = metrics({ checkInAt, checkOutAt, scheduleSnapshot: snapshot });
 
+  const manualAnnualLeaveUnits = computeManualAnnualLeaveUnits({
+    status: payload.status,
+    workDayValue: defaultWorkDayValue,
+    deductAnnualLeave: Boolean(payload.deductAnnualLeave),
+  });
+
   const doc = {
     profileId: toId(profile),
     workDateKey: payload.workDateKey,
@@ -1703,6 +1860,7 @@ async function createManualAttendance(payload, authContext = {}) {
     isManualEdited: true,
     scheduleSnapshot: snapshot,
     leaveSegments: [],
+    manualAnnualLeaveUnits,
     manualAdjustments: [{
       actorId: authContext.accountId,
       actorName,
@@ -1714,7 +1872,26 @@ async function createManualAttendance(payload, authContext = {}) {
     ...calculatedMetrics,
   };
 
-  const created = await repository.createDaily(doc);
+  const saveCreated = async (session = null) => {
+    const createdRecord = session
+      ? await repository.createDaily(doc, { session })
+      : await repository.createDaily(doc);
+    await syncManualAnnualLeaveBalance({
+      profileId: toId(profile),
+      workDateKey: payload.workDateKey,
+      previousUnits: 0,
+      nextUnits: manualAnnualLeaveUnits,
+      actorId: authContext.accountId,
+      actorName,
+      reason,
+      session,
+    });
+    return createdRecord;
+  };
+
+  const created = manualAnnualLeaveUnits > 0
+    ? await runInTransaction(null, saveCreated)
+    : await saveCreated();
   await recordAttendanceAudit({
     action: 'HR_ATTENDANCE_MANUAL_CREATED',
     record: created,
@@ -1738,7 +1915,26 @@ async function deleteAttendance(attendanceId, authContext = {}) {
   const actorProfile = await profileRepository.findByAccountId(authContext.accountId);
   if (!canManageRecord(authContext, actorProfile, current)) throw forbidden();
 
-  await repository.removeById(attendanceId);
+  const previousManualLeaveUnits = current.manualAnnualLeaveUnits || 0;
+  if (previousManualLeaveUnits > 0) {
+    const authModel = actorProfile ? null : await authPublic.getCurrentAccount(authContext.accountId);
+    const actorName = actorProfile?.fullName || authModel?.account?.email || null;
+    await runInTransaction(null, async (session) => {
+      await repository.removeById(attendanceId, { session });
+      await syncManualAnnualLeaveBalance({
+        profileId: toId(current.profileId),
+        workDateKey: current.workDateKey,
+        previousUnits: previousManualLeaveUnits,
+        nextUnits: 0,
+        actorId: authContext.accountId,
+        actorName,
+        reason: 'Manual attendance record deleted',
+        session,
+      });
+    });
+  } else {
+    await repository.removeById(attendanceId);
+  }
   await recordAttendanceAudit({
     action: 'HR_ATTENDANCE_DELETED',
     record: current,
@@ -1789,6 +1985,21 @@ function buildLeaveScheduleSnapshot(workDateKey, snapshot) {
       graceMinutes: snapshot.shift.graceMinutes ?? 0,
     },
   };
+}
+
+function workedLeaveSessions(workDateKey, snapshot, checkIn, checkOut) {
+  const schedule = buildLeaveScheduleSnapshot(workDateKey, snapshot);
+  const standardIn = schedule.plannedStartAt.getTime();
+  const standardOut = schedule.plannedEndAt.getTime();
+  const officeHours = officeHoursFor(schedule, standardIn, standardOut);
+  const morning = workedSchedule(schedule, [{ portion: "AFTERNOON", units: 1 }], officeHours);
+  const afternoon = workedSchedule(schedule, [{ portion: "MORNING", units: 1 }], officeHours);
+  return workedSessions(checkIn, checkOut, {
+    standardIn,
+    standardOut,
+    morningEnd: morning.plannedEndAt.getTime(),
+    afternoonStart: afternoon.plannedStartAt.getTime(),
+  });
 }
 
 function portionsConflict(existingPortion, requestedPortion) {
@@ -1844,13 +2055,13 @@ async function reconcileApprovedLeave(request, { session } = {}) {
     const candidates = uniqueSnapshots.map((entry) => ({
       workDateKey: entry.dateKey,
       units: entry.units,
+      portion: entry.portion || request.portion,
       scheduleSnapshot: buildLeaveScheduleSnapshot(
         entry.dateKey,
         entry.scheduleSnapshot,
       ),
     }));
-    const expectedUnits = request.portion === "FULL_DAY" ? 2 : 1;
-    if (candidates.some(({ units }) => units !== expectedUnits)) {
+    if (candidates.some(({ portion, units }) => units !== (portion === "FULL_DAY" ? 2 : 1))) {
       throw new AppError(
         "Approved leave units do not match its portion",
         httpStatus.BAD_REQUEST,
@@ -1873,7 +2084,7 @@ async function reconcileApprovedLeave(request, { session } = {}) {
       }
       if (
         segments.some((segment) =>
-          portionsConflict(segment.portion, request.portion),
+          portionsConflict(segment.portion, candidate.portion),
         )
       ) {
         throw conflict(
@@ -1884,7 +2095,7 @@ async function reconcileApprovedLeave(request, { session } = {}) {
         ...segments,
         {
           requestId,
-          portion: request.portion,
+          portion: candidate.portion,
           units: candidate.units,
           attendanceStatus: request.attendanceStatus,
         },
@@ -1907,6 +2118,7 @@ async function reconcileApprovedLeave(request, { session } = {}) {
         !segments.length &&
         !existing.checkInAt &&
         !existing.checkOutAt &&
+        !(request.reviewedParts?.length && existing.status === hrAttendanceStatuses.ABSENT) &&
         existing.source !== "LEAVE_RECONCILIATION"
       ) {
         throw conflict(
@@ -2040,5 +2252,7 @@ module.exports = {
   listAttendance,
   listMonthMatrix,
   reconcileApprovedLeave,
+  buildLeaveScheduleSnapshot,
+  workedLeaveSessions,
   reverseApprovedLeave,
 };

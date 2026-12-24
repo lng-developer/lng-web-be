@@ -49,6 +49,7 @@ function castScopeFilters(scopeFilters = []) {
 function buildFilter({
   dateFrom,
   dateTo,
+  departmentId,
   exception,
   exceptionsOnly,
   lateOnly,
@@ -60,6 +61,7 @@ function buildFilter({
   const filter = {};
   if (profileId) filter.profileId = profileId;
   if (teamId) filter["scheduleSnapshot.teamId"] = castScopeId(teamId);
+  if (departmentId) filter["scheduleSnapshot.departmentId"] = castScopeId(departmentId);
   if (status) filter.status = status;
   if (dateFrom || dateTo) {
     filter.workDateKey = {};
@@ -107,6 +109,18 @@ async function findByLeaveRequestId(profileId, requestId, { session } = {}) {
     profileId,
     "leaveSegments.requestId": requestId,
   })
+    .session(session || null)
+    .lean();
+}
+
+async function listForLeaveReview(datesByProfile, { session } = {}) {
+  if (!datesByProfile.size) return [];
+  const conditions = [...datesByProfile].map(([profileId, dates]) => ({
+    profileId,
+    workDateKey: { $in: [...dates] },
+  }));
+  return AttendanceDaily.find({ $or: conditions })
+    .select('profileId workDateKey checkInAt checkOutAt isManualEdited status workDayValue leaveSegments')
     .session(session || null)
     .lean();
 }
@@ -265,11 +279,19 @@ async function closeOpenById(id, patch) {
   ).lean();
 }
 
-async function appendAdjustment(id, expectedUpdatedAt, patch, adjustment) {
+async function reviseCheckoutById(id, { checkOutAt, updatedAt }, patch) {
+  return AttendanceDaily.findOneAndUpdate(
+    { _id: id, checkOutAt, updatedAt: updatedAt || { $exists: false }, isManualEdited: { $ne: true } },
+    { $set: patch },
+    { returnDocument: "after", runValidators: true },
+  ).lean();
+}
+
+async function appendAdjustment(id, expectedUpdatedAt, patch, adjustment, { session } = {}) {
   return AttendanceDaily.findOneAndUpdate(
     { _id: id, updatedAt: expectedUpdatedAt },
     { $set: patch, $push: { manualAdjustments: adjustment } },
-    { returnDocument: "after", runValidators: true },
+    { returnDocument: "after", runValidators: true, session },
   ).lean();
 }
 
@@ -354,12 +376,14 @@ module.exports = {
   createDaily,
   findById,
   findByLeaveRequestId,
+  listForLeaveReview,
   findByProfileAndWorkDate,
   list,
   listByProfileIdsAndDateRange,
   listMatchingProfileIdsByDateRange,
   listOpenByProfileAndDateRange,
   removeById,
+  reviseCheckoutById,
   summarizeByProfileIdsAndDateRange,
   updateLeaveProjection,
   updateById,
