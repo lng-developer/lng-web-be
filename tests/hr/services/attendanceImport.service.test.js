@@ -371,3 +371,99 @@ test('device imports report employee codes with missing profiles or schedules', 
     { employeeCode: 'J2501', reason: 'SCHEDULE_UNRESOLVED' },
   ]));
 });
+
+test('delayed morning machine punch merged with web check-in keeps earlier checkInAt and null checkOutAt', async () => {
+  const dependencies = inMemoryDependencies();
+  const workDateKey = '2026-07-18';
+  dependencies.records.set(`660000000000000000000001:${workDateKey}`, {
+    _id: '660000000000000000000010',
+    profileId: '660000000000000000000001',
+    workDateKey,
+    checkInAt: new Date('2026-07-18T01:05:00.000Z'), // 08:05 Asia/Ho_Chi_Minh
+    checkOutAt: null,
+    source: 'SELF_SERVICE',
+  });
+
+  await service.importAttendancePunches({
+    sourceBatchId: 'sql:delayed-morning',
+    punches: [{ sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' }], // 08:00
+  }, dependencies);
+
+  expect([...dependencies.records.values()][0]).toEqual(expect.objectContaining({
+    checkInAt: new Date('2026-07-18T01:00:00.000Z'),
+    checkOutAt: null,
+    status: 'ERROR',
+    lateMinutes: 0,
+  }));
+});
+
+test('delayed morning machine punch merged with web check-in and web check-out preserves full day', async () => {
+  const dependencies = inMemoryDependencies();
+  const workDateKey = '2026-07-18';
+  dependencies.records.set(`660000000000000000000001:${workDateKey}`, {
+    _id: '660000000000000000000010',
+    profileId: '660000000000000000000001',
+    workDateKey,
+    checkInAt: new Date('2026-07-18T01:05:00.000Z'), // 08:05
+    checkOutAt: new Date('2026-07-18T10:30:00.000Z'), // 17:30
+    source: 'SELF_SERVICE',
+  });
+
+  await service.importAttendancePunches({
+    sourceBatchId: 'sql:delayed-morning-with-web-out',
+    punches: [{ sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T01:00:00.000Z' }], // 08:00
+  }, dependencies);
+
+  expect([...dependencies.records.values()][0]).toEqual(expect.objectContaining({
+    checkInAt: new Date('2026-07-18T01:00:00.000Z'),
+    checkOutAt: new Date('2026-07-18T10:30:00.000Z'),
+    status: 'PRESENT',
+    workDayValue: 1,
+    lateMinutes: 0,
+    earlyLeaveMinutes: 0,
+  }));
+});
+
+test.each([
+  ['08:10 (near 08:00 check-in)', '01:10:00', 'checkIn', 10, 0],
+  ['11:25 (near 11:30 morning check-out)', '04:25:00', 'checkOut', 0, 5],
+  ['13:05 (near 13:00 afternoon check-in)', '06:05:00', 'checkIn', 5, 0],
+  ['17:20 (near 17:30 evening check-out)', '10:20:00', 'checkOut', 0, 10],
+])('classifies single punch %s by nearest shift anchor', async (_label, utcTime, slot, lateMinutes, earlyLeaveMinutes) => {
+  const dependencies = inMemoryDependencies();
+  const occurredAt = `2026-07-18T${utcTime}.000Z`;
+
+  await service.importAttendancePunches({
+    sourceBatchId: `sql:single:${utcTime}`,
+    punches: [{ sourceId: 'event-1', employeeCode: 'J2501', occurredAt }],
+  }, dependencies);
+
+  const [record] = dependencies.records.values();
+  expect(record).toEqual(expect.objectContaining({
+    checkInAt: slot === 'checkIn' ? new Date(occurredAt) : null,
+    checkOutAt: slot === 'checkOut' ? new Date(occurredAt) : null,
+    status: 'ERROR',
+    workDayValue: 0,
+    lateMinutes,
+    earlyLeaveMinutes,
+  }));
+});
+
+test('double-tap evening punches within 30 minutes keep latest checkOutAt and null checkInAt', async () => {
+  const dependencies = inMemoryDependencies();
+
+  await service.importAttendancePunches({
+    sourceBatchId: 'sql:evening-double-tap',
+    punches: [
+      { sourceId: 'event-1', employeeCode: 'J2501', occurredAt: '2026-07-18T10:28:00.000Z' }, // 17:28
+      { sourceId: 'event-2', employeeCode: 'J2501', occurredAt: '2026-07-18T10:31:00.000Z' }, // 17:31
+    ],
+  }, dependencies);
+
+  expect([...dependencies.records.values()][0]).toEqual(expect.objectContaining({
+    checkInAt: null,
+    checkOutAt: new Date('2026-07-18T10:31:00.000Z'),
+    status: 'ERROR',
+    earlyLeaveMinutes: 0,
+  }));
+});

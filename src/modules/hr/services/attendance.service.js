@@ -382,6 +382,10 @@ function metrics({
     );
     if (morning && !afternoon) plannedEnd = officeHours.morningEnd;
     if (afternoon && !morning) plannedStart = officeHours.afternoonStart;
+  } else if (officeHours && !leaveSegments.length && checkOutAt && !checkInAt) {
+    if (checkOut <= officeHours.morningEnd) plannedEnd = officeHours.morningEnd;
+  } else if (officeHours && !leaveSegments.length && checkInAt && !checkOutAt) {
+    if (checkIn >= officeHours.afternoonStart) plannedStart = officeHours.afternoonStart;
   }
   const lateDifference = checkInAt
     ? Math.floor((checkIn - plannedStart) / 60000)
@@ -552,6 +556,66 @@ function resolutionPatch(resolution) {
   };
 }
 
+const MIN_PUNCH_PAIR_GAP_MS = 30 * 60 * 1000;
+
+function classifySinglePunchInstant(instant, snapshot) {
+  const localMinutes = clockMinutes(timeInTimezone(instant, snapshot.timezone));
+  if (localMinutes === null) return "checkIn";
+  const cfg = shiftConfig(snapshot);
+  const anchors = [
+    { type: "checkIn", min: cfg.standardInMin },
+    ...(cfg.morningEndMin > cfg.standardInMin && cfg.morningEndMin < cfg.standardOutMin
+      ? [{ type: "checkOut", min: cfg.morningEndMin }]
+      : []),
+    ...(cfg.afternoonStartMin > cfg.standardInMin && cfg.afternoonStartMin < cfg.standardOutMin
+      ? [{ type: "checkIn", min: cfg.afternoonStartMin }]
+      : []),
+    { type: "checkOut", min: cfg.standardOutMin },
+  ].filter((anchor) => Number.isFinite(anchor.min));
+
+  if (!anchors.length) return "checkIn";
+
+  let nearest = anchors[0];
+  let minDistance = Math.abs(localMinutes - anchors[0].min);
+  for (let index = 1; index < anchors.length; index += 1) {
+    const distance = Math.abs(localMinutes - anchors[index].min);
+    if (distance < minDistance) {
+      minDistance = distance;
+      nearest = anchors[index];
+    }
+  }
+  return nearest.type;
+}
+
+function resolveImportedPunchTimes(existing, punches = [], snapshot) {
+  const instants = [...new Set([
+    ...(existing?.checkInAt ? [new Date(existing.checkInAt).getTime()] : []),
+    ...(existing?.checkOutAt ? [new Date(existing.checkOutAt).getTime()] : []),
+    ...punches.map((punch) => punch.occurredAt.getTime()),
+  ])].sort((left, right) => left - right).map((value) => new Date(value));
+
+  if (!instants.length) return { checkInAt: null, checkOutAt: null };
+
+  const earliest = instants[0];
+  const latest = instants[instants.length - 1];
+
+  if (latest.getTime() - earliest.getTime() >= MIN_PUNCH_PAIR_GAP_MS) {
+    return { checkInAt: earliest, checkOutAt: latest };
+  }
+
+  if (existing?.checkInAt && !existing?.checkOutAt) {
+    return { checkInAt: earliest, checkOutAt: null };
+  }
+  if (existing?.checkOutAt && !existing?.checkInAt) {
+    return { checkInAt: null, checkOutAt: latest };
+  }
+
+  const punchType = classifySinglePunchInstant(earliest, snapshot);
+  return punchType === "checkOut"
+    ? { checkInAt: null, checkOutAt: latest }
+    : { checkInAt: earliest, checkOutAt: null };
+}
+
 function validateAttendanceImport({ sourceBatchId, punches }) {
   if (!String(sourceBatchId || "").trim()) {
     throw new AppError(
@@ -677,14 +741,11 @@ async function importAttendancePunches(payload, dependencies = {}) {
       }
       const snapshot =
         existing?.scheduleSnapshot || buildScheduleSnapshot(context);
-      const instants = [...new Set([
-        ...(existing?.checkInAt ? [new Date(existing.checkInAt).getTime()] : []),
-        ...(existing?.checkOutAt ? [new Date(existing.checkOutAt).getTime()] : []),
-        ...group.punches.map((punch) => punch.occurredAt.getTime()),
-      ])].sort((left, right) => left - right).map((value) => new Date(value));
-      const checkInAt = instants[0];
-      const checkOutAt =
-        instants.length > 1 ? instants[instants.length - 1] : null;
+      const { checkInAt, checkOutAt } = resolveImportedPunchTimes(
+        existing,
+        group.punches,
+        snapshot,
+      );
       const computed = metrics({
         checkInAt,
         checkOutAt,
@@ -709,7 +770,7 @@ async function importAttendancePunches(payload, dependencies = {}) {
         leaveValues: leaveValuesForShift(snapshot.shift),
         shiftConfig: shiftConfig(snapshot),
         swipe: {
-          checkIn: timeInTimezone(checkInAt, snapshot.timezone),
+          checkIn: checkInAt ? timeInTimezone(checkInAt, snapshot.timezone) : null,
           checkOut: checkOutAt
             ? timeInTimezone(checkOutAt, snapshot.timezone)
             : null,
