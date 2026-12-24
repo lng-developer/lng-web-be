@@ -4,6 +4,7 @@ const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
 const { hrPermissions, hrTimePermissions, employeeAvatarReadPermissions, leaveAttachmentMaxBytes } = require('../constants/hr.constants');
 const employeeProfileController = require('../controllers/employeeProfile.controller');
+const employeeImportController = require('../controllers/employeeImport.controller');
 const staffProvisioningController = require('../controllers/staffProvisioning.controller');
 const scheduleController = require('../controllers/schedule.controller');
 const attendanceController = require('../controllers/attendance.controller');
@@ -24,6 +25,10 @@ const avatarUpload = multer({
 const leaveAttachmentUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: leaveAttachmentMaxBytes, files: 1, fields: 1 },
+});
+const employeeImportUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
 });
 
 router.get(
@@ -138,6 +143,25 @@ router.post(
   authPublic.authenticate,
   requireEmployeeWrite,
   asyncHandler(employeeProfileController.createProfile),
+);
+router.get(
+  '/employee-profiles/export',
+  authPublic.authenticate,
+  requireEmployeeRead,
+  asyncHandler(employeeImportController.exportEmployees),
+);
+router.get(
+  '/employee-profiles/import/template',
+  authPublic.authenticate,
+  requireEmployeeWrite,
+  asyncHandler(employeeImportController.downloadTemplate),
+);
+router.post(
+  '/employee-profiles/import',
+  authPublic.authenticate,
+  requireEmployeeWrite,
+  employeeImportUpload.single('file'),
+  asyncHandler(employeeImportController.importEmployees),
 );
 router.get(
   '/employee-profiles/me',

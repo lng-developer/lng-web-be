@@ -1007,6 +1007,123 @@
           }
         },
         {
+          "name": "GET /api/hr/employee-profiles/export",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_EMPLOYEES:READ, HR_EMPLOYEES:WRITE. Exports matching employee profiles to an import-compatible .xlsx workbook.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/employee-profiles/export?includeSensitive=false",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "employee-profiles",
+                "export"
+              ],
+              "query": [
+                {
+                  "key": "includeSensitive",
+                  "value": "false"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/hr/employee-profiles/import/template",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_EMPLOYEES:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/employee-profiles/import/template",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "employee-profiles",
+                "import",
+                "template"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/employee-profiles/import",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_EMPLOYEES:WRITE. Bulk create/update employee profiles by employee code from an .xlsx or .csv file.",
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/employee-profiles/import",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "employee-profiles",
+                "import"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "defaultRoleId",
+                  "value": "{{roleId}}",
+                  "type": "text"
+                },
+                {
+                  "key": "dryRun",
+                  "value": "true",
+                  "type": "text"
+                }
+              ]
+            }
+          }
+        },
+        {
           "name": "DELETE /api/hr/employee-profiles/:profileId",
           "request": {
             "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_EMPLOYEES:WRITE.",
