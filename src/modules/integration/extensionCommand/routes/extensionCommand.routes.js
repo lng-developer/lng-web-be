@@ -11,6 +11,8 @@ const financeRead = authPublic.authorizeAnyPermission('FINANCE:READ', 'FINANCE:W
 const financeWrite = authPublic.authorizeAnyPermission('FINANCE:WRITE');
 router.get('/agents', authPublic.authenticate, read, asyncHandler(controller.listAgents));
 router.get('/management-agents', authPublic.authenticate, managementRead, asyncHandler(controller.listManagementAgents));
+router.patch('/management-agents/:agentId/pause', authPublic.authenticate,
+  authPublic.authorizeAnyPermission('ORDERS:WRITE'), asyncHandler(controller.setAgentPaused));
 router.get('/commands', authPublic.authenticate, read, asyncHandler(controller.listCommands));
 router.post('/commands', authPublic.authenticate, write, asyncHandler(controller.createCommand));
 router.get('/order-schedules', authPublic.authenticate, read, asyncHandler(controller.listOrderSchedules));

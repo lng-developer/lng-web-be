@@ -1,4 +1,5 @@
 const {
+  agentIdSchema, pauseAgentSchema,
   createCommandSchema,
   manualAdsImportSchema,
   completeSchema,
@@ -145,4 +146,12 @@ describe('extension command validation', () => {
       fixedTimes: ['03:00', '17:00'],
     }).details).toBeUndefined();
   });
+});
+
+test('client pause accepts a real boolean and a valid agent id only', () => {
+  expect(validate(agentIdSchema, { agentId: 'invalid' }).details).toBeDefined();
+  for (const paused of [undefined, 1, 'true', 'false', null]) {
+    expect(validate(pauseAgentSchema, { paused }).details).toBeDefined();
+  }
+  expect(validate(pauseAgentSchema, { paused: false, shopId: 'untrusted' }).value).toEqual({ paused: false });
 });

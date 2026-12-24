@@ -399,6 +399,7 @@ async function createSubmission(payload, authContext, { scheduled = false } = {}
   const agent = await extensionCommandRepository.findAgentById(payload.agentId);
   if (!agent) throw notFound('Extension agent not found');
   if (String(agent.shopId) !== String(payload.shopId)) throw badRequest('Agent does not belong to the selected shop');
+  if (agent.paused) throw conflict('Extension client is paused');
 
   const shipments = await shipmentPublic.findByIds(payload.shipmentIds);
   if (!shipments.length) throw notFound('No shipments found');

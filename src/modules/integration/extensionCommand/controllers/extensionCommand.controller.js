@@ -8,6 +8,12 @@ const { toAgentDto, toCommandDto, toOrderScheduleDto, toFinanceScheduleDto, toTr
 const schemas = require('../validators/extensionCommand.validator');
 function valid(schema, payload) { const result = schemas.validate(schema, payload); if (result.details) throw new AppError('Validation failed', httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR, result.details); return result.value; }
 async function heartbeat(req, res) { const agent = await service.heartbeat(valid(schemas.heartbeatSchema, req.body), req.auth); res.status(httpStatus.OK).json({ success: true, data: toAgentDto(agent) }); }
+async function setAgentPaused(req, res) {
+  const { agentId } = valid(schemas.agentIdSchema, req.params);
+  const { paused } = valid(schemas.pauseAgentSchema, req.body);
+  const agent = await service.setAgentPaused(agentId, paused, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data: toAgentDto(agent) });
+}
 async function listAgents(req, res) { const agents = await service.listAgents(req.auth); res.status(httpStatus.OK).json({ success: true, data: { items: agents.map(toAgentDto) } }); }
 async function listCurrentCommands(req, res) { const result = await service.listCurrentCommands(valid(schemas.heartbeatSchema, req.query), req.auth); res.status(httpStatus.OK).json({ success: true, data: { items: result.items.map(toCommandDto) } }); }
 async function listManagementAgents(req, res) { const result = await service.listManagementAgents(req.auth); res.status(httpStatus.OK).json({ success: true, data: result }); }
@@ -27,4 +33,4 @@ async function requestFinanceScheduleNow(req, res) { const { agentId, source } =
 async function listTrackingSchedules(req, res) { const schedules = await service.listTrackingSchedules(req.auth); res.status(httpStatus.OK).json({ success: true, data: { items: schedules.map(toTrackingScheduleDto) } }); }
 async function upsertTrackingSchedule(req, res) { const { agentId } = valid(Joi.object({ agentId: Joi.string().hex().length(24).required() }), req.params); const schedule = await service.upsertTrackingSchedule(agentId, valid(schemas.upsertTrackingScheduleSchema, req.body), req.auth); res.status(httpStatus.OK).json({ success: true, data: toTrackingScheduleDto(schedule) }); }
 async function requestTrackingScheduleNow(req, res) { const { agentId } = valid(Joi.object({ agentId: Joi.string().hex().length(24).required() }), req.params); const result = await service.requestTrackingScheduleNow(agentId, req.auth); res.status(httpStatus.OK).json({ success: true, data: result }); }
-module.exports = { heartbeat, listAgents, listManagementAgents, createCommand, listCommands, listCurrentCommands, queueCurrentOrderImport, queueCurrentAdsImport, claimNext, startCommand, renewCommand, completeCommand, listOrderSchedules, upsertOrderSchedule, listFinanceSchedules, upsertFinanceSchedule, requestFinanceScheduleNow, listTrackingSchedules, upsertTrackingSchedule, requestTrackingScheduleNow };
+module.exports = { setAgentPaused, heartbeat, listAgents, listManagementAgents, createCommand, listCommands, listCurrentCommands, queueCurrentOrderImport, queueCurrentAdsImport, claimNext, startCommand, renewCommand, completeCommand, listOrderSchedules, upsertOrderSchedule, listFinanceSchedules, upsertFinanceSchedule, requestFinanceScheduleNow, listTrackingSchedules, upsertTrackingSchedule, requestTrackingScheduleNow };
