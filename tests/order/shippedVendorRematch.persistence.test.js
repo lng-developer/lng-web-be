@@ -26,7 +26,7 @@ test.each([false, true])('rollback, concurrent reset and new charge with prior r
   const permissions = ['ORDERS:WRITE', 'PRODUCTION:WRITE', 'MAPPING:WRITE', 'VENDOR_SUBMISSIONS:WRITE', 'SHIPMENTS:WRITE'];
   const auth = { permissions, accountId: String(oid()) };
   const charge = { totalAmount: 770, currency: 'USD', capturedAt: new Date('2026-12-10'), source: 'MANGOTEE_ORDER_DETAIL', allocation: { vendorOrderId: 'old', orderItemIds: [String(orderItemId)] } };
-  const source = { shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US', externalOrderId: 'SAMPLE', status: 'SHIPPED' };
+  const source = { shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'US', externalOrderId: String(orderId), status: 'SHIPPED' };
   const tracking = { ...identity, status: 'SHIPPED', trackingNumber: 'OLD', marketplaceConfirmationStatus: 'CONFIRMED' };
   await collection('orders').insertOne({ _id: orderId, ...source });
   await collection('orderitems').insertOne({ _id: orderItemId, ...source, orderId, quantity: 1 });
