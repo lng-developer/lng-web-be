@@ -6,7 +6,7 @@ const runs = createScheduledRunTracker();
 let timer = null;
 
 function startTeamsOutboundOutboxScheduler() {
-  if (!config.teams.outboxEnabled || timer) return;
+  if (!config.teams.enabled || !config.teams.outboxEnabled || timer) return;
   const tick = () => runs.track(outbox.runSafely());
   tick();
   timer = setInterval(tick, 5000);

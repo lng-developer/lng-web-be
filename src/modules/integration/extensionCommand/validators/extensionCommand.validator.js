@@ -1,6 +1,8 @@
 const Joi = require('joi');
 const { extensionCommandTypes } = require('../constants/extensionCommand.constants');
 const objectId = Joi.string().hex().length(24);
+const agentIdSchema = Joi.object({ agentId: objectId.required() }).required();
+const pauseAgentSchema = Joi.object({ paused: Joi.boolean().strict().required() }).required();
 const adsDate = Joi.date().iso().raw();
 const financeDateCommandTypes = [extensionCommandTypes.IMPORT_ADS_SPEND, extensionCommandTypes.IMPORT_TRANSACTIONS];
 const trackingItem = Joi.object({ orderId: Joi.string().trim().pattern(/^\d+$/).required(), trackingNumber: Joi.string().trim().min(1).max(120).required(), carrier: Joi.string().trim().max(120).allow('', null) });
@@ -62,4 +64,4 @@ const upsertTrackingScheduleSchema = Joi.object({
   return value;
 });
 function validate(schema, payload) { const result = schema.validate(payload, { abortEarly: false, stripUnknown: true }); return result.error ? { details: result.error.details } : { value: result.value }; }
-module.exports = { createCommandSchema, heartbeatSchema, manualOrderImportSchema, manualAdsImportSchema, commandIdSchema, leaseSchema, renewSchema, completeSchema, listSchema, upsertOrderScheduleSchema, upsertFinanceScheduleSchema, upsertTrackingScheduleSchema, validate };
+module.exports = { agentIdSchema, pauseAgentSchema, createCommandSchema, heartbeatSchema, manualOrderImportSchema, manualAdsImportSchema, commandIdSchema, leaseSchema, renewSchema, completeSchema, listSchema, upsertOrderScheduleSchema, upsertFinanceScheduleSchema, upsertTrackingScheduleSchema, validate };
