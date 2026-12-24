@@ -32,7 +32,7 @@ jest.setTimeout(90000);
 const app = createApp();
 const accounts = {};
 const tokens = {};
-const queue = '?taskType=IDEA&ideaScope=TEAM';
+const queue = '?taskType=IDEA';
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
 let db;
 let root;
@@ -99,7 +99,21 @@ const media = id => '/media/assets/' + id + '/download';
 const submit = (name, task, ...ids) => api(name, 'patch', '/design/tasks/' + task.id + '/submit')
   .send({ revision: task.revision, outputs: ids.map(assetId => ({ assetId, kind: 'PNG' })) });
 
-test('a brief plus a designer upload completes the request with one score and a private delivery', async () => {
+async function start(task) {
+  const url = '/design/tasks/' + task.id;
+  const assigned = await api('lead', 'patch', url + '/assign')
+    .send({ revision: task.revision, assignedDesignerId: accounts.artist }).expect(200);
+  return (await api('artist', 'patch', url + '/start')
+    .send({ revision: assigned.body.data.revision }).expect(200)).body.data;
+}
+
+async function approve(task) {
+  return api('seller', 'patch', '/design/tasks/' + task.id + '/approve')
+    .send({ revision: task.revision, submissionId: task.latestSubmission.id,
+      approvedAssetId: task.latestSubmission.outputs[0].assetId }).expect(200);
+}
+
+test('leader assignment, designer submission and seller review complete the request with one score and a private delivery', async () => {
   const options = await get('seller', '/design/tasks/idea-options');
   expect(options).toMatchObject({ canCreate: true, ownerTeams: [{ name: 'SALES' }], designTeams: [{ name: 'DESIGN' }] });
   const task = (await api('seller', 'post', '/design/tasks').send(brief).expect(201)).body.data;
@@ -111,21 +125,26 @@ test('a brief plus a designer upload completes the request with one score and a 
   await api('peer', 'get', url).expect(403);
   for (const name of ['artist', 'colleague']) {
     const list = await get(name, '/design/tasks' + queue);
-    expect(list.items[0]).toMatchObject({ id: task.id, allowedActions: expect.arrayContaining(['SUBMIT']) });
-    expect((await get(name, '/design/tasks/summary' + queue)).total).toBe(1);
+    expect(list.items).toHaveLength(0);
+    expect((await get(name, '/design/tasks/summary' + queue)).total).toBe(0);
   }
+  const started = await start(task);
+  expect(started.allowedActions).toContain('SUBMIT');
   const first = await upload('artist', task.id);
   const second = await upload('artist', task.id);
   await api('seller', 'get', media(first)).expect(403);
   await submit('colleague', task, first).expect(403);
-  await submit('seller', task, first).expect(403);
-  const results = await Promise.all([submit('artist', task, first, second), submit('artist', task, first, second)]);
+  await submit('seller', started, first).expect(403);
+  const results = await Promise.all([submit('artist', started, first, second), submit('artist', started, first, second)]);
   expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+  const pending = await get('seller', url);
+  expect(pending.status).toBe('SUBMITTED');
+  await approve(pending);
   const done = await get('seller', url);
-  expect(done).toMatchObject({ revision: 1, status: 'APPROVED', assignedDesignerId: accounts.artist,
+  expect(done).toMatchObject({ revision: 4, status: 'APPROVED', assignedDesignerId: accounts.artist,
     allowedActions: ['DOWNLOAD_APPROVED'], approvedAssetId: first });
   expect(done.latestSubmission.outputs.map(o => o.assetId)).toEqual([first, second]);
-  expect(done.history.map(entry => entry.action)).toEqual(['CREATE', 'SUBMIT']);
+  expect(done.history.map(entry => entry.action)).toEqual(['CREATE', 'ASSIGN', 'START', 'SUBMIT', 'APPROVE']);
   expect(await Notification.countDocuments({ recipientAccountId: accounts.seller, 'relatedResource.id': task.id })).toBe(1);
   await api('colleague', 'get', url).expect(403);
   for (const id of [first, second]) {
@@ -158,12 +177,16 @@ test('only the receiving team can see a pending reference and a stale upload can
   const task = (await create('seller').expect(201)).body.data;
   const url = '/design/tasks/' + task.id;
   await api('peer', 'get', media(reference)).expect(403);
+  await api('artist', 'get', media(reference)).expect(403);
+  await api('lead', 'get', media(reference)).expect(200);
+  const edited = (await api('seller', 'patch', url).send({ revision: 0, brief: 'Change the fish to a trout' }).expect(200)).body.data;
+  const started = await start(edited);
   await api('artist', 'get', media(reference)).expect(200);
   const output = await upload('artist', task.id);
-  await api('seller', 'patch', url).send({ revision: 0, brief: 'Change the fish to a trout' }).expect(200);
   await submit('artist', task, output).expect(409);
-  await api('seller', 'patch', url + '/cancel').send({ revision: 1, cancelReason: 'Withdrawn' }).expect(200);
-  await api('artist', 'get', media(reference)).expect(403);
+  await api('lead', 'patch', url + '/cancel').send({ revision: started.revision, cancelReason: 'Withdrawn' }).expect(200);
+  await submit('artist', started, output).expect(409);
+  await api('colleague', 'get', media(reference)).expect(403);
   await api('seller', 'get', media(output)).expect(403);
   expect(await WorkScore.countDocuments({ sourceTaskId: task.id })).toBe(0);
 });
@@ -171,11 +194,13 @@ test('only the receiving team can see a pending reference and a stale upload can
 test('completion survives a score outage and losing membership revokes file access', async () => {
   const task = (await api('seller', 'post', '/design/tasks').send(brief).expect(201)).body.data;
   const url = '/design/tasks/' + task.id;
+  const started = await start(task);
   const assetId = await upload('artist', task.id);
   const scoring = jest.spyOn(require('../../src/modules/workScore/public'), 'recordDesignSubmissionScore')
     .mockRejectedValueOnce(new Error('simulated score outage'));
   try {
-    const result = await submit('artist', task, assetId).expect(200);
+    const pending = await submit('artist', started, assetId).expect(200);
+    const result = await approve(pending.body.data);
     expect(result.body.data).toMatchObject({ status: 'APPROVED', warnings: [{ code: 'SCORE_CREATION_FAILED' }] });
   } finally {
     scoring.mockRestore();

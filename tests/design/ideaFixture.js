@@ -43,13 +43,13 @@ const actor = (...scopes) => ({ accountId: id(), scopes });
 const seller = actor(team(ownerTeamId, 'DESIGN:IDEA_REQUEST'));
 const other = actor(team(ownerTeamId, 'DESIGN:IDEA_REQUEST'));
 const salesLead = actor(team(ownerTeamId, 'DESIGN:IDEA_TEAM_READ'));
-const designer = actor(team(designTeamId, 'DESIGN:WORK', 'DESIGN:READ'));
+const designer = actor(team(designTeamId, 'DESIGN:SELF_ASSIGN', 'DESIGN:WORK', 'DESIGN:READ'));
 const colleague = actor(team(designTeamId, 'DESIGN:WORK', 'DESIGN:READ'));
-const lead = actor(team(designTeamId, 'DESIGN:WRITE'));
+const lead = actor(team(designTeamId, 'DESIGN:WRITE', 'DESIGN:ASSIGN', 'DESIGN:CANCEL', 'DESIGN:REVIEW'));
 const qc = actor(team(designTeamId, 'DESIGN:REVIEW'));
 const brief = { taskType: 'IDEA', ownerTeamId, designTeamId, productTypeGroupId, title: 'Fishing Dad',
   brief: 'Vintage bass', requestedOutputs: ['PNG', 'MOCKUP'], referenceLink: 'https://example.com/image' };
-const queue = '?taskType=IDEA&ideaScope=TEAM';
+const queue = '?taskType=IDEA';
 const app = express();
 app.use(express.json());
 app.use(router);
