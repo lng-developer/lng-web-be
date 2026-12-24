@@ -33,6 +33,7 @@ jest.mock('../../../src/modules/organization/public', () => ({
   listDepartmentsByIds: jest.fn(),
 }));
 jest.mock('../../../src/modules/audit/public', () => ({ record: jest.fn() }));
+jest.mock('../../../src/modules/shop/public', () => ({ findByIds: jest.fn().mockResolvedValue([]) }));
 
 describe('authAdmin', () => {
   const accountId = '507f1f77bcf86cd799439011';
@@ -365,7 +366,9 @@ describe('authAdmin', () => {
         scopes: [{ scopeType: 'shop', scopeId: 'shop-a', permissions: ['ORDERS:LIST'] }],
       });
       expect(result.items.map(p => p.globalDelegable)).toEqual([true, false, false, false]);
+      expect(result.items.map(p => p.scopedDelegable)).toEqual([true, true, false, false]);
       const legacy = await authAdmin.listPermissions({});
+      expect(legacy.items[0]).not.toHaveProperty('scopedDelegable');
       expect(legacy.items[0]).not.toHaveProperty('globalDelegable');
     } finally {
       if (original === undefined) delete process.env.ACTION_RBAC_DELEGABLE;
@@ -1212,6 +1215,73 @@ describe('authAdmin', () => {
       code: 'ORDERS:READ',
       description: 'Allows read access for orders.',
     });
+  });
+
+  test.each([
+    ['replace inherited permissions in A', null, true, 'A', true],
+    ['revoke an existing grant in A', true, false, 'A', true],
+    ['grant in B without authority', false, true, 'B', false],
+    ['remove a rule permission in B without authority', true, false, 'B', false],
+    ['replace inherited permissions in B without authority', null, false, 'B', false],
+    ['deny an empty replacement outside all delegated scopes', false, false, 'B', false],
+    ['keep an explicit empty rule distinct from inheritance', false, false, 'A', true],
+  ])('scoped delegation: %s', async (_, previous, add, shop, allowed) => {
+    const original = process.env.ACTION_RBAC_DELEGABLE;
+    process.env.ACTION_RBAC_DELEGABLE = 'ORDERS:UPDATE_CS_NOTE';
+    const shopA = '660000000000000000000101';
+    const scopeId = shop === 'A' ? shopA : '660000000000000000000102';
+    const actor = {
+      accountId, actionRbac: true, permissions: ['SCOPED_ROLES:SET_PERMISSIONS'],
+      scopes: [{ scopeType: 'shop', scopeId: shopA, permissions: ['ORDERS:UPDATE_CS_NOTE'] }],
+    };
+    const target = { roleId, scopeType: 'shop', scopeId };
+    const inherited = previous === false ? ['507f1f77bcf86cd799439014'] : [permissionId];
+    roleRepository.findById.mockResolvedValue({ _id: roleId, code: 'OPERATOR', permissions: inherited });
+    scopedRolePermissionRepository.findByScopeRole.mockResolvedValueOnce(
+      previous === null ? null : { permissions: previous ? [permissionId] : [] },
+    );
+    permissionRepository.findByIds.mockImplementation(async ids =>
+      ids.map(id => ({ _id: id, code: id === permissionId ? 'ORDERS:UPDATE_CS_NOTE' : 'ORDERS:READ_PII' })));
+    scopedRolePermissionRepository.upsert.mockImplementation(async rule => ({ ...rule, _id: roleId }));
+    try {
+      const permissionIds = add ? [permissionId] : [];
+      const request = authAdmin.setScopedRolePermissions({ ...target, permissionIds }, actor);
+      if (allowed) {
+        await expect(request).resolves.toMatchObject({ ...target, permissionIds });
+      } else {
+        await expect(request).rejects.toThrow('Forbidden');
+        expect(scopedRolePermissionRepository.upsert).not.toHaveBeenCalled();
+        expect(auditPublic.record).not.toHaveBeenCalled();
+      }
+    } finally {
+      if (original === undefined) delete process.env.ACTION_RBAC_DELEGABLE;
+      else process.env.ACTION_RBAC_DELEGABLE = original;
+    }
+  });
+
+  test.each(['GRANT', 'REVOKE'])('role %s uses its own permission ID and global authority', async verb => {
+    const { assertAdminRequest } = require('../../../src/modules/auth/services/delegation.service');
+    const original = process.env.ACTION_RBAC_DELEGABLE;
+    process.env.ACTION_RBAC_DELEGABLE = 'ORDERS:UPDATE_CS_NOTE';
+    permissionRepository.findByIds.mockImplementation(async ids =>
+      ids.map(id => ({ _id: id, code: 'ORDERS:UPDATE_CS_NOTE' })));
+    const req = {
+      method: verb === 'GRANT' ? 'POST' : 'DELETE',
+      params: { roleId, ...(verb === 'REVOKE' && { permissionId }) },
+      body: { ...(verb === 'GRANT' && { permissionId }), permissionIds: [], scopeType: 'shop', scopeId: teamId },
+      auth: {
+        accountId, actionRbac: true, actionPolicy: 'ROLES:' + verb + '_PERMISSION',
+        scopes: [{ scopeType: 'shop', scopeId: teamId, permissions: ['ORDERS:UPDATE_CS_NOTE'] }],
+      },
+    };
+    try {
+      await expect(assertAdminRequest(req)).rejects.toThrow('Forbidden');
+      req.auth.permissions = ['ORDERS:UPDATE_CS_NOTE'];
+      await expect(assertAdminRequest(req)).resolves.toBeUndefined();
+    } finally {
+      if (original === undefined) delete process.env.ACTION_RBAC_DELEGABLE;
+      else process.env.ACTION_RBAC_DELEGABLE = original;
+    }
   });
 
   test('setScopedRolePermissions writes canonical scoped rule and invalidates role accounts', async () => {

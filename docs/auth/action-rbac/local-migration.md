@@ -28,3 +28,28 @@ the actual scope. `STAFF_SELF` uses own access. `USER` grants nothing and global
 has built-in full access. The seed creates no accounts or assignments. It is additive, so
 running it on a database that already contains legacy roles will not replace those roles.
 Keep the original snapshot for rollback and testing. Do not run the legacy role seed on this copy.
+
+## Delegating shared role permissions
+
+With `ACTION_RBAC_ENABLED=true`, open **Access control > Roles > Permissions by scope**.
+The editor needs the role, permission, registry and scoped-rule read actions, plus global
+`SCOPED_ROLES:SET_PERMISSIONS`. Editing a role's global permissions uses the separate
+`ROLES:GRANT_PERMISSION` and `ROLES:REVOKE_PERMISSION` actions.
+
+`GET /api/auth/permissions` includes two independent picker hints in action mode.
+`globalDelegable` applies to global role changes. `scopedDelegable` means the action
+can be delegated somewhere. Check it against the active grants in `/api/auth/me`
+for the exact scope type and ID before enabling a checkbox. Missing hints deny delegated edits.
+
+`PUT /api/auth/scoped-role-permissions` takes `roleId`, `scopeType`, `scopeId` and
+an explicit `permissionIds` array. Omission returns 400 in action mode. An empty array
+revokes the inherited set at that scope. The server checks the existing rule (or the
+role default if no rule exists) and the requested permissions in the same transaction.
+For delegated operators, every affected permission must be on `ACTION_RBAC_DELEGABLE`
+and held at the target. They cannot edit their own roles or protected administrator roles.
+
+To verify, grant only `ORDERS:LIST` and `ORDERS:UPDATE_CS_NOTE` at shop A to a delegate
+with the management actions above. Use a separate role that initially grants only
+`ORDERS:LIST` to an operator at A and B. Grant the note action at A, then revoke it.
+With the operator's original session, verify the note PATCH returns 200 at A while granted,
+403 after revocation and 403 at B throughout. Check the stored notes after every request.
