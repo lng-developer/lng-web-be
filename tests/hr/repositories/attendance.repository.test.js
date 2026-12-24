@@ -27,6 +27,23 @@ describe('attendance repository', () => {
     expect(sort).toHaveBeenCalledWith({ checkInAt: -1, _id: -1 });
   });
 
+  test('revises a checkout only while the observed punch and record are current', async () => {
+    const current = {
+      checkOutAt: new Date('2026-07-18T05:00:00.000Z'),
+      updatedAt: new Date('2026-07-18T05:30:00.000Z'),
+    };
+    const patch = { checkOutAt: new Date('2026-07-18T10:00:00.000Z') };
+    AttendanceDaily.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+
+    await expect(repository.reviseCheckoutById('attendance-1', current, patch)).resolves.toBeNull();
+
+    expect(AttendanceDaily.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: 'attendance-1', ...current, isManualEdited: { $ne: true } },
+      { $set: patch },
+      { returnDocument: 'after', runValidators: true },
+    );
+  });
+
   test('returns summary counts for the filtered attendance list', async () => {
     const lean = jest.fn().mockResolvedValue([]);
     const limit = jest.fn().mockReturnValue({ lean });
@@ -155,4 +172,20 @@ test('attendance import updates only unchanged non-manual records', async () => 
     { $set: { checkOutAt: timestamp } },
     { returnDocument: 'after', runValidators: true },
   );
+});
+
+test('casts departmentId filter to ObjectId when listing attendance', async () => {
+  const departmentId = new mongoose.Types.ObjectId().toString();
+  const lean = jest.fn().mockResolvedValue([]);
+  const limit = jest.fn().mockReturnValue({ lean });
+  const skip = jest.fn().mockReturnValue({ limit });
+  const sort = jest.fn().mockReturnValue({ skip });
+  AttendanceDaily.find.mockReturnValue({ sort });
+  AttendanceDaily.aggregate.mockResolvedValue([]);
+
+  await repository.list({ departmentId, page: 1, limit: 20 });
+
+  expect(AttendanceDaily.find).toHaveBeenCalledWith({
+    'scheduleSnapshot.departmentId': new mongoose.Types.ObjectId(departmentId),
+  });
 });
