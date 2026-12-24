@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const auditPublic = require('../../audit/public');
 const repository = require('../repositories/trackingSyncConfig.repository');
 const { toTrackingSyncConfigDto } = require('../dtos/trackingSyncConfig.dto');
+const scheduleCache = require('../../../shared/utils/referenceCache')('tracking-schedule', 60);
 
 function environmentDefaults() {
   return {
@@ -15,8 +16,14 @@ function environmentDefaults() {
   };
 }
 
-async function get() {
-  return toTrackingSyncConfigDto(await repository.get()) || environmentDefaults();
+async function get({ scheduleOnly = false } = {}) {
+  if (!scheduleOnly) return toTrackingSyncConfigDto(await repository.get()) || environmentDefaults();
+  const settings = await scheduleCache.read('default', async () => {
+    const row = await repository.get();
+    if (!row) return null;
+    return { enabled: Boolean(row.enabled), intervalMinutes: row.intervalMinutes, batchSize: row.batchSize };
+  });
+  return settings || environmentDefaults();
 }
 
 function auditActor(authContext = {}) {
@@ -48,6 +55,7 @@ async function record(action, config, authContext = {}, metadata = {}) {
 
 async function update(input, authContext) {
   const config = toTrackingSyncConfigDto(await repository.upsert(input));
+  await scheduleCache.invalidate();
   await record('SHIPMENT_TRACKING_SYNC_CONFIG_UPDATED', config, authContext, {
     enabled: config.enabled,
     intervalMinutes: config.intervalMinutes,

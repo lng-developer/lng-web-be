@@ -33,10 +33,7 @@
 
 ## Verification
 
-```text
-npm run test:architecture
-npm run test:full
-```
+List only the checks you ran and their results. Start with the affected test file or `npm run test:modules -- <module>`. Include consumer and boundary checks where relevant. See [test selection](../AGENTS.md#testing-and-verification).
 
 ## Notes
 

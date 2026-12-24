@@ -19,7 +19,10 @@ const initiateMultipartSchema = Joi.object({
   filename: Joi.string().trim().max(255).required(),
   mimeType: Joi.string().trim().max(120).default('application/octet-stream'),
   size: Joi.number().integer().min(1).required(),
-  assetPurpose: Joi.string().uppercase().valid('PSD_TEMPLATE', 'DESIGN_PACKAGE', 'PRINT_READY').required(),
+  assetPurpose: Joi.string().uppercase().valid('PSD_TEMPLATE', 'DESIGN_PACKAGE', 'PRINT_READY', 'IDEA_OUTPUT').required(),
+  taskId: Joi.string().hex().length(24).when('assetPurpose', {
+    is: 'IDEA_OUTPUT', then: Joi.required(), otherwise: Joi.forbidden(),
+  }),
 }).custom((value, helpers) => {
   const policy = getUploadPolicy();
   if (value.size > policy.maxBytes || !policy.extensionsByPurpose[value.assetPurpose]?.includes(path.extname(value.filename).toLowerCase())) {

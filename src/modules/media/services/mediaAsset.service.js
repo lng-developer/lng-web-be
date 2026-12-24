@@ -16,6 +16,9 @@ const privateAssetOwnerTypes = require('../constants/privateAssetOwnerTypes');
 const repository = require('../repositories/mediaAsset.repository');
 const wasabi = require('./wasabiStorage.service');
 
+const { hasValidSignature } = require('./multipartUpload.service');
+const { getUploadPolicy } = require('./uploadPolicy');
+
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024;
 
 function serviceError(message, code) {
@@ -218,6 +221,52 @@ async function removeIfExists(filePath) {
   await fs.promises.rm(filePath, { force: true });
 }
 
+function isIdeaAsset(asset) {
+  return asset.assetPurpose === 'IDEA_REFERENCE' || asset.assetPurpose === 'IDEA_OUTPUT';
+}
+
+const ideaKinds = {
+  PSD: ['.psd', '.rar', '.zip'],
+  PNG: ['.png'],
+  MOCKUP: ['.png', '.jpg', '.jpeg'],
+};
+
+async function validateIdeaUpload(file, purpose) {
+  const allowed = purpose === 'IDEA_REFERENCE' ? ideaKinds.MOCKUP : getUploadPolicy().extensionsByPurpose.IDEA_OUTPUT;
+  const ext = getSafeExtension(file.originalname);
+  const mime = { '.png': 'image/png', '.jpeg': 'image/jpeg', '.jpg': 'image/jpeg' }[ext];
+  if (!allowed.includes(ext) || (mime && file.mimetype !== mime) || file.size > config.media.uploadMaxBytes) {
+    throw new AppError('Invalid idea file', 400, true, 'MEDIA_FILE_TYPE_INVALID');
+  }
+  const handle = await fs.promises.open(file.path, 'r');
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(12), 0, 12, 0);
+    if (!hasValidSignature(file.originalname, buffer.subarray(0, bytesRead))) {
+      throw new AppError('Invalid idea file', 400, true, 'MEDIA_FILE_TYPE_INVALID');
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+async function assertIdeaAssetReady(assetId, { purpose, accountId, taskId, kind }) {
+  const asset = await getAsset(assetId);
+  const reference = purpose === 'IDEA_REFERENCE';
+  if (!isIdeaAsset(asset) || asset.assetPurpose !== purpose || !accountId
+    || String(asset.metadata?.uploadedBy) !== String(accountId)
+    || (!reference && (!taskId || String(asset.ownerId) !== String(taskId)))) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
+  if (asset.uploadStatus !== 'READY' || asset.discardedAt) {
+    throw new AppError('Media asset is not ready', httpStatus.CONFLICT, true, 'MEDIA_ASSET_NOT_READY');
+  }
+  const extensions = reference ? ideaKinds.MOCKUP : ideaKinds[kind];
+  if (!Array.isArray(extensions) || !extensions.includes(getSafeExtension(asset.originalFilename))) {
+    throw new AppError('Invalid idea file type', 400, true, 'MEDIA_FILE_TYPE_INVALID');
+  }
+  return asset;
+}
+
 async function storeAsset({
   stream,
   filename,
@@ -230,18 +279,20 @@ async function storeAsset({
   ownerId = null,
   maxBytes = DEFAULT_MAX_BYTES,
   storageProvider = getStorageProvider(),
+  assetPurpose,
 } = {}) {
   if (!stream || typeof stream.pipe !== 'function') {
     throw serviceError('stream is required', 'MEDIA_ASSET_STREAM_REQUIRED');
   }
 
   const originalFilename = sanitizeFilename(filename);
+  const privateIdea = isIdeaAsset({ assetPurpose });
   const storeDirectUploadLocally = process.env.APP_ENV === 'development'
-    && ['MEDIA_UPLOAD', 'HR_AVATAR'].includes(metadata.source);
+    && (privateIdea || ['MEDIA_UPLOAD', 'HR_AVATAR'].includes(metadata.source));
 
   const isScaledOutput = ownerType === 'PRODUCTION_TASK';
   const isOverCloudinaryLimit = Number(maxBytes) > 10 * 1024 * 1024;
-  const isWasabiProvider = storageProvider === 'wasabi'
+  const isWasabiProvider = storageProvider === 'wasabi' || (privateIdea && storageProvider === 'cloudinary')
     || (isScaledOutput && String(process.env.PRODUCTION_SCALED_OUTPUT_STORAGE_PROVIDER || '').toLowerCase() === 'wasabi');
 
   if (!storeDirectUploadLocally && (isWasabiProvider || isOverCloudinaryLimit)) {
@@ -267,6 +318,7 @@ async function storeAsset({
       secureUrl: null,
       sourceUrlRedacted,
       sourceUrlHash,
+      ...(privateIdea && { assetPurpose }),
       metadata: { ...metadata, privateStorage: true },
       shopId,
       ownerType,
@@ -352,7 +404,8 @@ async function storeAsset({
         secureUrl: null,
         sourceUrlRedacted,
         sourceUrlHash,
-        metadata: storeDirectUploadLocally ? { ...metadata, privateStorage: true } : metadata,
+        ...(privateIdea && { assetPurpose, uploadStatus: 'READY' }),
+        metadata: storeDirectUploadLocally || privateIdea ? { ...metadata, privateStorage: true } : metadata,
         shopId,
         ownerType,
         ownerId,
@@ -518,6 +571,11 @@ async function canReadProductionTaskAsset(asset, authContext = {}) {
 
 async function assertAssetReadAccess(asset, authContext = {}) {
   const ownerType = String(asset.ownerType || '').toUpperCase();
+  if (isIdeaAsset(asset)) {
+    if (!asset.discardedAt && asset.uploadStatus === 'READY'
+      && await require('../../design/public').canReadIdeaAsset(toId(asset._id), authContext)) return;
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   if (privateAssetOwnerTypes.includes(ownerType)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
@@ -611,7 +669,7 @@ async function getAuthorizedDownloadUrl(assetId, authContext, options = {}) {
 
 async function getPublicAssetUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
-  if (privateAssetOwnerTypes.includes(asset.ownerType)) return null;
+  if (privateAssetOwnerTypes.includes(asset.ownerType) || isIdeaAsset(asset)) return null;
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
   if (asset.provider === 'cloudinary') return asset.secureUrl || null;
   if (asset.provider === 'wasabi') {
@@ -635,7 +693,7 @@ async function getPublicAssetUrl(assetId, options = {}) {
 async function getPublicDownloadUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
   if (!asset || asset.isDiscarded) return null;
-  if (asset.metadata?.privateStorage || privateAssetOwnerTypes.includes(asset.ownerType)) {
+  if (isIdeaAsset(asset) || asset.metadata?.privateStorage || privateAssetOwnerTypes.includes(asset.ownerType)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
@@ -724,7 +782,7 @@ async function readAssetBuffer(assetId) {
 
 async function assertMediaAssetExists(assetId) {
   const mediaAsset = await repository.findById(assetId);
-  if (!mediaAsset || privateAssetOwnerTypes.includes(mediaAsset.ownerType)) {
+  if (!mediaAsset || privateAssetOwnerTypes.includes(mediaAsset.ownerType) || isIdeaAsset(mediaAsset)) {
     throw new AppError('Media asset not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
   return mediaAsset;
@@ -739,6 +797,8 @@ async function assertMediaAssetReady(assetId) {
 }
 
 module.exports = {
+  assertIdeaAssetReady,
+  validateIdeaUpload,
   async bindProductionOutput(assetId, ownership, session) {
     if (!ownership.accountId) throw new AppError('Forbidden', 403, true, errorCodes.AUTHORIZATION_ERROR);
     const asset = await repository.bindProductionOutput(assetId, ownership, session);

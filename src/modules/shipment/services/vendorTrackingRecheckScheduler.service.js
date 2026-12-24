@@ -24,7 +24,7 @@ async function execute(authContext) {
     running = true;
     const startedAt = new Date();
     try {
-      const settings = await trackingSyncConfigService.get();
+      const settings = await trackingSyncConfigService.get({ scheduleOnly: true });
       const queuedDiscovery = config.shipment?.trackingQueueEnabled && authContext.system === true
         && authContext.source === 'VENDOR_TRACKING_RECHECK_SCHEDULER';
       const result = queuedDiscovery ? await trackingQueue.discoverAndEnqueue(settings.batchSize)
@@ -81,7 +81,7 @@ async function startVendorTrackingRecheckScheduler() {
   if (config.runtime?.role === 'scheduler') {
     async function refreshSettings() {
       try {
-        const settings = await trackingSyncConfigService.get();
+        const settings = await trackingSyncConfigService.get({ scheduleOnly: config.shipment?.trackingQueueEnabled });
         const lastRun = settings.lastRunAt ? new Date(settings.lastRunAt).getTime() : 0;
         const due = config.shipment?.trackingQueueEnabled || Date.now() - lastRun >= settings.intervalMinutes * 60000;
         if (timer && settings.enabled && due) await runOnce();
@@ -96,7 +96,7 @@ async function startVendorTrackingRecheckScheduler() {
     return timer;
   }
   try {
-    return schedule(await trackingSyncConfigService.get());
+    return schedule(await trackingSyncConfigService.get({ scheduleOnly: true }));
   } catch (error) {
     logger.warn('vendor_tracking_recheck_scheduler_start_failed', { error });
     return null;

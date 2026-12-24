@@ -6,6 +6,8 @@ function toId(value) {
 function toFinanceSnapshotDto(snapshot) {
   if (!snapshot) return null;
   const canonical = readSnapshotFinancials(snapshot);
+  const { cancellationRefundHistory, ...allocation } = snapshot.actualVendorAllocation || {};
+  const review = cancellationRefundHistory?.at(-1);
   return {
     ...canonical,
     id: toId(snapshot._id || snapshot.id),
@@ -80,7 +82,10 @@ function toFinanceSnapshotDto(snapshot) {
       currency: snapshot.actualVendorCurrency || null,
       source: snapshot.actualVendorSource || null,
       capturedAt: snapshot.actualVendorCapturedAt || null,
-      allocation: snapshot.actualVendorAllocation || null,
+      allocation: snapshot.actualVendorAllocation ? allocation : null,
+      ...(review && { refundReview: {
+        confirmed: review.confirmed === true, originalAmount: review.originalAmount, refundAmount: review.refundAmount,
+      } }),
     },
     margin: {
       grossProfitAmount: canonical.profitBeforeAdsAmount,

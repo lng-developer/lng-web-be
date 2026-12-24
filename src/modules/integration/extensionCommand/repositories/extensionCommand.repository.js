@@ -20,6 +20,14 @@ function listAgents({ shopIds, onlineSince }) {
     .sort({ lastSeenAt: -1, _id: -1 }).lean();
 }
 
+function setAgentPaused(agentId, shopId, paused) {
+  return ExtensionAgent.findOneAndUpdate(
+    { _id: agentId, shopId },
+    { $set: { paused } },
+    { returnDocument: 'after', runValidators: true },
+  ).lean();
+}
+
 function findAgentById(agentId) { return ExtensionAgent.findById(agentId).lean(); }
 function findAgentForToken(extensionTokenId, clientId) {
   return ExtensionAgent.findOne({ extensionTokenId, clientId }).lean();
@@ -427,11 +435,29 @@ function upsertTrackingSchedule({
   ).lean();
 }
 
+function listScheduledTransactionRuns(shopIds) {
+  return ExtensionCommand.find({
+    ...(shopIds && { shopId: { $in: shopIds } }),
+    type: extensionCommandTypes.IMPORT_TRANSACTIONS, origin: 'SCHEDULE', provider: null,
+    status: { $in: [extensionCommandStatuses.SUCCEEDED, extensionCommandStatuses.FAILED, extensionCommandStatuses.PARTIAL_FAILED] },
+  }).select('shopId importJobId status dateFrom dateTo deferredDateFrom completedAt result')
+    .sort({ dateTo: -1, completedAt: -1, _id: -1 }).lean();
+}
+
+function enabledTransactionShops(shopIds) {
+  return ExtensionFinanceSchedule.distinct('shopId', {
+    ...(shopIds && { shopId: { $in: shopIds } }), source: 'TRANSACTIONS', enabled: true,
+  });
+}
+
 module.exports = {
+  listScheduledTransactionRuns,
+  enabledTransactionShops,
   findCompletedForLease,
   findCommandById,
   releaseUnclaimedImageCommand,
   upsertAgent,
+  setAgentPaused,
   listAgents,
   findAgentById,
   findAgentForToken,

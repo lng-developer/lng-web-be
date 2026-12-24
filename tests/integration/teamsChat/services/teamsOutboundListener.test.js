@@ -1,3 +1,5 @@
+jest.mock('../../../../src/config', () => ({ ...jest.requireActual('../../../../src/config'), teams: { enabled: true, outboxEnabled: true } }));
+const { teams } = require('../../../../src/config');
 jest.mock('../../../../src/modules/chat/public', () => {
   const EventEmitter = require('events');
   return {
@@ -76,4 +78,13 @@ describe('Teams outbound listener', () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(outboxService.enqueue).toHaveBeenCalled();
   });
+});
+
+test('does not queue a new Portal message while Teams is disabled', async () => {
+  teams.enabled = false;
+  jest.clearAllMocks();
+  try {
+    await teamsOutboundListener.handleMessageCreated({ conversation: { type: 'DIRECT' }, message: { id: 'new', body: 'test' } });
+    expect(outboxService.enqueue).not.toHaveBeenCalled();
+  } finally { teams.enabled = true; }
 });

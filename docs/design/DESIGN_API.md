@@ -2,7 +2,27 @@
 
 Base path: `/api/design`
 
-## Auth
+## Team Ideas
+
+[Phase 1](IDEA_PHASE_1.md) defines the payloads and permission matrix for Ideas without a Listing. All paths below are relative to `/api/design`.
+
+| Request | Contract |
+| --- | --- |
+| `GET /tasks/idea-options` | Returns `ownerTeams`, `designTeams`, and `canCreate`. The server selects a team automatically only when there is one eligible option. |
+| `POST /tasks` | Send `taskType=IDEA`, `brief` and the current queue’s `salesChannelCode` (`AMAZON` or `ETSY`). The channel is immutable. Older clients may omit it. Include `ownerTeamId` or `designTeamId` for ambiguous choices. The server derives the requester, defaults the title from the brief, and starts at revision 0. Product type and requested output kinds are optional. |
+| `GET /tasks` and `GET /tasks/summary` | Pass `taskType=IDEA&ideaScope=TEAM`. Both accept `salesChannelCode` and include untagged team requests alongside the selected channel. Omitting the channel returns the combined queue. Both accept search, ownerTeamId, designTeamId, requestedByAccountId, assignedDesignerId, priority, dateFrom and dateTo. Only list accepts status, page and limit. Summary includes `filterOptions` with ownerTeams, designTeams, sellers and designers from the caller's matching tasks. |
+| `GET /tasks/:taskId` and `GET /tasks/:taskId/submissions` | Detail includes referenceAssets, history and submissions. Each visible file in `outputs` has kind, assetId and asset. Sales users see approved files and rejection reasons. |
+| `PATCH /tasks/:taskId` | Send revision and changed brief fields. Ownership, team IDs and task type are immutable. Use null to clear referenceLink or dueAt, and an empty array to remove references. |
+| `GET /assignees?taskType=IDEA&designTeamId=...` | Only Design leads with write access to the selected team can list its eligible workers. |
+| `POST /assets?purpose=IDEA_REFERENCE` | Send a PNG or JPEG in the multipart file field. Only the uploader may attach it. A task accepts up to ten images. |
+| `POST /assets?purpose=IDEA_OUTPUT&taskId=...` | An eligible worker in the receiving team can upload to an unassigned request or their own assigned task. Large files use the Media multipart flow with assetPurpose IDEA_OUTPUT and taskId. |
+| `PATCH /tasks/:taskId/submit` | Send `revision`, nonempty `outputs` of `{kind, assetId}`, and optional note. A single conditional update assigns the worker and completes the task and submission as `APPROVED` with no human reviewer. The first output represents the delivery for scoring. |
+
+Use `allowedActions` to render controls. Cancel takes the current revision and cancelReason. Reload on 409. The previous review endpoints remain available for existing SUBMITTED records. The normal delivery path skips review. A completed delivery with `warnings[].code = SCORE_CREATION_FAILED` needs Work Score reconciliation and remains complete.
+
+Requests without `ideaScope=TEAM` continue to use the listing workflow. Legacy file reports, exports, workload, bulk actions and delete endpoints exclude independent Ideas.
+
+## Listing task auth
 
 - Read routes accept `DESIGN:READ`, `DESIGN:WRITE`, `DESIGN:WORK`, or
   `DESIGN:REVIEW`; services then enforce Shop scope and assigned-designer limits.
@@ -231,7 +251,7 @@ Body:
 
 `taskType`: `PSD_TEMPLATE`, `MOCKUP`, `PNG_ASSET`, `IDEA`, `CLONE`.
 
-IDEA body:
+Legacy listing-bound IDEA body:
 
 ```json
 {
@@ -379,7 +399,7 @@ For `PSD_TEMPLATE`, approval updates the catalog listing PSD reference.
 For `CLONE`, approval updates the target listing PSD reference when
 `expectedOutputs` includes `PSD_TEMPLATE` or the approved asset filename/MIME is
 recognized as PSD, ZIP, or RAR.
-For `IDEA`, `MOCKUP`, and `PNG_ASSET`, approval only closes the design task in V1.
+For listing-bound `IDEA`, `MOCKUP`, and `PNG_ASSET`, approval leaves the Catalog unchanged.
 If related production tasks were blocked by `PSD_MISSING`, approval rechecks them best-effort. Recheck failures are returned in `warnings` and do not roll back approval.
 Requires `DESIGN:WRITE` or `DESIGN:REVIEW`.
 

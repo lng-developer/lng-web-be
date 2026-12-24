@@ -29,7 +29,7 @@ async function list(query = {}) {
   if (query.status) filter.status = query.status;
   if (query.advertiserAccountId) filter.advertiserAccountId = query.advertiserAccountId;
   const [items, total] = await Promise.all([
-    AdsUnassignedRow.find(filter).sort({ status: 1, reportDate: -1, createdAt: -1 })
+    AdsUnassignedRow.find(filter).sort({ status: 1, reportDate: -1, createdAt: -1, _id: -1 })
       .skip(getPaginationOffset({ page, limit })).limit(limit).lean(),
     AdsUnassignedRow.countDocuments(filter),
   ]);

@@ -11,6 +11,7 @@ const extensionAgentSchema = new mongoose.Schema({
   apiBaseUrl: { type: String, trim: true, maxlength: 300, default: null },
   lastSeenAt: { type: Date, required: true, index: true },
   lastReconnectedAt: { type: Date, default: null },
+  paused: { type: Boolean, default: false },
   listingImageSync: { type: Boolean, default: false },
 }, { timestamps: true });
 

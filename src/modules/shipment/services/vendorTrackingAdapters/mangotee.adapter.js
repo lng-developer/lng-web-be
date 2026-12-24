@@ -53,7 +53,7 @@ module.exports = Object.freeze({
   normalizeTracking(provider, payload) {
     return normalizeVendorTrackingPayload(provider, payload);
   },
-  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal } = {}) {
+  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal, reviewOrderStatus } = {}) {
     const baseUrl = String(credential?.baseUrl || '').replace(/\/+$/, '');
     const apiKey = credential?.accessToken;
     if (!baseUrl || !apiKey) {
@@ -73,6 +73,12 @@ module.exports = Object.freeze({
       error.retryAfter = response.headers?.get?.('retry-after');
       error.vendorMessage = body.message || body.error || null;
       throw error;
+    }
+    if (reviewOrderStatus) {
+      const order = body.data || body;
+      if (cleanString(order.order_id) !== externalOrderId) throw new Error('MangoTee returned a different order');
+      return { provider: 'MANGOTEE', externalOrderId, vendorOrderStatus: cleanString(order.status),
+        rawStatus: cleanString(order.tracking_status || order.trackingStatus) };
     }
     return normalizeMangoteeTracking(externalOrderId, body);
   },

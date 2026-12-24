@@ -42,6 +42,11 @@ function toSettlementDto(row) {
 
 function toSettlementListDto(result = {}) {
   return {
+    openStatements: (result.openStatements || []).map(row => ({
+      shopId: String(row._id), startDate: row.startDate, observedAt: row.observedAt, currency: row.currency,
+      beginningBalance: row.beginningBalance, sales: row.sales, refunds: row.refunds,
+      expenses: row.expenses, others: row.others, payout: row.payout,
+    })),
     items: (result.items || []).map(toSettlementDto),
     total: result.total || 0,
     page: result.page || 1,
@@ -62,7 +67,7 @@ function toSettlementLedgerRowDto(row) {
 function toSettlementDetailDto(result = {}) {
   const ledger = result.ledger || {};
   return {
-    settlement: toSettlementDto(result.settlement),
+    settlement: toSettlementDto(result.settlement && { ...result.settlement, ledgerSummary: ledger.periodSummary ?? ledger.summary ?? result.settlement.ledgerSummary }),
     ledger: {
       items: (ledger.items || []).map(toSettlementLedgerRowDto),
       pagination: ledger.pagination || {

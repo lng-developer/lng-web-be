@@ -29,6 +29,7 @@ const allowed = (auth, shopId, permission) => auth?.tokenType !== 'EXTENSION' &&
 const canRead = (auth, shopId) => allowed(auth, shopId, 'CATALOG:READ') || allowed(auth, shopId, 'CATALOG:WRITE');
 function assertWrite(auth, shopId) { if (!allowed(auth, shopId, 'CATALOG:WRITE')) throw forbidden(); }
 function assertSupported(agent, now) {
+  if (agent?.paused) throw conflict('AGENT_PAUSED');
   if (!agent?.listingImageSync || agent.provider === 'ETSY') throw conflict('AGENT_UNSUPPORTED');
   if (!agent.lastSeenAt || now - new Date(agent.lastSeenAt) > ONLINE_MS) throw conflict('AGENT_OFFLINE');
 }
@@ -132,7 +133,7 @@ async function enqueueSoldListingImage({ shopId, listingId, asin }) {
   if (needsImportedImageSync(listing)) await persistImportedCandidates(shopId, [listing]);
 }
 function canDispatchTo(agent, shopId, now) {
-  return agent?.listingImageSync && agent.provider !== 'ETSY'
+  return agent?.listingImageSync && !agent.paused && agent.provider !== 'ETSY'
     && String(agent.shopId) === String(shopId)
     && agent.lastSeenAt && now - new Date(agent.lastSeenAt) <= ONLINE_MS;
 }

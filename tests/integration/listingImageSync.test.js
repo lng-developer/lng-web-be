@@ -652,3 +652,26 @@ test('job detail requires a user with Catalog read or write for its shop', async
   await expect(detail(scoped(oid(), 'CATALOG:READ'))).rejects.toMatchObject({ statusCode: 403 });
   await expect(detail({ ...scoped(shopId, 'CATALOG:READ'), tokenType: 'EXTENSION' })).rejects.toMatchObject({ statusCode: 403 });
 });
+
+test('a paused machine cannot re-enable itself, claim new work or change another client on the same token', async () => {
+  const operator = { permissions: ['ORDERS:WRITE'] };
+  const peer = await Agent.create({ shopId, extensionTokenId: tokenId, clientId: 'peer', label: 'Peer', lastSeenAt: new Date() });
+  const Schedule = require('../../src/modules/integration/extensionCommand/models/extensionOrderSchedule.model');
+  const due = await Schedule.create({ shopId, agentId: agent._id, enabled: true, nextRunAt: new Date(Date.now() - 60000) });
+  const command = await extension.createCommand({ shopId, agentId: agent._id, type: 'TEST_CONNECTION' }, operator);
+  await extension.setAgentPaused(agent._id, true, operator);
+  const heartbeat = await extension.heartbeat({ clientId: 'test', label: 'Test', paused: false }, extAuth);
+  expect(heartbeat.paused).toBe(true);
+  expect((await Agent.findById(peer._id).lean()).paused).toBe(false);
+  await expect(request()).rejects.toMatchObject({ statusCode: 409 });
+  await expect(extension.claimNext({ clientId: 'test' }, extAuth)).resolves.toBeNull();
+  await extension.dispatchDueOrderSchedules();
+  expect(await Schedule.findById(due._id).lean()).toMatchObject({ nextRunAt: due.nextRunAt, enabled: true, lastError: null });
+  expect(await Command.countDocuments({ agentId: agent._id })).toBe(1);
+  await extension.setAgentPaused(agent._id, false, operator);
+  const claimResult = await extension.claimNext({ clientId: 'test' }, extAuth);
+  expect(String(claimResult.command._id)).toBe(String(command._id));
+  await extension.setAgentPaused(agent._id, true, operator);
+  await extension.completeCommand(command._id, { clientId: 'test', leaseToken: claimResult.leaseToken, success: true }, extAuth);
+  expect((await Command.findById(command._id).lean()).status).toBe('SUCCEEDED');
+});

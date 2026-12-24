@@ -303,7 +303,7 @@ describe('financeImport.repository', () => {
       $cond: [{ $ne: ['$netSettlementAmount', 0] }, '$netSettlementAmount', '$totalAmount'],
     });
     expect(result.summaryByCurrency).toEqual([{
-      currency: 'USD', settlementCount: 1, totalAmount: 96215, netSettlementAmount: 96215,
+      currency: 'USD', settlementCount: 1, totalAmount: 96215, netSettlementAmount: 96215, bankConfirmedAmount: 0,
     }]);
   });
 

@@ -123,3 +123,11 @@ describe('mediaAsset repository list', () => {
     );
   });
 });
+
+test('report filename search excludes private Idea assets before its result limit', async () => {
+  MediaAsset.find.mockReturnValue({ select: () => ({ limit: () => ({ lean: async () => [] }) }) });
+  await repository.findIdsByOriginalFilename('mug');
+  expect(MediaAsset.find).toHaveBeenLastCalledWith(expect.objectContaining({
+    assetPurpose: { $nin: ['IDEA_REFERENCE', 'IDEA_OUTPUT'] },
+  }));
+});

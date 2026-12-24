@@ -24,7 +24,7 @@ module.exports = Object.freeze({
     return normalizeVendorTrackingPayload(provider, payload);
   },
 
-  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal } = {}) {
+  async fetchTrackingByExternalOrderId(externalOrderId, { credential, signal, reviewOrderStatus } = {}) {
     const baseUrl = String(credential?.baseUrl || '').replace(/\/+$/, '');
     const apiKey = credential?.apiKey;
     const apiSecret = credential?.apiSecret;
@@ -42,6 +42,11 @@ module.exports = Object.freeze({
       error.retryAfter = response.headers?.get?.('retry-after');
       error.vendorMessage = body.message || null;
       throw error;
+    }
+    if (reviewOrderStatus) {
+      const returnedId = cleanString(body.data?.id);
+      if (!returnedId || returnedId !== externalOrderId) throw new Error('Merchfox returned a different order');
+      return { provider: 'MERCHFOX', externalOrderId: returnedId, vendorOrderStatus: cleanString(body.data.status) };
     }
     return normalizeMerchfoxTracking(externalOrderId, body);
   },

@@ -1,12 +1,13 @@
 const { cleanString, trackingDates, trackingMethod, isValidTrackingNumber,
   normalizeVendorTrackingPayload } = require('../vendorTrackingNormalizer.service');
 
-async function fetchTrackingByExternalOrderId(externalOrderId, { credential, orderExternalOrderId }) {
+async function fetchTrackingByExternalOrderId(externalOrderId, { credential, orderExternalOrderId, reviewOrderStatus }) {
   const order = await require('../../../vendor/public').getBeefulSubmittedOrder(externalOrderId, {
     credential, reference: orderExternalOrderId,
   });
   const rawStatus = cleanString(order.status).toLowerCase();
   const result = { provider: 'BEEFUL', externalOrderId, rawStatus, vendorStatus: rawStatus.toUpperCase() };
+  if (reviewOrderStatus) return { ...result, vendorOrderStatus: rawStatus };
   if (rawStatus === 'cancelled') return result;
   if (!['new', 'in_production', 'shipped'].includes(rawStatus)) throw new Error('Unknown BeeFul status');
 

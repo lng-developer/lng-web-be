@@ -1,6 +1,6 @@
 # Design Module Developer Guide
 
-The Design module owns listing-centered creative work: task assignment, versioned file submissions, review, approved-output selection, and KPI scoring. Its PSD approval flow supplies Catalog readiness and unblocks Production.
+The Design module manages team-owned Ideas and listing-based tasks, including assignment, versioned submissions, review and scoring. Its PSD approval flow supplies Catalog readiness and unblocks Production.
 
 Base path: `/api/design`.
 
@@ -32,16 +32,20 @@ Expected output types:
 PSD_TEMPLATE | MOCKUP | PNG_ASSET | IDEA
 ```
 
-Every task targets one Listing. `IDEA` requires a brief. `CLONE` requires a source Listing or source Internal Template; its `listingId` remains the target Listing in V1. Reference Media ids are validated before creation.
+Team Ideas use `taskType=IDEA` and `ideaScope=TEAM`. The authenticated requester and owner team keep ownership when a different team handles design. The requester can edit or cancel during REQUESTED. Eligible workers in the receiving team can deliver directly from REQUESTED. The first successful submission sets the assignee and completes the task as APPROVED without a separate review. Each write checks revision, status and assignee. APPROVED and CANCELLED are terminal.
+
+A brief is sufficient when each team has a single option. If an existing request specifies output kinds, the delivery must include each of them. The first file represents the entire delivery for Work Score. The team Idea workflow never writes a Listing or runs Production. For access, payloads and file rules see [Idea Phase 1](IDEA_PHASE_1.md).
+
+Listing-based tasks target one Listing. Legacy `IDEA` requires a brief. `CLONE` requires a source Listing or source Internal Template; its `listingId` remains the target Listing in V1. Reference Media ids are validated before creation.
 
 The task stores Listing and Internal Template snapshots so the work brief remains stable when Catalog master data changes. Enriched DTOs separately resolve current designer, Shop, Media, score, and blocked-order context.
 
 ## Identity And Active-Task Rule
 
-The database permits only one active task for the same:
+The database permits one active listing task per combination of these fields.
 
 ```text
-listingId + taskType
+listingId + listingVariantId + taskType
 ```
 
 Active statuses are `REQUESTED`, `OPEN`, `ASSIGNED`, `IN_PROGRESS`, `SUBMITTED`, and `REJECTED`. `APPROVED` and `CANCELLED` are terminal for the uniqueness constraint, so a later task of the same type may be created.
@@ -50,7 +54,15 @@ Normal creation writes `REQUESTED`. `OPEN` remains a supported/readable status, 
 
 PSD helper creation is idempotent: it returns the existing active PSD task and also handles duplicate-key races. Bulk creation processes at most 100 Listings and reports `CREATED`, `EXISTING`, `SKIPPED`, or `FAILED` per item.
 
-## Task State Machine
+## Rolling out the team queue
+
+Run `node src/modules/design/scripts/migrateActiveDesignTaskIndex.js` for a read-only report. Check the database name, existing indexes, conflicts, anomalies and planned changes. A BLOCKED result requires review of the unknown index. With approval, `--apply` creates the listing-only unique index and team lookup indexes before retiring known obsolete uniqueness constraints. Run the report again and confirm UP_TO_DATE. If concurrent creation fails, retain the old index and schedule a maintenance window before retrying. Do not use syncIndexes.
+
+Deploy compatible readers everywhere before enabling creation on a shared database. Run `node src/modules/auth/scripts/migrateIdeaPermissions.js` to preview the permission delta. After approval, add `--apply --database=<verified-name>` and confirm a second preview reports zero changes. Rerun the preview for newly assigned Sales leaders on new teams. Assignment-level overrides stay unchanged and require separate review. Refresh sessions after applying grants.
+
+A rollback must retain readers that exclude team Ideas from listing queues. Restoring the old unique index would prevent multiple active Ideas without listings. Reconcile a failed score through the Work Score backfill script with `--design-task-id` and the approved task ID. Inspect the dry run before applying.
+
+## Listing Task State Machine
 
 ```mermaid
 stateDiagram-v2
