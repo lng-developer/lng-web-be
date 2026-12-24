@@ -163,7 +163,7 @@ test('duplicate SKU with different Etsy IDs links separate listings; manual list
 async function approvePsd(taskId) {
   const account = await Account.create({ email: 'designer@example.test', passwordHash: 'test-only', passwordSalt: 'test-only', status: require('../../src/modules/auth/constants/auth.constants').accountStatuses.ACTIVE });
   await Employee.create({ accountId: account._id, employeeCode: 'TESTDESIGNER', fullName: 'Synthetic Designer', status: 'ACTIVE' });
-  const actor = { accountId: String(account._id), permissions: [], scopes: [{ scopeType: 'shop', scopeId: String(shop._id), permissions: auth.permissions }] };
+  const actor = { accountId: String(account._id), permissions: [], scopes: [{ scopeType: 'shop', scopeId: String(shop._id), permissions: [...auth.permissions, 'DESIGN:SELF_ASSIGN'] }] };
   expect((await design.assignTask(taskId, { assignedDesignerId: actor.accountId }, actor)).status).toBe('ASSIGNED');
   expect((await design.startTask(taskId, {}, actor)).status).toBe('IN_PROGRESS');
   const asset = await Media.create({ originalFilename: 'synthetic.psd', storageFilename: 'synthetic.psd', relativeStoragePath: 'test/synthetic.psd', size: 16, mimeType: 'image/vnd.adobe.photoshop', assetPurpose: 'PSD_TEMPLATE', uploadStatus: 'READY' });

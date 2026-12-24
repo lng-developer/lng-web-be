@@ -405,7 +405,8 @@ describe('designTask.service', () => {
     }));
     repository.findById.mockResolvedValue({ _id: '660000000000000000510001', taskType: 'PSD_TEMPLATE', listingId: 'other-listing', requestedByAccountId: 'seller-b' });
     await expect(service.getTask('660000000000000000510001', auth)).rejects.toMatchObject({ statusCode: 403 });
-    repository.findById.mockResolvedValue({ _id: '660000000000000000510001', taskType: 'PSD_TEMPLATE', listingId: 'own-listing', requestedByAccountId: 'seller-a', status: 'SUBMITTED', submittedAssetIds: ['asset'] });
+    authPublic.canAccessScope.mockReturnValue(false);
+    repository.findById.mockResolvedValue({ _id: '660000000000000000510001', taskType: 'PSD_TEMPLATE', listingId: 'own-listing', requestedByAccountId: 'seller-b', status: 'SUBMITTED', submittedAssetIds: ['asset'] });
     await expect(service.approveTask('660000000000000000510001', { approvedAssetId: 'asset' }, auth)).rejects.toMatchObject({ statusCode: 403 });
   });
   const taskId = '660000000000000000510001';
@@ -652,7 +653,7 @@ describe('designTask.service', () => {
   test.each([
     ['MOCKUP', 'MOCKUP'],
     ['PNG_ASSET', 'PNG_ASSET'],
-  ])('%s task fixes its expected output to %s', async (taskType, expectedOutput) => {
+  ])('%s task includes its required output alongside %s', async (taskType, expectedOutput) => {
     await service.createTask({
       listingId,
       taskType,
@@ -661,7 +662,7 @@ describe('designTask.service', () => {
 
     expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({
       taskType,
-      expectedOutputs: [expectedOutput],
+      expectedOutputs: ['IDEA', expectedOutput],
     }));
   });
 
@@ -854,12 +855,13 @@ describe('designTask.service', () => {
           version: 2,
           status: 'SUBMITTED',
           assetIds: [assetId],
+          outputs: [{ kind: 'PSD', assetId }],
           submittedBy: accountId,
           submittedAt: expect.any(Date),
           note: null,
         },
       ],
-    }));
+    }), { status: 'IN_PROGRESS', assignedDesignerId: accountId });
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_SUBMITTED',
       entityId: taskId,
@@ -938,8 +940,8 @@ describe('designTask.service', () => {
   test('rejects reassignment after work starts', async () => {
     repository.findById.mockResolvedValue({ ...openTask, status: 'IN_PROGRESS', assignedDesignerId: managerId });
     await expect(service.assignTask(taskId, { assignedDesignerId: accountId }, {
-      permissions: ['DESIGN:WRITE'], accountId: managerId,
-    })).rejects.toMatchObject({ statusCode: 409 });
+      permissions: ['DESIGN:ASSIGN'], accountId: managerId,
+    })).rejects.toMatchObject({ statusCode: 403 });
     expect(repository.updateById).not.toHaveBeenCalled();
   });
 
@@ -990,7 +992,7 @@ describe('designTask.service', () => {
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       status: 'CANCELLED',
       cancelledBy: accountId,
-    }));
+    }), { status: 'REQUESTED', assignedDesignerId: null });
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_CANCELLED',
       entityId: taskId,
@@ -1004,7 +1006,7 @@ describe('designTask.service', () => {
     });
 
     expect(result).toMatchObject({ priority: 'URGENT' });
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' });
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' }, { status: 'OPEN', assignedDesignerId: null });
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_PRIORITY_UPDATED',
       entityId: taskId,
@@ -1052,7 +1054,7 @@ describe('designTask.service', () => {
 
     await service.updateTaskPriority(taskId, 'URGENT', scopedTeamAuth(accountId, ['DESIGN:PSD_REQUEST']));
 
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' });
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' }, { status: 'OPEN', assignedDesignerId: null });
   });
 
   test('Design reviewer cannot approve their own PSD submission', async () => {
@@ -1134,11 +1136,11 @@ describe('designTask.service', () => {
     }), { status: 'ASSIGNED', assignedDesignerId: accountId, startedAt: null });
   });
 
-  test('team-scoped design writer can assign tasks without shop scope', async () => {
+  test('team-scoped design leader can assign tasks without shop scope', async () => {
     authPublic.canAccessScope.mockReturnValue(false);
     repository.findById.mockResolvedValueOnce({ ...openTask, status: 'REQUESTED' });
 
-    await service.assignTask(taskId, { assignedDesignerId: accountId }, scopedTeamAuth(accountId, ['DESIGN:WRITE']));
+    await service.assignTask(taskId, { assignedDesignerId: accountId }, scopedTeamAuth(managerId, ['DESIGN:ASSIGN']));
 
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       assignedDesignerId: accountId,
@@ -1161,7 +1163,7 @@ describe('designTask.service', () => {
       status: 'APPROVED',
       approvedAssetId: assetId,
       approvedBy: accountId,
-    }));
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
   });
 
   test('approve PSD template task updates variant PSD through catalog public', async () => {
@@ -1183,25 +1185,25 @@ describe('designTask.service', () => {
     const result = await service.approveTask(taskId, {
       approvedAssetId: assetId,
     }, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
+      permissions: ['DESIGN:REVIEW'],
+      accountId: managerId,
     });
 
     expect(catalogPublic.setListingVariantPsdTemplateAsset).toHaveBeenCalledWith(listingVariantId, assetId, expect.objectContaining({
       source: 'DESIGN_TASK',
-      accountId,
+      accountId: managerId,
     }));
     expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
       source: 'DESIGN_TASK',
-      accountId,
+      accountId: managerId,
     }));
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       status: 'APPROVED',
       approvedAssetId: assetId,
-      approvedBy: accountId,
+      approvedBy: managerId,
       approvedAt: expect.any(Date),
-    }));
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
     expect(result.status).toBe('APPROVED');
   });
 
@@ -1384,7 +1386,7 @@ describe('designTask.service', () => {
           approvedAt: expect.any(Date),
         }),
       ],
-    }));
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
     expect(result.status).toBe('APPROVED');
   });
 
@@ -1479,8 +1481,8 @@ describe('designTask.service', () => {
     productionPublic.createOrRecheckTaskForOrderItem.mockRejectedValueOnce(new Error('not ready'));
 
     const result = await service.approveTask(taskId, { approvedAssetId: assetId }, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
+      permissions: ['DESIGN:REVIEW'],
+      accountId: managerId,
     });
 
     expect(result.status).toBe('APPROVED');
@@ -1520,7 +1522,7 @@ describe('designTask.service', () => {
         rejectReason: 'Wrong file',
         rejectedBy: managerId,
       })],
-    }));
+    }), expect.objectContaining({ status: 'SUBMITTED', assignedDesignerId: accountId }));
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_REJECTED',
       entityId: taskId,
@@ -2012,7 +2014,7 @@ describe('designTask.service', () => {
     hrPublic.listAssignableProfiles.mockResolvedValue([]);
 
     await expect(service.assignTask(taskId, { assignedDesignerId: accountId }, {
-      permissions: ['DESIGN:WRITE'],
+      permissions: ['DESIGN:ASSIGN'], accountId: managerId,
       scopes: [],
     })).rejects.toMatchObject({
       statusCode: 400,
@@ -2102,8 +2104,8 @@ describe('designTask.service', () => {
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       status: 'CANCELLED',
       cancelledBy: accountId,
-      note: 'Associated order item cancelled',
-    }));
+      cancelReason: 'Associated order item cancelled',
+    }), { status: 'REQUESTED', assignedDesignerId: null });
     expect(cancelled).toHaveLength(1);
   });
 

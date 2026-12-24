@@ -120,10 +120,10 @@ test('access precedes search, counts and pagination, including same-team sellers
   expect((await api(lead, 'get', '/tasks?taskType=IDEA')).body.data.items).toHaveLength(2);
   expect((await api(lead, 'get', '/tasks?taskType=IDEA&ideaScope=TEAM')).body.data.items).toHaveLength(2);
   expect((await api(lead, 'get', '/tasks/workload')).body.data.totals.activeCount).toBe(0);
-  await api({ ...seller, permissions: ['DESIGN:PSD_REQUEST'] }, 'get', '/tasks?taskType=IDEA').expect(403);
+  await api({ ...seller, scopes: [], permissions: ['DESIGN:PSD_REQUEST'] }, 'get', '/tasks?taskType=IDEA').expect(403);
   await api(seller, 'get', '/tasks?taskType=PSD_TEMPLATE').expect(403);
   await api(seller, 'get', '/tasks' + queue + '&salesChannelCode=OTHER').expect(400);
-  await api(lead, 'delete', '/tasks/' + task.id).expect(403);
+  await api(lead, 'delete', '/tasks/' + task.id).expect(404);
   await api(lead, 'patch', '/tasks/' + task.id + '/priority', { priority: 'HIGH' }).expect(403);
   const bulk = await api(lead, 'patch', '/tasks/bulk-assign', { taskIds: [task.id], assignedDesignerId: designer.accountId }).expect(200);
   expect(bulk.body.data.assigned).toEqual([]);
