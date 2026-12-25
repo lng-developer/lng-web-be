@@ -10,10 +10,16 @@ const vendorPublic = require('../../src/modules/vendor/public');
 const mediaPublic = require('../../src/modules/media/public');
 const shopPublic = require('../../src/modules/shop/public');
 
-jest.mock('../../src/modules/auth/public', () => ({
-  canAccessScope: jest.fn(),
-  hasTeamQueueScope: jest.fn(() => false),
-}));
+jest.mock('../../src/modules/auth/public', () => {
+  const access = require('../../src/modules/auth/services/actionAccess.service');
+  return {
+    canAction: access.canAction,
+    allowedScopes: access.allowedScopes,
+    canAccessScope: jest.fn(),
+    hasTeamQueueScope: jest.fn(() => false),
+    resolveScopedMembers: jest.fn(async () => ({ teamMemberIds: [], memberIds: [], employeeCodes: [] })),
+  };
+});
 
 jest.mock('../../src/modules/organization/public', () => ({
   listAccountOrganizationSummaries: async (accountIds) => accountIds.map(accountId => ({
