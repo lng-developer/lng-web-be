@@ -78,16 +78,16 @@ const requireAttendanceRead = authPublic.authorizeAnyPermission(
   hrTimePermissions.ATTENDANCE_READ,
   hrTimePermissions.ATTENDANCE_MANAGE,
 );
-const requireAttendanceWrite = authPublic.authorizeAnyGlobalPermission(hrTimePermissions.ATTENDANCE_WRITE);
+const requireAttendanceWrite = authPublic.authorizeAnyPermission(hrTimePermissions.ATTENDANCE_WRITE);
 const requireAttendanceManage = authPublic.authorizeAnyGlobalPermission(hrTimePermissions.ATTENDANCE_MANAGE);
 const requireLeaveRead = authPublic.authorizeAnyPermission(
   hrTimePermissions.LEAVE_READ,
   hrTimePermissions.LEAVE_APPROVE,
 );
-const requireLeaveWrite = authPublic.authorizeAnyGlobalPermission(hrTimePermissions.LEAVE_WRITE);
+const requireLeaveWrite = authPublic.authorizeAnyPermission(hrTimePermissions.LEAVE_WRITE);
 const requireLeaveApprove = authPublic.authorizeAnyGlobalPermission(hrTimePermissions.LEAVE_APPROVE);
 const requireLeaveDecision = authPublic.authorizeAnyPermission(hrTimePermissions.LEAVE_APPROVE);
-const requireLeaveWriteOrApprove = authPublic.authorizeAnyGlobalPermission(
+const requireLeaveWriteOrApprove = authPublic.authorizeAnyPermission(
   hrTimePermissions.LEAVE_WRITE,
   hrTimePermissions.LEAVE_APPROVE,
 );
@@ -95,7 +95,7 @@ const requireOvertimeRead = authPublic.authorizeAnyPermission(
   hrTimePermissions.OVERTIME_READ,
   hrTimePermissions.OVERTIME_APPROVE,
 );
-const requireOvertimeWrite = authPublic.authorizeAnyGlobalPermission(hrTimePermissions.OVERTIME_WRITE);
+const requireOvertimeWrite = authPublic.authorizeAnyPermission(hrTimePermissions.OVERTIME_WRITE);
 const requireOvertimeApprove = authPublic.authorizeAnyPermission(hrTimePermissions.OVERTIME_APPROVE);
 const requirePayrollRead = authPublic.authorizeAnyGlobalPermission(hrPermissions.PAYROLL_READ);
 const requirePayrollWrite = authPublic.authorizeAnyGlobalPermission(hrPermissions.PAYROLL_WRITE);

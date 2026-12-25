@@ -143,6 +143,33 @@ describe('leave routes', () => {
     );
   });
 
+  test('allows an own-scoped USER with HR_LEAVE:WRITE to create a leave request', async () => {
+    service.createRequest.mockResolvedValue({ id: '660000000000000000000099' });
+
+    const response = await request(createServer(), {
+      method: 'POST',
+      path: '/leave-requests',
+      authContext: {
+        accountId: '660000000000000000000002',
+        permissions: [],
+        scopes: [{ scopeType: 'own', scopeId: null, permissions: ['HR_LEAVE:WRITE'] }],
+      },
+      body: {
+        leaveType: 'ANNUAL',
+        portion: 'FULL_DAY',
+        startDateKey: '2026-12-28',
+        endDateKey: '2026-12-29',
+        reason: 'Personal leave',
+      },
+    });
+
+    expect(response.statusCode).toBe(201);
+    expect(service.createRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ leaveType: 'ANNUAL', startDateKey: '2026-12-28', endDateKey: '2026-12-29' }),
+      expect.objectContaining({ accountId: '660000000000000000000002' }),
+    );
+  });
+
   test('persists leave quantities only as integer half-day units', async () => {
     const balance = new LeaveBalance({
       profileId: '660000000000000000000001',
