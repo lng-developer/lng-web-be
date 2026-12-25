@@ -16,6 +16,10 @@ function toAdjustmentDto(adjustment) {
 function toAttendanceDto(record, { employee = null, capabilities } = {}) {
   if (!record) return null;
   const scheduleSnapshot = record.scheduleSnapshot || null;
+  // Only the SQL attendance import populates sourceBatchIds.
+  const originalSource = record.source === 'MANAGED' && record.sourceBatchIds?.length
+    ? 'SQL_ATTENDANCE'
+    : null;
   return {
     id: toId(record),
     profileId: toId(record.profileId),
@@ -30,6 +34,7 @@ function toAttendanceDto(record, { employee = null, capabilities } = {}) {
     earlyLeaveMinutes: record.earlyLeaveMinutes ?? 0,
     workedMinutes: record.workedMinutes ?? 0,
     source: record.source || null,
+    originalSource,
     shift: scheduleSnapshot?.shift || null,
     workLocation: scheduleSnapshot?.workLocation || null,
     scheduleSnapshot,
@@ -39,6 +44,7 @@ function toAttendanceDto(record, { employee = null, capabilities } = {}) {
       units: segment.units,
       attendanceStatus: segment.attendanceStatus,
     })),
+    manualAnnualLeaveUnits: record.manualAnnualLeaveUnits ?? 0,
     manualAdjustments: (record.manualAdjustments || []).map(toAdjustmentDto),
     ...(capabilities ? { capabilities } : {}),
     createdAt: record.createdAt || null,

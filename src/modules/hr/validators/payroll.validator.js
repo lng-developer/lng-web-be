@@ -75,10 +75,13 @@ const payrollSettingsUpdateSchema = Joi.object({
     payrollPhone: Joi.string().trim().max(50).allow(''),
     currency: Joi.string().uppercase().length(3),
   }),
+  payslip: Joi.object({
+    arrearsPeriod: Joi.string().trim().max(100).allow('', null),
+  }),
 }).or(
   'formulaVersion', 'adjustmentTypes', 'adjustmentCodes', 'paidLeaveTypes', 'workHoursPerDay',
   'workUnitScale', 'rateScale', 'probationRateBasisPoints', 'otRateBasisPoints', 'insuranceRates',
-  'insuranceCap', 'personalDeduction', 'dependantDeduction', 'pitBrackets', 'company',
+  'insuranceCap', 'personalDeduction', 'dependantDeduction', 'pitBrackets', 'company', 'payslip',
 );
 
 const adjustmentType = Joi.string().uppercase().pattern(/^[A-Z][A-Z0-9_]{0,49}$/);

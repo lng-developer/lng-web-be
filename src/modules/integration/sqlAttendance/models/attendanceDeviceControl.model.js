@@ -20,6 +20,7 @@ const schema = new mongoose.Schema({
   lastScheduledDay: { type: String, default: null },
   lastSeenAt: { type: Date, default: null },
   job: { type: jobSchema, default: null },
+  retryJobs: { type: [jobSchema], default: [] },
   lastResult: { type: mongoose.Schema.Types.Mixed, default: null },
 }, { timestamps: true });
 

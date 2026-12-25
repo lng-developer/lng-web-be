@@ -12,7 +12,7 @@ describe('mediaAsset repository list', () => {
     const select = jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
     MediaAsset.find.mockReturnValue({ select });
     await repository.findSummariesByIds(['asset']);
-    expect(MediaAsset.find).toHaveBeenCalledWith({ _id: { $in: ['asset'] }, ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } });
+    expect(MediaAsset.find).toHaveBeenCalledWith({ _id: { $in: ['asset'] }, ownerType: { $nin: ['EXTERNAL_ORDER_IMPORT', 'HR_LEAVE_REQUEST'] } });
     expect(select).toHaveBeenCalledWith('originalFilename mimeType size createdAt');
   });
   test('claims only verified print-ready assets owned by this uploader and task', async () => {
@@ -30,7 +30,7 @@ describe('mediaAsset repository list', () => {
     MediaAsset.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
     await repository.attachToChat('asset', 'conversation');
     expect(MediaAsset.findOneAndUpdate).toHaveBeenCalledWith(
-      { _id: 'asset', ownerType: { $ne: 'EXTERNAL_ORDER_IMPORT' } },
+      { _id: 'asset', ownerType: { $nin: ['EXTERNAL_ORDER_IMPORT', 'HR_LEAVE_REQUEST'] } },
       { $set: { ownerType: 'CHAT', ownerId: 'conversation' } },
       expect.any(Object),
     );

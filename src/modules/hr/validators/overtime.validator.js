@@ -54,9 +54,10 @@ const listRequestsSchema = Joi.object({
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
   profileId: objectId,
+  teamId: objectId,
   status: Joi.string().valid(...Object.values(hrRequestStatuses)),
 });
-const listMyRequestsSchema = listRequestsSchema.fork(['profileId'], (schema) => schema.forbidden());
+const listMyRequestsSchema = listRequestsSchema.fork(['profileId', 'teamId'], (schema) => schema.forbidden());
 const requestIdParamsSchema = Joi.object({ requestId: objectId.required() });
 const approveSchema = Joi.object({
   approvedMinutes: Joi.number().integer().min(1),

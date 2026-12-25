@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 
 const AttendanceDaily = require('../../../src/modules/hr/models/attendanceDaily.model');
+const attendanceRepository = require('../../../src/modules/hr/repositories/attendance.repository');
 const Announcement = require('../../../src/modules/hr/models/announcement.model');
 const EmployeeProfile = require('../../../src/modules/hr/models/employeeProfile.model');
 const LeaveRequest = require('../../../src/modules/hr/models/leaveRequest.model');
@@ -34,6 +35,36 @@ describe('HR dashboard persisted aggregates', () => {
       PayrollRun.deleteMany({}), PayrollResult.deleteMany({}), PayrollAdjustment.deleteMany({}),
       Announcement.deleteMany({}),
     ]);
+  });
+
+  test('attendance exception lists match the selected day totals and honor a team filter', async () => {
+    const dateKey = '2026-07-27';
+    const inTeam = new mongoose.Types.ObjectId();
+    const outOfTeam = new mongoose.Types.ObjectId();
+    const checkInAt = new Date('2026-07-27T01:10:00.000Z');
+    await AttendanceDaily.collection.insertMany([
+      { workDateKey: dateKey, status: 'PRESENT', checkInAt, lateMinutes: 10, scheduleSnapshot: { teamId: inTeam } },
+      { workDateKey: dateKey, status: 'PRESENT', checkInAt, checkOutAt: null, scheduleSnapshot: { teamId: outOfTeam } },
+      { workDateKey: dateKey, status: 'ABSENT', checkInAt: null },
+      { workDateKey: dateKey, status: 'PRESENT' },
+      { workDateKey: dateKey, status: 'PAID_LEAVE', checkInAt },
+      { workDateKey: '2026-07-26', status: 'PRESENT', checkInAt, lateMinutes: 10 },
+    ]);
+
+    const dashboard = await service.getDashboard({ dateKey });
+    const range = { dateFrom: dateKey, dateTo: dateKey };
+    const [late, absent, missing, missingInTeam] = await Promise.all([
+      attendanceRepository.list({ ...range, exception: 'LATE' }),
+      attendanceRepository.list({ ...range, exception: 'ABSENT' }),
+      attendanceRepository.list({ ...range, exception: 'MISSING_CHECK_OUT', limit: 1 }),
+      attendanceRepository.list({ ...range, exception: 'MISSING_CHECK_OUT', scopeFilters: [{ 'scheduleSnapshot.teamId': String(inTeam) }] }),
+    ]);
+
+    expect(dashboard.attendanceStats).toMatchObject({ late: 1, absent: 1, missingCheckOuts: 2 });
+    expect([late.pagination.total, absent.pagination.total, missing.pagination.total]).toEqual([1, 1, 2]);
+    expect(missing.items).toHaveLength(1);
+    expect(missingInTeam.items).toHaveLength(1);
+    expect(missingInTeam.items[0].scheduleSnapshot.teamId).toEqual(inTeam);
   });
 
   test('returns the legacy overview DTO from repository aggregates', async () => {

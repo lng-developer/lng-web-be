@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const {
   hrAttendanceStatuses,
+  hrLeaveRequestStatuses,
   hrLeaveTypes,
   hrRequestStatuses,
 } = require('../constants/hr.constants');
@@ -27,6 +28,7 @@ const attachmentSchema = new mongoose.Schema({
   mediaId: { type: String, required: true, trim: true, maxlength: 200 },
   filename: { type: String, default: null, trim: true, maxlength: 255 },
   mimeType: { type: String, default: null, trim: true, maxlength: 100 },
+  uploadedAt: Date,
 }, { _id: false });
 
 const refundSchema = new mongoose.Schema({
@@ -78,7 +80,14 @@ const scheduleSnapshotSchema = new mongoose.Schema({
 const workingDateSnapshotSchema = new mongoose.Schema({
   dateKey: { type: String, required: true, trim: true },
   units: { type: Number, enum: [1, 2], required: true },
+  portion: { type: String, enum: ['FULL_DAY', 'MORNING', 'AFTERNOON'] },
   scheduleSnapshot: { type: scheduleSnapshotSchema, required: true },
+}, { _id: false });
+
+const reviewedPartSchema = new mongoose.Schema({
+  dateKey: { type: String, required: true },
+  portion: { type: String, enum: ['MORNING', 'AFTERNOON'], required: true },
+  status: { type: String, enum: ['APPROVED', 'VOID', 'REJECTED', 'CANCELLED'], required: true },
 }, { _id: false });
 
 const leaveRequestSchema = new mongoose.Schema({
@@ -100,13 +109,16 @@ const leaveRequestSchema = new mongoose.Schema({
   requestedUnits: { type: Number, validate: integer, min: 1, required: true },
   requesterSnapshot: { type: requesterSnapshotSchema, required: true },
   reason: { type: String, required: true, trim: true, maxlength: 500 },
-  status: { type: String, enum: Object.values(hrRequestStatuses), default: hrRequestStatuses.PENDING },
+  status: { type: String, enum: Object.values(hrLeaveRequestStatuses), default: hrLeaveRequestStatuses.PENDING },
   approvalChain: { type: [approvalStepSchema], default: [] },
   currentApprovalLevel: { type: Number, validate: integer, min: 1, default: 1 },
   attachments: { type: [attachmentSchema], default: [] },
   refundedDateKeys: { type: [String], default: [] },
   refunds: { type: [refundSchema], default: [] },
   decision: { type: actorSchema, default: null },
+  reviewedParts: { type: [reviewedPartSchema], default: undefined },
+  lateApproval: Boolean,
+  resubmittedAt: Date,
   cancellation: { type: actorSchema, default: null },
 }, { timestamps: true, versionKey: false });
 

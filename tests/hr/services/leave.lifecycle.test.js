@@ -1,5 +1,8 @@
 const mongoose = require('mongoose');
 const { MongoMemoryReplSet } = require('mongodb-memory-server');
+const fs = require('fs/promises');
+const os = require('os');
+const path = require('path');
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
@@ -24,7 +27,9 @@ const EmployeeProfile = require('../../../src/modules/hr/models/employeeProfile.
 const LeaveBalance = require('../../../src/modules/hr/models/leaveBalance.model');
 const LeaveRequest = require('../../../src/modules/hr/models/leaveRequest.model');
 const Notification = require('../../../src/modules/notification/models/notification.model');
+const PayrollRun = require('../../../src/modules/hr/models/payrollRun.model');
 const leaveRepository = require('../../../src/modules/hr/repositories/leave.repository');
+const payrollRepository = require('../../../src/modules/hr/repositories/payroll.repository');
 const service = require('../../../src/modules/hr/services/leave.service');
 
 const ids = {
@@ -72,7 +77,7 @@ function workContext(workDateKey) {
     isWorkingDay: true,
     workDateKey,
     assignment: { id: ids.assignment },
-    workLocation: snapshot.workLocation,
+    workLocation: { ...snapshot.workLocation, timezone: snapshot.timezone },
     shift: snapshot.shift,
     calendarOverride: null,
   };
@@ -159,6 +164,7 @@ describe('leave persisted lifecycle', () => {
       LeaveBalance.init(),
       LeaveRequest.init(),
       Notification.init(),
+      PayrollRun.init(),
     ]);
   });
 
@@ -182,6 +188,7 @@ describe('leave persisted lifecycle', () => {
       LeaveBalance.deleteMany({}),
       LeaveRequest.deleteMany({}),
       Notification.deleteMany({}),
+      PayrollRun.deleteMany({}),
     ]);
     jest.clearAllMocks();
     authPublic.canAccessScope.mockReturnValue(false);
@@ -192,6 +199,187 @@ describe('leave persisted lifecycle', () => {
   });
 
   afterEach(() => jest.useRealTimers());
+
+  test('reviews each elapsed session and approves only the eligible half-day with a reason', async () => {
+    const days = ['2026-12-15', '2026-12-16'];
+    const request = await seedRequest({ dateKeys: days });
+    const requestId = String(request._id);
+    await LeaveBalance.create({ profileId: ids.profile, year: 2026, leaveType: 'ANNUAL', entitledUnits: 24 });
+    await AttendanceDaily.create(days.map((workDateKey, index) => ({
+      profileId: ids.profile,
+      workDateKey,
+      source: 'SQL_ATTENDANCE',
+      status: index ? 'HALF_DAY' : 'PRESENT',
+      workDayValue: index ? 0.5 : 1,
+      checkInAt: new Date(`${workDateKey}T01:00:00.000Z`),
+      checkOutAt: new Date(`${workDateKey}T${index ? '05:00' : '10:00'}:00.000Z`),
+      scheduleSnapshot: {
+        ...scheduleSnapshot(),
+        plannedStartAt: new Date(`${workDateKey}T01:00:00.000Z`),
+        plannedEndAt: new Date(`${workDateKey}T10:00:00.000Z`),
+      },
+    })));
+    jest.setSystemTime(new Date('2026-12-17T00:00:00.000Z'));
+
+    const { items } = await service.listRequests({ status: 'OVERDUE' }, approverAuth);
+    const [overdue] = items;
+    expect(overdue).toMatchObject({
+      id: requestId,
+      status: 'OVERDUE',
+      review: {
+        approvedUnits: 1,
+        requiresReason: true,
+        parts: [
+          { dateKey: days[0], portion: 'MORNING', status: 'VOID' },
+          { dateKey: days[0], portion: 'AFTERNOON', status: 'VOID' },
+          { dateKey: days[1], portion: 'MORNING', status: 'VOID' },
+          { dateKey: days[1], portion: 'AFTERNOON', status: 'OVERDUE' },
+        ],
+      },
+    });
+    await expect(service.listRequests({ status: 'PENDING', own: true }, requesterAuth))
+      .resolves.toMatchObject({ items: [] });
+    await expect(service.approveRequest(requestId, approverAuth, { approvalKey: overdue.review.approvalKey }))
+      .rejects.toMatchObject({ message: 'A reason is required for late leave approval' });
+    await expect(service.approveRequest(requestId, approverAuth, { approvalKey: 'stale', reason: 'Review delayed' }))
+      .rejects.toMatchObject({ statusCode: 409 });
+
+    const payload = { approvalKey: overdue.review.approvalKey, reason: 'The approver was unavailable' };
+    await expect(service.approveRequest(requestId, approverAuth, payload)).resolves.toMatchObject({
+      status: 'APPROVED', lateApproval: true, requestedUnits: 1, decision: { reason: payload.reason },
+      review: { approvedUnits: 1, parts: expect.arrayContaining([
+        { dateKey: days[1], portion: 'AFTERNOON', status: 'APPROVED' },
+      ]) },
+    });
+    await service.approveRequest(requestId, approverAuth, payload);
+    await expect(AttendanceDaily.findOne({ workDateKey: days[0] }).lean())
+      .resolves.toMatchObject({ leaveSegments: [] });
+    await expect(AttendanceDaily.findOne({ workDateKey: days[1] }).lean())
+      .resolves.toMatchObject({ leaveSegments: [{ portion: 'AFTERNOON', units: 1 }] });
+    await expect(LeaveBalance.findOne({ profileId: ids.profile }).lean())
+      .resolves.toMatchObject({ usedUnits: 1 });
+    await expect(Notification.countDocuments({ recipientAccountId: ids.requester, type: 'LEAVE_APPROVED_LATE' }))
+      .resolves.toBe(1);
+    const payroll = await payrollRepository.loadTimeInputs({ month: 12, year: 2026, profileIds: [ids.profile] });
+    expect(payroll.leave[0].workingDateSnapshots).toMatchObject([
+      { dateKey: days[1], portion: 'AFTERNOON', units: 1 },
+    ]);
+  });
+
+  test('waits for an overnight shift to end and sends an incomplete punch to reconciliation', async () => {
+    const day = '2026-12-15';
+    const request = await seedRequest({ dateKey: day, leaveType: 'SICK' });
+    const shift = { ...scheduleSnapshot().shift, startTime: '22:00', endTime: '06:00', isOvernight: true };
+    request.workingDateSnapshots[0].scheduleSnapshot.shift = shift;
+    await request.save();
+    await AttendanceDaily.create({
+      profileId: ids.profile, workDateKey: day, source: 'SQL_ATTENDANCE', status: 'ERROR', workDayValue: 0,
+      checkInAt: new Date('2026-12-15T15:00:00.000Z'),
+      scheduleSnapshot: {
+        ...scheduleSnapshot(), shift,
+        plannedStartAt: new Date('2026-12-15T15:00:00.000Z'), plannedEndAt: new Date('2026-12-15T23:00:00.000Z'),
+      },
+    });
+    jest.setSystemTime(new Date('2026-12-15T18:00:00.000Z'));
+    await expect(service.listRequests({ own: true, status: 'PENDING' }, requesterAuth))
+      .resolves.toMatchObject({ items: [{ status: 'PENDING' }] });
+    jest.setSystemTime(new Date('2026-12-15T23:01:00.000Z'));
+    const { items: [overdue] } = await service.listRequests({ status: 'OVERDUE' }, approverAuth);
+    expect(overdue.review.parts.map(({ status }) => status)).toEqual(['RECONCILE', 'RECONCILE']);
+    expect(overdue.capabilities).toMatchObject({ approve: false, reject: true });
+    await expect(service.approveRequest(String(request._id), approverAuth, { reason: 'Late', approvalKey: overdue.review.approvalKey }))
+      .rejects.toMatchObject({ message: 'Attendance must be reconciled before late leave can be approved' });
+  });
+
+  test('treats fully worked leave as void and blocks late approval in finalized payroll', async () => {
+    const worked = await seedRequest({ dateKey: '2026-12-15', leaveType: 'SICK' });
+    const overdue = await seedRequest({ dateKey: '2026-12-16', leaveType: 'SICK' });
+    await AttendanceDaily.create({
+      profileId: ids.profile, workDateKey: '2026-12-15', source: 'SQL_ATTENDANCE',
+      status: 'PRESENT', workDayValue: 1,
+      checkInAt: new Date('2026-12-15T01:00:00.000Z'), checkOutAt: new Date('2026-12-15T10:00:00.000Z'),
+      scheduleSnapshot: {
+        ...scheduleSnapshot(),
+        plannedStartAt: new Date('2026-12-15T01:00:00.000Z'), plannedEndAt: new Date('2026-12-15T10:00:00.000Z'),
+      },
+    });
+    jest.setSystemTime(new Date('2026-12-17T00:00:00.000Z'));
+    await expect(service.listRequests({ status: 'VOID' }, approverAuth)).resolves.toMatchObject({
+      items: [{ id: String(worked._id), status: 'VOID', capabilities: { approve: false, reject: false } }],
+    });
+    await PayrollRun.create({
+      month: 12, year: 2026, status: 'FINALIZED', formulaVersion: 'test', createdByAccountId: ids.approver,
+    });
+    const { items: [reviewed] } = await service.listRequests({ status: 'OVERDUE' }, approverAuth);
+    await expect(service.approveRequest(String(overdue._id), approverAuth, {
+      reason: 'Missed deadline', approvalKey: reviewed.review.approvalKey,
+    })).rejects.toMatchObject({ message: 'Payroll is closed for late leave in 2026-12' });
+    await expect(AttendanceDaily.countDocuments({ workDateKey: '2026-12-16' })).resolves.toBe(0);
+  });
+
+  test('returns blocked sick leave, notifies the employee and reopens approval after a correction', async () => {
+    const request = await seedRequest({
+      leaveType: 'SICK',
+      approvalChain: [{ level: 1, approverAccountId: ids.approver, status: 'PENDING' }],
+    });
+    const requestId = String(request._id);
+    const checkInAt = new Date('2026-12-15T01:00:00.000Z');
+    await AttendanceDaily.create({
+      profileId: ids.profile,
+      workDateKey: request.startDateKey,
+      source: 'SQL_ATTENDANCE',
+      status: 'PRESENT',
+      workDayValue: 1,
+      checkInAt,
+      checkOutAt: new Date('2026-12-15T10:00:00.000Z'),
+      scheduleSnapshot: {
+        ...scheduleSnapshot(),
+        plannedStartAt: checkInAt,
+        plannedEndAt: new Date('2026-12-15T10:00:00.000Z'),
+      },
+    });
+    await expect(service.approveRequest(requestId, approverAuth))
+      .rejects.toMatchObject({ statusCode: 409 });
+
+    const feedback = { reason: '15/12 already has attendance. Please verify the leave date.' };
+    await expect(service.requestChanges(requestId, feedback, requesterAuth))
+      .rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.requestChanges(requestId, feedback, approverAuth)).resolves.toMatchObject({
+      status: 'CHANGES_REQUESTED', decision: { reason: feedback.reason },
+    });
+    await service.requestChanges(requestId, feedback, approverAuth);
+    await expect(service.approveRequest(requestId, approverAuth))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await expect(service.listRequests({ status: 'CHANGES_REQUESTED', own: true }, requesterAuth))
+      .resolves.toMatchObject({
+        items: [{ id: requestId, capabilities: { edit: true, approve: false } }],
+      });
+    await expect(Notification.find({ type: 'LEAVE_CHANGES_REQUESTED' }).lean())
+      .resolves.toMatchObject([{ recipientAccountId: ids.requester, message: feedback.reason }]);
+    await expect(AuditEvent.countDocuments({ entityId: requestId, action: 'HR_LEAVE_CHANGES_REQUESTED' }))
+      .resolves.toBe(1);
+
+    await expect(service.updateRequest(requestId, {
+      leaveType: 'SICK',
+      portion: 'FULL_DAY',
+      startDateKey: '2026-12-16',
+      endDateKey: '2026-12-16',
+      reason: 'Corrected leave date',
+    }, requesterAuth)).resolves.toMatchObject({
+      id: requestId,
+      status: 'PENDING',
+      decision: null,
+      approvalChain: [{ level: 1, status: 'PENDING' }],
+    });
+    await expect(Notification.findOne({ type: 'LEAVE_RESUBMITTED' }).lean())
+      .resolves.toMatchObject({ recipientAccountId: ids.approver, relatedResource: { id: requestId } });
+    await expect(service.approveRequest(requestId, approverAuth))
+      .resolves.toMatchObject({ status: 'APPROVED' });
+    await expect(AttendanceDaily.findOne({ workDateKey: '2026-12-15' }).lean())
+      .resolves.toMatchObject({ checkInAt, source: 'SQL_ATTENDANCE', leaveSegments: [] });
+    await expect(AttendanceDaily.findOne({ workDateKey: '2026-12-16' }).lean())
+      .resolves.toMatchObject({ status: 'PAID_LEAVE' });
+  });
 
   test('repeated approval persists one debit, attendance projection, audit event and inbox item', async () => {
     const request = await seedRequest();
@@ -246,8 +434,18 @@ describe('leave persisted lifecycle', () => {
   });
 
   test('returns attach and refund capabilities from persisted leave lifecycle state', async () => {
-    const pending = await seedRequest({ dateKey: '2026-12-15' });
-    const approvedAnnual = await seedRequest({ dateKeys: ['2026-12-16', '2026-12-17'] });
+    await EmployeeProfile.create([
+      { accountId: ids.approver, employeeCode: 'T5-HR', fullName: 'HR Manager' },
+      { accountId: ids.nextApprover, employeeCode: 'T5-LEAD', fullName: 'Previous Team Leader', isDeleted: true },
+    ]);
+    const pending = await seedRequest({
+      dateKey: '2026-12-15',
+      approvalChain: [{ level: 1, approverAccountId: ids.approver, status: 'PENDING' }],
+    });
+    const approvedAnnual = await seedRequest({
+      dateKeys: ['2026-12-16', '2026-12-17'],
+      approvalChain: [{ level: 1, approverAccountId: ids.nextApprover, status: 'PENDING' }],
+    });
     const singleDayApproved = await seedRequest({ dateKey: '2026-12-18' });
     await LeaveBalance.create({
       profileId: ids.profile, year: 2026, leaveType: 'ANNUAL', entitledUnits: 24,
@@ -264,6 +462,14 @@ describe('leave persisted lifecycle', () => {
     expect(pendingOwnRequest.capabilities).toMatchObject({ attach: true, refund: false });
     expect(approvedAnnualRequest.capabilities).toMatchObject({ attach: false, refund: true });
     expect(singleDayApprovedRequest.capabilities.refund).toBe(false);
+    expect(pendingOwnRequest.approvalChain[0]).toMatchObject({
+      approver: { fullName: 'HR Manager', employeeCode: 'T5-HR' },
+      actedBy: null,
+    });
+    expect(approvedAnnualRequest.approvalChain[0]).toMatchObject({
+      approver: { fullName: 'Previous Team Leader', employeeCode: 'T5-LEAD' },
+      actedBy: { fullName: 'HR Manager', employeeCode: 'T5-HR' },
+    });
   });
 
   test('approval consumes a pre-migration balance that has no carried-over field', async () => {
@@ -492,6 +698,7 @@ describe('leave persisted lifecycle', () => {
   });
 
   test('hashes a 24-date refund identity below the audit key length limit', async () => {
+    jest.setSystemTime(new Date('2026-12-01T00:00:00.000Z'));
     const dateKeys = Array.from({ length: 25 }, (_unused, index) => (
       `2026-12-${String(index + 1).padStart(2, '0')}`
     ));
@@ -661,6 +868,47 @@ describe('leave persisted lifecycle', () => {
     expect(audits[0].metadata).toEqual({ profileId: String(ids.profile), attachmentCount: 1 });
     expect(JSON.stringify(audits)).not.toMatch(/media-leave-1|medical-note\.pdf|application\/pdf/);
     expect(JSON.stringify(saved.attachments)).not.toContain('uploads');
+  });
+
+  test('uploads real bytes and serves them only through authorized leave access', async () => {
+    const mediaService = require('../../../src/modules/media/services/mediaAsset.service');
+    const storageRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'leave-attachment-test-'));
+    const oldRoot = process.env.MEDIA_STORAGE_ROOT;
+    const oldProvider = process.env.MEDIA_STORAGE_PROVIDER;
+    process.env.MEDIA_STORAGE_ROOT = storageRoot;
+    process.env.MEDIA_STORAGE_PROVIDER = 'local';
+    try {
+      const requestId = String((await seedRequest())._id);
+      const bytes = Buffer.from('Synthetic leave attachment');
+      const file = { buffer: bytes, originalname: 'note.txt', mimetype: 'text/plain' };
+      await expect(service.uploadAttachment(requestId, file, approverAuth)).rejects.toMatchObject({ statusCode: 403 });
+      const uploaded = await service.uploadAttachment(requestId, file, requesterAuth);
+      const [attachment] = uploaded.attachments;
+      expect(attachment).toMatchObject({
+        filename: 'note.txt',
+        downloadUrl: `/api/hr/leave-requests/${requestId}/attachments/${attachment.mediaId}`,
+      });
+      const scopedReader = {
+        accountId: String(ids.approver),
+        scopes: [{ scopeType: 'team', scopeId: String(ids.team), permissions: ['HR_LEAVE:READ'] }],
+      };
+      authPublic.canAccessScope.mockImplementation((auth, permission, scope) =>
+        auth.permissions?.includes(permission)
+        || auth.scopes?.some((grant) => grant.scopeId === scope.scopeId && grant.permissions.includes(permission)));
+      const readFile = ({ localPath }) => fs.readFile(localPath);
+      await expect(service.withAttachment(requestId, attachment.mediaId, scopedReader, readFile)).resolves.toEqual(bytes);
+      const mediaReader = { accountId: String(ids.nextApprover), permissions: ['MEDIA:READ'] };
+      await expect(service.withAttachment(requestId, attachment.mediaId, mediaReader, readFile)).rejects.toMatchObject({ statusCode: 403 });
+      await expect(mediaService.getAuthorizedAsset(attachment.mediaId, mediaReader)).rejects.toMatchObject({ statusCode: 403 });
+      await expect(mediaService.getPublicAssetUrl(attachment.mediaId)).resolves.toBeNull();
+      await expect(mediaService.listAssets({ ownerType: 'HR_LEAVE_REQUEST' })).resolves.toMatchObject({ items: [] });
+    } finally {
+      if (oldRoot === undefined) delete process.env.MEDIA_STORAGE_ROOT;
+      else process.env.MEDIA_STORAGE_ROOT = oldRoot;
+      if (oldProvider === undefined) delete process.env.MEDIA_STORAGE_PROVIDER;
+      else process.env.MEDIA_STORAGE_PROVIDER = oldProvider;
+      await fs.rm(storageRoot, { recursive: true, force: true });
+    }
   });
 
   test('attachment persistence rolls back with audit failure and retry stores one attachment and event', async () => {

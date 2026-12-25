@@ -6,6 +6,7 @@ const EmployeeProfile = require('../../../src/modules/hr/models/employeeProfile.
 const PayrollRun = require('../../../src/modules/hr/models/payrollRun.model');
 const PayrollResult = require('../../../src/modules/hr/models/payrollResult.model');
 const PayrollAdjustment = require('../../../src/modules/hr/models/payrollAdjustment.model');
+const SaturdayRotation = require('../../../src/modules/hr/models/saturdayRotation.model');
 const Notification = require('../../../src/modules/notification/models/notification.model');
 const auditPublic = require('../../../src/modules/audit/public');
 const notificationPublic = require('../../../src/modules/notification/public');
@@ -78,6 +79,7 @@ describe('payroll persisted lifecycle', () => {
     await Promise.all([
       AuditEvent.deleteMany({}), EmployeeProfile.deleteMany({}), Notification.deleteMany({}),
       PayrollAdjustment.deleteMany({}), PayrollResult.deleteMany({}), PayrollRun.deleteMany({}),
+      SaturdayRotation.deleteMany({}),
     ]);
     await EmployeeProfile.insertMany([
       { _id: profileOneId, accountId: accountOneId, employeeCode: 'PAY-ONE', fullName: 'Pay One', teamId: teamOneId, status: 'ACTIVE', startDate: new Date('2026-01-01T00:00:00.000Z'), baseSalary: 22000000 },
@@ -303,6 +305,27 @@ describe('payroll persisted lifecycle', () => {
       metadata: { month: 7, year: 2026, resultCount: 1 },
     });
     expect(audits[0].metadata).toEqual({ month: 7, year: 2026, resultCount: 1 });
+  });
+
+  test('uses each employee’s Saturday rotation to calculate workdays in a five-Saturday payroll month', async () => {
+    await EmployeeProfile.updateOne({ _id: profileTwoId }, { $set: { teamId: teamOneId } });
+    const saturdayDates = ['2026-08-01', '2026-08-08', '2026-08-15', '2026-08-22', '2026-08-29'];
+    await SaturdayRotation.insertMany(saturdayDates.map((workDateKey, index) => ({
+      teamId: teamOneId,
+      month: 8,
+      year: 2026,
+      workDateKey,
+      employeeProfileIds: [index % 2 === 0 ? profileOneId : profileTwoId],
+      minPresent: 1,
+    })));
+
+    const preview = await service.calculatePayroll(
+      { month: 8, year: 2026, shadow: true },
+      { accountId: String(actorId), permissions: ['HR_PAYROLL:WRITE'] },
+    );
+
+    expect(Object.fromEntries(preview.results.map((result) => [result.profileId, result.standardWorkDays])))
+      .toEqual({ [String(profileOneId)]: 23, [String(profileTwoId)]: 24 });
   });
 
   test('audit failure rolls back a live payroll run and results so retry can succeed', async () => {

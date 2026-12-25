@@ -1,4 +1,6 @@
-const { calculatePayrollResult, FORMULA_VERSION } = require('../../../src/modules/hr/services/payrollCalculation.service');
+const {
+  calculateAttendanceSummary, calculatePayrollResult, calculateStandardWorkDays, FORMULA_VERSION,
+} = require('../../../src/modules/hr/services/payrollCalculation.service');
 const { DEFAULT_PAYROLL_SETTINGS } = require('../../../src/modules/hr/services/payrollConfig.service');
 
 const DAY = 10000;
@@ -44,6 +46,123 @@ function calculate(overrides = {}) {
 }
 
 describe('payroll calculation parity', () => {
+  test('subtracts Sundays and only distinct Saturdays off in the selected month', () => {
+    expect(calculateStandardWorkDays(2026, 8, [
+      '2026-08-01', '2026-08-01', '2026-08-02', '2026-08-15', '2026-08-29', '2026-09-05',
+    ])).toEqual({
+      standardWorkDays: 23,
+      daysInMonth: 31,
+      sundayCount: 5,
+      offSaturdayDates: ['2026-08-01', '2026-08-15', '2026-08-29'],
+    });
+    expect(calculateStandardWorkDays(2026, 8, ['2026-08-08', '2026-08-22']).standardWorkDays).toBe(24);
+    expect(calculateStandardWorkDays(2026, 11, []).standardWorkDays).toBe(23);
+  });
+
+  test('summarizes the same payable work as payroll and only counts approved minutes in the period', () => {
+    const input = {
+      month: 7,
+      year: 2026,
+      profile: profile(),
+      attendance: [{ workDateKey: '2026-07-02', status: 'HALF_DAY', workDayValue: 0.5, workedMinutes: 240 }],
+      approvedLeave: [{
+        leaveType: 'ANNUAL',
+        workingDateSnapshots: [{ dateKey: '2026-07-02', units: 1 }, { dateKey: '2026-07-03', units: 1 }],
+      }],
+      holidays: [{ dateKey: '2026-07-04', holidayType: 'PUBLIC_HOLIDAY', isWorkDay: false }],
+    };
+
+    expect(calculateAttendanceSummary({
+      ...input,
+      approvedOvertime: [
+        { workDateKey: '2026-07-04', approvedMinutes: 90 },
+        { workDateKey: '2026-07-05', approvedMinutes: null },
+        { workDateKey: '2026-08-01', approvedMinutes: 120 },
+      ],
+    })).toEqual({
+      payableWorkDays: calculate(input).workUnits / DAY,
+      approvedOvertimeMinutes: 90,
+      workedMinutes: 240,
+      leaveTakenDays: 1,
+      workDayBreakdown: { attendanceWorkDays: 0.5, paidLeaveTopUpDays: 0.5, holidayTopUpDays: 1 },
+      approvedOvertimeBreakdown: { byRate: [], unallocatedMinutes: 90 },
+    });
+    expect(calculate(input).workUnits / DAY).toBe(2);
+  });
+
+  test('reports the attendance and leave credits that overlap paid holidays', () => {
+    const holidays = [
+      { dateKey: '2026-07-02', holidayType: 'PUBLIC_HOLIDAY', isWorkDay: false },
+      { dateKey: '2026-07-03', holidayType: 'PUBLIC_HOLIDAY', isWorkDay: false },
+    ];
+    const input = {
+      month: 7,
+      year: 2026,
+      profile: profile(),
+      attendance: [
+        { workDateKey: '2026-07-02', status: 'HALF_DAY', workDayValue: 0.5 },
+        { workDateKey: '2026-07-05', status: 'PRESENT', workDayValue: 1 },
+      ],
+      approvedLeave: [{
+        leaveType: 'ANNUAL',
+        workingDateSnapshots: [
+          { dateKey: '2026-07-02', units: 2 },
+          { dateKey: '2026-07-03', units: 1 },
+          { dateKey: '2026-07-06', units: 1 },
+        ],
+      }],
+      holidays: [...holidays, holidays[0]],
+    };
+
+    const summary = calculateAttendanceSummary(input);
+
+    expect(summary.payableWorkDays).toBe(3.5);
+    expect(summary.payableWorkDays).toBe(calculate(input).workUnits / DAY);
+    expect(summary.workDayBreakdown).toEqual({
+      attendanceWorkDays: 1.5,
+      paidLeaveTopUpDays: 1.5,
+      holidayTopUpDays: 0.5,
+      holidayOverlap: { attendanceWorkDays: 0.5, paidLeaveTopUpDays: 1 },
+    });
+  });
+
+  test('shows the approved minutes and configured multiplier for each overtime class', () => {
+    const summary = calculateAttendanceSummary({
+      month: 7,
+      year: 2026,
+      profile: profile(),
+      approvedOvertime: [
+        {
+          workDateKey: '2026-07-06',
+          calendarClass: 'WORKDAY',
+          plannedStartAt: '2026-07-06T14:30:00.000Z',
+          plannedEndAt: '2026-07-06T16:00:00.000Z',
+          approvedMinutes: 90,
+        },
+        {
+          workDateKey: '2026-07-11',
+          approvedMinutes: 60,
+          approvedRateMinutes: {
+            weekday: 0, weekend: 0, holiday: 45,
+            weekday_night: 0, weekend_night: 0, holiday_night: 15,
+          },
+        },
+      ],
+    });
+
+    expect(summary.approvedOvertimeMinutes).toBe(150);
+    expect(summary.approvedOvertimeBreakdown).toEqual({
+      unallocatedMinutes: 0,
+      byRate: [
+        ['weekday', 30], ['holiday', 45], ['weekday_night', 60], ['holiday_night', 15],
+      ].map(([rateClass, minutes]) => ({
+        rateClass,
+        minutes,
+        multiplier: DEFAULT_PAYROLL_SETTINGS.otRateBasisPoints[rateClass] / DEFAULT_PAYROLL_SETTINGS.rateScale,
+      })),
+    });
+  });
+
   test.each([
     ['regular employee', {}, {
       workUnits: 22 * DAY, salaryFromWork: 22000000, grossIncome: 22000000,

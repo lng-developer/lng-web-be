@@ -1,0 +1,377 @@
+{
+  "info": {
+    "name": "LNG Web BE - fulfillment",
+    "description": "Complete fulfillment workflow API routes with frontend-ready request examples.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "listingId",
+      "value": "64e000000000000000000001"
+    },
+    {
+      "key": "variantId",
+      "value": "64e000000000000000000002"
+    },
+    {
+      "key": "taskId",
+      "value": "64e000000000000000000003"
+    },
+    {
+      "key": "submissionId",
+      "value": "64e000000000000000000004"
+    },
+    {
+      "key": "assetId",
+      "value": "64e000000000000000000005"
+    },
+    {
+      "key": "scoreId",
+      "value": "64e000000000000000000006"
+    },
+    {
+      "key": "designerId",
+      "value": "64e000000000000000000007"
+    },
+    {
+      "key": "orderItemId",
+      "value": "64e000000000000000000008"
+    },
+    {
+      "key": "fileCheckId",
+      "value": "64e000000000000000000009"
+    },
+    {
+      "key": "productionTaskId",
+      "value": "64e00000000000000000000a"
+    },
+    {
+      "key": "vendorSubmissionId",
+      "value": "64e00000000000000000000b"
+    },
+    {
+      "key": "id",
+      "value": "64e00000000000000000000c"
+    },
+    {
+      "key": "provider",
+      "value": "PRINTWAY"
+    },
+    {
+      "key": "vendorWebhookSecret",
+      "value": "replace-locally"
+    },
+    {
+      "key": "trackingRecheckJobId",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "Orders",
+      "item": [
+        {
+          "name": "GET /api/fulfillment/orders",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:READ, SHIPMENTS:READ, SHIPMENTS:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/orders?page=1&limit=20&sort=-updatedAt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "orders"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "sort",
+                  "value": "-updatedAt"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/fulfillment/orders/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): VENDOR_SUBMISSIONS:READ, SHIPMENTS:READ, SHIPMENTS:WRITE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/orders/_search?page=1&limit=20&sort=-updatedAt",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "orders",
+                "_search"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "sort",
+                  "value": "-updatedAt"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Pending Tracking",
+      "item": [
+        {
+          "name": "GET /api/fulfillment/pending-tracking/shipment-ids",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/pending-tracking/shipment-ids?provider=MANGOTEE&page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "pending-tracking",
+                "shipment-ids"
+              ],
+              "query": [
+                {
+                  "key": "provider",
+                  "value": "MANGOTEE"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/fulfillment/pending-tracking/shipment-ids/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/pending-tracking/shipment-ids/_search?provider=MANGOTEE&page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "pending-tracking",
+                "shipment-ids",
+                "_search"
+              ],
+              "query": [
+                {
+                  "key": "provider",
+                  "value": "MANGOTEE"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "Tracking Recheck Jobs",
+      "item": [
+        {
+          "name": "POST /api/fulfillment/tracking-recheck-jobs",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/tracking-recheck-jobs",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "tracking-recheck-jobs"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"provider\": \"MANGOTEE\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "GET /api/fulfillment/tracking-recheck-jobs/:id",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): SHIPMENTS:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/fulfillment/tracking-recheck-jobs/{{trackingRecheckJobId}}",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "fulfillment",
+                "tracking-recheck-jobs",
+                "{{trackingRecheckJobId}}"
+              ],
+              "variable": [
+                {
+                  "key": "id",
+                  "value": "{{trackingRecheckJobId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

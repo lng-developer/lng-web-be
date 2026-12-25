@@ -48,12 +48,34 @@ const hrAttendanceStatuses = Object.freeze({
   REST_DAY: 'REST_DAY',
 });
 
+const hrAttendanceExceptions = Object.freeze({
+  LATE: 'LATE',
+  ABSENT: 'ABSENT',
+  MISSING_CHECK_OUT: 'MISSING_CHECK_OUT',
+});
+
 const hrRequestStatuses = Object.freeze({
   PENDING: 'PENDING',
   APPROVED: 'APPROVED',
   REJECTED: 'REJECTED',
   CANCELLED: 'CANCELLED',
 });
+
+const hrLeaveRequestStatuses = Object.freeze({
+  ...hrRequestStatuses,
+  CHANGES_REQUESTED: 'CHANGES_REQUESTED',
+});
+
+const hrLeaveReviewStatuses = Object.freeze({
+  OVERDUE: 'OVERDUE',
+  VOID: 'VOID',
+  RECONCILE: 'RECONCILE',
+});
+
+const editableLeaveRequestStatuses = Object.freeze([
+  hrLeaveRequestStatuses.PENDING,
+  hrLeaveRequestStatuses.CHANGES_REQUESTED,
+]);
 
 const hrLeaveTypes = Object.freeze({
   ANNUAL: 'ANNUAL',
@@ -102,8 +124,11 @@ const employeeAvatarReadPermissions = Object.freeze([
   'PRODUCTION:SCALE_ASSIGN', 'PRODUCTION:QC_REVIEW',
 ]);
 
+const leaveAttachmentMaxBytes = 10 * 1024 * 1024;
+
 module.exports = {
   employeeAvatarReadPermissions,
+  hrAttendanceExceptions,
   hrEmployeeStatuses,
   hrEmploymentTypes,
   hrAttendanceStatuses,
@@ -112,6 +137,10 @@ module.exports = {
   hrLeaveTypes,
   hrPermissions,
   hrRequestStatuses,
+  hrLeaveRequestStatuses,
+  hrLeaveReviewStatuses,
+  editableLeaveRequestStatuses,
   hrTimePermissions,
   hrWorkModes,
+  leaveAttachmentMaxBytes,
 };
