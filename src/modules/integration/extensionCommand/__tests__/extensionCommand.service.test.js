@@ -11,7 +11,10 @@ describe('extension command management', () => {
   test('Catalog agent visibility does not grant unrelated command history access in that shop', async () => {
     repository.listAgents.mockResolvedValue([{ _id: 'agent-1', shopId: 'catalog-shop' }]);
     authPublic.canAccessScope.mockImplementation((_, permission) => permission === 'CATALOG:READ');
-    await expect(service.listCommands({ page: 1, limit: 20 }, {})).resolves.toEqual({ items: [], total: 0, page: 1, limit: 20 });
+    await expect(service.listCommands({ page: 1, limit: 20 }, {})).resolves.toEqual({
+      items: [], total: 0, page: 1, limit: 20,
+      summary: { total: 0, inProgress: 0, running: 0, succeeded: 0, needsAttention: 0 },
+    });
   });
   test('extension command history is restricted to its authenticated agent and shop', async () => {
     repository.findAgentForToken.mockResolvedValue({ _id: 'agent-1', shopId: 'shop-1' });
@@ -123,7 +126,7 @@ describe('extension command management', () => {
     )).resolves.toEqual({ _id: 'command-1' });
 
     expect(repository.createCommand).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'IMPORT_NEW_ORDERS', shopId: 'shop-1', agentId: 'agent-1', numDays: 1, activeOrderKey: 'agent-1',
+      type: 'IMPORT_NEW_ORDERS', shopId: 'shop-1', agentId: 'agent-1', numDays: 1, activeOrderKey: 'agent-1:IMPORT_NEW_ORDERS',
     }));
   });
 
@@ -150,7 +153,7 @@ describe('extension command management', () => {
     );
 
     expect(result).toEqual({ _id: 'command-healed' });
-    expect(repository.clearOrphanOrExpiredActiveLock).toHaveBeenCalledWith('agent-1', expect.any(Date));
+    expect(repository.clearOrphanOrExpiredActiveLock).toHaveBeenCalledWith('agent-1', expect.any(Date), 'agent-1:IMPORT_NEW_ORDERS');
   });
 
   test('queues a dated Ads import with the same agent lock', async () => {
@@ -163,7 +166,7 @@ describe('extension command management', () => {
     )).resolves.toEqual({ _id: 'command-ads' });
 
     expect(repository.createCommand).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'IMPORT_ADS_SPEND', shopId: 'shop-1', agentId: 'agent-1', dateFrom: '2026-08-23', dateTo: '2026-08-23', activeOrderKey: 'agent-1',
+      type: 'IMPORT_ADS_SPEND', shopId: 'shop-1', agentId: 'agent-1', dateFrom: '2026-08-23', dateTo: '2026-08-23', activeOrderKey: 'agent-1:IMPORT_ADS_SPEND:2026-08-23:2026-08-23',
     }));
   });
 

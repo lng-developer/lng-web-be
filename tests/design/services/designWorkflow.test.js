@@ -13,11 +13,12 @@ it.each(Object.values(designTaskTypes))('%s requires assignment and start before
   }
 });
 
-it('allows requester or reviewer to review, excluding the submitter', () => {
+it('allows requester or reviewer to review, including submitter with review permission', () => {
   const task = { ...assigned, status: 'SUBMITTED', submittedBy: worker.actorId };
   expect(allowedActions(task, { actorId: 'requester' })).toEqual(['APPROVE', 'REJECT']);
   expect(allowedActions(task, { actorId: 'lead', review: true })).toEqual(['APPROVE', 'REJECT']);
-  expect(allowedActions(task, { ...worker, review: true })).toEqual([]);
+  expect(allowedActions(task, { ...worker, review: true })).toEqual(['APPROVE', 'REJECT']);
+  expect(allowedActions(task, worker)).toEqual([]);
 });
 
 it('limits requester cancellation to before start and keeps final states closed', () => {

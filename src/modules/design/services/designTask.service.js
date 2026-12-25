@@ -1791,13 +1791,6 @@ async function rejectTask(taskId, payload = {}, authContext) {
   assertStatus(task, [designTaskStatuses.SUBMITTED], 'rejected');
   const submissions = getSubmissions(task);
   const submission = selectSubmittedSubmission(submissions, payload);
-  if (
-    authContext?.accountId
-    && String(submission.submittedBy) === String(authContext.accountId)
-    && !(authContext.roles || []).some((role) => String(role).toUpperCase() === 'SUPER_ADMIN')
-  ) {
-    throw forbidden();
-  }
   const rejectedAt = new Date();
 
   const updated = await transitionTask(task, {

@@ -103,7 +103,7 @@ function titleFromBrief(brief) {
 }
 
 async function content(payload, accountId, previous) {
-  const fields = ['title', 'brief', 'referenceLink', 'referenceAssetIds', 'priority', 'requestedOutputs', 'dueAt', 'productTypeGroupId'];
+  const fields = ['title', 'brief', 'referenceLink', 'referenceAssetIds', 'priority', 'difficulty', 'requestedOutputs', 'dueAt', 'productTypeGroupId'];
   const patch = Object.fromEntries(fields.filter(key => Object.hasOwn(payload, key)).map(key => [key, payload[key]]));
   if (patch.brief && !patch.title && (!previous || previous.title === titleFromBrief(previous.brief))) {
     patch.title = titleFromBrief(patch.brief);
@@ -210,7 +210,7 @@ async function transitionPatch(task, action, payload, actorId) {
     const assignedDesignerId = String(payload.assignedDesignerId);
     const designers = await eligibleDesigners(toId(task.designTeamId), { accountId: assignedDesignerId });
     if (!designers.length) throw invalid('Designer is not eligible for this team');
-    return { assignedDesignerId, assignedAt: now, status: 'ASSIGNED' };
+    return { assignedDesignerId, assignedAt: now, status: 'ASSIGNED', ...(payload.difficulty ? { difficulty: payload.difficulty } : {}) };
   }
   if (action === 'START') return { status: 'IN_PROGRESS', startedAt: now };
   if (action === 'CANCEL') {
@@ -233,7 +233,6 @@ async function transitionPatch(task, action, payload, actorId) {
   }
   const current = submissions.at(-1);
   if (current?.status !== 'SUBMITTED' || toId(current) !== payload.submissionId) throw stale();
-  if (toId(current.submittedBy) === String(actorId)) throw forbidden();
   let review;
   if (action === 'APPROVE') {
     if (!current.assetIds.map(String).includes(payload.approvedAssetId)) throw invalid('Select an asset from the latest submission');
@@ -242,7 +241,11 @@ async function transitionPatch(task, action, payload, actorId) {
   } else {
     review = { status: 'REJECTED', rejectedBy: actorId, rejectedAt: now, rejectReason: payload.rejectReason };
   }
-  return { ...review, submissions: [...submissions.slice(0, -1), { ...current, ...review }] };
+  return {
+    ...review,
+    ...(action === 'APPROVE' && payload.difficulty ? { difficulty: payload.difficulty } : {}),
+    submissions: [...submissions.slice(0, -1), { ...current, ...review }],
+  };
 }
 
 async function notifyTransition(task, previous, actorAccountId) {

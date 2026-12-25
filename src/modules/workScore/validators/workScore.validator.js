@@ -52,7 +52,9 @@ const ruleSchema = Joi.object({
 }).custom((value, helpers) => {
   if (value.sourceType === workScoreSourceTypes.DESIGN_SUBMISSION) {
     if (!value.taskType) return helpers.message('taskType is required for DESIGN_SUBMISSION rules');
-    if (value.scaleDifficultyLevel) return helpers.message('scaleDifficultyLevel is only supported for PRODUCTION_SCALE rules');
+    if (value.priority && value.scaleDifficultyLevel) {
+      return helpers.message('Specify either priority or scaleDifficultyLevel for DESIGN_SUBMISSION rules, not both');
+    }
   }
   if (value.sourceType === workScoreSourceTypes.PRODUCTION_SCALE && (value.taskType || value.priority)) {
     return helpers.message('taskType and priority are not supported for PRODUCTION_SCALE rules');

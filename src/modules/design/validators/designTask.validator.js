@@ -4,6 +4,7 @@ const {
   designScoreLevels,
   designScoreStatuses,
   designTaskOutputTypes,
+  designTaskDifficulties,
   designTaskPriorities,
   designTaskStatuses,
   designTaskTypes,
@@ -153,20 +154,27 @@ const ideaUploadSchema = strict({
   purpose: Joi.string().valid('IDEA_REFERENCE', 'IDEA_OUTPUT').required(),
   taskId: objectId.when('purpose', { is: 'IDEA_OUTPUT', then: Joi.required(), otherwise: Joi.forbidden() }),
 });
+const ideaDifficulty = Joi.string().trim().uppercase().valid(...Object.values(designTaskDifficulties));
 const ideaQuery = {
   salesChannelCode: taskFilterQuery.salesChannelCode,
   taskType: Joi.string().trim().uppercase().valid('IDEA').required(),
   ideaScope: Joi.string().valid('TEAM').strip(), // Accept older clients without using their scope.
   ownerTeamId: objectId, designTeamId: objectId, requestedByAccountId: objectId, assignedDesignerId: objectId,
-  search: taskFilterQuery.search, priority: taskFilterQuery.priority, dateFrom: taskFilterQuery.dateFrom, dateTo: taskFilterQuery.dateTo,
+  search: taskFilterQuery.search, priority: taskFilterQuery.priority, difficulty: ideaDifficulty,
+  dateFrom: taskFilterQuery.dateFrom, dateTo: taskFilterQuery.dateTo,
 };
 const ideaSummarySchema = strict(ideaQuery);
 const ideaListSchema = strict({
-  ...ideaQuery, status: taskFilterQuery.status, page: Joi.number().integer().min(1), limit: Joi.number().integer().min(1).max(100),
+  ...ideaQuery,
+  status: taskFilterQuery.status,
+  sortBy: Joi.string().trim().valid('dueAt', 'createdAt', 'difficulty'),
+  sortOrder: Joi.string().trim().lowercase().valid('asc', 'desc'),
+  page: Joi.number().integer().min(1),
+  limit: Joi.number().integer().min(1).max(100),
 });
 const ideaFields = {
   title: Joi.string().trim().min(1).max(160), brief: Joi.string().trim().min(1).max(2000),
-  productTypeGroupId: objectId, priority: taskFilterQuery.priority,
+  productTypeGroupId: objectId, priority: taskFilterQuery.priority, difficulty: ideaDifficulty,
   requestedOutputs: Joi.array().items(Joi.string().valid(...ideaOutputKinds)).unique(),
   referenceAssetIds: Joi.array().items(objectId.lowercase()).unique().max(10),
   referenceLink: Joi.string().trim().uri({ scheme: ['https'] }).max(2048).allow(null),
@@ -180,7 +188,7 @@ const createIdeaSchema = strict({
 const editIdeaSchema = strict({ revision, ...ideaFields }).min(2);
 
 const ideaActions = {
-  assign: strict({ revision, assignedDesignerId: objectId.required() }),
+  assign: strict({ revision, assignedDesignerId: objectId.required(), difficulty: ideaDifficulty }),
   start: strict({ revision }),
   submit: strict({
     revision,
@@ -189,7 +197,7 @@ const ideaActions = {
     })).unique('assetId').min(1).required(),
     note: Joi.string().trim().max(1000).allow(null, ''),
   }),
-  approve: strict({ revision, submissionId: objectId.required(), approvedAssetId: objectId.required() }),
+  approve: strict({ revision, submissionId: objectId.required(), approvedAssetId: objectId.required(), difficulty: ideaDifficulty }),
   reject: strict({ revision, submissionId: objectId.required(), rejectReason: Joi.string().trim().min(1).max(1000).required() }),
   cancel: strict({ revision, cancelReason: Joi.string().trim().min(1).max(1000).required() }),
 };

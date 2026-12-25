@@ -1,5 +1,5 @@
 const Joi = require('joi');
-const { extensionCommandTypes } = require('../constants/extensionCommand.constants');
+const { extensionCommandStatuses, extensionCommandTypes } = require('../constants/extensionCommand.constants');
 const objectId = Joi.string().hex().length(24);
 const agentIdSchema = Joi.object({ agentId: objectId.required() }).required();
 const pauseAgentSchema = Joi.object({ paused: Joi.boolean().strict().required() }).required();
@@ -26,7 +26,18 @@ const commandIdSchema = Joi.object({ commandId: objectId.required() });
 const leaseSchema = Joi.object({ leaseToken: Joi.string().trim().min(20).max(200).required() });
 const renewSchema = leaseSchema.keys({ importJobId: objectId });
 const completeSchema = leaseSchema.keys({ success: Joi.boolean().required(), importJobId: objectId.allow(null), importedCount: Joi.number().integer().min(0).max(1000000).default(0), failedCount: Joi.number().integer().min(0).max(1000000).default(0), errorMessage: Joi.string().trim().max(1000).allow('', null), trackingResults: Joi.array().items(trackingResult).max(200) });
-const listSchema = Joi.object({ page: Joi.number().integer().min(1).default(1), limit: Joi.number().integer().min(1).max(100).default(20) });
+const listSchema = Joi.object({
+  page: Joi.number().integer().min(1).default(1),
+  limit: Joi.number().integer().min(1).max(100).default(20),
+  provider: Joi.string().trim().uppercase().valid('AMAZON', 'ETSY'),
+  status: Joi.string().trim().uppercase().valid(...Object.values(extensionCommandStatuses), 'IN_PROGRESS', 'NEEDS_ATTENTION'),
+  type: Joi.string().trim().uppercase().valid(...Object.values(extensionCommandTypes)),
+  shopId: objectId,
+  agentId: objectId,
+  dateFrom: Joi.date().iso(),
+  dateTo: Joi.date().iso(),
+  search: Joi.string().trim().max(120).allow(''),
+});
 const timeRegex = /^([01]\d|2[0-3]):[0-5]\d$/;
 const upsertOrderScheduleSchema = Joi.object({
   enabled: Joi.boolean().required(),
