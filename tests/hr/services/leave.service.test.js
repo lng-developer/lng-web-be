@@ -4,6 +4,8 @@ jest.mock('mongoose', () => ({
 jest.mock('../../../src/modules/hr/repositories/employeeProfile.repository', () => ({
   findByAccountId: jest.fn(),
   findById: jest.fn(),
+  listIds: jest.fn(),
+  listPublicByAccountIds: jest.fn(),
 }));
 jest.mock('../../../src/modules/hr/repositories/leave.repository', () => ({
   accrueBalance: jest.fn(),
@@ -31,6 +33,12 @@ jest.mock('../../../src/modules/hr/services/attendance.service', () => ({
   reconcileApprovedLeave: jest.fn(),
   reverseApprovedLeave: jest.fn(),
 }));
+jest.mock('../../../src/modules/hr/repositories/attendance.repository', () => ({
+  listForLeaveReview: jest.fn().mockResolvedValue([]),
+}));
+jest.mock('../../../src/modules/hr/repositories/payroll.repository', () => ({
+  findRunByPeriod: jest.fn().mockResolvedValue(null),
+}));
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
   getCurrentAccount: jest.fn(),
@@ -51,6 +59,7 @@ const notificationPublic = require('../../../src/modules/notification/public');
 const organizationPublic = require('../../../src/modules/organization/public');
 const profileRepository = require('../../../src/modules/hr/repositories/employeeProfile.repository');
 const repository = require('../../../src/modules/hr/repositories/leave.repository');
+const payrollRepository = require('../../../src/modules/hr/repositories/payroll.repository');
 const attendanceService = require('../../../src/modules/hr/services/attendance.service');
 const resolver = require('../../../src/modules/hr/services/scheduleResolver.service');
 const service = require('../../../src/modules/hr/services/leave.service');
@@ -149,9 +158,11 @@ function mockSession() {
 
 describe('leave service', () => {
   beforeEach(() => {
+    jest.useFakeTimers({ now: new Date('2026-07-18T00:00:00.000Z'), doNotFake: ['nextTick', 'setImmediate', 'setTimeout'] });
     jest.clearAllMocks();
     profileRepository.findByAccountId.mockResolvedValue(profile);
     profileRepository.findById.mockResolvedValue(profile);
+    profileRepository.listPublicByAccountIds.mockResolvedValue([]);
     repository.findOverlappingRequests.mockResolvedValue([]);
     repository.createRequest.mockImplementation(async (payload) => ({ _id: requestId, ...payload }));
     resolver.resolveWorkContext.mockImplementation(async ({ workDateKey }) => workContext(workDateKey));
@@ -171,7 +182,34 @@ describe('leave service', () => {
     organizationPublic.listTeamMembers.mockResolvedValue({ leaders: [] });
     attendanceService.reconcileApprovedLeave.mockResolvedValue([]);
     attendanceService.reverseApprovedLeave.mockResolvedValue([]);
+    payrollRepository.findRunByPeriod.mockResolvedValue(null);
     mockSession();
+  });
+  afterEach(() => jest.useRealTimers());
+
+  test('allows past leave dates while payroll for that period is open', async () => {
+    jest.setSystemTime(new Date('2026-07-19T17:05:00.000Z'));
+    payrollRepository.findRunByPeriod.mockResolvedValue({ status: 'DRAFT' });
+
+    const created = await service.createRequest({
+      leaveType: 'ANNUAL', portion: 'FULL_DAY', startDateKey: '2026-07-19',
+      endDateKey: '2026-07-19', reason: 'Past date',
+    }, requester);
+
+    expect(payrollRepository.findRunByPeriod).toHaveBeenCalledWith(7, 2026, {});
+    expect(repository.createRequest).toHaveBeenCalledTimes(1);
+    expect(created.startDateKey).toBe('2026-07-19');
+  });
+
+  test('rejects past leave dates when payroll for that period is closed', async () => {
+    jest.setSystemTime(new Date('2026-07-19T17:05:00.000Z'));
+    payrollRepository.findRunByPeriod.mockResolvedValue({ status: 'FINALIZED' });
+
+    await expect(service.createRequest({
+      leaveType: 'ANNUAL', portion: 'FULL_DAY', startDateKey: '2026-07-19',
+      endDateKey: '2026-07-19', reason: 'Past date',
+    }, requester)).rejects.toMatchObject({ message: 'Payroll is closed for late leave in 2026-07' });
+    expect(repository.createRequest).not.toHaveBeenCalled();
   });
 
   test('calculates full-day units from working dates and omits rest days', async () => {
@@ -771,8 +809,18 @@ describe('leave service', () => {
   });
 
   test('resolves a transferred requester organization from immutable snapshot IDs', async () => {
+    const assignedStep = { level: 1, approverAccountId: approver.accountId, status: 'PENDING' };
+    profileRepository.listPublicByAccountIds.mockResolvedValue([{
+      accountId: approver.accountId,
+      fullName: 'Leave team leader',
+      employeeCode: 'NV201',
+      status: 'ACTIVE',
+    }]);
     repository.listRequests.mockResolvedValue({
-      items: [pendingRequest(), pendingRequest({ _id: '660000000000000000000011' })],
+      items: [
+        pendingRequest({ approvalChain: [assignedStep] }),
+        pendingRequest({ _id: '660000000000000000000011', approvalChain: [assignedStep] }),
+      ],
       pagination: { page: 1, limit: 20, total: 2 },
     });
 
@@ -789,9 +837,13 @@ describe('leave service', () => {
     expect(organizationPublic.listDepartmentsByIds).toHaveBeenCalledWith([departmentId]);
     expect(organizationPublic.listTeamsByIds).toHaveBeenCalledWith([teamId]);
     expect(organizationPublic.listAccountOrganizationSummaries).not.toHaveBeenCalled();
+    expect(profileRepository.listPublicByAccountIds).toHaveBeenCalledTimes(1);
+    expect(profileRepository.listPublicByAccountIds).toHaveBeenCalledWith([approver.accountId], { includeDeleted: true });
+    expect(result.items[0].approvalChain[0].approver).toEqual({ fullName: 'Leave team leader', employeeCode: 'NV201' });
+    expect(result.items[1].approvalChain[0].approver).toEqual(result.items[0].approvalChain[0].approver);
   });
 
-  test('returns approval capabilities only for a non-self scoped approver and disables terminal actions', async () => {
+  test('shows leave decisions for the current approver and permits the existing global override', async () => {
     const scopedApprover = {
       accountId: approver.accountId,
       permissions: [],
@@ -800,12 +852,20 @@ describe('leave service', () => {
     authPublic.canAccessScope.mockImplementation((_auth, _permission, scope) => (
       scope.scopeType === 'team' && scope.scopeId === teamId
     ));
+    const assignedStep = { level: 1, approverAccountId: scopedApprover.accountId, status: 'PENDING' };
     repository.listRequests.mockResolvedValue({
       items: [
-        pendingRequest({ requesterSnapshot: { ...pendingRequest().requesterSnapshot, accountId } }),
+        pendingRequest({ approvalChain: [assignedStep] }),
         pendingRequest({ _id: '660000000000000000000012', status: 'REJECTED' }),
+        pendingRequest({
+          _id: '660000000000000000000013',
+          approvalChain: [
+            { ...assignedStep, level: 2 },
+            { level: 1, approverAccountId: '660000000000000000000014', status: 'PENDING' },
+          ],
+        }),
       ],
-      pagination: { page: 1, limit: 20, total: 2 },
+      pagination: { page: 1, limit: 20, total: 3 },
     });
 
     const result = await service.listRequests({}, scopedApprover);
@@ -816,6 +876,9 @@ describe('leave service', () => {
     expect(result.items[1].capabilities).toEqual({
       view: true, edit: false, approve: false, reject: false, cancel: false, attach: false, refund: false,
     });
+    expect(result.items[2].capabilities).toMatchObject({ approve: false, reject: false });
+    const globalResult = await service.listRequests({}, approver);
+    expect(globalResult.items[2].capabilities).toMatchObject({ approve: true, reject: true });
   });
 
   test('returns scoped summary counts for the full filtered result set, not the page', async () => {
@@ -843,6 +906,23 @@ describe('leave service', () => {
     expect(repository.listRequests).toHaveBeenCalledWith(expect.objectContaining({
       scopeFilters: [{ 'requesterSnapshot.teamId': teamId }],
     }));
+  });
+
+  test('limits the annual leave balance list to the selected and authorized team', async () => {
+    profileRepository.listIds.mockResolvedValue([{ _id: profileId }]);
+    repository.listBalances.mockResolvedValue([]);
+
+    await service.listBalances({ year: 2026, teamId }, {
+      permissions: [],
+      scopes: [{ scopeType: 'team', scopeId: teamId, permissions: ['HR_LEAVE:READ'] }],
+    });
+
+    expect(profileRepository.listIds).toHaveBeenCalledWith({
+      teamId,
+      scopeFilters: [{ teamId }],
+      profileIds: undefined,
+    });
+    expect(repository.listBalances).toHaveBeenCalledWith({ year: 2026, profileIds: [profileId] });
   });
 
   test('authorizes before returning an already cancelled request', async () => {

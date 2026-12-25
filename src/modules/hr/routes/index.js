@@ -2,8 +2,9 @@ const express = require('express');
 const multer = require('multer');
 const asyncHandler = require('../../../middlewares/asyncHandler');
 const authPublic = require('../../auth/public');
-const { hrPermissions, hrTimePermissions, employeeAvatarReadPermissions } = require('../constants/hr.constants');
+const { hrPermissions, hrTimePermissions, employeeAvatarReadPermissions, leaveAttachmentMaxBytes } = require('../constants/hr.constants');
 const employeeProfileController = require('../controllers/employeeProfile.controller');
+const employeeImportController = require('../controllers/employeeImport.controller');
 const staffProvisioningController = require('../controllers/staffProvisioning.controller');
 const scheduleController = require('../controllers/schedule.controller');
 const attendanceController = require('../controllers/attendance.controller');
@@ -18,6 +19,14 @@ const workspaceController = require('../controllers/workspace.controller');
 
 const router = express.Router();
 const avatarUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+});
+const leaveAttachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: leaveAttachmentMaxBytes, files: 1, fields: 1 },
+});
+const employeeImportUpload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
 });
@@ -136,6 +145,25 @@ router.post(
   asyncHandler(employeeProfileController.createProfile),
 );
 router.get(
+  '/employee-profiles/export',
+  authPublic.authenticate,
+  requireEmployeeRead,
+  asyncHandler(employeeImportController.exportEmployees),
+);
+router.get(
+  '/employee-profiles/import/template',
+  authPublic.authenticate,
+  requireEmployeeWrite,
+  asyncHandler(employeeImportController.downloadTemplate),
+);
+router.post(
+  '/employee-profiles/import',
+  authPublic.authenticate,
+  requireEmployeeWrite,
+  employeeImportUpload.single('file'),
+  asyncHandler(employeeImportController.importEmployees),
+);
+router.get(
   '/employee-profiles/me',
   authPublic.authenticate,
   asyncHandler(employeeProfileController.getMyProfile),
@@ -232,6 +260,7 @@ router.delete('/saturday-rotations/:id', authPublic.authenticate, requireRotatio
 router.get('/attendance', authPublic.authenticate, requireAttendanceRead, asyncHandler(attendanceController.listAttendance));
 router.get('/attendance/month-matrix', authPublic.authenticate, requireAttendanceRead, asyncHandler(attendanceController.listMonthMatrix));
 router.get('/attendance/me', authPublic.authenticate, asyncHandler(attendanceController.listMyAttendance));
+router.get('/attendance/me/summary', authPublic.authenticate, asyncHandler(attendanceController.getMyAttendanceSummary));
 router.post('/attendance/check-in', authPublic.authenticate, requireAttendanceWrite, asyncHandler(attendanceController.checkIn));
 router.post('/attendance/check-out', authPublic.authenticate, requireAttendanceWrite, asyncHandler(attendanceController.checkOut));
 router.post('/attendance/manual', authPublic.authenticate, requireAttendanceManage, asyncHandler(attendanceController.createManualAttendance));
@@ -253,10 +282,19 @@ router.patch('/leave-requests/:requestId', authPublic.authenticate, requireLeave
 router.post('/leave-requests/preview', authPublic.authenticate, requireLeaveWrite, asyncHandler(leaveController.previewRequest));
 router.get('/leave-requests/me', authPublic.authenticate, asyncHandler(leaveController.listMyRequests));
 router.post('/leave-requests/:requestId/approve', authPublic.authenticate, requireLeaveDecision, asyncHandler(leaveController.approveRequest));
+router.post('/leave-requests/:requestId/request-changes', authPublic.authenticate, requireLeaveDecision, asyncHandler(leaveController.requestChanges));
 router.post('/leave-requests/:requestId/reject', authPublic.authenticate, requireLeaveDecision, asyncHandler(leaveController.rejectRequest));
 router.post('/leave-requests/:requestId/refund', authPublic.authenticate, requireLeaveApprove, asyncHandler(leaveController.refundRequest));
 router.post('/leave-requests/:requestId/cancel', authPublic.authenticate, requireLeaveWriteOrApprove, asyncHandler(leaveController.cancelRequest));
 router.post('/leave-requests/:requestId/attachments', authPublic.authenticate, requireLeaveWrite, asyncHandler(leaveController.attachReferences));
+router.post(
+  '/leave-requests/:requestId/attachments/upload',
+  authPublic.authenticate,
+  requireLeaveWrite,
+  leaveAttachmentUpload.single('file'),
+  asyncHandler(leaveController.uploadAttachment),
+);
+router.get('/leave-requests/:requestId/attachments/:mediaId', authPublic.authenticate, asyncHandler(leaveController.downloadAttachment));
 
 router.get('/overtime-requests', authPublic.authenticate, requireOvertimeRead, asyncHandler(overtimeController.listRequests));
 router.post('/overtime-requests', authPublic.authenticate, requireOvertimeWrite, asyncHandler(overtimeController.createRequest));

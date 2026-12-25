@@ -127,6 +127,27 @@ describe('admin auth DTOs', () => {
     });
   });
 
+  test('keeps overlapping role and direct grants and excludes replaced sources', () => {
+    const grant = {
+      assignmentId: 'a', roleId: 'r', roles: ['SELLER'], scopeType: 'global',
+      permissions: ['ORDERS:READ'], effectivePermissionIds: ['p'],
+      inheritedPermissionIds: ['p'], customPermissionIds: ['p'],
+    };
+    const result = toAccountAdminDto({
+      account: { _id: 'account' },
+      permissionDocs: [{ _id: 'p', code: 'orders:read' }],
+      roleDocs: [{ _id: 'r', name: 'Seller' }],
+      scopes: [grant, { ...grant, assignmentId: 'b', scopeType: 'team', scopeName: 'East',
+        isPermissionOverridden: true, overridePermissionIds: ['p'] }],
+    });
+    expect(result.permissionDetails).toHaveLength(1);
+    expect(result.permissionDetails[0].sources).toMatchObject([
+      { type: 'role', roleName: 'Seller', scopeType: 'global' },
+      { type: 'custom', scopeType: 'global' },
+      { type: 'override', scopeName: 'East' },
+    ]);
+  });
+
   test('account admin DTO exposes effective roles and permissions across scopes', () => {
     const result = toAccountAdminDto({
       account: {

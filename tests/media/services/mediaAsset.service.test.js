@@ -113,6 +113,34 @@ describe('mediaAsset.service', () => {
     await fs.promises.rm(root, { recursive: true, force: true });
   });
 
+  test('stores and reads an employee avatar privately with Cloudinary configured in development', async () => {
+    const restoreEnv = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      APP_ENV: 'development',
+      OUTBOUND_MODE: 'blocked',
+      MEDIA_STORAGE_PROVIDER: 'cloudinary',
+    });
+    const bytes = Buffer.from('employee avatar bytes');
+
+    try {
+      const asset = await service.storeAsset({
+        stream: Readable.from([bytes]),
+        filename: 'avatar.png',
+        mimeType: 'image/png',
+        metadata: { source: 'HR_AVATAR' },
+      });
+      repository.findById.mockResolvedValue(asset);
+
+      expect(asset).toMatchObject({ provider: 'local', metadata: { source: 'HR_AVATAR', privateStorage: true } });
+      await expect(service.withAssetLocalReadFile(
+        asset._id, ({ localPath }) => fs.promises.readFile(localPath), { allowDevelopmentAvatar: true },
+      )).resolves.toEqual(bytes);
+      await expect(service.getPublicDownloadUrl(asset._id)).rejects.toMatchObject({ statusCode: 403 });
+    } finally {
+      restoreEnv.restore();
+    }
+  });
+
   test.each([
     ['chat.png', 'image/png', 12, 'cloudinary'],
     ['chat.pdf', 'application/pdf', 10 * 1024 * 1024 + 1, 'wasabi'],

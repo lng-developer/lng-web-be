@@ -11,14 +11,16 @@ function sanitizeInputSnapshot(snapshot, includePayrollSettings) {
   return rest;
 }
 
-function toPayrollResultDto(result, capabilities, { teamName = null, departmentName = null, includePayrollSettings = true, summaryOnly = false } = {}) {
+function toPayrollResultDto(result, capabilities, { teamName = null, departmentName = null, includePayrollSettings = true, summaryOnly = false, payslip = null } = {}) {
   if (!result) return null;
+  const snapshotPayslip = result.inputSnapshot?.payrollSettings?.payslip || null;
   return {
     id: toId(result),
     payrollRunId: toId(result.payrollRunId),
     profileId: toId(result.profileId),
     employee: result.employeeSnapshot ? { ...result.employeeSnapshot, teamName, departmentName } : null,
     company: result.inputSnapshot?.payrollSettings?.company || null,
+    payslip: snapshotPayslip?.arrearsPeriod ? snapshotPayslip : (payslip || snapshotPayslip || null),
     formulaVersion: result.formulaVersion,
     inputSnapshot: summaryOnly ? null : sanitizeInputSnapshot(result.inputSnapshot, includePayrollSettings),
     baseSalary: result.inputSnapshot?.compensation?.baseSalary ?? 0,

@@ -11,7 +11,7 @@ const { hrPermissions } = require('../constants/hr.constants');
 const { toPayrollResultDto, toPayrollRunDto, toShadowPayrollDto } = require('../dtos/payroll.dto');
 const profileRepository = require('../repositories/employeeProfile.repository');
 const repository = require('../repositories/payroll.repository');
-const { calculatePayrollResult } = require('./payrollCalculation.service');
+const { calculatePayrollResult, calculateStandardWorkDays, rotationOffDateKeys } = require('./payrollCalculation.service');
 const payrollConfigService = require('./payrollConfig.service');
 
 function appError(message, statusCode, code) {
@@ -53,24 +53,6 @@ function groupByProfile(records) {
     groups.get(profileId).push(record);
   }
   return groups;
-}
-
-function standardWorkDays(year, month, profileId, rotations) {
-  const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  let count = 0;
-  for (let day = 1; day <= days; day += 1) {
-    if (new Date(Date.UTC(year, month - 1, day)).getUTCDay() !== 0) count += 1;
-  }
-  const offDates = new Set((rotations || []).filter((rotation) => (
-    (rotation.employeeProfileIds || []).some((id) => toId(id) === profileId)
-  )).map((rotation) => rotation.workDateKey));
-  return count - offDates.size;
-}
-
-function rotationOffDateKeys(profileId, rotations) {
-  return (rotations || []).filter((rotation) => (
-    (rotation.employeeProfileIds || []).some((id) => toId(id) === profileId)
-  )).map((rotation) => rotation.workDateKey);
 }
 
 function globalAction(auth, code) {
@@ -127,12 +109,15 @@ function calculateResults(inputs, month, year, settings) {
   const adjustments = groupByProfile(inputs.adjustments);
   return inputs.profiles.map((profile) => {
     const profileId = toId(profile);
+    const { standardWorkDays, offSaturdayDates } = calculateStandardWorkDays(
+      year, month, rotationOffDateKeys(profileId, inputs.rotations),
+    );
     return calculatePayrollResult({
       month,
       year,
       profile,
-      standardWorkDays: standardWorkDays(year, month, profileId, inputs.rotations),
-      rotationOffDateKeys: rotationOffDateKeys(profileId, inputs.rotations),
+      standardWorkDays,
+      rotationOffDateKeys: offSaturdayDates,
       attendance: attendance.get(profileId) || [],
       approvedLeave: leave.get(profileId) || [],
       approvedOvertime: overtime.get(profileId) || [],
@@ -246,13 +231,17 @@ async function getPayrollRun(payrollRunId, authContext = {}) {
 
 async function listMyPayrollResults(query = {}, authContext = {}) {
   if (!authContext.accountId) throw appError('Forbidden', httpStatus.FORBIDDEN, errorCodes.AUTHORIZATION_ERROR);
-  const result = await repository.listResultsForAccount(authContext.accountId, query);
+  const [result, currentSettings] = await Promise.all([
+    repository.listResultsForAccount(authContext.accountId, query),
+    payrollConfigService.getPayrollSettings(),
+  ]);
   const { teamNamesById, departmentNamesById } = await organizationNamesForResults(result.items);
   return {
     items: result.items.map((item) => toPayrollResultDto(item, { markPaid: false }, {
       teamName: teamNamesById.get(toId(item.employeeSnapshot?.teamId)) || null,
       departmentName: departmentNamesById.get(toId(item.employeeSnapshot?.departmentId)) || null,
       includePayrollSettings: false,
+      payslip: currentSettings?.payslip || null,
     })),
     pagination: result.pagination,
   };
@@ -306,11 +295,14 @@ async function listPayrollResults(query = {}, authContext = {}) {
     };
     return empty;
   }
-  const result = await repository.listResultRegister(
-    { ...query, payrollRunId: toId(run) },
-    profileIds,
-    summaryProfileIds,
-  );
+  const [result, currentSettings] = await Promise.all([
+    repository.listResultRegister(
+      { ...query, payrollRunId: toId(run) },
+      profileIds,
+      summaryProfileIds,
+    ),
+    payrollConfigService.getPayrollSettings(),
+  ]);
   const { teamNamesById, departmentNamesById } = await organizationNamesForResults(result.items);
   const response = {
     items: result.items.map((item) => toPayrollResultDto(item, {
@@ -320,6 +312,7 @@ async function listPayrollResults(query = {}, authContext = {}) {
       departmentName: departmentNamesById.get(toId(item.employeeSnapshot?.departmentId)) || null,
       includePayrollSettings: !authContext.actionRbac || globalAction(authContext, 'HR_PAYROLL_SETTINGS:READ'),
       summaryOnly: authContext.actionRbac,
+      payslip: currentSettings?.payslip || null,
     })),
     summary: result.summary,
     pagination: result.pagination,

@@ -88,7 +88,7 @@ function buildHistory(task = {}, submissions = []) {
     { action: 'Created', at: task.createdAt || null },
     { action: 'Assigned', at: task.assignedAt || null },
     { action: 'Started', at: task.startedAt || null },
-    { action: 'Cancelled', at: task.cancelledAt || null },
+    { action: 'Cancelled', at: task.cancelledAt || null, reason: task.cancelReason || null },
   ];
 
   submissions.forEach((submission) => {
@@ -111,6 +111,7 @@ function toSubmissionDto(submission = {}, assetsById = {}, scoresBySubmissionId 
   return {
     id: submissionId,
     version: submission.version || null,
+    approvedAsSet: Boolean(submission.approvedAssetId && submission.outputs?.length),
     status: submission.status || null,
     assetIds,
     assets: assetIds.map((assetId) => toAssetDto(assetsById[assetId])).filter(Boolean),
@@ -136,7 +137,8 @@ function toIdeaDto(task, { profiles, teams, assets, detail, allowedActions, read
   const references = (task.referenceAssetIds || []).map(toId);
   const asset = id => toAssetDto(assets[toId(id)]);
   const submissions = (task.submissions || []).map(submission => {
-    const visible = readWork || submission.status === 'APPROVED';
+    const visible = readWork || submission.status === 'APPROVED'
+      || (submission.status === 'SUBMITTED' && allowedActions.includes('APPROVE'));
     const dto = toSubmissionDto(visible ? submission : { ...submission, assetIds: [], note: null }, assets);
     return {
       ...dto,
@@ -146,10 +148,11 @@ function toIdeaDto(task, { profiles, teams, assets, detail, allowedActions, read
     };
   });
   return {
-    id: toId(task), taskType: task.taskType, ideaScope: task.ideaScope, revision: task.revision,
+    id: toId(task), taskType: task.taskType, revision: task.revision,
     salesChannelCode: task.salesChannelCode || null,
     title: task.title, brief: task.brief, status: task.status, priority: task.priority,
-    createdAt: task.createdAt, updatedAt: task.updatedAt, dueAt: task.dueAt || null,
+    difficulty: task.difficulty || 'NORMAL',
+    createdAt: task.createdAt, updatedAt: task.updatedAt, dueAt: task.dueAt || null, submittedAt: task.submittedAt || null,
     ownerTeamId: toId(task.ownerTeamId), ownerTeamName: teams[toId(task.ownerTeamId)]?.name || null,
     designTeamId: toId(task.designTeamId), designTeamName: teams[toId(task.designTeamId)]?.name || null,
     productTypeGroupId: toId(task.productTypeGroupId), productTypeName: task.productTypeName || null,
@@ -170,6 +173,7 @@ function toIdeaDto(task, { profiles, teams, assets, detail, allowedActions, read
 }
 
 function toDesignTaskDto(task, {
+  actionsFor,
   assetsById = {},
   detail = false,
   table = false,
@@ -233,6 +237,8 @@ function toDesignTaskDto(task, {
   const dto = {
     id: toId(task._id || task.id),
     taskType: task.taskType,
+    allowedActions: actionsFor?.(task) || [],
+    cancelReason: task.cancelReason || null,
     status: task.status,
     priority: task.priority || designTaskPriorities.NORMAL,
     listing: listing ? {
@@ -323,6 +329,7 @@ function toDesignTaskDto(task, {
   if (task.taskType === 'PSD_TEMPLATE' && scaleFileSummary) dto.scaleFileSummary = scaleFileSummary;
   if (workbench) {
     return {
+      allowedActions: dto.allowedActions, expectedOutputs: dto.expectedOutputs,
       id: dto.id, taskType: dto.taskType, status: dto.status, priority: dto.priority,
       createdAt: dto.createdAt, brief: dto.brief, listing: dto.listing, shop: dto.shop,
       assignedDesignerId, assignedDesigner: dto.assignedDesigner, requestedBy: dto.requestedBy,
@@ -331,6 +338,7 @@ function toDesignTaskDto(task, {
       latestSubmission: dto.latestSubmission && {
         submittedByMe: Boolean(viewerId) && dto.latestSubmission.submittedBy === String(viewerId),
         note: dto.latestSubmission.note,
+        approvedAsSet: dto.latestSubmission.approvedAsSet,
         approvedAssetId: dto.latestSubmission.approvedAssetId,
         assets: dto.latestSubmission.assets,
       },

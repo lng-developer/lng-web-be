@@ -2,6 +2,9 @@ const designPermissions = Object.freeze({
   READ: 'DESIGN:READ',
   WRITE: 'DESIGN:WRITE',
   WORK: 'DESIGN:WORK',
+  ASSIGN: 'DESIGN:ASSIGN',
+  SELF_ASSIGN: 'DESIGN:SELF_ASSIGN',
+  CANCEL: 'DESIGN:CANCEL',
   REVIEW: 'DESIGN:REVIEW',
   PSD_REQUEST: 'DESIGN:PSD_REQUEST',
   IDEA_REQUEST: 'DESIGN:IDEA_REQUEST',
@@ -51,6 +54,12 @@ const designTaskPriorities = Object.freeze({
   URGENT: 'URGENT',
 });
 
+const designTaskDifficulties = Object.freeze({
+  NORMAL: 'NORMAL',
+  HARD: 'HARD',
+  SPECIAL: 'SPECIAL',
+});
+
 const activeDesignTaskStatuses = Object.freeze([
   designTaskStatuses.REQUESTED,
   designTaskStatuses.OPEN,
@@ -79,6 +88,7 @@ module.exports = {
   designScoreStatuses,
   designPermissions,
   designTaskOutputTypes,
+  designTaskDifficulties,
   designTaskPriorities,
   designTaskSubmissionStatuses,
   designTaskStatuses,

@@ -12,6 +12,7 @@ const payrollRepository = require('../repositories/payroll.repository');
 const { toPayrollResultDto } = require('../dtos/payroll.dto');
 const attendanceService = require('./attendance.service');
 const profileService = require('./employeeProfile.service');
+const { loadLeaveReviews } = require('./leaveReview.service');
 const leaveService = require('./leave.service');
 const overtimeService = require('./overtime.service');
 const scheduleService = require('./schedule.service');
@@ -101,11 +102,19 @@ async function getMyWorkspace({ dateKey, year, month, announcementId }, authCont
     read('PAYROLL') ? payrollRepository.listResultsForAccount(authContext.accountId, { limit: 1 }) : emptyPage(),
     read('ANNOUNCEMENTS') ? announcementRepository.list({ filter: announcementFilter, limit: 5 }) : emptyPage(),
   ]);
+  const requestedLeaves = leaveRequests.items || [];
+  const leaveReviews = await loadLeaveReviews(requestedLeaves);
+  const effectiveLeaves = requestedLeaves.map((request) => {
+    const review = leaveReviews.get(toId(request));
+    return review ? { ...request, status: review.status } : request;
+  });
   const attendanceByDate = new Map((monthlyAttendance.items || []).map((item) => [item.workDateKey, item]));
   const calendar = schedule.map((day) => ({
     ...day,
     attendance: attendanceByDate.get(day.workDateKey) || null,
-    leave: (leaveRequests.items || []).filter((item) => item.startDateKey <= day.workDateKey && item.endDateKey >= day.workDateKey),
+    leave: effectiveLeaves.filter((item) => item.reviewedParts?.length && item.workingDateKeys?.length
+      ? item.workingDateKeys.includes(day.workDateKey)
+      : item.startDateKey <= day.workDateKey && item.endDateKey >= day.workDateKey),
     overtime: (overtimeRequests.items || []).filter((item) => item.workDateKey === day.workDateKey),
   }));
   return {
@@ -114,7 +123,7 @@ async function getMyWorkspace({ dateKey, year, month, announcementId }, authCont
     today: { schedule: schedule.find((item) => item.workDateKey === dateKey) || null, attendance: attendance || null },
     schedule,
     calendar,
-    leave: { balances, availableUnits: balances.reduce((sum, item) => sum + (item.availableUnits || 0), 0), requests: leaveRequests.items || [] },
+    leave: { balances, availableUnits: balances.reduce((sum, item) => sum + (item.availableUnits || 0), 0), requests: effectiveLeaves },
     overtime: { requests: overtimeRequests.items || [] },
     latestPayroll: authContext.actionRbac
       ? toPayrollResultDto(payroll.items?.[0], undefined, { includePayrollSettings: false })

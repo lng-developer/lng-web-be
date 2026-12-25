@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const {
   activeDesignTaskStatuses,
   ideaOutputKinds,
+  designTaskDifficulties,
   designTaskPriorities,
   designTaskSubmissionStatuses,
   designTaskStatuses,
@@ -170,6 +171,11 @@ const designTaskSchema = new Schema({
   productTypeName: { type: String, trim: true },
   referenceLink: { type: String, trim: true },
   dueAt: Date,
+  difficulty: {
+    type: String,
+    enum: Object.values(designTaskDifficulties),
+    default() { return isTeamIdea.call(this) ? designTaskDifficulties.NORMAL : undefined; },
+  },
   cancelReason: String,
   requestedOutputs: {
     type: [{ type: String, enum: ideaOutputKinds }],
@@ -321,6 +327,7 @@ const designTaskSchema = new Schema({
     type: Date,
     default: null,
   },
+  reviewLockUntil: Date,
   approvedBy: {
     type: Schema.Types.ObjectId,
     default: null,

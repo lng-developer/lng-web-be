@@ -10,7 +10,7 @@ const {
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 
-const SORT_FIELDS = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status']);
+const SORT_FIELDS = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status', 'dueAt', 'difficulty']);
 const pendingIdeaPages = new Map();
 
 function emptyFilter() {
@@ -65,7 +65,7 @@ function ideaAccessFilter(scope = {}) {
   if (scope.designTeamIds?.length) grants.push({ designTeamId: { $in: scope.designTeamIds.map(toObjectId) } });
   if (scope.workerId && scope.workerTeamIds?.length) grants.push({
     designTeamId: { $in: scope.workerTeamIds.map(toObjectId) },
-    $or: [{ assignedDesignerId: toObjectId(scope.workerId) }, { assignedDesignerId: null, status: 'REQUESTED' }],
+    assignedDesignerId: toObjectId(scope.workerId),
   });
   return grants.length ? { $and: [{ $or: grants }] } : emptyFilter();
 }
@@ -90,6 +90,9 @@ function buildFilter(query = {}) {
   }
   if (query.taskType) filter.taskType = query.taskType;
   if (query.priority) filter.priority = query.priority;
+  if (query.difficulty) {
+    filter.difficulty = query.difficulty === 'NORMAL' ? { $in: ['NORMAL', null] } : query.difficulty;
+  }
   if (query.psdStatus) filter['listingSnapshot.psdStatus'] = query.psdStatus;
   if (query.asin) filter['listingSnapshot.asin'] = query.asin;
   if (query.asins) filter['listingSnapshot.asin'] = { $in: query.asin ? query.asins.filter((asin) => asin === query.asin) : query.asins };
@@ -105,6 +108,10 @@ function buildFilter(query = {}) {
     if (!query.shopIds.length) return emptyFilter();
     filter.shopId = { $in: query.shopIds.map(toObjectId) };
   }
+  if (query.claimableBy) (filter.$and ??= []).push({ $or: [
+    { assignedDesignerId: toObjectId(query.claimableBy) },
+    { assignedDesignerId: null, status: { $in: [designTaskStatuses.REQUESTED, designTaskStatuses.OPEN] } },
+  ] });
   if (query.assignedDesignerId) filter.assignedDesignerId = toObjectId(query.assignedDesignerId);
   if (query.assignedDesignerIds) {
     if (!query.assignedDesignerIds.length) return emptyFilter();
@@ -166,10 +173,6 @@ async function findById(taskId) {
   return DesignTask.findById(taskId).lean();
 }
 
-async function deleteById(taskId) {
-  return DesignTask.findByIdAndDelete(taskId).lean();
-}
-
 async function findActiveByListingAndType(listingId, taskType) {
   return DesignTask.findOne({
     listingId,
@@ -220,6 +223,7 @@ async function findCancelableAutoRequestedPsdTasksByListing(listingId) {
 const submissions = { $ifNull: ['$submissions', []] };
 const hasSubmissions = { $gt: [{ $size: submissions }, 0] };
 const workbenchProjection = {
+  submittedBy: 1, startedAt: 1, expectedOutputs: 1,
   taskType: 1, status: 1, priority: 1, listingId: 1, targetListingId: 1, shopId: 1,
   assignedDesignerId: 1, requestedByAccountId: 1, createdAt: 1, updatedAt: 1, approvedAssetId: 1,
   'listingSnapshot.sku': 1, 'listingSnapshot.title': 1, 'listingSnapshot.salesChannelCode': 1,
@@ -240,7 +244,7 @@ const workbenchProjection = {
       ] }, '$$this', '$$value'] },
     } } },
     in: { $cond: ['$$latest', [{
-      version: '$$latest.version', assetIds: '$$latest.assetIds', status: '$$latest.status',
+      version: '$$latest.version', outputs: '$$latest.outputs', assetIds: '$$latest.assetIds', status: '$$latest.status',
       approvedAssetId: '$$latest.approvedAssetId', note: '$$latest.note', submittedBy: '$$latest.submittedBy',
     }], []] },
   } },
@@ -250,15 +254,32 @@ async function list(query = {}, { paginate = true, maxLimit = 100 } = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit });
   const filter = buildFilter(query);
   const urgency = query.sortBy === 'urgency';
+  const dueSort = query.sortBy === 'dueAt';
+  const difficultySort = query.sortBy === 'difficulty';
+  const direction = query.sortOrder === 'asc' ? 1 : -1;
+  const computedSort = urgency || dueSort || difficultySort;
   const workbench = query.view === 'workbench';
-  const readPage = (fields = workbench ? workbenchProjection : undefined) => urgency || workbench ? DesignTask.aggregate([
+  const sortStages = urgency
+    ? [
+      { $set: { queueClosed: { $cond: [{ $in: ['$status', ['APPROVED', 'CANCELLED']] }, 1, 0] }, queuePriority: { $indexOfArray: [['URGENT', 'HIGH', 'NORMAL', 'LOW'], { $ifNull: ['$priority', 'NORMAL'] }] } } },
+      { $sort: { queueClosed: 1, queuePriority: 1, createdAt: 1, _id: 1 } },
+    ]
+    : dueSort
+      ? [
+        { $set: { sortMissing: { $cond: [{ $eq: [{ $ifNull: ['$dueAt', null] }, null] }, 1, 0] } } },
+        { $sort: { sortMissing: 1, dueAt: direction, createdAt: -1, _id: -1 } },
+      ]
+      : difficultySort
+        ? [
+          { $set: { sortRank: { $indexOfArray: [['NORMAL', 'HARD', 'SPECIAL'], { $ifNull: ['$difficulty', 'NORMAL'] }] } } },
+          { $sort: { sortRank: direction, createdAt: -1, _id: -1 } },
+        ]
+        : [{ $sort: buildSort(query) }];
+  const readPage = (fields = workbench ? workbenchProjection : undefined) => computedSort || workbench ? DesignTask.aggregate([
       { $match: filter },
-      ...(urgency ? [
-        { $set: { queueClosed: { $cond: [{ $in: ['$status', ['APPROVED', 'CANCELLED']] }, 1, 0] }, queuePriority: { $indexOfArray: [['URGENT', 'HIGH', 'NORMAL', 'LOW'], { $ifNull: ['$priority', 'NORMAL'] }] } } },
-        { $sort: { queueClosed: 1, queuePriority: 1, createdAt: 1, _id: 1 } },
-      ] : [{ $sort: buildSort(query) }]),
+      ...sortStages,
       ...(paginate ? [{ $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }] : []),
-      ...(fields ? [{ $project: fields }] : [{ $unset: ['queueClosed', 'queuePriority'] }]),
+      ...(fields ? [{ $project: fields }] : [{ $unset: ['queueClosed', 'queuePriority', 'sortMissing', 'sortRank'] }]),
     ]) : (fields ? DesignTask.find(filter, fields) : DesignTask.find(filter))
       .sort(buildSort(query))
       .skip(paginate ? getPaginationOffset({ page, limit }) : 0)
@@ -269,7 +290,7 @@ async function list(query = {}, { paginate = true, maxLimit = 100 } = {}) {
       readLargePage(paginate ? limit : 0, readPage, ids => {
         const scoped = { $and: [filter, { _id: { $in: ids } }] };
         if (workbench) return DesignTask.aggregate([{ $match: scoped }, { $project: workbenchProjection }]);
-        return urgency ? DesignTask.aggregate([{ $match: scoped }]) : DesignTask.find(scoped).lean();
+        return computedSort ? DesignTask.aggregate([{ $match: scoped }]) : DesignTask.find(scoped).lean();
       }),
       DesignTask.countDocuments(filter),
       query.batchSearch && DesignTask.aggregate([{ $match: filter }, ...matchStages(query.batchSearch)]),
@@ -278,7 +299,9 @@ async function list(query = {}, { paginate = true, maxLimit = 100 } = {}) {
   }
 
   if (!paginate || query.taskType !== designTaskTypes.IDEA) return read();
-  const key = mongoose.mongo.BSON.EJSON.stringify({ filter, sort: buildSort(query), urgency, workbench, page, limit });
+  const key = mongoose.mongo.BSON.EJSON.stringify({
+    filter, sort: buildSort(query), sortBy: query.sortBy || null, sortOrder: query.sortOrder || null, urgency, workbench, page, limit,
+  });
   return shareInFlight(pendingIdeaPages, key, read);
 }
 
@@ -637,7 +660,6 @@ module.exports = {
   buildSort,
   countActiveByDesigner,
   create,
-  deleteById,
   findActiveByListingAndType,
   findActiveByListingVariantAndType,
   findActiveListingIdsByType,

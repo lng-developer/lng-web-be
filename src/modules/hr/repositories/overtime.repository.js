@@ -28,10 +28,11 @@ async function updatePendingRequest(requestId, accountId, patch) {
   ).lean();
 }
 
-function buildFilter({ requestId, dateFrom, dateTo, profileId, scopeFilters, status } = {}) {
+function buildFilter({ requestId, dateFrom, dateTo, profileId, scopeFilters, status, teamId } = {}) {
   const filter = {};
   if (requestId) filter._id = requestId;
   if (profileId) filter.profileId = profileId;
+  if (teamId) filter['requesterSnapshot.teamId'] = teamId;
   if (status) filter.status = status;
   if (dateFrom || dateTo) {
     filter.workDateKey = {};

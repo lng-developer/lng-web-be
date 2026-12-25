@@ -12,6 +12,7 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { normalizeSearchTerm } = require('../../../shared/utils/search');
 const authPublic = require('../../auth/public');
+const privateAssetOwnerTypes = require('../constants/privateAssetOwnerTypes');
 const repository = require('../repositories/mediaAsset.repository');
 const wasabi = require('./wasabiStorage.service');
 
@@ -286,7 +287,8 @@ async function storeAsset({
 
   const originalFilename = sanitizeFilename(filename);
   const privateIdea = isIdeaAsset({ assetPurpose });
-  const storeDirectUploadLocally = process.env.APP_ENV === 'development' && (privateIdea || metadata.source === 'MEDIA_UPLOAD');
+  const storeDirectUploadLocally = process.env.APP_ENV === 'development'
+    && (privateIdea || ['MEDIA_UPLOAD', 'HR_AVATAR'].includes(metadata.source));
 
   const isScaledOutput = ownerType === 'PRODUCTION_TASK';
   const isOverCloudinaryLimit = Number(maxBytes) > 10 * 1024 * 1024;
@@ -577,7 +579,7 @@ async function assertAssetReadAccess(asset, authContext = {}) {
   // Older PSD uploads carry no owner or shop. Only the approved task can establish scope.
   const unboundPsd = !ownerType && !asset.ownerId && !asset.shopId && asset.assetPurpose === 'PSD_TEMPLATE'
     && asset.uploadStatus === 'READY' && !asset.discardedAt && !asset.isDiscarded;
-  if (ownerType === 'EXTERNAL_ORDER_IMPORT') {
+  if (privateAssetOwnerTypes.includes(ownerType)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   if (authContext.actionRbac && ['MEDIA:READ', 'MEDIA:DOWNLOAD'].includes(authContext.actionPolicy)) {
@@ -696,7 +698,7 @@ async function getAuthorizedDownloadUrl(assetId, authContext, options = {}) {
 
 async function getPublicAssetUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
-  if (asset.ownerType === 'EXTERNAL_ORDER_IMPORT' || isIdeaAsset(asset)) return null;
+  if (privateAssetOwnerTypes.includes(asset.ownerType) || isIdeaAsset(asset)) return null;
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
   if (asset.provider === 'cloudinary') return asset.secureUrl || null;
   if (asset.provider === 'wasabi') {
@@ -725,7 +727,9 @@ async function getPublicDownloadUrl(assetId, options = {}) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   if (!asset || asset.isDiscarded) return null;
-  if (isIdeaAsset(asset) || asset.metadata?.privateStorage) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  if (isIdeaAsset(asset) || asset.metadata?.privateStorage || privateAssetOwnerTypes.includes(asset.ownerType)) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   if (asset.uploadStatus && asset.uploadStatus !== 'READY') return null;
   if (asset.provider === 'cloudinary') return asset.secureUrl || null;
   if (asset.provider === 'wasabi') {
@@ -751,7 +755,7 @@ async function getAssetsByIds(assetIds = [], { summary = false } = {}) {
   const ids = [...new Set((assetIds || []).filter(Boolean).map(String))];
   if (!ids.length) return [];
   if (summary) return repository.findSummariesByIds(ids);
-  return (await repository.findByIds(ids)).filter((asset) => asset.ownerType !== 'EXTERNAL_ORDER_IMPORT');
+  return (await repository.findByIds(ids)).filter((asset) => !privateAssetOwnerTypes.includes(asset.ownerType));
 }
 
 async function findAssetsByProviderAssetIds(provider, providerAssetIds = []) {
@@ -831,7 +835,7 @@ async function readAssetBuffer(assetId) {
 
 async function assertMediaAssetExists(assetId) {
   const mediaAsset = await repository.findById(assetId);
-  if (!mediaAsset || mediaAsset.ownerType === 'EXTERNAL_ORDER_IMPORT' || isIdeaAsset(mediaAsset)) {
+  if (!mediaAsset || privateAssetOwnerTypes.includes(mediaAsset.ownerType) || isIdeaAsset(mediaAsset)) {
     throw new AppError('Media asset not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
   return mediaAsset;

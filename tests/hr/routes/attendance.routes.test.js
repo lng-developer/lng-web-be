@@ -36,6 +36,7 @@ jest.mock('../../../src/modules/hr/services/attendance.service', () => ({
   adjustAttendance: jest.fn(),
   checkIn: jest.fn(),
   checkOut: jest.fn(),
+  getMyAttendanceSummary: jest.fn(),
   listAttendance: jest.fn(),
   listMonthMatrix: jest.fn(),
 }));
@@ -82,6 +83,49 @@ function request(server, { method, path, headers = {}, body }) {
 
 describe('attendance routes', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  test('returns a monthly summary for the signed-in employee', async () => {
+    const auth = { accountId: 'a1', permissions: [] };
+    const summary = { payableWorkDays: 2.5, approvedOvertimeMinutes: 90, annualLeaveDays: 3.5 };
+    service.getMyAttendanceSummary.mockResolvedValue(summary);
+
+    const response = await request(createServer(), {
+      method: 'GET',
+      path: '/attendance/me/summary?month=7&year=2026',
+      headers: { 'X-Auth-Context': JSON.stringify(auth) },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body.data).toEqual(summary);
+    expect(service.getMyAttendanceSummary).toHaveBeenCalledWith({ month: 7, year: 2026 }, auth);
+  });
+
+  test.each(['month=13&year=2026', 'month=7&year=2026&profileId=660000000000000000000001'])(
+    'rejects an invalid self summary scope or period (%s)',
+    async (query) => {
+      const response = await request(createServer(), { method: 'GET', path: `/attendance/me/summary?${query}` });
+
+      expect(response.statusCode).toBe(400);
+      expect(service.getMyAttendanceSummary).not.toHaveBeenCalled();
+    },
+  );
+
+  test('takes a dashboard exception and date only through the existing attendance read gate', async () => {
+    const path = '/attendance?dateFrom=2026-07-18&dateTo=2026-07-18&exception=MISSING_CHECK_OUT';
+    const auth = { permissions: [], scopes: [{ scopeType: 'team', scopeId: 'team-1', permissions: ['HR_ATTENDANCE:READ'] }] };
+    service.listAttendance.mockResolvedValue({ items: [], pagination: { page: 1, limit: 20, total: 0 } });
+
+    expect((await request(createServer(), { method: 'GET', path })).statusCode).toBe(403);
+    const response = await request(createServer(), {
+      method: 'GET', path, headers: { 'X-Auth-Context': JSON.stringify(auth) },
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(service.listAttendance).toHaveBeenCalledTimes(1);
+    expect(service.listAttendance).toHaveBeenCalledWith({
+      dateFrom: '2026-07-18', dateTo: '2026-07-18', exception: 'MISSING_CHECK_OUT',
+    }, auth);
+  });
 
   test('self check-in never accepts a target profile id', async () => {
     const response = await request(createServer(), {
@@ -174,12 +218,12 @@ describe('attendance routes', () => {
     );
   });
 
-  test('allows a team-scoped attendance reader to reach the scoped list service', async () => {
+  test('forwards the selected team for a scoped attendance reader', async () => {
     service.listAttendance.mockResolvedValue({ items: [], pagination: { page: 1, limit: 20, total: 0 } });
 
     const response = await request(createServer(), {
       method: 'GET',
-      path: '/attendance?status=PRESENT',
+      path: '/attendance?status=PRESENT&teamId=660000000000000000000004',
       headers: {
         'X-Auth-Context': JSON.stringify({
           accountId: 'm1',
@@ -191,7 +235,7 @@ describe('attendance routes', () => {
 
     expect(response.statusCode).toBe(200);
     expect(service.listAttendance).toHaveBeenCalledWith(
-      { status: 'PRESENT' },
+      { status: 'PRESENT', teamId: '660000000000000000000004' },
       expect.objectContaining({ scopes: expect.any(Array) }),
     );
   });

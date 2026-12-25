@@ -20,6 +20,7 @@ const {
 const repository = require('../repositories/employeeProfile.repository');
 
 const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+const employeeDetailPermissions = [hrPermissions.EMPLOYEE_READ, hrPermissions.EMPLOYEE_WRITE];
 const selfProfileDuplicateRetryDelaysMs = [0, 25, 75];
 const avatarTypes = new Map([
   ['image/jpeg', new Set(['.jpg', '.jpeg'])],
@@ -382,8 +383,7 @@ async function listProfiles(query = {}, authContext = {}) {
     authContext = authPublic.projectAction(authContext, 'HR_EMPLOYEES:LIST+HR_EMPLOYEES:LIST_DELETED', [hrPermissions.EMPLOYEE_READ]);
   }
   const permissions = [
-    hrPermissions.EMPLOYEE_READ,
-    hrPermissions.EMPLOYEE_WRITE,
+    ...employeeDetailPermissions,
     hrPermissions.CALENDAR_READ,
     hrPermissions.CALENDAR_WRITE,
     hrTimePermissions.SCHEDULE_READ,
@@ -400,6 +400,9 @@ async function listProfiles(query = {}, authContext = {}) {
   return toPaginatedEmployeeProfileDto(result, (profile) => ({
     ...organizationOptions(profile, organizationsByAccountId),
     capabilities: profileCapabilities(profile, authContext),
+    includeDirectoryDetails: query.includeDirectoryDetails === true
+      && !profile.isDeleted
+      && canAccessProfile(authContext, profile, employeeDetailPermissions),
   }));
 }
 
@@ -412,7 +415,7 @@ async function getProfile(profileId, authContext = {}, { includeSensitive = fals
   if (!profile || profile.isDeleted) {
     throw new AppError('Employee profile not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
-  if (!canAccessProfile(authContext, profile, [hrPermissions.EMPLOYEE_READ, hrPermissions.EMPLOYEE_WRITE])) throw forbidden();
+  if (!canAccessProfile(authContext, profile, employeeDetailPermissions)) throw forbidden();
   const organizationsByAccountId = await organizationOptionsForProfiles([profile]);
   return toEmployeeProfileDetailDto(profile, {
     includeSensitive: includeSensitive && readSensitiveGroups(authContext, profile),

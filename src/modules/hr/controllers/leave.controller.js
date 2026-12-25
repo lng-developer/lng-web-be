@@ -1,22 +1,28 @@
+const fs = require('fs');
+const { pipeline } = require('stream/promises');
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const httpStatus = require('../../../shared/constants/httpStatus');
+const isClientAbortedStreamError = require('../../../shared/utils/isClientAbortedStreamError');
 const service = require('../services/leave.service');
 const {
   accrueBalancesSchema,
   adjustBalanceSchema,
+  approveSchema,
+  attachmentParamsSchema,
   attachmentSchema,
+  attachmentUploadFieldsSchema,
   balanceParamsSchema,
   balanceYearQuerySchema,
   cancelSchema,
   createRequestSchema,
   carryOverBalancesSchema,
   decisionSchema,
-  emptyActionSchema,
   listBalancesQuerySchema,
   listMyRequestsSchema,
   listRequestsSchema,
   requestIdParamsSchema,
+  requestChangesSchema,
   refundSchema,
   resetBalancesSchema,
   upsertBalanceSchema,
@@ -104,6 +110,29 @@ async function attachReferences(req, res) {
   res.status(httpStatus.OK).json({ success: true, data: await service.attachReferences(requestId, payload, req.auth) });
 }
 
+async function uploadAttachment(req, res) {
+  const { requestId } = assertValid(requestIdParamsSchema, req.params);
+  const { filename } = assertValid(attachmentUploadFieldsSchema, req.body || {});
+  const file = req.file && { ...req.file, originalname: filename || req.file.originalname };
+  const data = await service.uploadAttachment(requestId, file, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
+async function downloadAttachment(req, res) {
+  const { requestId, mediaId } = assertValid(attachmentParamsSchema, req.params);
+  await service.withAttachment(requestId, mediaId, req.auth, async ({ mediaAsset, localPath }) => {
+    res.attachment(mediaAsset.originalFilename || 'attachment');
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (Number.isInteger(mediaAsset.size)) res.setHeader('Content-Length', mediaAsset.size);
+    try {
+      await pipeline(fs.createReadStream(localPath), res);
+    } catch (error) {
+      if (!isClientAbortedStreamError(error, res)) throw error;
+    }
+  });
+}
+
 async function listRequests(req, res) {
   const query = assertValid(listRequestsSchema, req.query);
   res.status(httpStatus.OK).json({ success: true, data: await service.listRequests(query, req.auth) });
@@ -119,8 +148,11 @@ async function listMyRequests(req, res) {
 
 async function approveRequest(req, res) {
   const { requestId } = assertValid(requestIdParamsSchema, req.params);
-  assertValid(emptyActionSchema, req.body);
-  res.status(httpStatus.OK).json({ success: true, data: await service.approveRequest(requestId, req.auth) });
+  const payload = assertValid(approveSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.approveRequest(requestId, req.auth, payload),
+  });
 }
 
 async function rejectRequest(req, res) {
@@ -129,6 +161,15 @@ async function rejectRequest(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.rejectRequest(requestId, payload, req.auth),
+  });
+}
+
+async function requestChanges(req, res) {
+  const { requestId } = assertValid(requestIdParamsSchema, req.params);
+  const payload = assertValid(requestChangesSchema, req.body);
+  res.status(httpStatus.OK).json({
+    success: true,
+    data: await service.requestChanges(requestId, payload, req.auth),
   });
 }
 
@@ -158,6 +199,7 @@ module.exports = {
   cancelRequest,
   carryOverBalances,
   createRequest,
+  downloadAttachment,
   getBalance,
   getMyBalances,
   listBalances,
@@ -166,7 +208,9 @@ module.exports = {
   previewRequest,
   rejectRequest,
   refundRequest,
+  requestChanges,
   resetBalances,
   upsertBalance,
   updateRequest,
+  uploadAttachment,
 };

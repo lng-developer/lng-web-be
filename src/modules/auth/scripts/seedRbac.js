@@ -20,6 +20,9 @@ const permissions = [
   'CATALOG:WRITE',
   'DESIGN:READ',
   'DESIGN:WRITE',
+  'DESIGN:ASSIGN',
+  'DESIGN:SELF_ASSIGN',
+  'DESIGN:CANCEL',
   'DESIGN:WORK',
   'DESIGN:REVIEW',
   'DESIGN:PSD_REQUEST',
@@ -109,6 +112,7 @@ const rolePermissions = {
     'MEDIA:READ',
   ],
   [roleCodes.DESIGNER]: [
+    'DESIGN:SELF_ASSIGN',
     'CATALOG:READ',
     'MEDIA:READ',
     'DESIGN:WORK',
@@ -116,6 +120,9 @@ const rolePermissions = {
     'PRODUCTION:READ',
   ],
   [roleCodes.DESIGN_LEADER]: [
+    'DESIGN:ASSIGN',
+    'DESIGN:SELF_ASSIGN',
+    'DESIGN:CANCEL',
     'PRODUCTION:SCALE_ASSIGN',
     'PRODUCTION:QC_REVIEW',
     'CATALOG:READ',

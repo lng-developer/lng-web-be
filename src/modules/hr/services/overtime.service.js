@@ -14,6 +14,7 @@ const {
 const { toOvertimeRequestDto, toPaginatedOvertimeRequestsDto } = require('../dtos/overtime.dto');
 const profileRepository = require('../repositories/employeeProfile.repository');
 const repository = require('../repositories/overtime.repository');
+const { loadApprovalProfiles } = require('./requestApprovalProfiles.service');
 const scheduleResolver = require('./scheduleResolver.service');
 const { deriveApprovedRateMinutes } = require('./overtimeRateAllocation.service');
 
@@ -190,11 +191,16 @@ function canApproveRequest(request, authContext) {
 function requestCapabilities(request, authContext) {
   const pending = request.status === hrRequestStatuses.PENDING;
   const decide = (action) => {
-    if (!authContext.actionRbac) return canApproveRequest(request, authContext);
+    if (!authContext.actionRbac) return canActOnCurrentApprovalStep(request, authContext);
     const snapshot = request.requesterSnapshot;
-    return !isRequester(request, authContext) && Boolean(authPublic.canAction(authContext, action, { scopeType: 'global' })
+    const allowed = !isRequester(request, authContext) && Boolean(authPublic.canAction(authContext, action, { scopeType: 'global' })
       || (snapshot?.teamId && authPublic.canAction(authContext, action, { scopeType: 'team', scopeId: snapshot.teamId }))
       || (snapshot?.departmentId && authPublic.canAction(authContext, action, { scopeType: 'department', scopeId: snapshot.departmentId })));
+    if (!allowed) return false;
+    const step = currentApprovalStep(request);
+    return !step?.approverAccountId
+      || String(step.approverAccountId) === String(authContext.accountId)
+      || authPublic.canAction(authContext, action, { scopeType: 'global' });
   };
   const self = (action) => pending && isRequester(request, authContext)
     && (!authContext.actionRbac || authPublic.canAction(authContext, action, { scopeType: 'own' }));
@@ -425,14 +431,16 @@ async function requestPage(result, authContext) {
   const snapshots = (result.items || []).map((request) => request.requesterSnapshot || {});
   const departmentIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.departmentId)).filter(Boolean))];
   const teamIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.teamId)).filter(Boolean))];
-  const [departments, teams] = await Promise.all([
+  const [departments, teams, approvalProfiles] = await Promise.all([
     organizationPublic.listDepartmentsByIds(departmentIds),
     organizationPublic.listTeamsByIds(teamIds),
+    loadApprovalProfiles(result.items),
   ]);
   const departmentsById = new Map(departments.map((department) => [toId(department), department]));
   const teamsById = new Map(teams.map((team) => [toId(team), team]));
   const page = toPaginatedOvertimeRequestsDto(result, (request) => ({
     capabilities: requestCapabilities(request, authContext),
+    approvalProfiles,
     requesterOrganization: {
       department: departmentsById.get(toId(request.requesterSnapshot?.departmentId)) || null,
       team: teamsById.get(toId(request.requesterSnapshot?.teamId)) || null,
@@ -486,14 +494,16 @@ function isGlobalApprover(authContext) {
   return hasGlobalPermission(authContext, [hrTimePermissions.OVERTIME_APPROVE]);
 }
 
-function assertCurrentApprover(request, authContext) {
-  assertCanApprove(request, authContext);
+function canActOnCurrentApprovalStep(request, authContext) {
+  if (!canApproveRequest(request, authContext)) return false;
   const step = currentApprovalStep(request);
-  if (step?.approverAccountId
-    && String(step.approverAccountId) !== String(authContext.accountId)
-    && !isGlobalApprover(authContext)) {
-    throw forbidden();
-  }
+  return !step?.approverAccountId
+    || String(step.approverAccountId) === String(authContext.accountId)
+    || isGlobalApprover(authContext);
+}
+
+function assertCurrentApprover(request, authContext) {
+  if (!canActOnCurrentApprovalStep(request, authContext)) throw forbidden();
 }
 
 function actedStepRetry(request, authContext) {

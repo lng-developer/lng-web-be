@@ -46,6 +46,18 @@
       "value": "transactions"
     },
     {
+      "key": "referenceId",
+      "value": ""
+    },
+    {
+      "key": "refundId",
+      "value": ""
+    },
+    {
+      "key": "settlementId",
+      "value": ""
+    },
+    {
       "key": "month",
       "value": "2026-12"
     }
@@ -57,7 +69,7 @@
         {
           "name": "GET /api/finance/ads-shop-mappings",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -120,7 +132,7 @@
         {
           "name": "GET /api/finance/ads-unassigned-rows",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -149,12 +161,56 @@
       ]
     },
     {
+      "name": "Cash Flow",
+      "item": [
+        {
+          "name": "GET /api/finance/cash-flow",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/cash-flow?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "cash-flow"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
       "name": "Filter Options",
       "item": [
         {
           "name": "GET /api/finance/filter-options",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -212,7 +268,7 @@
         {
           "name": "GET /api/finance/import-batches",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -251,7 +307,7 @@
         {
           "name": "GET /api/finance/import-batches/:batchId",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -329,7 +385,7 @@
         {
           "name": "GET /api/finance/imported-data/:sourceType",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -369,6 +425,67 @@
                   "type": "string"
                 }
               ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/finance/imported-data/:sourceType/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/imported-data/{{sourceType}}/_search?page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "imported-data",
+                "{{sourceType}}",
+                "_search"
+              ],
+              "variable": [
+                {
+                  "key": "sourceType",
+                  "value": "{{sourceType}}"
+                }
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         }
@@ -746,7 +863,7 @@
         {
           "name": "GET /api/finance/order-items/:orderItemId/snapshot",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -825,7 +942,7 @@
         {
           "name": "GET /api/finance/orders/:orderId/summary",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -856,6 +973,50 @@
                   "type": "string"
                 }
               ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/finance/orders/recalculate-bulk",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): FINANCE:WRITE.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/orders/recalculate-bulk",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "orders",
+                "recalculate-bulk"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"orderIds\": [\n    \"{{orderId}}\"\n  ]\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         }
@@ -942,7 +1103,7 @@
         {
           "name": "GET /api/finance/refunds/reviews",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -972,7 +1133,7 @@
         {
           "name": "GET /api/finance/refunds/unallocated",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -1007,7 +1168,7 @@
         {
           "name": "GET /api/finance/settlements",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -1036,7 +1197,7 @@
         {
           "name": "GET /api/finance/settlements/:settlementId",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -1049,6 +1210,43 @@
                 "finance",
                 "settlements",
                 "{{settlementId}}"
+              ],
+              "variable": [
+                {
+                  "key": "settlementId",
+                  "value": "{{settlementId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/finance/settlements/:settlementId/order-reconciliation",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/settlements/{{settlementId}}/order-reconciliation",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "settlements",
+                "{{settlementId}}",
+                "order-reconciliation"
               ],
               "variable": [
                 {
@@ -1114,7 +1312,7 @@
         {
           "name": "GET /api/finance/snapshots",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -1161,7 +1359,7 @@
         {
           "name": "GET /api/finance/snapshots/export.csv",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE.",
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
             "method": "GET",
             "header": [],
             "url": {
@@ -1185,6 +1383,113 @@
                   "type": "string"
                 }
               ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/finance/snapshots/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/snapshots/_search?page=1&limit=20&dateFrom=2026-08-01&dateTo=2026-08-31",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "snapshots",
+                "_search"
+              ],
+              "query": [
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                },
+                {
+                  "key": "dateFrom",
+                  "value": "2026-08-01"
+                },
+                {
+                  "key": "dateTo",
+                  "value": "2026-08-31"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          }
+        },
+        {
+          "name": "POST /api/finance/snapshots/export.csv/_search",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY): FINANCE:READ, FINANCE:WRITE, REPORTS:READ.",
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/api/finance/snapshots/export.csv/_search",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "finance",
+                "snapshots",
+                "export.csv",
+                "_search"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"batchSearch\": {\n    \"field\": \"orderId\",\n    \"values\": [\n      \"113-0000000-0000000\"\n    ]\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
             }
           }
         }

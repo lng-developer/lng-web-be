@@ -1,5 +1,5 @@
 const Joi = require('joi');
-const { hrLeaveTypes, hrRequestStatuses } = require('../constants/hr.constants');
+const { hrLeaveTypes, hrLeaveRequestStatuses, hrLeaveReviewStatuses } = require('../constants/hr.constants');
 
 const objectId = Joi.string().hex().length(24);
 const dateKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -61,16 +61,18 @@ const listRequestsSchema = Joi.object({
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
   profileId: objectId,
-  status: Joi.string().valid(...Object.values(hrRequestStatuses)),
+  teamId: objectId,
+  status: Joi.string().valid(...Object.values(hrLeaveRequestStatuses), hrLeaveReviewStatuses.OVERDUE, hrLeaveReviewStatuses.VOID),
   year,
 });
 
-const listMyRequestsSchema = listRequestsSchema.fork(['profileId'], (schema) => schema.forbidden());
+const listMyRequestsSchema = listRequestsSchema.fork(['profileId', 'teamId'], (schema) => schema.forbidden());
 const balanceYearQuerySchema = Joi.object({ year: year.required() });
 const listBalancesQuerySchema = Joi.object({
   year: year.default(() => new Date().getFullYear()),
   profileId: objectId,
   leaveType,
+  teamId: objectId,
 });
 const balanceParamsSchema = Joi.object({
   profileId: objectId.required(),
@@ -84,8 +86,9 @@ const upsertBalanceSchema = Joi.object({
 });
 const requestIdParamsSchema = Joi.object({ requestId: objectId.required() });
 const decisionSchema = Joi.object({ reason: reason.required() });
+const approveSchema = Joi.object({ reason, approvalKey: Joi.string().hex().length(64) });
+const requestChangesSchema = decisionSchema.keys({ updatedAt: Joi.date().iso() });
 const cancelSchema = Joi.object({ reason });
-const emptyActionSchema = Joi.object({}).max(0);
 const adjustBalanceSchema = Joi.object({
   units: Joi.number().integer().invalid(0).required(),
   reason: reason.required(),
@@ -113,6 +116,8 @@ const carryOverBalancesSchema = Joi.object({
   reason: reason.required(),
 });
 const attachmentSchema = Joi.object({ attachments: attachments.required() });
+const attachmentParamsSchema = requestIdParamsSchema.keys({ mediaId: objectId.required() });
+const attachmentUploadFieldsSchema = Joi.object({ filename: Joi.string().trim().max(255) });
 const refundSchema = Joi.object({
   dateKeys: Joi.array().items(dateKey.required()).unique().min(1).max(366).required(),
   reason: reason.required(),
@@ -121,18 +126,21 @@ const refundSchema = Joi.object({
 module.exports = {
   accrueBalancesSchema,
   adjustBalanceSchema,
+  approveSchema,
+  attachmentParamsSchema,
   attachmentSchema,
+  attachmentUploadFieldsSchema,
   balanceParamsSchema,
   balanceYearQuerySchema,
   createRequestSchema,
   carryOverBalancesSchema,
   cancelSchema,
   decisionSchema,
-  emptyActionSchema,
   listBalancesQuerySchema,
   listMyRequestsSchema,
   listRequestsSchema,
   requestIdParamsSchema,
+  requestChangesSchema,
   refundSchema,
   resetBalancesSchema,
   upsertBalanceSchema,

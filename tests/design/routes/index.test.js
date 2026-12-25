@@ -442,7 +442,7 @@ describe('design routes', () => {
     expect(workApprove.statusCode).toBe(403);
   });
 
-  test('DESIGN:REVIEW cannot assign tasks without DESIGN:WRITE', async () => {
+  test('DESIGN:REVIEW cannot assign tasks without DESIGN:ASSIGN', async () => {
     const response = await request(createServer(), {
       method: 'PATCH',
       path: `/tasks/${taskId}/assign`,
@@ -454,7 +454,7 @@ describe('design routes', () => {
     expect(service.assignTask).not.toHaveBeenCalled();
   });
 
-  test('PATCH /tasks/bulk-assign validates payload and requires DESIGN:WRITE', async () => {
+  test('PATCH /tasks/bulk-assign validates payload and requires DESIGN:ASSIGN', async () => {
     const secondTaskId = '660000000000000000510013';
     const assignedDesignerId = '660000000000000000510006';
     service.bulkAssignTasks.mockResolvedValue({ assigned: [taskId, secondTaskId], failed: [] });
@@ -470,14 +470,14 @@ describe('design routes', () => {
     const allowed = await request(createServer(), {
       method: 'PATCH',
       path: '/tasks/bulk-assign',
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['DESIGN:WRITE'] }) },
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['DESIGN:ASSIGN'] }) },
       body: { taskIds: [taskId, secondTaskId], assignedDesignerId },
     });
     expect(allowed.statusCode).toBe(200);
     expect(service.bulkAssignTasks).toHaveBeenCalledWith({
       taskIds: [taskId, secondTaskId],
       assignedDesignerId,
-    }, { permissions: ['DESIGN:WRITE'] });
+    }, { permissions: ['DESIGN:ASSIGN'] });
   });
 
   test('PATCH reject requires rejectReason', async () => {
@@ -495,7 +495,6 @@ describe('design routes', () => {
   test('submission history routes call service with validated params', async () => {
     const submissionId = '660000000000000000510022';
     service.listSubmissions.mockResolvedValue({ items: [] });
-    service.removeSubmission.mockResolvedValue({ id: taskId, status: 'SUBMITTED' });
 
     const list = await request(createServer(), {
       method: 'GET',
@@ -510,33 +509,15 @@ describe('design routes', () => {
       path: `/tasks/${taskId}/submissions/${submissionId}`,
       headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['DESIGN:WRITE'], accountId: '660000000000000000510006' }) },
     });
-    expect(removed.statusCode).toBe(200);
-    expect(service.removeSubmission).toHaveBeenCalledWith(taskId, submissionId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId: '660000000000000000510006',
-    });
+    expect(removed.statusCode).toBe(404);
   });
 
-  test('DELETE /tasks/:taskId requires DESIGN:WRITE', async () => {
-    service.deleteTask.mockResolvedValue({ id: taskId, deleted: true });
-
-    const forbidden = await request(createServer(), {
-      method: 'DELETE',
-      path: `/tasks/${taskId}`,
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['DESIGN:WORK'] }) },
+  test.each([['DELETE', ''], ['PATCH', '/reopen'], ['PATCH', '/psd']])('disallows %s on terminal or bypass routes %s', async (method, suffix) => {
+    const response = await request(createServer(), {
+      method, path: `/tasks/${taskId}${suffix}`,
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['DESIGN:WRITE'] }) },
     });
-    expect(forbidden.statusCode).toBe(403);
-
-    const allowed = await request(createServer(), {
-      method: 'DELETE',
-      path: `/tasks/${taskId}`,
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['DESIGN:WRITE'], accountId: '660000000000000000510006' }) },
-    });
-    expect(allowed.statusCode).toBe(200);
-    expect(service.deleteTask).toHaveBeenCalledWith(taskId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId: '660000000000000000510006',
-    });
+    expect(response.statusCode).toBe(404);
   });
 
   test('GET /score-summary requires read permission, rejects invalid dates, and passes filters', async () => {

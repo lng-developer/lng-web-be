@@ -12,5 +12,4 @@ module.exports = {
   findActivePsdListingIds: service.findActivePsdListingIds,
   getTask: service.getTask,
   listWorkScoreCandidates: service.listWorkScoreCandidates,
-  resolveActivePsdTaskForListing: service.resolveActivePsdTaskForListing,
 };

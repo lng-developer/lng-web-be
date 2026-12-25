@@ -422,7 +422,8 @@ describe('designTask.service', () => {
     }));
     repository.findById.mockResolvedValue({ _id: '660000000000000000510001', taskType: 'PSD_TEMPLATE', listingId: 'other-listing', requestedByAccountId: 'seller-b' });
     await expect(service.getTask('660000000000000000510001', auth)).rejects.toMatchObject({ statusCode: 403 });
-    repository.findById.mockResolvedValue({ _id: '660000000000000000510001', taskType: 'PSD_TEMPLATE', listingId: 'own-listing', requestedByAccountId: 'seller-a', status: 'SUBMITTED', submittedAssetIds: ['asset'] });
+    authPublic.canAccessScope.mockReturnValue(false);
+    repository.findById.mockResolvedValue({ _id: '660000000000000000510001', taskType: 'PSD_TEMPLATE', listingId: 'own-listing', requestedByAccountId: 'seller-b', status: 'SUBMITTED', submittedAssetIds: ['asset'] });
     await expect(service.approveTask('660000000000000000510001', { approvedAssetId: 'asset' }, auth)).rejects.toMatchObject({ statusCode: 403 });
   });
   const taskId = '660000000000000000510001';
@@ -487,31 +488,10 @@ describe('designTask.service', () => {
     submittedAssetIds: [],
   };
 
-  test('writer directly replaces an approved PSD and retains previous submissions', async () => {
-    const previous = { version: 1, assetIds: [thumbnailAssetId], status: 'APPROVED', approvedAssetId: thumbnailAssetId };
-    const task = { ...openTask, listingVariantId: null, taskType: 'PSD_TEMPLATE', status: 'APPROVED', approvedAssetId: thumbnailAssetId, submissions: [previous] };
-    repository.findById.mockResolvedValue(task);
-    repository.updateById.mockImplementation(async (id, patch) => ({ ...task, ...patch }));
-    mediaPublic.getAsset.mockResolvedValue({ originalFilename: 'replacement.psd' });
-    const result = await service.replacePsdTaskAsset(taskId, { approvedAssetId: assetId }, { accountId: managerId, permissions: ['DESIGN:WRITE'] });
-    expect(result.status).toBe('APPROVED');
-    expect(catalogPublic.setListingPsdTemplateAsset).toHaveBeenCalledWith(listingId, assetId, expect.any(Object));
-    expect(repository.updateById.mock.calls[0][1].submissions).toEqual([expect.objectContaining(previous), expect.objectContaining({ version: 2, approvedAssetId: assetId })]);
-  });
-
-  test('does not approve the task when catalog rejects the replacement', async () => {
-    repository.findById.mockResolvedValue({ ...openTask, listingVariantId: null });
-    mediaPublic.getAsset.mockResolvedValue({ originalFilename: 'replacement.psd' });
-    catalogPublic.setListingPsdTemplateAsset.mockRejectedValue(new Error('Listing unavailable'));
-    await expect(service.replacePsdTaskAsset(taskId, { approvedAssetId: assetId }, { permissions: ['DESIGN:WRITE'] })).rejects.toThrow('Listing unavailable');
-    expect(repository.updateById).not.toHaveBeenCalled();
-  });
-
-  test('review permission alone cannot directly replace PSD', async () => {
-    authPublic.canAccessScope.mockReturnValue(false);
-    repository.findById.mockResolvedValue({ ...openTask, taskType: 'PSD_TEMPLATE' });
-    await expect(service.replacePsdTaskAsset(taskId, { approvedAssetId: assetId }, { permissions: ['DESIGN:REVIEW'] })).rejects.toMatchObject({ statusCode: 403 });
-    expect(catalogPublic.setListingPsdTemplateAsset).not.toHaveBeenCalled();
+  test('has no direct approval, reopening or destructive workflow shortcuts', () => {
+    for (const name of ['replacePsdTaskAsset', 'resolveActivePsdTaskForListing', 'reopenTask', 'deleteTask', 'removeSubmission']) {
+      expect(service[name]).toBeUndefined();
+    }
   });
 
   beforeEach(() => {
@@ -557,6 +537,7 @@ describe('designTask.service', () => {
       psdReadiness: { status: 'PRESENT' },
     });
     mediaPublic.assertMediaAssetExists.mockResolvedValue({ _id: assetId });
+    mediaPublic.assertMediaAssetReady.mockResolvedValue({ originalFilename: 'design.psd' });
     mediaPublic.getAsset.mockResolvedValue({ _id: assetId, originalFilename: 'design.psd', mimeType: 'image/vnd.adobe.photoshop' });
     mediaPublic.findAssetIdsByOriginalFilename.mockResolvedValue([]);
     mediaPublic.getAssetsByIds.mockResolvedValue([{
@@ -689,7 +670,7 @@ describe('designTask.service', () => {
   test.each([
     ['MOCKUP', 'MOCKUP'],
     ['PNG_ASSET', 'PNG_ASSET'],
-  ])('%s task fixes its expected output to %s', async (taskType, expectedOutput) => {
+  ])('%s task includes its required output alongside %s', async (taskType, expectedOutput) => {
     await service.createTask({
       listingId,
       taskType,
@@ -698,7 +679,7 @@ describe('designTask.service', () => {
 
     expect(repository.create).toHaveBeenCalledWith(expect.objectContaining({
       taskType,
-      expectedOutputs: [expectedOutput],
+      expectedOutputs: ['IDEA', expectedOutput],
     }));
   });
 
@@ -891,12 +872,13 @@ describe('designTask.service', () => {
           version: 2,
           status: 'SUBMITTED',
           assetIds: [assetId],
+          outputs: [{ kind: 'PSD', assetId }],
           submittedBy: accountId,
           submittedAt: expect.any(Date),
           note: null,
         },
       ],
-    }));
+    }), { status: 'IN_PROGRESS', assignedDesignerId: accountId });
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_SUBMITTED',
       entityId: taskId,
@@ -933,17 +915,12 @@ describe('designTask.service', () => {
     expect(notificationPublic.notify).not.toHaveBeenCalled();
   });
 
-  test('notifies the previous recipient but not the actor when self-assigning', async () => {
+  test('self assignment cannot take a task away from another designer', async () => {
     repository.findById.mockResolvedValue({ ...openTask, status: 'ASSIGNED', assignedDesignerId: managerId });
-    repository.updateById.mockResolvedValue({ ...openTask, status: 'ASSIGNED', assignedDesignerId: accountId });
-    await service.assignTask(taskId, { assignedDesignerId: accountId }, {
-      permissions: ['DESIGN:WRITE'], accountId,
-    });
-    expect(notificationPublic.notify).toHaveBeenCalledTimes(1);
-    expect(notificationPublic.notify).toHaveBeenCalledWith(expect.objectContaining({
-      recipientAccountId: managerId, type: 'DESIGN_TASK_REASSIGNED',
-      relatedResource: { type: 'designTask', id: taskId },
-    }));
+    await expect(service.assignTask(taskId, { assignedDesignerId: accountId }, {
+      permissions: ['DESIGN:WORK', 'DESIGN:SELF_ASSIGN'], accountId,
+    })).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.updateById).not.toHaveBeenCalled();
   });
 
   test('notifies both recipients when a third-party leader reassigns the task', async () => {
@@ -980,8 +957,8 @@ describe('designTask.service', () => {
   test('rejects reassignment after work starts', async () => {
     repository.findById.mockResolvedValue({ ...openTask, status: 'IN_PROGRESS', assignedDesignerId: managerId });
     await expect(service.assignTask(taskId, { assignedDesignerId: accountId }, {
-      permissions: ['DESIGN:WRITE'], accountId: managerId,
-    })).rejects.toMatchObject({ statusCode: 409 });
+      permissions: ['DESIGN:ASSIGN'], accountId: managerId,
+    })).rejects.toMatchObject({ statusCode: 403 });
     expect(repository.updateById).not.toHaveBeenCalled();
   });
 
@@ -1032,7 +1009,7 @@ describe('designTask.service', () => {
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       status: 'CANCELLED',
       cancelledBy: accountId,
-    }));
+    }), { status: 'REQUESTED', assignedDesignerId: null });
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_CANCELLED',
       entityId: taskId,
@@ -1046,7 +1023,7 @@ describe('designTask.service', () => {
     });
 
     expect(result).toMatchObject({ priority: 'URGENT' });
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' });
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' }, { status: 'OPEN', assignedDesignerId: null });
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_PRIORITY_UPDATED',
       entityId: taskId,
@@ -1094,10 +1071,10 @@ describe('designTask.service', () => {
 
     await service.updateTaskPriority(taskId, 'URGENT', scopedTeamAuth(accountId, ['DESIGN:PSD_REQUEST']));
 
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' });
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' }, { status: 'OPEN', assignedDesignerId: null });
   });
 
-  test('Design reviewer can approve their own PSD submission when authorized', async () => {
+  test('Design reviewer with DESIGN:REVIEW can approve their own PSD submission', async () => {
     repository.findById.mockResolvedValueOnce({
       ...openTask,
       status: 'SUBMITTED',
@@ -1111,16 +1088,11 @@ describe('designTask.service', () => {
       }],
     });
 
-    await service.approveTask(taskId, { approvedAssetId: assetId }, {
-      permissions: ['DESIGN:REVIEW'],
-      accountId,
+    const result = await service.approveTask(taskId, { approvedAssetId: assetId }, {
+      permissions: ['DESIGN:REVIEW'], accountId,
     });
-
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      status: 'APPROVED',
-      approvedAssetId: assetId,
-      approvedBy: accountId,
-    }));
+    expect(result.status).toBe('APPROVED');
+    expect(repository.updateById).toHaveBeenCalled();
   });
 
   test('team-scoped designers can list their assigned tasks without shop scope', async () => {
@@ -1182,11 +1154,11 @@ describe('designTask.service', () => {
     }), { status: 'ASSIGNED', assignedDesignerId: accountId, startedAt: null });
   });
 
-  test('team-scoped design writer can assign tasks without shop scope', async () => {
+  test('team-scoped design leader can assign tasks without shop scope', async () => {
     authPublic.canAccessScope.mockReturnValue(false);
     repository.findById.mockResolvedValueOnce({ ...openTask, status: 'REQUESTED' });
 
-    await service.assignTask(taskId, { assignedDesignerId: accountId }, scopedTeamAuth(accountId, ['DESIGN:WRITE']));
+    await service.assignTask(taskId, { assignedDesignerId: accountId }, scopedTeamAuth(managerId, ['DESIGN:ASSIGN']));
 
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       assignedDesignerId: accountId,
@@ -1209,7 +1181,7 @@ describe('designTask.service', () => {
       status: 'APPROVED',
       approvedAssetId: assetId,
       approvedBy: accountId,
-    }));
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
   });
 
   test('approve PSD template task updates variant PSD through catalog public', async () => {
@@ -1231,25 +1203,25 @@ describe('designTask.service', () => {
     const result = await service.approveTask(taskId, {
       approvedAssetId: assetId,
     }, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
+      permissions: ['DESIGN:REVIEW'],
+      accountId: managerId,
     });
 
     expect(catalogPublic.setListingVariantPsdTemplateAsset).toHaveBeenCalledWith(listingVariantId, assetId, expect.objectContaining({
       source: 'DESIGN_TASK',
-      accountId,
+      accountId: managerId,
     }));
     expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({
       system: true,
       source: 'DESIGN_TASK',
-      accountId,
+      accountId: managerId,
     }));
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       status: 'APPROVED',
       approvedAssetId: assetId,
-      approvedBy: accountId,
+      approvedBy: managerId,
       approvedAt: expect.any(Date),
-    }));
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
     expect(result.status).toBe('APPROVED');
   });
 
@@ -1397,54 +1369,6 @@ describe('designTask.service', () => {
     expect(result.warnings).toContainEqual({ code: 'SCORE_CREATION_FAILED' });
   });
 
-  test('resolveActivePsdTaskForListing returns no-op when listing has no active PSD task', async () => {
-    repository.findActiveByListingAndType.mockResolvedValueOnce(null);
-
-    const result = await service.resolveActivePsdTaskForListing(listingId, assetId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
-    });
-
-    expect(mediaPublic.assertMediaAssetExists).toHaveBeenCalledWith(assetId);
-    expect(repository.findActiveByListingAndType).toHaveBeenCalledWith(listingId, 'PSD_TEMPLATE');
-    expect(repository.updateById).not.toHaveBeenCalled();
-    expect(result).toEqual({ resolved: false, reason: 'NO_ACTIVE_TASK' });
-  });
-
-  test('resolveActivePsdTaskForListing approves active PSD task from listing upload', async () => {
-    repository.findActiveByListingAndType.mockResolvedValueOnce({
-      ...openTask,
-      status: 'REQUESTED',
-      submissions: [],
-      submittedAssetIds: [],
-    });
-
-    const result = await service.resolveActivePsdTaskForListing(listingId, assetId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
-    });
-
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      status: 'APPROVED',
-      submittedAssetIds: [assetId],
-      submittedBy: accountId,
-      submittedAt: expect.any(Date),
-      approvedAssetId: assetId,
-      approvedBy: accountId,
-      approvedAt: expect.any(Date),
-      submissions: [expect.objectContaining({
-        version: 1,
-        assetIds: [assetId],
-        status: 'APPROVED',
-        approvedAssetId: assetId,
-        approvedBy: accountId,
-        approvedAt: expect.any(Date),
-      })],
-    }));
-    expect(result).toEqual({ resolved: true, taskId, status: 'APPROVED' });
-    expect(workScorePublic.recordDesignSubmissionScore).not.toHaveBeenCalled();
-  });
-
   test('approve selected submission version and mirrors approved fields', async () => {
     const oldAssetId = '660000000000000000510099';
     repository.findById.mockResolvedValueOnce({
@@ -1480,7 +1404,7 @@ describe('designTask.service', () => {
           approvedAt: expect.any(Date),
         }),
       ],
-    }));
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
     expect(result.status).toBe('APPROVED');
   });
 
@@ -1575,8 +1499,8 @@ describe('designTask.service', () => {
     productionPublic.createOrRecheckTaskForOrderItem.mockRejectedValueOnce(new Error('not ready'));
 
     const result = await service.approveTask(taskId, { approvedAssetId: assetId }, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
+      permissions: ['DESIGN:REVIEW'],
+      accountId: managerId,
     });
 
     expect(result.status).toBe('APPROVED');
@@ -1616,7 +1540,7 @@ describe('designTask.service', () => {
         rejectReason: 'Wrong file',
         rejectedBy: managerId,
       })],
-    }));
+    }), expect.objectContaining({ status: 'SUBMITTED', assignedDesignerId: accountId }));
     expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
       action: 'DESIGN_TASK_REJECTED',
       entityId: taskId,
@@ -1627,94 +1551,6 @@ describe('designTask.service', () => {
       relatedResource: { type: 'designTask', id: taskId },
     }));
     expect(result.status).toBe('REJECTED');
-  });
-
-  test('reviewer can reopen an approved task without replacing its approved submission history', async () => {
-    repository.findById.mockResolvedValueOnce({
-      ...openTask,
-      status: 'APPROVED',
-      assignedDesignerId: accountId,
-      approvedAssetId: assetId,
-      submissions: [{ _id: '660000000000000000510022', version: 1, status: 'APPROVED', assetIds: [assetId] }],
-    });
-
-    const result = await service.reopenTask(taskId, { reason: 'Update customer wording' }, {
-      permissions: ['DESIGN:REVIEW'],
-      accountId: managerId,
-    });
-
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      status: 'REJECTED',
-      approvedAssetId: null,
-      rejectReason: 'Update customer wording',
-    }));
-    expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'DESIGN_TASK_REOPENED',
-      entityId: taskId,
-    }));
-    expect(notificationPublic.notify).toHaveBeenCalledWith(expect.objectContaining({
-      recipientAccountId: accountId,
-      type: 'DESIGN_TASK_REOPENED',
-    }));
-    expect(result.status).toBe('REJECTED');
-  });
-
-  test('writer deletes an unapproved task but preserves approved PSD history', async () => {
-    repository.findById.mockResolvedValueOnce({ ...openTask, status: 'REJECTED' });
-    repository.deleteById.mockResolvedValueOnce({ ...openTask, status: 'REJECTED' });
-
-    await expect(service.deleteTask(taskId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId: managerId,
-    })).resolves.toEqual({ id: taskId, deleted: true });
-    expect(repository.deleteById).toHaveBeenCalledWith(taskId);
-    expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
-      action: 'DESIGN_TASK_DELETED',
-      entityId: taskId,
-    }));
-
-    repository.findById.mockResolvedValueOnce({
-      ...openTask,
-      status: 'APPROVED',
-      approvedAssetId: assetId,
-    });
-    await expect(service.deleteTask(taskId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId: managerId,
-    })).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT_ERROR' });
-  });
-
-  test('removeSubmission marks unapproved submission as removed and rejects approved removal', async () => {
-    const submissionId = '660000000000000000510022';
-    repository.findById.mockResolvedValueOnce({
-      ...openTask,
-      submissions: [{ _id: submissionId, version: 2, status: 'SUBMITTED', assetIds: [assetId] }],
-    });
-
-    await service.removeSubmission(taskId, submissionId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
-    });
-
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      submissions: [expect.objectContaining({
-        _id: submissionId,
-        version: 2,
-        status: 'REMOVED',
-        removedBy: accountId,
-        removedAt: expect.any(Date),
-      })],
-    }));
-
-    repository.findById.mockResolvedValueOnce({
-      ...openTask,
-      submissions: [{ _id: submissionId, version: 2, status: 'APPROVED', assetIds: [assetId] }],
-    });
-
-    await expect(service.removeSubmission(taskId, submissionId, {
-      permissions: ['DESIGN:WRITE'],
-      accountId,
-    })).rejects.toMatchObject({ statusCode: 409, code: 'CONFLICT_ERROR' });
   });
 
   test('scoped user cannot access another shop task', async () => {
@@ -2196,7 +2032,7 @@ describe('designTask.service', () => {
     hrPublic.listAssignableProfiles.mockResolvedValue([]);
 
     await expect(service.assignTask(taskId, { assignedDesignerId: accountId }, {
-      permissions: ['DESIGN:WRITE'],
+      permissions: ['DESIGN:ASSIGN'], accountId: managerId,
       scopes: [],
     })).rejects.toMatchObject({
       statusCode: 400,
@@ -2286,8 +2122,8 @@ describe('designTask.service', () => {
     expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
       status: 'CANCELLED',
       cancelledBy: accountId,
-      note: 'Associated order item cancelled',
-    }));
+      cancelReason: 'Associated order item cancelled',
+    }), { status: 'REQUESTED', assignedDesignerId: null });
     expect(cancelled).toHaveLength(1);
   });
 

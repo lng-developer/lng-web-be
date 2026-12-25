@@ -117,6 +117,7 @@ const listProfilesSchema = Joi.object({
   q: Joi.string().trim().max(160),
   includeDeleted: Joi.boolean(),
   includeSensitive: Joi.boolean(),
+  includeDirectoryDetails: Joi.boolean(),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
 });

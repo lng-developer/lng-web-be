@@ -1,3 +1,4 @@
+const { roleCodes } = require('../constants/auth.constants');
 const { toAccountDto } = require('./auth.dto');
 
 function toId(value) {
@@ -146,7 +147,39 @@ function toAccountListDto(account) {
   };
 }
 
+function permissionDetails(codes, scopes, permissionDocs, roleDocs) {
+  const byId = new Map(permissionDocs.map((doc) => [String(doc._id), doc]));
+  const roleNames = new Map(roleDocs.map((doc) => [String(doc._id), doc.name]));
+  const details = new Map(codes.map((code) => [code, { code, name: null, sources: [] }]));
+
+  for (const scope of scopes) {
+    const inherited = new Set(scope.inheritedPermissionIds);
+    const custom = new Set(scope.customPermissionIds);
+    for (const id of scope.effectivePermissionIds) {
+      const permission = byId.get(id);
+      const detail = details.get(permission?.code?.toUpperCase());
+      if (!detail) continue;
+      detail.name = permission.name || null;
+      const source = {
+        scopeType: scope.scopeType,
+        scopeName: scope.scopeName,
+        roleCode: scope.roles[0] || null,
+        roleName: roleNames.get(scope.roleId) || null,
+      };
+      if (scope.isPermissionOverridden) {
+        detail.sources.push({ ...source, type: 'override' });
+      } else {
+        if (inherited.has(id)) detail.sources.push({ ...source, type: 'role' });
+        if (custom.has(id)) detail.sources.push({ ...source, type: 'custom' });
+      }
+    }
+  }
+  return [...details.values()];
+}
+
 function toAccountAdminDto({
+  permissionDocs = [],
+  roleDocs = [],
   account,
   roles,
   permissions,
@@ -173,6 +206,7 @@ function toAccountAdminDto({
   }));
   const globalRoles = roles || [];
   const globalPermissions = permissions || [];
+  const effectivePermissions = getEffectiveValues(globalPermissions, scopedAccess, 'permissions');
   const nonGlobalScopes = scopedAccess.filter((scope) => scope.scopeType !== 'global');
 
   return {
@@ -181,7 +215,9 @@ function toAccountAdminDto({
     roles: globalRoles,
     permissions: globalPermissions,
     effectiveRoles: getEffectiveValues(globalRoles, scopedAccess, 'roles'),
-    effectivePermissions: getEffectiveValues(globalPermissions, scopedAccess, 'permissions'),
+    effectivePermissions,
+    permissionDetails: permissionDetails(effectivePermissions, scopedAccess, permissionDocs, roleDocs),
+    fullAccessRole: globalRoles.includes(roleCodes.SUPER_ADMIN) ? roleCodes.SUPER_ADMIN : null,
     scopes: nonGlobalScopes,
   };
 }

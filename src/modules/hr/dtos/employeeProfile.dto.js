@@ -16,7 +16,9 @@ function avatarFields(profile) {
   };
 }
 
-function toEmployeeProfileDirectoryDto(profile, { capabilities = null, department = null, team = null } = {}) {
+function toEmployeeProfileDirectoryDto(profile, {
+  capabilities = null, department = null, team = null, includeDirectoryDetails = false,
+} = {}) {
   if (!profile) return null;
 
   const dto = {
@@ -37,6 +39,12 @@ function toEmployeeProfileDirectoryDto(profile, { capabilities = null, departmen
     isDeleted: Boolean(profile.isDeleted),
     deletedAt: profile.deletedAt || null,
   };
+  if (includeDirectoryDetails) {
+    dto.startDate = profile.startDate || null;
+    dto.endDate = profile.endDate || null;
+    dto.workEmail = profile.workEmail || null;
+    dto.phoneNumber = profile.phoneNumber || null;
+  }
   if (capabilities) dto.capabilities = capabilities;
   return dto;
 }

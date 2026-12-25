@@ -1,5 +1,5 @@
 const Joi = require('joi');
-const { hrAttendanceStatuses } = require('../constants/hr.constants');
+const { hrAttendanceExceptions, hrAttendanceStatuses } = require('../constants/hr.constants');
 
 const objectId = Joi.string().hex().length(24);
 const dateKeyPattern = /^\d{4}-\d{2}-\d{2}$/;
@@ -45,6 +45,9 @@ const dateRangeRule = (value, helpers) => (
 const listAttendanceSchema = Joi.object({
   ...listFields,
   profileId: objectId,
+  teamId: objectId,
+  departmentId: objectId,
+  exception: Joi.string().valid(...Object.values(hrAttendanceExceptions)),
   exceptionsOnly: Joi.boolean(),
 })
   .custom(dateRangeRule)
@@ -52,9 +55,13 @@ const listAttendanceSchema = Joi.object({
 const listMyAttendanceSchema = Joi.object(listFields)
   .custom(dateRangeRule)
   .unknown(false);
-const monthMatrixSchema = Joi.object({
+const monthPeriod = {
   year: Joi.number().integer().min(2000).max(2100).required(),
   month: Joi.number().integer().min(1).max(12).required(),
+};
+const myAttendanceSummarySchema = Joi.object(monthPeriod).unknown(false);
+const monthMatrixSchema = Joi.object({
+  ...monthPeriod,
   teamId: objectId,
   departmentId: objectId,
   shiftId: objectId,
@@ -70,9 +77,10 @@ const adjustAttendanceSchema = Joi.object({
   workDayValue: Joi.number().min(0).max(1),
   checkInAt: instant.allow(null),
   checkOutAt: instant.allow(null),
+  deductAnnualLeave: Joi.boolean(),
   reason: Joi.string().trim().min(1).max(500).required(),
 }).custom((value, helpers) => (
-  ['status', 'workDayValue', 'checkInAt', 'checkOutAt'].some((key) => Object.hasOwn(value, key))
+  ['status', 'workDayValue', 'checkInAt', 'checkOutAt', 'deductAnnualLeave'].some((key) => Object.hasOwn(value, key))
     ? value
     : helpers.error('object.missing')
 )).unknown(false);
@@ -84,6 +92,7 @@ const manualAttendanceSchema = Joi.object({
   workDayValue: Joi.number().min(0).max(1),
   checkInAt: instant.allow(null),
   checkOutAt: instant.allow(null),
+  deductAnnualLeave: Joi.boolean(),
   reason: Joi.string().trim().min(1).max(500).required(),
 }).unknown(false);
 
@@ -97,5 +106,6 @@ module.exports = {
   manualAttendanceSchema,
   monthMatrixSchema,
   listMyAttendanceSchema,
+  myAttendanceSummarySchema,
   validate,
 };
