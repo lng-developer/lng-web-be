@@ -55,6 +55,7 @@ const designTaskPriorities = Object.freeze({
 });
 
 const designTaskDifficulties = Object.freeze({
+  EASY: 'EASY',
   NORMAL: 'NORMAL',
   HARD: 'HARD',
   SPECIAL: 'SPECIAL',

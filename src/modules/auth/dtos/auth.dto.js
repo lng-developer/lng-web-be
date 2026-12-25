@@ -1,4 +1,4 @@
-function toAccountDto(account) {
+function toAccountDto(account, { self = false } = {}) {
   if (!account) {
     return null;
   }
@@ -7,8 +7,10 @@ function toAccountDto(account) {
     id: String(account._id || account.id),
     email: account.email,
     status: account.status,
-    operatingCostAmount: account.operatingCostAmount || 0,
-    operatingCostStartedAt: account.operatingCostStartedAt || null,
+    ...((!self || process.env.ACTION_RBAC_ENABLED !== 'true') && {
+      operatingCostAmount: account.operatingCostAmount || 0,
+      operatingCostStartedAt: account.operatingCostStartedAt || null,
+    }),
     deactivatedAt: account.deactivatedAt || null,
     mustChangePassword: Boolean(account.mustChangePassword),
     passwordSetupRequired: Boolean(account.passwordSetupRequired),
@@ -26,7 +28,7 @@ function toAuthSessionDto({ accessToken, refreshToken, account, roles, permissio
     accessToken,
     refreshToken,
     tokenType: 'Bearer',
-    account: toAccountDto(account),
+    account: toAccountDto(account, { self: true }),
     roles,
     permissions,
   };

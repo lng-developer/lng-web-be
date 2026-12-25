@@ -1,8 +1,6 @@
 const FulfillmentPlan = require('../models/fulfillmentPlan.model');
 const mongoose = require('mongoose');
-const { getPaginationOffset, normalizePagination } = require('../../../shared/utils/pagination');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
-const { fulfillmentPipelineStageBlockers, fulfillmentPlanStatuses } = require('../constants/fulfillmentPlan.constants');
 
 const { BSON } = mongoose.mongo;
 const centerPath = 'snapshot.vendorCostCenter';
@@ -193,104 +191,6 @@ function escapeRegex(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const liveOrderItemStages = Object.freeze([
-  { $lookup: { from: 'orderitems', localField: 'orderItemId', foreignField: '_id', as: '_orderItem' } },
-  { $match: { '_orderItem.0': { $exists: true } } },
-  { $unset: '_orderItem' },
-]);
-
-async function listUnmatched(query = {}) {
-  const { page, limit } = normalizePagination(query);
-  const filter = { ...buildFilter(query), status: fulfillmentPlanStatuses.BLOCKED };
-  if (query.blocker) filter.blockingReasons = query.blocker;
-  if (query.blockers?.length) filter.blockingReasons = { $in: query.blockers };
-  if (query.age) {
-    const ageMs = query.age === 'OVER_3_DAYS' ? 3 * 86400000 : 86400000;
-    filter.updatedAt = query.age === 'TODAY'
-      ? { $gte: new Date(Date.now() - ageMs) }
-      : { $lte: new Date(Date.now() - ageMs) };
-  }
-  if (query.q) {
-    const pattern = new RegExp(escapeRegex(String(query.q).trim()), 'i');
-    filter.$or = [
-      { 'snapshot.orderItem.externalOrderId': pattern },
-      { 'snapshot.orderItem.id': pattern },
-      { 'snapshot.orderItem.sku': pattern },
-      { 'snapshot.orderItem.title': pattern },
-    ];
-  }
-
-  const [result = {}] = await FulfillmentPlan.aggregate([
-    { $match: filter },
-    ...liveOrderItemStages,
-    { $sort: { updatedAt: -1, _id: -1 } },
-    {
-      $facet: {
-        items: [{ $skip: getPaginationOffset({ page, limit }) }, { $limit: limit }],
-        total: [{ $count: 'count' }],
-      },
-    },
-  ]);
-  return {
-    items: (result.items || []).map(readPlan),
-    pagination: { total: result.total?.[0]?.count || 0, page, limit },
-  };
-}
-
-async function summarize(query = {}) {
-  const filter = buildFilter(query);
-  const stageExpressions = Object.entries(fulfillmentPipelineStageBlockers).map(([stage, blockers]) => ({
-    $cond: [
-      { $gt: [{ $size: { $setIntersection: [{ $ifNull: ['$blockingReasons', []] }, blockers] } }, 0] },
-      stage,
-      null,
-    ],
-  }));
-  const [result = {}] = await FulfillmentPlan.aggregate([
-    { $match: filter },
-    ...liveOrderItemStages,
-    {
-      $facet: {
-        total: [{ $count: 'count' }],
-        byStatus: [{ $group: { _id: '$status', count: { $sum: 1 } } }],
-        bySelectionMode: [{ $group: { _id: '$selectionMode', count: { $sum: 1 } } }],
-        byBlockingReason: [
-          { $unwind: '$blockingReasons' },
-          { $group: { _id: '$blockingReasons', count: { $sum: 1 } } },
-        ],
-        byStage: [
-          { $match: { status: fulfillmentPlanStatuses.BLOCKED } },
-          {
-            $project: {
-              stages: {
-                $filter: {
-                  input: stageExpressions,
-                  as: 'stage',
-                  cond: { $ne: ['$$stage', null] },
-                },
-              },
-            },
-          },
-          { $unwind: '$stages' },
-          { $group: { _id: '$stages', count: { $sum: 1 } } },
-        ],
-      },
-    },
-  ]);
-
-  const mapRows = (rows = []) => Object.fromEntries(
-    rows.filter((row) => row._id !== null && row._id !== undefined).map((row) => [row._id, row.count || 0]),
-  );
-
-  return {
-    total: result.total?.[0]?.count || 0,
-    byStatus: mapRows(result.byStatus),
-    bySelectionMode: mapRows(result.bySelectionMode),
-    byBlockingReason: mapRows(result.byBlockingReason),
-    byStage: mapRows(result.byStage),
-  };
-}
-
 async function findVendorReferences(condition, { scope, limit }) {
   const plans = await FulfillmentPlan.find({ ...scope, $or: [
     { 'snapshot.vendor.code': condition }, { 'snapshot.vendorProduct.vendor.code': condition },
@@ -314,9 +214,7 @@ module.exports = {
   listBlockedByListingAndProductType,
   listPsdRefreshTargetsByListingAndProductType,
   listBlockedOrderItemIdsForRuleScope,
-  listUnmatched,
   rewriteSnapshotCostCenters,
-  summarize,
   upsertActiveByOrderItem: upsertByOrderItem,
   upsertByOrderItem,
 };

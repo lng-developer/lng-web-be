@@ -53,11 +53,23 @@ function notFound() {
   return new AppError('Announcement not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
 }
 
-function isManager(authContext = {}) {
-  return (authContext.permissions || []).includes(hrPermissions.ANNOUNCEMENTS_WRITE);
+function announcementCapabilities(authContext) {
+  if (!authContext.actionRbac) {
+    const write = (authContext.permissions || []).includes(hrPermissions.ANNOUNCEMENTS_WRITE);
+    return { update: write, delete: write };
+  }
+  const global = { scopeType: 'global' };
+  return {
+    update: authPublic.canAction(authContext, 'HR_ANNOUNCEMENTS:UPDATE', global),
+    delete: authPublic.canAction(authContext, 'HR_ANNOUNCEMENTS:DELETE', global),
+  };
 }
 
-function validateLifecycle(payload) {
+function validateLifecycle(payload, authContext) {
+  if (authContext.actionRbac && ['SCHEDULED', 'PUBLISHED'].includes(payload.status)
+    && !authPublic.canAction(authContext, 'HR_ANNOUNCEMENTS:PUBLISH', { scopeType: 'global' })) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   if (payload.status === 'SCHEDULED' && !payload.scheduledAt) {
     throw new AppError('scheduledAt is required for a scheduled announcement', httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR);
   }
@@ -110,7 +122,7 @@ async function deliverSafely(announcement, kind, occurredAt) {
 }
 
 async function createAnnouncement(payload, authContext = {}) {
-  validateLifecycle(payload);
+  validateLifecycle(payload, authContext);
   const now = new Date();
   const announcement = await repository.create({
     ...payload,
@@ -131,7 +143,8 @@ function audienceFilter(profile) {
 }
 
 async function listAnnouncements(query = {}, authContext = {}) {
-  const manager = isManager(authContext);
+  const capabilities = announcementCapabilities(authContext);
+  const manager = capabilities.update || capabilities.delete;
   const filter = {};
   if (query.category) filter.category = query.category;
   if (query.search) filter.$or = [
@@ -150,14 +163,15 @@ async function listAnnouncements(query = {}, authContext = {}) {
   }
   return toAnnouncementListDto(
     await repository.list({ filter, page: query.page, limit: query.limit }),
-    { update: manager, delete: manager },
+    capabilities,
   );
 }
 
 async function getAnnouncement(id, authContext = {}) {
   const announcement = await repository.findById(id);
   if (!announcement) throw notFound();
-  if (!isManager(authContext)) {
+  const capabilities = announcementCapabilities(authContext);
+  if (!capabilities.update && !capabilities.delete) {
     const profile = await employeeProfileRepository.findByAccountId(authContext.accountId);
     const visible = announcement.status === 'PUBLISHED' && (
       announcement.sendToAll
@@ -166,13 +180,13 @@ async function getAnnouncement(id, authContext = {}) {
     );
     if (!visible) throw notFound();
   }
-  return toAnnouncementDto({ ...announcement, capabilities: { update: isManager(authContext), delete: isManager(authContext) } });
+  return toAnnouncementDto({ ...announcement, capabilities });
 }
 
 async function updateAnnouncement(id, payload, authContext = {}) {
   const existing = await repository.findById(id);
   if (!existing) throw notFound();
-  validateLifecycle({ ...existing, ...payload });
+  validateLifecycle({ ...existing, ...payload }, authContext);
   const now = new Date();
   const patch = { ...payload };
   if (payload.status === 'PUBLISHED' && existing.status !== 'PUBLISHED') {

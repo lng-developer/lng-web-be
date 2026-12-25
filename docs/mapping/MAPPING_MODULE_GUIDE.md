@@ -109,13 +109,13 @@ PLAN_ALREADY_RESOLVED
 - the Cost Center is active and belongs to both that Vendor Product and Vendor;
 - no blocker exists other than the customization-only exception.
 
-There is a unique plan per OrderItem. Repeating the same confirmed selection is idempotent. A different automatic selection cannot replace a ready/confirmed plan. A manual selection may replace an existing `READY` choice after Production prepares the item for a mapping override; a `CONFIRMED` plan remains protected. `/confirm` is currently only a compatibility alias of `/select` and does not change the status to `CONFIRMED`.
+There is a unique plan per OrderItem. Repeating the same confirmed selection is idempotent. A different automatic selection cannot replace a ready/confirmed plan. A manual selection may replace an existing `READY` choice after Production prepares the item for a mapping override; a `CONFIRMED` plan remains protected.
 
 The stored snapshot freezes OrderItem, Listing, Template, Vendor Product, Cost Center, and cost-estimate evidence so later master-data edits do not rewrite the resolution record.
 
 ## Downstream Effects
 
-After a selection is stored, Mapping:
+Operator rechecks defer the production handoff. After a normal vendor selection, Mapping:
 
 - refreshes Order cost-center and PSD aggregate statuses;
 - appends `PLAN_READY` or `MANUAL_VENDOR_MATCHED` to the Order timeline;
@@ -126,10 +126,12 @@ During write-enabled recheck, Mapping may also link a newly created Listing to t
 
 ## Authorization
 
+The table below describes legacy grants. See [action permissions](../auth/action-rbac/commerce.md) for the action RBAC tabs and shop checks.
+
 | Surface | Authorization |
 |---|---|
-| Preview, summary, workbench, unmatched queue, candidate search, plan read | Global or exact shop-scoped `MAPPING:READ` |
-| Resolve, recheck, select, batch recheck | Global or exact shop-scoped `MAPPING:WRITE` |
+| Preview, candidate search, plan read | Global or exact shop-scoped `MAPPING:READ` |
+| Recheck, select | Global or exact shop-scoped `MAPPING:WRITE` |
 | Shop-scoped rule read/write | Matching Shop scope or global permission |
 | Global rule read/write | Global `MAPPING:READ` / `MAPPING:WRITE` |
 
@@ -145,7 +147,7 @@ Additional tools:
 - `rule-conflicts` reports exact-scope conflicts as errors and broader-scope overlaps as warnings;
 - `/:ruleType/:id/history` returns newest-first audit events;
 - Vendor Routing reorder updates priorities within one authorized scope;
-- the config workbench combines rule pages with recent unmatched samples and recommended fix types.
+- Orders → No cost center shows active orders missing a cost center. Operators with the required shop permissions can select a vendor or recheck an item from Orders.
 
 Supported history rule types are `normalization`, `semanticRules`, `valueAliases`, `vendorRouting`, `skuConfig`, and `skuNormalize`.
 
@@ -153,7 +155,7 @@ Supported history rule types are `normalization`, `semanticRules`, `valueAliases
 
 `src/modules/mapping/public.js` exposes authorization-aware capabilities for:
 
-- preview, resolve, recheck, manual select, and compatibility confirm;
+- preview, internal resolve, recheck and manual select;
 - OrderItem plan lookup and batch plan lookup;
 - Vendor candidate search;
 - rule preview, conflict detection, history, and authorable Shops.
@@ -164,10 +166,9 @@ Other modules must import this port instead of Mapping services, repositories, o
 
 | Group | Paths |
 |---|---|
-| Operational reads | `GET /summary`, `/config-workbench`, `/order-items/unmatched`, `/order-items/:id/plan` |
-| Item resolution | `POST /order-items/:id/preview`, `/resolve`, `/recheck`, `/select`, `/confirm` |
+| Operational reads | `GET /order-items/:id/plan` |
+| Item resolution | `POST /order-items/:id/preview`, `/recheck`, `/select` |
 | Candidate search | `POST /order-items/:id/vendor-candidates/search` |
-| Batch operation | `POST /recheck-unmatched` |
 | Rule administration | CRUD-like routes for normalization, semantic/value aliases, SKU config, SKU normalize, and Vendor Routing rules |
 | Rule safety/audit | `GET /authorable-shops`, `POST /rule-preview`, `POST /rule-conflicts`, `GET /:ruleType/:id/history` |
 

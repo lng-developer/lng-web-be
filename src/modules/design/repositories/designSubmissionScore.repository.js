@@ -18,7 +18,7 @@ function endOfDay(value) {
 }
 
 function buildMatch(query = {}) {
-  const match = { status: designScoreStatuses.ACTIVE };
+  const match = {};
   for (const field of ['designerId', 'teamId', 'departmentId']) {
     if (query[field]) match[field] = toObjectId(query[field]);
   }
@@ -46,7 +46,10 @@ async function upsertAutoScore(payload) {
 
 async function findBySubmissionIds(submissionIds = []) {
   if (!submissionIds.length) return [];
-  return DesignSubmissionScore.find({ submissionId: { $in: submissionIds.map(toObjectId) } }).lean();
+  return DesignSubmissionScore.aggregate([
+    { $match: { submissionId: { $in: submissionIds.map(toObjectId) } } },
+    ...currentScoreStages(),
+  ]);
 }
 
 async function findActiveById(scoreId) {
@@ -89,9 +92,59 @@ async function voidByTaskSubmissionAsset(taskId, submissionId, assetId, patch) {
   ).lean();
 }
 
+function taskScopeStages(query, taskType) {
+  const match = {};
+  if (taskType) match['task.taskType'] = taskType;
+  if (query.shopId) match['task.shopId'] = toObjectId(query.shopId);
+  if (query.shopIds) match['task.shopId'] = { $in: query.shopIds.map(toObjectId) };
+  if (query.assignedDesignerId) match['task.assignedDesignerId'] = toObjectId(query.assignedDesignerId);
+  if (query.assignedDesignerIds) match['task.assignedDesignerId'] = { $in: query.assignedDesignerIds.map(toObjectId) };
+  if (query.requestedByAccountIds) match['task.requestedByAccountId'] = { $in: query.requestedByAccountIds.map(toObjectId) };
+  if (query.sellerRequestedByAccountId) {
+    match.$or = [
+      { 'task.requestedByAccountId': toObjectId(query.sellerRequestedByAccountId) },
+      { 'task.listingId': { $in: (query.sellerListingIds || []).map(toObjectId) } },
+    ];
+  }
+  if (!Object.keys(match).length) return [];
+  return [
+    { $lookup: { from: 'designtasks', localField: 'taskId', foreignField: '_id', as: 'task' } },
+    { $unwind: '$task' },
+    { $match: match },
+  ];
+}
+
+// Migrated scores are adjusted in Work Score only. Keep the original ID and
+// fall back to the Design snapshot for rows that have not been migrated.
+function currentScoreStages() {
+  return [
+    require('../../workScore/public').designScoreLookup(),
+    { $set: { currentScore: { $first: '$currentScore' } } },
+    { $set: {
+      finalPoints: { $ifNull: ['$currentScore.finalPoints', '$finalPoints'] },
+      scoreLevel: { $ifNull: ['$currentScore.scoreLevel', '$scoreLevel'] },
+      status: { $ifNull: ['$currentScore.status', '$status'] },
+      updatedAt: { $ifNull: ['$currentScore.updatedAt', '$updatedAt'] },
+      override: { $cond: ['$currentScore.lastOverride', {
+        points: '$currentScore.lastOverride.newPoints',
+        reason: '$currentScore.lastOverride.reason',
+        overriddenBy: '$currentScore.lastOverride.actorId',
+        overriddenAt: '$currentScore.lastOverride.adjustedAt',
+      }, '$override'] },
+      voidReason: { $cond: [{ $eq: ['$currentScore.status', 'VOIDED'] }, '$currentScore.lastChange.reason', '$voidReason'] },
+      voidedAt: { $cond: [{ $eq: ['$currentScore.status', 'VOIDED'] }, '$currentScore.lastChange.adjustedAt', '$voidedAt'] },
+      voidedBy: { $cond: [{ $eq: ['$currentScore.status', 'VOIDED'] }, '$currentScore.lastChange.actorId', '$voidedBy'] },
+    } },
+    { $unset: 'currentScore' },
+  ];
+}
+
 async function summarize(query = {}) {
   const [summary = {}] = await DesignSubmissionScore.aggregate([
     { $match: buildMatch(query) },
+    ...taskScopeStages(query),
+    ...currentScoreStages(),
+    { $match: { status: designScoreStatuses.ACTIVE } },
     {
       $facet: {
         totals: [{
@@ -139,11 +192,7 @@ async function listPsdScoreRows(query = {}) {
   const { page, limit } = normalizePagination(query, { defaultLimit: 20, maxLimit: 100 });
   const scoreMatch = {
     taskType: designTaskTypes.PSD_TEMPLATE,
-    ...(query.scoreStatus !== 'ALL'
-      ? { status: query.scoreStatus || designScoreStatuses.ACTIVE }
-      : {}),
     ...(query.designerId ? { designerId: toObjectId(query.designerId) } : {}),
-    ...(query.scoreLevel ? { scoreLevel: query.scoreLevel } : {}),
     ...(query.dateFrom || query.dateTo
       ? {
           scoredAt: {
@@ -153,31 +202,16 @@ async function listPsdScoreRows(query = {}) {
         }
       : {}),
   };
-  const taskMatch = {
-    'task.taskType': designTaskTypes.PSD_TEMPLATE,
-    ...(query.shopId ? { 'task.shopId': toObjectId(query.shopId) } : {}),
-    ...(query.shopIds ? { 'task.shopId': { $in: query.shopIds.map(toObjectId) } } : {}),
-    ...(query.assignedDesignerId
-      ? { 'task.assignedDesignerId': toObjectId(query.assignedDesignerId) }
-      : {}),
-    ...(query.assignedDesignerIds
-      ? { 'task.assignedDesignerId': { $in: query.assignedDesignerIds.map(toObjectId) } }
-      : {}),
-  };
   const normalizedSearch = normalizeSearchTerm(query.search);
   const searchRegex = buildCaseInsensitivePrefixRegex(normalizedSearch);
   const basePipeline = [
     { $match: scoreMatch },
-    {
-      $lookup: {
-        from: 'designtasks',
-        localField: 'taskId',
-        foreignField: '_id',
-        as: 'task',
-      },
-    },
-    { $unwind: '$task' },
-    { $match: taskMatch },
+    ...taskScopeStages(query, designTaskTypes.PSD_TEMPLATE),
+    ...currentScoreStages(),
+    { $match: {
+      ...(query.scoreStatus !== 'ALL' ? { status: query.scoreStatus || designScoreStatuses.ACTIVE } : {}),
+      ...(query.scoreLevel ? { scoreLevel: query.scoreLevel } : {}),
+    } },
     {
       $set: {
         submission: {

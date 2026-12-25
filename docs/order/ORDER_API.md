@@ -1,6 +1,6 @@
 # Order API Guide
 
-The `order` module owns normalized order, order item, and order timeline read models. External imports must enter through `order.public.importExternalOrder()`. The HTTP API exposes order reads plus the small operator actions needed after import: fix shipping address, revalidate address, check item readiness, and mark an item fulfillment-ready.
+The `order` module owns normalized order, order item, and order timeline read models. External imports must enter through `order.public.importExternalOrder()`. The HTTP API exposes order reads plus operator actions such as correcting and revalidating the shipping address. The mapping workflow checks fulfillment readiness internally.
 
 ## Boundary Rules
 
@@ -32,7 +32,7 @@ Authorization: Bearer <accessToken>
 Rules:
 
 - `GET /api/orders/*` requires `ORDERS:READ`.
-- `PATCH /api/orders/:orderId/shipping-address`, `PATCH /api/orders/:orderId/buyer`, `PATCH /api/orders/:orderId/shipping-service`, `PATCH /api/orders/:orderId/assigned-staff`, `POST /api/orders/:orderId/validate-address`, `POST /api/orders/items/:orderItemId/mark-fulfillment-ready`, and OrderCase create, resolve, and cancel operations require `ORDERS:WRITE`.
+- In action RBAC mode, see the [route policies](../auth/action-rbac/routes.csv) for per-action permissions. Legacy mode uses `ORDERS:WRITE` for shipping and buyer edits, `ORDERS:FULFILL` for vendor rematch recovery, and `ORDERS:CASE_MANAGE` for case creation, resolution and cancellation.
 - Global `ORDERS:READ` can read all orders.
 - Scoped `ORDERS:READ` can read only orders whose `shopId` is present in `req.auth.scopes` with `scopeType = shop`.
 - If a scoped user filters by a shop outside their scope, list endpoints return an empty page.
@@ -366,29 +366,6 @@ Replacement visibility fields are returned on order/order-item DTOs where applic
 
 Replacement orders are internal follow-up orders. They do not replace or mutate the marketplace `externalOrderId` on the original order.
 
-### GET `/api/orders/customer-exceptions`
-
-Returns a live CS queue derived from order, item, case, customization, and shipment state. No separate exception collection is stored in V1.
-
-Query:
-
-- `shopId`
-- `caseType`: `REFUND`, `RETURN`, `REPLACEMENT`, `ADDRESS`, `CUSTOMIZATION`, `SHIPMENT`, `OTHER`
-- `reason`
-- `status`
-- `dateFrom`, `dateTo`
-- `page`, `limit`
-
-Current reasons include:
-
-- `ADDRESS_INVALID`
-- `OPEN_CASE`
-- `CUSTOMIZATION_NOT_READY`
-- `SHIPMENT_EXCEPTION`
-- `REPLACEMENT_PENDING`
-- `CANCELLED_ITEM`
-- `REFUND_RELATED`
-
 ### POST `/api/orders/items/:orderItemId/replacement`
 
 Creates an internal replacement order and replacement order item linked to the original item.
@@ -514,19 +491,9 @@ Body:
 }
 ```
 
-### PATCH `/api/orders/:orderId/assigned-staff`
+### Seller attribution
 
-Sets or clears the staff account assigned to an order.
-
-Body:
-
-```json
-{
-  "assignedStaffId": "660000000000000000000901"
-}
-```
-
-Use `null` to clear the assignment.
+Import matches the seller code at the start of each item SKU to an employee profile. The order stores the distinct matched account IDs. Correct the SKU or employee data and run seller backfill for missed matches.
 
 ### POST `/api/orders/:orderId/validate-address`
 
@@ -535,44 +502,6 @@ This operator action requests a fresh lookup from the configured provider (Smart
 Reimports keep the complete `OVERRIDDEN` shipping address and manual approval, including when the marketplace sends a different address. They can still update other order fields. A changed marketplace address adds a review message to the order's `ORDER_REIMPORTED` timeline entry. Repeating the same report does not repeat the warning. Older orders without an import fingerprint use the previous validation input and saved address for comparison. Only an operator's address edit or fresh validation can replace the override. Automatic address checks skip these orders and do not reopen an Address Case.
 
 For other orders, automatic imports keep an unchanged `VALID` address and reset verification when the delivery address changes. US addresses reuse results from the same provider for 180 days for `VALID` and 24 hours for `WARNING` or `INVALID`, measured from the provider check. Only a valid response can be reused by both its original and normalized address. Concurrent orders share the lookup and save their results separately. Provider failures are never cached.
-
-### GET `/api/orders/items/:orderItemId/readiness`
-
-Returns a checklist for whether the item can move to fulfillment-ready.
-
-Checks:
-
-- parent order address must be `VALID` or `OVERRIDDEN`
-- customization must be ready, or not required
-- no open import issue may exist for the same `externalOrderId + externalItemId`
-- item status must not be terminal or failed
-
-Response:
-
-```json
-{
-  "success": true,
-  "data": {
-    "orderItemId": "660000000000000000000401",
-    "orderId": "660000000000000000000301",
-    "ready": false,
-    "targetStatus": "FULFILLMENT_READY",
-    "checks": {
-      "address": { "ok": true, "status": "VALID" },
-      "customization": { "ok": false, "status": "NOT_READY" },
-      "blockingIssues": { "ok": false, "count": 1 },
-      "itemStatus": { "ok": true, "status": "CUSTOMIZATION_PARSED" }
-    },
-    "blockingReasons": ["CUSTOMIZATION_MISMATCH"]
-  }
-}
-```
-
-### POST `/api/orders/items/:orderItemId/mark-fulfillment-ready`
-
-Runs the readiness checklist. If it passes, updates the item to `FULFILLMENT_READY` and appends `FULFILLMENT_PLAN_READY` to the timeline.
-
-If readiness fails, returns `409 CONFLICT_ERROR` with the checklist in error details. This endpoint does not create production tasks.
 
 ### GET `/api/orders/:orderId/timeline`
 

@@ -20,11 +20,12 @@ async function getSessionBootstrap(auth, account) {
   if (auth.mustChangePassword || auth.passwordSetupRequired || auth.profileSetupRequired
     || account.mustChangePassword || account.passwordSetupRequired) return undefined;
 
+  const allowed = code => !auth.actionRbac || require('./actionAccess.service').canAction(auth, code);
   const [profile, teams, chat, notifications] = await Promise.all([
-    optionalSection(() => require('../../hr/public').getMyProfile(auth)),
-    optionalSection(() => require('../../integration/public').teamsChat.getOAuthStatus(auth.accountId, Boolean(account.microsoftId))),
-    optionalSection(() => require('../../chat/public').getUnreadCount(auth)),
-    optionalSection(() => require('../../notification/public').getUnreadCount(auth.accountId)),
+    allowed('HR_EMPLOYEES:READ_SELF') ? optionalSection(() => require('../../hr/public').getMyProfile(auth)) : undefined,
+    allowed('TEAMS:READ_OAUTH_STATUS') ? optionalSection(() => require('../../integration/public').teamsChat.getOAuthStatus(auth.accountId, Boolean(account.microsoftId))) : undefined,
+    allowed('CHAT:LIST_CONVERSATIONS') ? optionalSection(() => require('../../chat/public').getUnreadCount(auth)) : undefined,
+    allowed('NOTIFICATIONS:READ_SELF') ? optionalSection(() => require('../../notification/public').getUnreadCount(auth.accountId)) : undefined,
   ]);
   return { profile, teams, chat, notifications };
 }

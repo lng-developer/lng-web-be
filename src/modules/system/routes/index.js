@@ -11,6 +11,7 @@ const service = require('../services/systemHealth.service');
 const router = express.Router();
 const requireAuditRead = authPublic.authorizePermissions('AUDIT:READ');
 const requireSystemDashboard = (req, res, next) => {
+  if (req.auth?.actionRbac) return next();
   const permissions = req.auth?.permissions || [];
   if (authPublic.isSuperAdmin(req.auth) || ['AUTH:READ', 'AUDIT:READ'].some((permission) => permissions.includes(permission))) {
     return next();
@@ -18,7 +19,11 @@ const requireSystemDashboard = (req, res, next) => {
   return next(new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR));
 };
 
-router.get('/health', asyncHandler(async (req, res) => {
+router.get('/health', (req, res, next) => {
+  if (!authPublic.actionRbacEnabled?.()) return next();
+  if (!req.get('authorization')) return res.status(200).json({ success: true, data: { status: 'ok' } });
+  return authPublic.authenticate(req, res, next);
+}, asyncHandler(async (req, res) => {
   res.status(200).json({ success: true, data: await service.getHealth() });
 }));
 

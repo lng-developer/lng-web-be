@@ -580,6 +580,8 @@ function canReadCatalogOverview(authContext = {}) {
 }
 
 async function getAssignedListingIds(authContext = {}) {
+  if (authContext.actionRbac && !authContext.scopes?.some(scope =>
+    ['own', 'team', 'department'].includes(scope.scopeType) && scope.permissions?.some(code => [CATALOG_READ, CATALOG_WRITE].includes(code)))) return [];
   const sellerAccountId = authPublic.personalSellerAccountId?.(authContext);
   if (sellerAccountId) {
     const profile = await hrPublic.getEmployeeProfileByAccountId(sellerAccountId);
@@ -604,15 +606,16 @@ function scopedTeamIds(authContext = {}, predicate) {
 
 async function getCatalogReadAccountIds(authContext = {}) {
   if (!authContext.accountId) return [];
-  const catalogTeams = scopedTeamIds(authContext, (scope) => (scope.permissions || []).includes(CATALOG_READ));
+  const catalogTeams = scopedTeamIds(authContext, (scope) => (scope.permissions || []).includes(CATALOG_READ)
+    || (authContext.actionRbac && scope.permissions?.includes(CATALOG_WRITE)));
   const leaderTeams = scopedTeamIds(authContext, (scope) => (scope.roles || []).includes('TEAM_LEADER'));
-  const leaderCatalogTeams = catalogTeams.filter((teamId) => leaderTeams.includes(teamId));
+  const leaderCatalogTeams = authContext.actionRbac ? catalogTeams : catalogTeams.filter((teamId) => leaderTeams.includes(teamId));
   if (!leaderCatalogTeams.length) return [authContext.accountId];
 
   const organizationPublic = getOrganizationPublic();
   const memberships = await Promise.all(leaderCatalogTeams.map((teamId) => organizationPublic.listTeamMembers(teamId)));
   return [...new Set([
-    authContext.accountId,
+    ...(!authContext.actionRbac || authContext.scopes?.some(scope => scope.scopeType === 'own') ? [authContext.accountId] : []),
     ...memberships.flatMap(({ leaders = [], members = [] }) => (
       [...leaders, ...members].map((member) => String(member.accountId)).filter(Boolean)
     )),
@@ -751,6 +754,7 @@ async function updateListing(listingId, patch, authContext = {}) {
     && !hadValidAsin
     && /^[A-Z0-9]{10}$/.test(nextAsin)
     && !updated.defaultPsdTemplateAssetId
+    && (!authContext.actionRbac || authPublic.canAction(authContext, 'LISTINGS:REQUEST_PSD', { scopeType: 'shop', scopeId: String(existing.shopId) }))
   ) {
     try {
       const orderPublic = getOrderPublic();

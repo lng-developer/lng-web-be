@@ -1,6 +1,7 @@
 jest.mock('../../../../src/modules/integration/teamsChat/repositories/teamsUserMapping.repository', () => ({
   findByAccountId: jest.fn(),
   getWithRefreshToken: jest.fn(),
+  linkVerifiedIdentity: jest.fn(),
 }));
 jest.mock('../../../../src/modules/auth/public', () => ({ getCurrentAccount: jest.fn() }));
 
@@ -76,5 +77,49 @@ describe("teamsAdminController.ensureSubscription", () => {
     expect(res.json.mock.calls[0][0].data.subscription).not.toHaveProperty("clientState");
     expect(res.json.mock.calls[0][0].data.subscription).not.toHaveProperty("_id");
     expect(res.json.mock.calls[0][0].data.subscription).not.toHaveProperty("__v");
+  });
+});
+
+describe('teamsAdminController.linkAccount in action RBAC', () => {
+  const auth = { accountId: 'account-1', actionRbac: true };
+  const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+  const identity = { microsoftId: 'verified', email: 'user@example.test' };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    authPublic.getCurrentAccount.mockResolvedValue({ account: identity });
+    teamsUserMappingRepository.findByAccountId.mockResolvedValue(null);
+    teamsUserMappingRepository.linkVerifiedIdentity.mockResolvedValue({ entraUserId: identity.microsoftId });
+  });
+
+  it('links only the signed-in Microsoft identity without asking for credentials', async () => {
+    await teamsAdminController.linkAccount({ auth, body: {} }, res);
+    expect(teamsUserMappingRepository.linkVerifiedIdentity).toHaveBeenCalledWith({
+      accountId: auth.accountId, entraUserId: identity.microsoftId, email: identity.email,
+    });
+    expect(res.json).toHaveBeenCalledWith({ success: true, data: { linked: true, entraUserId: 'verified' } });
+  });
+
+  it('rejects client-supplied identity or secret fields', async () => {
+    await expect(teamsAdminController.linkAccount({ auth, body: { entraUserId: 'other' } }, res))
+      .rejects.toMatchObject({ statusCode: 400 });
+    expect(teamsUserMappingRepository.linkVerifiedIdentity).not.toHaveBeenCalled();
+  });
+
+  it('requires an existing Microsoft identity', async () => {
+    authPublic.getCurrentAccount.mockResolvedValue({ account: { email: identity.email } });
+    await expect(teamsAdminController.linkAccount({ auth, body: {} }, res))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(teamsUserMappingRepository.linkVerifiedIdentity).not.toHaveBeenCalled();
+  });
+
+  it('does not switch accounts or replace an existing grant', async () => {
+    teamsUserMappingRepository.findByAccountId.mockResolvedValue({ entraUserId: 'another' });
+    await expect(teamsAdminController.linkAccount({ auth, body: {} }, res))
+      .rejects.toMatchObject({ statusCode: 409 });
+    expect(teamsUserMappingRepository.linkVerifiedIdentity).not.toHaveBeenCalled();
+    teamsUserMappingRepository.findByAccountId.mockResolvedValue(null);
+    teamsUserMappingRepository.linkVerifiedIdentity.mockRejectedValue({ code: 11000 });
+    await expect(teamsAdminController.linkAccount({ auth, body: {} }, res))
+      .rejects.toMatchObject({ statusCode: 409 });
   });
 });

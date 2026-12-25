@@ -1783,6 +1783,9 @@ async function createManualAttendance(payload, authContext = {}) {
 
   const existing = await repository.findByProfileAndWorkDate(payload.profileId, payload.workDateKey);
   if (existing) {
+    if (authContext.actionRbac) {
+      authContext = authPublic.projectAction(authContext, 'HR_ATTENDANCE:CREATE_MANUAL+HR_ATTENDANCE:ADJUST', [hrTimePermissions.ATTENDANCE_MANAGE]);
+    }
     return adjustAttendance(existing._id, {
       status: payload.status,
       workDayValue: payload.workDayValue,

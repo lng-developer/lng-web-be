@@ -27,7 +27,7 @@ const {
 const repository = require('../repositories/financeSnapshot.repository');
 const financeImportRepository = require('../repositories/financeImport.repository');
 const financeAccess = require('./financeAccess.service');
-const { toFinanceSnapshotDto, toOrderFinanceSummaryDto, toPaginatedResponse, toOrderFinanceRowDto } = require('../dtos/financeSnapshot.dto');
+const { maskSnapshotAmounts, toFinanceSnapshotDto, toOrderFinanceSummaryDto, toPaginatedResponse, toOrderFinanceRowDto } = require('../dtos/financeSnapshot.dto');
 
 const { isDeepStrictEqual } = require('node:util');
 const { reportDateKey } = require('../../../shared/utils/reportTimeZone');
@@ -368,6 +368,37 @@ function resolveOrderItemImageUrl(item = {}, listing = null) {
     || null;
 }
 
+function visibleSnapshot(row, auth) {
+  if (!auth?.actionRbac) return row;
+  const fields = financeAccess.snapshotVisibility(auth, row.children || [row]);
+  const result = maskSnapshotAmounts(row, fields);
+  if (!row.children) return result;
+  return { ...result, children: row.children.map(child => visibleSnapshot(child, auth)) };
+}
+
+function visibleOrderSummary(result, auth) {
+  if (!auth?.actionRbac) return result;
+  const fields = financeAccess.snapshotVisibility(auth, result.snapshots);
+  return {
+    ...maskSnapshotAmounts(result, fields),
+    snapshots: result.snapshots.map(snapshot => visibleSnapshot(snapshot, auth)),
+    ...(result.summary && { summary: maskSnapshotAmounts(result.summary, fields) }),
+    ...(result.summaryByCurrency && { summaryByCurrency: result.summaryByCurrency.map(group => visibleOrderSummary(group, auth)) }),
+  };
+}
+
+function visiblePage(response, query, auth) {
+  if (!auth?.actionRbac) return response;
+  // Currency totals cover the full query, including rows outside this page.
+  const dimensions = (query.accessOr || [{}]).map(condition => ({ ...condition, ...query }));
+  const fields = financeAccess.snapshotVisibility(auth, dimensions);
+  return {
+    ...response,
+    items: response.items.map(row => visibleSnapshot(row, auth)),
+    summaryByCurrency: response.summaryByCurrency.map(group => maskSnapshotAmounts(group, fields)),
+  };
+}
+
 async function listSnapshots(query = {}, authContext) {
   const { externalOrderId, batchSearch, search, ...snapshotQuery } = query;
   const references = batchSearch ? await orderPublic.resolveBatchSearch(batchSearch) : null;
@@ -384,10 +415,11 @@ async function listSnapshots(query = {}, authContext) {
     authContext,
   );
   const key = mongoose.mongo.BSON.EJSON.stringify([resolvedSnapshotQuery, Boolean(authContext)]);
-  const { result, response } = await shareInFlight(pendingSnapshotPages, key, () =>
+  const { result, response: shared } = await shareInFlight(pendingSnapshotPages, key, () =>
     readSnapshotPage(resolvedSnapshotQuery, authContext),
   );
   assertSnapshotReadAccess(result.items, authContext);
+  const response = visiblePage(shared, resolvedSnapshotQuery, authContext);
   if (references) {
     const ids = await repository.listMatchingItemIds(resolvedSnapshotQuery);
     const visible = new Set(ids.map(String));
@@ -536,7 +568,7 @@ async function getSnapshotByOrderItem(orderItemId, authContext) {
   if (!snapshot) return null;
   financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.READ);
   const sourceReferences = await financeImportRepository.listSourceReferencesByOrderItem(orderItemId);
-  return toFinanceSnapshotDto({ ...snapshot, sourceReferences, orderPnl: calculateOrderPnl(snapshot) });
+  return visibleSnapshot(toFinanceSnapshotDto({ ...snapshot, sourceReferences, orderPnl: calculateOrderPnl(snapshot) }), authContext);
 }
 
 async function listSnapshotsByOrderItemIds(orderItemIds = [], authContext) {
@@ -546,10 +578,14 @@ async function listSnapshotsByOrderItemIds(orderItemIds = [], authContext) {
   if (authContext) {
     snapshots.forEach((snapshot) => financeAccess.assertSnapshotAccess(snapshot, authContext, financePermissions.READ));
   }
-  return snapshots.map((snapshot) => toFinanceSnapshotDto({ ...snapshot, orderPnl: calculateOrderPnl(snapshot) }));
+  return snapshots.map((snapshot) => visibleSnapshot(toFinanceSnapshotDto({ ...snapshot, orderPnl: calculateOrderPnl(snapshot) }), authContext));
 }
 
 async function listActualFulfillmentTotals(orderItemIds, authContext = {}) {
+  if (authContext.actionRbac) {
+    if (!authPublic.canAction(authContext, 'FINANCE_SNAPSHOTS:READ_COST')) return [];
+    authContext = authPublic.projectAction(authContext, 'FINANCE_SNAPSHOTS:READ_COST', [financePermissions.READ]);
+  }
   const query = financeAccess.scopedQuery({ orderItemIds }, authContext);
   if (!orderItemIds.length || query.accessOr?.length === 0) return [];
   const snapshots = await repository.listFulfillmentCostFields(query);
@@ -897,6 +933,27 @@ async function summarizeByTeam(query = {}) {
     .sort((left, right) => String(left.teamCode || '').localeCompare(String(right.teamCode || '')));
 }
 
+function assertRecalculationAccess(current, target, auth) {
+  if (current) financeAccess.assertSnapshotAccess(current, auth, financePermissions.WRITE);
+  if (!current || auth?.actionRbac) financeAccess.assertSnapshotAccess(target, auth, financePermissions.WRITE);
+}
+
+// Validate all existing and prospective owners before creating the first order guard.
+// buildSnapshotPayload repeats these checks using the current state under the lock.
+async function preflightOrder(orderId, auth, sellers = new Map()) {
+  assertValidObjectId(orderId, 'orderId');
+  const items = await orderPublic.listItemsByOrder(orderId, { select: 'shopId sku' });
+  if (!items?.length) throw notFound('Order items not found');
+  const snapshots = await repository.listByOrderItemIds(items.map(item => String(item._id || item.id)));
+  const current = new Map(snapshots.map(snapshot => [String(snapshot.orderItemId), snapshot]));
+  for (const item of items) {
+    const code = parseSellerEmployeeCode(item.sku);
+    if (!sellers.has(code)) sellers.set(code, await resolveSellerDimensions(item));
+    const target = { shopId: item.shopId, ...sellers.get(code) };
+    assertRecalculationAccess(current.get(String(item._id || item.id)), target, auth);
+  }
+}
+
 async function buildSnapshotPayload(orderItemId, authContext, session) {
   const item = await loadSnapshotItem(orderItemId);
   const loadFinancialInputs = () => Promise.all([
@@ -911,11 +968,7 @@ async function buildSnapshotPayload(orderItemId, authContext, session) {
     resolveSellerDimensions(item),
     authContext?.system === true ? loadFinancialInputs() : null,
   ]);
-  financeAccess.assertSnapshotAccess(
-    existingSnapshot || { shopId: item.shopId, ...sellerDimensions },
-    authContext,
-    financePermissions.WRITE,
-  );
+  assertRecalculationAccess(existingSnapshot, { shopId: item.shopId, ...sellerDimensions }, authContext);
 
   const [fulfillmentPlan, shipment, feeAmount, refundAmount, hasAllocatedFees] =
     financialInputs || await loadFinancialInputs();
@@ -1033,9 +1086,13 @@ async function recalculateItem(orderItemId, authContext, httpContext, durableJob
         session,
       );
     }
-    return result;
+    return visibleSnapshot(result, authContext);
   };
-  const item = await loadOrderItem(orderItemId, 'orderId');
+  const item = await loadOrderItem(orderItemId, authContext?.actionRbac ? 'orderId shopId sku' : 'orderId');
+  if (authContext?.actionRbac) {
+    const current = await repository.findByOrderItem(orderItemId);
+    assertRecalculationAccess(current, { shopId: item.shopId, ...await resolveSellerDimensions(item) }, authContext);
+  }
   const result = await withOrderGuard(item.orderId, work);
   if (!durableJob && importBatchId) {
     await financeImportRepository.markImportBatchRecalculationCompleted(importBatchId, orderItemId);
@@ -1192,6 +1249,11 @@ function orderRecalculateSummary(orderId, snapshots = []) {
 }
 
 async function recalculateOrder(orderId, authContext, httpContext) {
+  if (authContext?.actionRbac) await preflightOrder(orderId, authContext);
+  return recalculateCheckedOrder(orderId, authContext, httpContext);
+}
+
+async function recalculateCheckedOrder(orderId, authContext, httpContext) {
   assertValidObjectId(orderId, 'orderId');
   const operationId = recalculationOperationId();
   return withOrderGuard(orderId, async (session) => {
@@ -1219,7 +1281,7 @@ async function recalculateOrder(orderId, authContext, httpContext) {
       httpContext,
       session,
     );
-    return result;
+    return visibleOrderSummary(result, authContext);
   });
 }
 
@@ -1229,9 +1291,13 @@ async function recalculateOrders(orderIds = [], authContext, httpContext) {
   const failed = [];
   let recalculatedItemCount = 0;
 
+  if (authContext?.actionRbac) {
+    const sellers = new Map();
+    for (const orderId of uniqueOrderIds) await preflightOrder(orderId, authContext, sellers);
+  }
   for (const orderId of uniqueOrderIds) {
     try {
-      const result = await recalculateOrder(orderId, authContext, httpContext);
+      const result = await recalculateCheckedOrder(orderId, authContext, httpContext);
       recalculatedItemCount += result.recalculatedCount || 0;
       succeeded.push({
         orderId,
@@ -1274,7 +1340,7 @@ async function getOrderSummary(orderId, authContext, query = {}) {
   const listings = listingIds.length ? await catalogPublic.getListingSummariesByIds(listingIds) : [];
   const listingById = new Map(listings.map((l) => [String(l._id || l.id), l]));
   const itemById = new Map(orderItems.map((item) => [String(item._id || item.id), item]));
-  return toOrderFinanceSummaryDto(
+  const result = toOrderFinanceSummaryDto(
     orderId,
     snapshots.map((snapshot) => {
       const item = itemById.get(String(snapshot.orderItemId));
@@ -1288,6 +1354,7 @@ async function getOrderSummary(orderId, authContext, query = {}) {
       };
     }),
   );
+  return visibleOrderSummary(result, authContext);
 }
 
 module.exports = {

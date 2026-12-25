@@ -1288,66 +1288,6 @@
           }
         },
         {
-          "name": "Get Order Item Readiness",
-          "request": {
-            "method": "GET",
-            "header": [],
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/readiness",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "items",
-                "{{orderItemId}}",
-                "readiness"
-              ]
-            }
-          }
-        },
-        {
-          "name": "Mark Fulfillment Ready",
-          "request": {
-            "method": "POST",
-            "header": [],
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "url": {
-              "raw": "{{baseUrl}}/api/orders/items/{{orderItemId}}/mark-fulfillment-ready",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "orders",
-                "items",
-                "{{orderItemId}}",
-                "mark-fulfillment-ready"
-              ]
-            }
-          }
-        },
-        {
           "name": "Order Summary Counts",
           "request": {
             "auth": {

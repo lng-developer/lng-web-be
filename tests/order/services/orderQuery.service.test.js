@@ -375,6 +375,35 @@ describe('orderQuery.service summary and expanded reads', () => {
     expect(orderRepository.countByTabs).toHaveBeenLastCalledWith({ employeeCode: 'J2502' });
   });
 
+  test.each([false, true])('seller shop filter is not widened by granted shops (projection %s)', async (projection) => {
+    hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });
+    const auth = {
+      actionRbac: true, accountId: 'seller-a', roles: ['SALES'],
+      scopes: [shopId, otherShopId].map(scopeId => ({ scopeType: 'shop', scopeId, permissions: ['ORDERS:READ'] })),
+    };
+    const previous = process.env.ORDER_WORKBENCH_PROJECTION_READ;
+    process.env.ORDER_WORKBENCH_PROJECTION_READ = String(projection);
+    const workbench = projection ? projectionRepository.findPage : orderRepository.listWorkbench;
+    const summary = projection ? projectionRepository.countByTabs : orderRepository.countByTabs;
+    workbench.mockResolvedValueOnce({ items: [], total: 0 });
+    try {
+      await service.listOrders({ shopId }, auth);
+      await service.listOrderWorkbench({ shopId }, auth);
+      await service.getOrderSummary({ shopId }, auth);
+      for (const read of [orderRepository.list, workbench, summary]) {
+        expect(read).toHaveBeenCalledWith(expect.objectContaining({ employeeCode: 'J2502', shopIds: [shopId] }));
+      }
+      const outside = { shopId: '660000000000000000000290' };
+      expect((await service.listOrders(outside, auth)).items).toEqual([]);
+      expect((await service.listOrderWorkbench(outside, auth)).items).toEqual([]);
+      await service.getOrderSummary(outside, auth);
+      for (const read of [orderRepository.list, workbench, summary]) expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      if (previous === undefined) delete process.env.ORDER_WORKBENCH_PROJECTION_READ;
+      else process.env.ORDER_WORKBENCH_PROJECTION_READ = previous;
+    }
+  });
+
   test('mixed-Seller workbench hides other SKU items and their amounts', async () => {
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });
     const own = { item: { sku: 'J2502-TEST', price: { itemPriceAmount: 100, itemPromotionDiscountAmount: 10 } } };
@@ -709,49 +738,6 @@ describe('orderQuery.service summary and expanded reads', () => {
       resolveListings([{ _id: planListingId, sku: 'PLAN-LISTING' }]);
       await result;
     }
-  });
-
-  test('returns customer exception candidates with only customization and shipment enrichment', async () => {
-    const authContext = { permissions: ['ORDERS:READ'] };
-    orderRepository.listWorkbench.mockResolvedValueOnce({
-      items: [{
-        _id: orderId,
-        shopId,
-        externalOrderId: '114-1',
-        items: [{ _id: itemId, orderId, shopId, sku: 'J2508-TS1S' }],
-      }],
-      total: 1,
-      page: 1,
-      limit: 20,
-    });
-    shipmentPublic.listSummariesByOrderItemIds.mockResolvedValueOnce([{
-      orderItemId: itemId,
-      status: 'EXCEPTION',
-    }]);
-
-    const result = await service.listCustomerExceptionCandidates({ page: 1, limit: 20 }, authContext);
-
-    expect(result).toMatchObject({
-      total: 1,
-      page: 1,
-      limit: 20,
-      items: [{
-        order: { _id: orderId },
-        items: [{
-          item: { _id: itemId },
-          customization: { orderItemId: itemId },
-          tracking: { orderItemId: itemId, status: 'EXCEPTION' },
-        }],
-      }],
-    });
-    expect(customizationPublic.listOrderItemCustomizationViews).toHaveBeenCalledWith([itemId], expect.objectContaining({ system: true }), undefined);
-    expect(shipmentPublic.listSummariesByOrderItemIds).toHaveBeenCalledWith([itemId]);
-    expect(hrPublic.listEmployeeProfilesByEmployeeCodes).not.toHaveBeenCalled();
-    expect(productionPublic.listTaskSummariesByOrderItemIds).not.toHaveBeenCalled();
-    expect(mappingPublic.listFulfillmentPlansByOrderItemIds).not.toHaveBeenCalled();
-    expect(catalogPublic.getListingSummariesByIds).not.toHaveBeenCalled();
-    expect(orderCaseRepository.listLatestOpenByOrderIds).not.toHaveBeenCalled();
-    expect(shopPublic.findByIds).not.toHaveBeenCalled();
   });
 
   test('returns latest open case with workbench rows', async () => {

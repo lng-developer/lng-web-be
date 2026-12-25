@@ -49,7 +49,7 @@ function toRoleDto(role, { includePermissionDetails = true } = {}) {
   return dto;
 }
 
-function toPermissionDto(permission, { includeUsage = true } = {}) {
+function toPermissionDto(permission, { includeUsage = true, globalDelegable, scopedDelegable } = {}) {
   if (!permission) {
     return null;
   }
@@ -67,6 +67,8 @@ function toPermissionDto(permission, { includeUsage = true } = {}) {
     updatedAt: permission.updatedAt,
   };
 
+  if (globalDelegable !== undefined) dto.globalDelegable = globalDelegable;
+  if (scopedDelegable !== undefined) dto.scopedDelegable = scopedDelegable;
   if (includeUsage) {
     dto.roleCount = Number(permission.roleCount || 0);
     dto.scopedRoleCount = Number(permission.scopedRoleCount || 0);

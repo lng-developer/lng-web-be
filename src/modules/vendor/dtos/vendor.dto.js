@@ -4,6 +4,10 @@ function toId(value) {
   return value === undefined || value === null ? null : String(value);
 }
 
+function toOptionDto(row) {
+  return { id: toId(row._id || row.id), code: row.code, name: row.name };
+}
+
 function toCompactVendor(value) {
   if (!value) return null;
   if (typeof value === 'object' && (value.code || value.name)) {
@@ -232,6 +236,7 @@ module.exports = {
   toCompactVendor,
   toCompactProductTypeGroup,
   toId,
+  toOptionDto,
   toPaginatedResponse,
   toVendorDto,
   toVendorCostCenterDto,

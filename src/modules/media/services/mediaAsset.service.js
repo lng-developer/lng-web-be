@@ -576,8 +576,39 @@ async function assertAssetReadAccess(asset, authContext = {}) {
       && await require('../../design/public').canReadIdeaAsset(toId(asset._id), authContext)) return;
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
+  // Older PSD uploads carry no owner or shop. Only the approved task can establish scope.
+  const unboundPsd = !ownerType && !asset.ownerId && !asset.shopId && asset.assetPurpose === 'PSD_TEMPLATE'
+    && asset.uploadStatus === 'READY' && !asset.discardedAt && !asset.isDiscarded;
   if (privateAssetOwnerTypes.includes(ownerType)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
+  if (authContext.actionRbac && ['MEDIA:READ', 'MEDIA:DOWNLOAD'].includes(authContext.actionPolicy)) {
+    const scope = asset.shopId ? { scopeType: 'shop', scopeId: String(asset.shopId) } : undefined;
+    const own = authContext.accountId && String(asset.metadata?.uploadedBy) === String(authContext.accountId);
+    const can = code => authPublic.canAction(authContext, code, scope);
+    if (ownerType === 'CHAT' && asset.ownerId) {
+      if (authPublic.canAction(authContext, 'CHAT:READ_MESSAGES')
+        && await require('../../chat/public').canReadConversation(String(asset.ownerId), authContext.actionGrants)) return;
+      throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    }
+    if (!ownerType && own && (!asset.shopId || can(authContext.actionPolicy))) return;
+    if (unboundPsd) {
+      const design = require('../../design/public');
+      const access = authPublic.projectAction(authContext, authContext.actionPolicy + '+DESIGN:READ');
+      if (await design.canReadApprovedPsdAsset(toId(asset._id), access)) return;
+      throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    }
+    if (!can(authContext.actionPolicy)) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    const action = {
+      DESIGN: 'DESIGN:READ', DESIGN_TASK: 'DESIGN:READ',
+      PRODUCTION: 'PRODUCTION:READ', PRODUCTION_TASK: 'PRODUCTION:READ',
+      CATALOG: 'LISTINGS:READ', CATALOG_LISTING: 'LISTINGS:READ', CATALOG_LISTING_VARIANT: 'LISTINGS:READ',
+      CUSTOMIZATION: 'CUSTOMIZATIONS:READ', CUSTOMIZATION_PAYLOAD: 'CUSTOMIZATIONS:READ',
+      ORDER: 'ORDERS:READ', ORDER_ITEM: 'ORDERS:READ', ETSY_LISTING_IMAGE: 'LISTINGS:READ',
+      WORK_SCORE: 'WORK_SCORES:READ',
+    }[ownerType];
+    if (!action || !can(action)) throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+    if (!authPublic.personalSellerAccountId?.(authContext)) return;
   }
   if (authPublic.personalSellerAccountId?.(authContext) && (
     ['DESIGN', 'DESIGN_TASK', 'PRODUCTION', 'PRODUCTION_TASK', 'CATALOG', 'CATALOG_LISTING', 'CATALOG_LISTING_VARIANT', 'CUSTOMIZATION', 'CUSTOMIZATION_PAYLOAD'].includes(ownerType)
@@ -626,9 +657,7 @@ async function assertAssetReadAccess(asset, authContext = {}) {
     authPublic.canAccessScope(authContext, permission, scope)
   ));
   if (allowed) return;
-  // Legacy PSD uploads may have no owner even after the design task was approved.
-  if (!ownerType && !asset.ownerId && !asset.shopId && asset.assetPurpose === 'PSD_TEMPLATE'
-    && asset.uploadStatus === 'READY' && !asset.discardedAt) {
+  if (unboundPsd) {
     const design = require('../../design/public');
     if (await design.canReadApprovedPsdAsset(toId(asset._id), authContext)) return;
   }
@@ -676,7 +705,7 @@ async function getPublicAssetUrl(assetId, options = {}) {
     const publicBaseUrl = process.env.API_PUBLIC_BASE_URL
       ? String(process.env.API_PUBLIC_BASE_URL).replace(/\/+$/, '')
       : null;
-    if (publicBaseUrl && !asset.metadata?.privateStorage) {
+    if (publicBaseUrl && !asset.metadata?.privateStorage && !authPublic.actionRbacEnabled?.()) {
       return `${publicBaseUrl}/api/media/public/assets/${asset._id || asset.id}/download`;
     }
     const expiresIn = options.expiresIn || (7 * 24 * 3600);
@@ -692,6 +721,11 @@ async function getPublicAssetUrl(assetId, options = {}) {
 
 async function getPublicDownloadUrl(assetId, options = {}) {
   const asset = await getAsset(assetId);
+  if (authPublic.actionRbacEnabled?.() && (!asset?.metadata?.published || asset.isDiscarded
+    || asset.discardedAt || asset.ownerType === 'EXTERNAL_ORDER_IMPORT'
+    || (asset.uploadStatus && asset.uploadStatus !== 'READY'))) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   if (!asset || asset.isDiscarded) return null;
   if (isIdeaAsset(asset) || asset.metadata?.privateStorage || privateAssetOwnerTypes.includes(asset.ownerType)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
@@ -762,8 +796,27 @@ async function findAssetIdsByOriginalFilename(search, limit) {
   return repository.findIdsByOriginalFilename(normalizeSearchTerm(search), limit);
 }
 
-async function listAssets(query) {
-  return repository.list(query);
+async function canUseAsset(asset, auth, actionPolicy) {
+  if (!authPublic.canAction(auth, actionPolicy)) return false;
+  try {
+    await assertAssetReadAccess(asset, { ...auth, actionPolicy });
+    return true;
+  } catch (error) {
+    if (error.statusCode === httpStatus.FORBIDDEN) return false;
+    throw error;
+  }
+}
+
+async function listAssets(query, auth) {
+  const page = await repository.list(query);
+  if (!auth?.actionRbac) return page;
+  const items = await Promise.all(page.items.map(async (asset) => ({
+    ...asset,
+    canRead: await canUseAsset(asset, auth, 'MEDIA:READ'),
+    canDownload: (!asset.uploadStatus || asset.uploadStatus === 'READY')
+      && await canUseAsset(asset, auth, 'MEDIA:DOWNLOAD'),
+  })));
+  return { ...page, items };
 }
 
 async function readAssetBuffer(assetId) {
@@ -786,6 +839,24 @@ async function assertMediaAssetExists(assetId) {
     throw new AppError('Media asset not found', httpStatus.NOT_FOUND, true, errorCodes.RESOURCE_NOT_FOUND);
   }
   return mediaAsset;
+}
+
+// A known asset ID alone must not turn a private upload into another record's attachment.
+async function assertAttachableAsset(asset, shopId, auth, target = {}) {
+  if (!auth?.actionRbac || auth.system) return;
+  if (asset.discardedAt || (asset.shopId && String(asset.shopId) !== String(shopId))) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
+  const own = auth.accountId && String(asset.metadata?.uploadedBy) === String(auth.accountId);
+  const unbound = !asset.ownerType && !asset.ownerId;
+  const sameTarget = target.ownerId && target.ownerType === asset.ownerType
+    && String(target.ownerId) === String(asset.ownerId);
+  if (own && (unbound || sameTarget)) return;
+  if (unbound || asset.ownerType === 'CHAT' || !authPublic.canAction(auth, 'MEDIA:DOWNLOAD',
+    { scopeType: 'shop', scopeId: shopId })) {
+    throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
+  }
+  await assertAssetReadAccess(asset, { ...auth, actionPolicy: 'MEDIA:DOWNLOAD' });
 }
 
 async function assertMediaAssetReady(assetId) {
@@ -823,6 +894,7 @@ module.exports = {
   withAssetLocalReadFile,
   withAuthorizedAssetLocalReadFile,
   assertMediaAssetExists,
+  assertAttachableAsset,
   assertMediaAssetReady,
   withReadAccess,
   sanitizeFilename,

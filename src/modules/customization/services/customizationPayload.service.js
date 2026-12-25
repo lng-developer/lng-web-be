@@ -65,7 +65,14 @@ function forbidden() {
 
 function hasGlobalPermission(authContext, permission) {
   if (authContext && authContext.system) return true;
-  return Boolean(authContext && (authContext.permissions || []).includes(permission));
+  if (authContext && (authContext.permissions || []).includes(permission)) return true;
+  if (authContext?.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType)
+        && (scope.permissions || []).includes(permission),
+    );
+  }
+  return false;
 }
 
 function getScopedShopIds(authContext = {}, permission) {
@@ -194,6 +201,15 @@ async function createPendingPayload(payload = {}, authContext) {
   const normalizedPayload = validateCreatePayload(payload);
   await assertOrderItemMatchesPayload(normalizedPayload);
   assertCanAccessShop(normalizedPayload.shopId, ORDER_WRITE_PERMISSION, authContext);
+
+  if (authContext?.actionRbac && normalizedPayload.assets?.length) {
+    const media = require('../../media/public');
+    for (const ref of normalizedPayload.assets) {
+      if (!ref.assetId) continue;
+      const asset = await media.assertMediaAssetExists(ref.assetId);
+      await media.assertAttachableAsset(asset, normalizedPayload.shopId, authContext);
+    }
+  }
 
   if (normalizedPayload.rawCustomization.provider === 'ETSY') {
     const latest = await repository.findByOrderItem(normalizedPayload.orderItemId);

@@ -132,10 +132,6 @@ const shippingAddressSchema = Joi.object({
   phoneMasked: Joi.string().trim().allow(null, '').max(120),
 }).min(1);
 
-const assignStaffSchema = Joi.object({
-  assignedStaffIds: Joi.array().items(objectIdSchema).unique().required(),
-});
-
 const buyerSchema = Joi.object({
   name: Joi.string().trim().allow(null, '').max(200),
   emailMasked: Joi.string().trim().allow(null, '').max(200),
@@ -236,16 +232,6 @@ const addOrderCaseCommentSchema = Joi.object({
   body: Joi.string().trim().max(4000).required(),
 });
 
-const customerExceptionsQuerySchema = paginationQuerySchema.keys({
-  search: Joi.string().trim().max(160),
-  shopId: objectIdSchema,
-  caseType: Joi.string().trim().uppercase().valid(...Object.values(orderCaseTypes)),
-  reason: Joi.string().trim().uppercase().max(120),
-  status: Joi.string().trim().uppercase().max(120),
-  dateFrom: Joi.date().iso(),
-  dateTo: Joi.date().iso(),
-});
-
 function validate(schema, payload) {
   const result = schema.validate(payload, {
     abortEarly: false,
@@ -278,7 +264,6 @@ module.exports = {
   orderItemIdParamSchema,
   recheckJobIdParamSchema,
   shippingAddressSchema,
-  assignStaffSchema,
   buyerSchema,
   shippingServiceSchema,
   overrideAddressSchema,
@@ -294,7 +279,6 @@ module.exports = {
   cancelOrderItemSchema,
   vendorRematchRecoverySchema,
   addOrderCaseCommentSchema,
-  customerExceptionsQuerySchema,
   paginationQuerySchema,
   validate,
 };

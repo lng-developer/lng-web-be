@@ -13,6 +13,22 @@ const { getJob, processJob, requestJob } = require('../../src/modules/fulfillmen
 const context = { accountId: 'account-a' };
 const query = { provider: 'LNG_GROUP' };
 
+test('refuses to resume a saved tracking selection after bulk permission is revoked', async () => {
+  auth.actionRbacEnabled = () => true;
+  auth.projectAction = jest.fn(() => { throw new Error('Forbidden'); });
+  auth.buildAuthContext.mockReturnValue(context);
+  try {
+    const data = { owner: context.accountId, query, selection: [['shipment', 'submission']] };
+    await expect(processJob({ data })).rejects.toThrow('Forbidden');
+    expect(auth.projectAction).toHaveBeenCalledWith(context, 'SHIPMENTS:LIST+SHIPMENTS:RECHECK+SHIPMENTS:BULK_RECHECK',
+      ['SHIPMENTS:READ', 'SHIPMENTS:WRITE']);
+    expect(shipment.recheckSelectedShipments).not.toHaveBeenCalled();
+  } finally {
+    delete auth.actionRbacEnabled;
+    delete auth.projectAction;
+  }
+});
+
 test('enqueues an owner-scoped job and protects progress from another operator', async () => {
   const job = { id: 'job', data: { owner: context.accountId, query }, getState: jest.fn().mockResolvedValue('waiting') };
   const queue = { add: jest.fn().mockResolvedValue(job), getJob: jest.fn().mockResolvedValue(job) };

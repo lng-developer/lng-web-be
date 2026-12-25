@@ -7,7 +7,8 @@ const jwt = require('jsonwebtoken');
 const authManager = require('../../src/modules/auth/services/authManager.service');
 
 const testPermissions = {
-  designUser: 'j2523@demo.lng.co',
+  designUser: 'j2525@demo.lng.co',
+  scaleUser: 'j2523@demo.lng.co',
   salesStaff: 'j2514@demo.lng.co',
   salesLeader: 'j2506@demo.lng.co',
   csUser: 'j2515@demo.lng.co',
@@ -45,7 +46,6 @@ jest.mock('../../src/modules/order/controllers/order.controller', () => ({
   listOrders: (req, res) => res.status(200).json({ success: true, data: [] }),
   getOrderSummary: (req, res) => res.status(200).json({ success: true, data: {} }),
   listOrderWorkbench: (req, res) => res.status(200).json({ success: true, data: {} }),
-  listCustomerExceptions: (req, res) => res.status(200).json({ success: true, data: {} }),
   listOrderCases: (req, res) => res.status(200).json({ success: true, data: [] }),
   createOrderCase: (req, res) => res.status(201).json({ success: true, data: {} }),
   getOrderCase: (req, res) => res.status(200).json({ success: true, data: {} }),
@@ -54,19 +54,15 @@ jest.mock('../../src/modules/order/controllers/order.controller', () => ({
   cancelOrderCase: (req, res) => res.status(200).json({ success: true, data: {} }),
   addOrderCaseComment: (req, res) => res.status(201).json({ success: true, data: {} }),
   listOrderItemTimeline: (req, res) => res.status(200).json({ success: true, data: [] }),
-  getOrderItemReadiness: (req, res) => res.status(200).json({ success: true, data: {} }),
   getOrderItem: (req, res) => res.status(200).json({ success: true, data: {} }),
   getOrderTimeline: (req, res) => res.status(200).json({ success: true, data: [] }),
   getExpandedOrder: (req, res) => res.status(200).json({ success: true, data: {} }),
   listOrderItems: (req, res) => res.status(200).json({ success: true, data: [] }),
-  assignStaff: (req, res) => res.status(200).json({ success: true, data: {} }),
   getOrder: (req, res) => res.status(200).json({ success: true, data: {} }),
   createReplacementForItem: (req, res) => res.status(201).json({ success: true, data: {} }),
   createReplacementForOrder: (req, res) => res.status(201).json({ success: true, data: {} }),
   cancelOrderItem: (req, res) => res.status(200).json({ success: true, data: {} }),
   updateOrderItemCsNote: (req, res) => res.status(200).json({ success: true, data: {} }),
-  recheckOrderItem: (req, res) => res.status(200).json({ success: true, data: {} }),
-  markFulfillmentReady: (req, res) => res.status(200).json({ success: true, data: {} }),
   getOrder: (req, res) => res.status(200).json({ success: true, data: {} }),
   updateShippingAddress: (req, res) => res.status(200).json({ success: true, data: {} }),
   updateBuyer: (req, res) => res.status(200).json({ success: true, data: {} }),
@@ -89,18 +85,14 @@ jest.mock('../../src/modules/production/controllers/productionTask.controller', 
   listTasks: (req, res) => res.status(200).json({ success: true, data: [] }),
   summarizeTasks: (req, res) => res.status(200).json({ success: true, data: {} }),
   getScaleAssignees: (req, res) => res.status(200).json({ success: true, data: [] }),
-  getCsAssignees: (req, res) => res.status(200).json({ success: true, data: [] }),
   bulkAssignDesignTasks: (req, res) => res.status(200).json({ success: true, data: {} }),
   bulkPushVendor: (req, res) => res.status(200).json({ success: true, data: {} }),
   exportQcTasks: (req, res) => res.status(200).json({ success: true, data: [] }),
   recheckPsdBlockedTasks: (req, res) => res.status(200).json({ success: true, data: {} }),
   getTaskById: (req, res) => res.status(200).json({ success: true, data: {} }),
   assignDesignTask: (req, res) => res.status(200).json({ success: true, data: {} }),
-  assignCsTask: (req, res) => res.status(200).json({ success: true, data: {} }),
   claimDesignTask: (req, res) => res.status(200).json({ success: true, data: {} }),
   updateDesignNote: (req, res) => res.status(200).json({ success: true, data: {} }),
-  updateCsNote: (req, res) => res.status(200).json({ success: true, data: {} }),
-  updateCsStatus: (req, res) => res.status(200).json({ success: true, data: {} }),
   getTaskByOrderItem: (req, res) => res.status(200).json({ success: true, data: {} }),
   recheckTask: (req, res) => res.status(200).json({ success: true, data: {} }),
   addManualFileCheck: (req, res) => res.status(200).json({ success: true, data: {} }),
@@ -215,6 +207,10 @@ describeIfDb('API permission matrix - real DB accounts', () => {
     expect(response.status).toBe(200);
   });
 
+  test('scaleUser: cannot read design assignees', async () => {
+    await api.get('/api/design/assignees').set('Authorization', 'Bearer ' + tokens.scaleUser).expect(403);
+  });
+
   test('salesStaff: cannot read design module', async () => {
     if (missingAccounts.includes(testPermissions.salesStaff)) return;
     const response = await api
@@ -242,14 +238,14 @@ describeIfDb('API permission matrix - real DB accounts', () => {
     expect(response.status).toBe(403);
   });
 
-  test('csUser: can write production tasks', async () => {
+  test('csUser: cannot assign scale tasks', async () => {
     if (missingAccounts.includes(testPermissions.csUser)) return;
     const response = await api
       .patch('/api/production/tasks/bulk-assign')
       .set('Authorization', `Bearer ${tokens.csUser}`)
-      .send({ taskIds: ['660000000000000000001001'], assigneeId: '660000000000000000001002' });
+      .send({ taskIds: ['660000000000000000001001'], assignedDesignUserId: '660000000000000000001002' });
 
-    expect(response.status).toBe(200);
+    expect(response.status).toBe(403);
   });
 
   test('salesStaff: cannot write production tasks', async () => {

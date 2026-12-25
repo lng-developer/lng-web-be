@@ -11,6 +11,20 @@ describe('financeAccess.service', () => {
   });
   const permission = 'FINANCE:READ';
 
+  test('seller scope is intersected with the granted action shop, including workbench reads', () => {
+    const auth = { actionRbac: true, roles: ['SALES'], accountId: 'seller', scopes: [
+      { scopeType: 'shop', scopeId: 'a', permissions: [permission] },
+    ] };
+    expect(access.scopedQuery({}, auth)).toEqual({ accessOr: [{ sellerAccountId: 'seller', shopId: 'a' }] });
+    expect(() => access.assertSnapshotAccess({ shopId: 'b', sellerAccountId: 'seller' }, auth)).toThrow('Forbidden');
+  });
+
+  test('a settlement shop filter cannot widen to every granted shop', () => {
+    const auth = { actionRbac: true, scopes: ['a', 'b'].map(scopeId => ({ scopeType: 'shop', scopeId, permissions: [permission] })) };
+    expect(access.settlementScopedQuery({ shopId: 'a' }, auth).shopIds).toEqual(['a']);
+    expect(access.settlementScopedQuery({ shopId: 'c' }, auth).shopIds).toEqual([]);
+  });
+
   test('global read is unrestricted', () => {
     expect(access.scopedQuery({ costStatus: 'MISSING' }, { permissions: [permission] })).toEqual({ costStatus: 'MISSING' });
   });

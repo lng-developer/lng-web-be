@@ -27,47 +27,11 @@ Auth:
 8. Resolve auto-saves a `READY` plan only when `autoMatch` is confident.
 9. Select saves a `READY` plan from an explicit manual vendor/cost-center choice.
 
-Preview never persists a `FulfillmentPlan`. Resolve and select are the write paths.
+Preview never persists a `FulfillmentPlan`. Resolution runs internally. Operators recheck mapping or select a vendor.
 
-When resolve/select creates a `READY` plan, mapping triggers production recheck through
+When the normal automatic or manual selection creates a `READY` plan, mapping triggers production recheck through
 `production/public.js` using a system handoff context. Mapping still does not own
 `OrderItem.status`; production decides the next item status from task blockers.
-
-## Summary
-
-```http
-GET /api/mapping/summary
-```
-
-Query:
-
-- `shopId`
-- `salesChannelCode`
-- `marketplaceCode`
-- `dateFrom`, `dateTo`
-- `limit`: max `100`, used for blocked preview sampling.
-
-Response:
-
-```json
-{
-  "readyPlanCount": 40,
-  "confirmedPlanCount": 0,
-  "totalPlanCount": 40,
-  "blockedSampleCount": 12,
-  "missingSkuConfigCount": 3,
-  "missingSemanticRuleCount": 2,
-  "missingVendorProductCount": 1,
-  "missingVendorCostCenterCount": 6,
-  "ambiguousSkuConfigCount": 1,
-  "byStatus": {},
-  "bySelectionMode": {}
-}
-```
-
-The persisted counts come from `FulfillmentPlan`. Blocked counts are sampled by
-running read-only preview against recent unmatched order items; preview still
-does not persist blocked plans.
 
 ## Rule Safety And Audit
 
@@ -297,35 +261,16 @@ Response includes:
 }
 ```
 
-## Unmatched Items And Vendor Search
+## Vendor Search
 
 ```http
-GET  /api/mapping/order-items/unmatched
 POST /api/mapping/order-items/:orderItemId/vendor-candidates/search
 ```
 
-The unmatched queue is shop-scoped and returns preview blockers plus recommended
-fix types. Candidate search accepts optional `q`, `vendorId`, `vendorProductId`,
+Candidate search accepts optional `q`, `vendorId`, `vendorProductId`,
 `productTypeGroupId`, `size`, `color`, `sku`, `lngCode`,
 `includeDifferentProductType`, `page`, and `limit`. Explicit size/color values
 override normalized customer-input signals for that search only.
-
-## Resolve
-
-```http
-POST /api/mapping/order-items/:orderItemId/resolve
-```
-
-Runs preview server-side. If there is exactly one high-confidence `autoMatch`, the API persists a `FulfillmentPlan` with:
-
-```json
-{
-  "status": "READY",
-  "selectionMode": "AUTO"
-}
-```
-
-If auto-match is not safe, the API returns the preview result without creating/updating a plan.
 
 ## Manual Select
 
@@ -358,15 +303,6 @@ A manual selection may replace a different existing `READY` plan after Productio
 prepares the item for the override. A `CONFIRMED` plan cannot be replaced. A valid
 selection may also be persisted when `CUSTOMIZATION_NOT_READY` is the only blocker;
 the OrderItem is not marked fulfillment-ready until that blocker clears.
-
-Compatibility alias:
-
-```http
-POST /api/mapping/order-items/:orderItemId/confirm
-```
-
-This currently calls the same manual select handler for older clients.
-It does not transition the stored plan to `CONFIRMED`.
 
 Read the active plan:
 
@@ -406,38 +342,6 @@ NO_VENDOR_COST_CENTER_CANDIDATE
 NO_AUTOMATCH
 ```
 
-## Operator Workbench
-
-```http
-GET /api/mapping/config-workbench
-```
-
-Query:
-
-```text
-shopId, salesChannelCode, marketplaceCode, configCode, productTypeGroupId, dateFrom, dateTo, sampleLimit
-```
-
-Returns rule counts/pages plus recent unmatched order item samples. Samples include `blockingReasons`, `skuNormalization`, `skuMapping`, `normalizedInputs`, and `recommendedFixTypes` so operators know which rule/data screen to fix.
-
 ## Recheck
 
-```http
-POST /api/mapping/order-items/:orderItemId/recheck
-POST /api/mapping/recheck-unmatched
-```
-
-`recheck` is an operator-friendly alias for auto resolve. It persists a READY plan only when a safe auto-match exists; otherwise it returns the blocked preview.
-
-Batch body:
-
-```json
-{
-  "shopId": "{{shopId}}",
-  "salesChannelCode": "AMAZON",
-  "marketplaceCode": "AMAZON_US",
-  "limit": 50
-}
-```
-
-Batch is capped at `100` items and skips order items that already have a READY/CONFIRMED plan.
+`POST /api/mapping/order-items/:orderItemId/recheck` queues a single mapping recheck from Orders. Poll the returned job only with permission to read recheck jobs.

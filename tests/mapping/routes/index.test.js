@@ -232,23 +232,14 @@ describe('mapping routes', () => {
     expect(service.previewFulfillmentPlan).toHaveBeenLastCalledWith(orderItemId, { includeCandidates: true }, { permissions: ['MAPPING:READ'] });
   });
 
-  test('POST resolve requires MAPPING:WRITE and calls auto resolver', async () => {
-    service.resolveFulfillmentPlan.mockResolvedValue({ orderItemId, status: 'READY', selectionMode: 'AUTO' });
-
-    const forbidden = await request(createServer(), {
+  test('the retired direct resolver is unavailable even with legacy write access', async () => {
+    const response = await request(createServer(), {
       method: 'POST',
-      path: `/order-items/${orderItemId}/resolve`,
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:READ'] }) },
-    });
-    expect(forbidden.statusCode).toBe(403);
-
-    const allowed = await request(createServer(), {
-      method: 'POST',
-      path: `/order-items/${orderItemId}/resolve`,
+      path: '/order-items/' + orderItemId + '/resolve',
       headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:WRITE'] }) },
     });
-    expect(allowed.statusCode).toBe(200);
-    expect(service.resolveFulfillmentPlan).toHaveBeenCalledWith(orderItemId, {}, { permissions: ['MAPPING:WRITE'] });
+    expect(response.statusCode).toBe(404);
+    expect(service.resolveFulfillmentPlan).not.toHaveBeenCalled();
   });
 
   test('deprecated config workbench route is unavailable', async () => {
@@ -261,52 +252,16 @@ describe('mapping routes', () => {
     expect(response.statusCode).toBe(404);
   });
 
-  test('GET summary requires MAPPING:READ', async () => {
-    service.summarizeMapping.mockResolvedValue({ totalPlanCount: 0, byStatus: {} });
-
-    const forbidden = await request(createServer(), {
-      method: 'GET',
-      path: '/summary',
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: [] }) },
+  test.each([
+    ['GET', '/summary'],
+    ['GET', '/order-items/unmatched'],
+    ['POST', '/recheck-unmatched'],
+  ])('retired Issues endpoint %s %s is unavailable', async (method, path) => {
+    const response = await request(createServer(), {
+      method, path,
+      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:READ', 'MAPPING:WRITE'] }) },
     });
-    expect(forbidden.statusCode).toBe(403);
-
-    const allowed = await request(createServer(), {
-      method: 'GET',
-      path: '/summary?shopId=660000000000000000000201&limit=10',
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:READ'] }) },
-    });
-    expect(allowed.statusCode).toBe(200);
-    expect(service.summarizeMapping).toHaveBeenCalledWith(expect.objectContaining({
-      shopId: '660000000000000000000201',
-      limit: 10,
-    }), { permissions: ['MAPPING:READ'] });
-  });
-
-  test('GET unmatched order items requires MAPPING:READ and passes pagination filters', async () => {
-    service.listUnmatchedOrderItems.mockResolvedValue({
-      items: [],
-      pagination: { total: 0, page: 2, limit: 10 },
-    });
-
-    const forbidden = await request(createServer(), {
-      method: 'GET',
-      path: '/order-items/unmatched',
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: [] }) },
-    });
-    expect(forbidden.statusCode).toBe(403);
-
-    const allowed = await request(createServer(), {
-      method: 'GET',
-      path: '/order-items/unmatched?page=2&limit=10&includePreview=true',
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:READ'] }) },
-    });
-    expect(allowed.statusCode).toBe(200);
-    expect(service.listUnmatchedOrderItems).toHaveBeenCalledWith(expect.objectContaining({
-      includePreview: true,
-      limit: 10,
-      page: 2,
-    }), { permissions: ['MAPPING:READ'] });
+    expect(response.statusCode).toBe(404);
   });
 
   test('POST recheck requires MAPPING:WRITE and queues a mapping job', async () => {
@@ -330,35 +285,6 @@ describe('mapping routes', () => {
       'MAPPING',
       { permissions: ['MAPPING:WRITE'] },
     );
-  });
-
-  test('POST batch recheck requires MAPPING:WRITE', async () => {
-    service.recheckUnmatchedFulfillmentPlans.mockResolvedValue({
-      checked: 0,
-      resolved: 0,
-      blocked: 0,
-      skippedExisting: 0,
-      items: [],
-    });
-
-    const forbidden = await request(createServer(), {
-      method: 'POST',
-      path: '/recheck-unmatched',
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:READ'] }) },
-      body: { limit: 10 },
-    });
-    expect(forbidden.statusCode).toBe(403);
-
-    const allowed = await request(createServer(), {
-      method: 'POST',
-      path: '/recheck-unmatched',
-      headers: { 'X-Auth-Context': JSON.stringify({ permissions: ['MAPPING:WRITE'] }) },
-      body: { limit: 10 },
-    });
-    expect(allowed.statusCode).toBe(200);
-    expect(service.recheckUnmatchedFulfillmentPlans).toHaveBeenCalledWith(expect.objectContaining({
-      limit: 10,
-    }), { permissions: ['MAPPING:WRITE'] });
   });
 
   test('POST select validates payload and requires MAPPING:WRITE', async () => {

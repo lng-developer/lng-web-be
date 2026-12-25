@@ -31,14 +31,14 @@ async function getSummary(req, res) {
 }
 
 async function getCustomer(req, res) {
-  res.status(200).json({ success: true, data: await service.getCustomerById(req.params.customerId) });
+  res.status(200).json({ success: true, data: await service.getCustomerById(req.params.customerId, req.auth) });
 }
 
 async function listTimeline(req, res) {
   const query = assertValid(timelineSchema, req.query);
   res.status(200).json({
     success: true,
-    data: await service.listTimeline(req.params.customerId, query),
+    data: await service.listTimeline(req.params.customerId, query, req.auth),
   });
 }
 

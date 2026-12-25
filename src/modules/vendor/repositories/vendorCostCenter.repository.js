@@ -210,8 +210,10 @@ async function list({ page = 1, limit = 20, ...filters } = {}) {
   return toPaginatedResult({ items: await hydrateCostCenters(items), total, page, limit });
 }
 
-function cursorAllForExport() {
-  return VendorCostCenter.find({}).sort({ vendorProductId: 1, _id: 1 }).lean().cursor().map(unpackBsonFields);
+function cursorAllForExport(vendorProductIds) {
+  return VendorCostCenter.find({ vendorProductId: { $in: vendorProductIds } })
+    .select('-metadata -attributes -shippingRates -costRateHistory -_packedBson')
+    .sort({ vendorProductId: 1, code: 1 }).lean().cursor();
 }
 
 async function listActiveByProduct(vendorProductId) {

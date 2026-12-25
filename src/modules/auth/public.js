@@ -16,7 +16,12 @@ const authAdmin = require('./services/authAdmin.service');
 const authMigration = require('./services/authMigration.service');
 const extensionToken = require('./services/extensionToken.service');
 
+const { canAction, allowedScopes, projectAction, actionRbacEnabled } = require('./services/actionAccess.service');
+const { extensionAllows } = require('./middlewares/actionPolicy');
+
 const publicPort = {
+  canAction, allowedScopes, projectAction, actionRbacEnabled, extensionAllows,
+  assertDelegableAssignments: require('./services/delegation.service').assertDelegableAssignments,
   personalSellerAccountId,
   authenticate,
   authorizePermissions,
@@ -37,6 +42,7 @@ const publicPort = {
   listOperatingCostAccounts: authManager.listOperatingCostAccounts,
   listAccountIdsByScopes: authManager.listAccountIdsByScopes,
   listTeamScopedAccountIds: authManager.listTeamScopedAccountIds,
+  resolveScopedMembers: authManager.resolveScopedMembers,
   hasTeamQueueScope: authManager.hasTeamQueueScope,
   listMigrationAccounts: authManager.listMigrationAccounts,
   migrateLegacyIdentities: authMigration.migrateLegacyIdentities,

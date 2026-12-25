@@ -184,7 +184,7 @@ describe('productionTask.dto', () => {
       _id: 'task', assignedDesignUserId: 'designer', csAssigneeId: 'worker',
       fileChecks: [{ outputAssetId: 'asset', outputWorkerId: null }],
     })).toMatchObject({
-      assignedDesignUserId: 'designer', csAssigneeId: 'worker',
+      assignedDesignUserId: 'designer',
       qcPreviewFileChecks: [expect.objectContaining({ outputWorkerId: null })],
     });
   });
@@ -271,7 +271,7 @@ describe('productionTask.dto', () => {
     expect(dto).not.toHaveProperty('scaleBy');
   });
 
-  test('summary task exposes clean assignment user aliases while keeping legacy names', () => {
+  test('summary exposes designers, QC and seller notes without historical CS assignments', () => {
     const dto = toProductionTaskSummaryDto({
       _id: '660000000000000000100001',
       assignedDesignUserId: '660000000000000000000901',
@@ -314,15 +314,7 @@ describe('productionTask.dto', () => {
       fullName: 'QC User',
       employeeCode: 'QC01',
     });
-    expect(dto.csAssignee).toEqual({
-      id: '660000000000000000000903',
-      fullName: 'CS User',
-      employeeCode: 'CS02',
-    });
     expect(dto).toMatchObject({
-      csAssigneeId: '660000000000000000000903',
-      csAssignedBy: '660000000000000000000904',
-      csStatus: 'IN_PROGRESS',
       csNote: 'Confirm customer crop before scale',
       vendorSubmission: {
         id: '660000000000000000129001',
@@ -332,16 +324,17 @@ describe('productionTask.dto', () => {
     });
     expect(dto).not.toHaveProperty('scaleByUser');
     expect(dto).not.toHaveProperty('qcByUser');
+    for (const key of ['csAssignee', 'csAssigneeId', 'csAssignedBy', 'csAssignedAt', 'csStatus']) {
+      expect(dto).not.toHaveProperty(key);
+    }
   });
 
-  test('summary task defaults missing CS workflow fields to unassigned', () => {
+  test('summary defaults a missing seller note to null', () => {
     const dto = toProductionTaskSummaryDto({
       _id: '660000000000000000100001',
     });
 
     expect(dto).toMatchObject({
-      csAssigneeId: null,
-      csStatus: 'UNASSIGNED',
       csNote: null,
     });
     expect(dto).not.toHaveProperty('csAssignee');

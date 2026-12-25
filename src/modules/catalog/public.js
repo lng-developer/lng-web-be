@@ -16,6 +16,7 @@ const publicPort = {
   getListingsByIds: catalogService.getListingsByIds,
   getListingSummariesByIds: catalogService.getListingSummariesByIds,
   getProductTypeGroupById: catalogService.getProductTypeGroupById,
+  listActiveProductTypeGroupOptions: catalogService.listActiveProductTypeGroupOptions,
   findProductTypeGroupByCode: catalogService.findProductTypeGroupByCode,
   getInternalTemplateById: catalogService.getInternalTemplateById,
   findInternalTemplateByCode: catalogService.findInternalTemplateByCode,

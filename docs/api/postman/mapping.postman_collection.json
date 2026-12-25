@@ -407,19 +407,6 @@
           }
         },
         {
-          "name": "POST /api/mapping/order-items/:orderItemId/resolve",
-          "request": {
-            "method": "POST",
-            "header": [
-              {
-                "key": "Authorization",
-                "value": "Bearer {{accessToken}}"
-              }
-            ],
-            "url": "{{baseUrl}}/api/mapping/order-items/{{orderItemId}}/resolve"
-          }
-        },
-        {
           "name": "POST /api/mapping/order-items/:orderItemId/select",
           "request": {
             "method": "POST",
@@ -491,100 +478,12 @@
               }
             }
           }
-        },
-        {
-          "name": "GET /api/mapping/order-items/unmatched",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): MAPPING:READ.",
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/mapping/order-items/unmatched?page=1&limit=20&includePreview=true",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "mapping",
-                "order-items",
-                "unmatched"
-              ],
-              "query": [
-                {
-                  "key": "page",
-                  "value": "1"
-                },
-                {
-                  "key": "limit",
-                  "value": "20"
-                },
-                {
-                  "key": "includePreview",
-                  "value": "true"
-                }
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
         }
       ]
     },
     {
       "name": "Recheck Unmatched",
-      "item": [
-        {
-          "name": "POST /api/mapping/recheck-unmatched",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): MAPPING:WRITE.",
-            "method": "POST",
-            "header": [
-              {
-                "key": "Content-Type",
-                "value": "application/json"
-              }
-            ],
-            "url": {
-              "raw": "{{baseUrl}}/api/mapping/recheck-unmatched",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "mapping",
-                "recheck-unmatched"
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            },
-            "body": {
-              "mode": "raw",
-              "raw": "{\n  \"limit\": 10\n}",
-              "options": {
-                "raw": {
-                  "language": "json"
-                }
-              }
-            }
-          }
-        }
-      ]
+      "item": []
     },
     {
       "name": "Rule Conflicts",
@@ -1244,43 +1143,7 @@
     },
     {
       "name": "Summary",
-      "item": [
-        {
-          "name": "GET /api/mapping/summary",
-          "request": {
-            "description": "Bearer token required. Permissions (ANY): MAPPING:READ.",
-            "method": "GET",
-            "header": [],
-            "url": {
-              "raw": "{{baseUrl}}/api/mapping/summary?limit=50",
-              "host": [
-                "{{baseUrl}}"
-              ],
-              "path": [
-                "api",
-                "mapping",
-                "summary"
-              ],
-              "query": [
-                {
-                  "key": "limit",
-                  "value": "50"
-                }
-              ]
-            },
-            "auth": {
-              "type": "bearer",
-              "bearer": [
-                {
-                  "key": "token",
-                  "value": "{{accessToken}}",
-                  "type": "string"
-                }
-              ]
-            }
-          }
-        }
-      ]
+      "item": []
     },
     {
       "name": "Value Aliases",

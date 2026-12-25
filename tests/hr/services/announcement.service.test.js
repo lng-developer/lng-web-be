@@ -3,6 +3,7 @@ const { MongoMemoryServer } = require('mongodb-memory-server');
 
 jest.mock('../../../src/modules/auth/public', () => ({
   filterAssignableAccountIds: jest.fn(async (accountIds = []) => accountIds.map(String)),
+  canAction: (actor, code, scope) => scope.scopeType === 'global' && actor.actionGrants.permissions.includes(code),
 }));
 
 const Announcement = require('../../../src/modules/hr/models/announcement.model');
@@ -137,6 +138,27 @@ describe('announcement persisted audience and delivery', () => {
     expect(ownDepartment.items.map((item) => item.id)).toEqual([String(visible._id)]);
     expect(otherDepartment.items).toEqual([]);
     expect(manager.items).toHaveLength(2);
+  });
+
+  test('uses independent edit and delete grants to manage drafts on a projected read route', async () => {
+    const draft = await Announcement.create({
+      title: 'Draft', content: 'For review', authorAccountId: authorId, status: 'DRAFT', sendToAll: true,
+    });
+    const actor = (grant) => ({
+      accountId: String(accountOneId), actionRbac: true, permissions: ['HR_ANNOUNCEMENTS:READ'],
+      actionGrants: { permissions: ['HR_ANNOUNCEMENTS:READ', grant] },
+    });
+    const id = String(draft._id);
+    for (const action of ['UPDATE', 'DELETE']) {
+      const manager = actor(`HR_ANNOUNCEMENTS:${action}`);
+      const capabilities = { update: action === 'UPDATE', delete: action === 'DELETE' };
+      await expect(service.getAnnouncement(id, manager)).resolves.toMatchObject({ id, capabilities });
+      const list = await service.listAnnouncements({ status: 'DRAFT' }, manager);
+      expect(list.items).toMatchObject([{ id, capabilities }]);
+    }
+    const reader = actor('HR_ANNOUNCEMENTS:READ');
+    await expect(service.getAnnouncement(id, reader)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(service.listAnnouncements({}, reader)).resolves.toMatchObject({ items: [] });
   });
 
   test('recipient resolution failure does not roll back a published announcement', async () => {

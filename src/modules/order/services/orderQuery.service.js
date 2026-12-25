@@ -69,108 +69,59 @@ async function listOrders(query = {}, authContext = {}) {
     const resolved = await resolveSourceStage({ ...query, tab: undefined }, authContext);
     query = { ...resolved, tab: query.tab };
   }
-  const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
-  if (sellerEmployeeCode) return sellerPage(await orderRepository.list({ ...query, employeeCode: sellerEmployeeCode }), sellerEmployeeCode);
-  if (scopedShopIds === null) {
-    return orderRepository.list(query);
-  }
+  return listScopedOrders(query, authContext, orderRepository.list);
+}
 
-  if (assignedStaffIds?.length) {
-    return orderRepository.list({ ...query, assignedStaffIds });
+// Repositories prioritize shopIds over shopId. Narrow the grant to the selected
+// shop before applying the seller SKU filter, including on projection reads.
+async function scopedOrderQuery(query, authContext) {
+  const { shopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
+  if (shopIds?.length) {
+    if (query.shopId && !shopIds.includes(String(query.shopId))) return null;
+    query = { ...query, shopIds: query.shopId ? [query.shopId] : shopIds };
+  } else if (assignedStaffIds?.length) {
+    query = { ...query, assignedStaffIds };
+  } else if (shopIds !== null && !sellerEmployeeCode) {
+    return null;
   }
+  return { query, sellerEmployeeCode };
+}
 
-  if (scopedShopIds.length === 0) {
-    return emptyPaginatedResult(query);
-  }
-
-  if (query.shopId && !scopedShopIds.includes(String(query.shopId))) {
-    return emptyPaginatedResult(query);
-  }
-
-  return orderRepository.list({
-    ...query,
-    shopIds: query.shopId ? [query.shopId] : scopedShopIds,
-  });
+async function listScopedOrders(query, authContext, read, { projection = false } = {}) {
+  const scoped = await scopedOrderQuery(query, authContext);
+  if (!scoped) return emptyPaginatedResult(query);
+  const { sellerEmployeeCode } = scoped;
+  if (!sellerEmployeeCode) return read(scoped.query);
+  return sellerPage(await read({
+    ...scoped.query, employeeCode: sellerEmployeeCode, ...(projection && { sellerEmployeeCode }),
+  }), sellerEmployeeCode);
 }
 
 async function listWorkbenchOrders(query = {}, authContext = {}) {
-  const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
-  if (sellerEmployeeCode) return sellerPage(await orderRepository.listWorkbench({ ...query, employeeCode: sellerEmployeeCode }), sellerEmployeeCode);
-  if (scopedShopIds === null) {
-    return orderRepository.listWorkbench(query);
-  }
-
-  if (assignedStaffIds?.length) {
-    return orderRepository.listWorkbench({ ...query, assignedStaffIds });
-  }
-
-  if (scopedShopIds.length === 0) {
-    return emptyPaginatedResult(query);
-  }
-
-  if (query.shopId && !scopedShopIds.includes(String(query.shopId))) {
-    return emptyPaginatedResult(query);
-  }
-
-  return orderRepository.listWorkbench({
-    ...query,
-    shopIds: query.shopId ? [query.shopId] : scopedShopIds,
-  });
+  return listScopedOrders(query, authContext, orderRepository.listWorkbench);
 }
 
 async function listWorkbenchProjections(query = {}, authContext = {}) {
-  const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
-  if (sellerEmployeeCode) return sellerPage(await orderWorkbenchProjectionRepository.findPage({
-    ...query, employeeCode: sellerEmployeeCode, sellerEmployeeCode,
-  }), sellerEmployeeCode);
-  if (scopedShopIds === null) return orderWorkbenchProjectionRepository.findPage(query);
-  if (assignedStaffIds?.length) return orderWorkbenchProjectionRepository.findPage({ ...query, assignedStaffIds });
-  if (scopedShopIds.length === 0) return emptyPaginatedResult(query);
-  if (query.shopId && !scopedShopIds.includes(String(query.shopId))) return emptyPaginatedResult(query);
-  return orderWorkbenchProjectionRepository.findPage({
-    ...query,
-    shopIds: query.shopId ? [query.shopId] : scopedShopIds,
-  });
+  return listScopedOrders(query, authContext, orderWorkbenchProjectionRepository.findPage, { projection: true });
 }
 
 async function getOrderSummary(query = {}, authContext = {}) {
+  const scoped = await scopedOrderQuery(query, authContext);
+  if (!scoped) return emptySummaryResult();
+  const { sellerEmployeeCode } = scoped;
   const projectionRead = process.env.ORDER_WORKBENCH_PROJECTION_READ === 'true';
-  const summaryRepository = projectionRead
-    ? orderWorkbenchProjectionRepository
-    : orderRepository;
-  const readSummary = async (summaryQuery) => {
-    const startedAt = Date.now();
-    summaryQuery = await prepareOrderSearch(summaryQuery, authContext);
-    const resolved = !projectionRead && isDisplayStage(summaryQuery.stage)
-      ? await resolveSourceStage({ ...summaryQuery, tab: undefined }, authContext) : summaryQuery;
-    const tabCounts = await summaryRepository.countByTabs(resolved);
-    warnIfSummarySlow(startedAt, { projectionRead });
-    return { tabCounts };
-  };
-  const { shopIds: scopedShopIds, assignedStaffIds, sellerEmployeeCode } = await orderAccess.getOrderReadConstraint(authContext);
-  if (sellerEmployeeCode) return readSummary({
-    ...query, employeeCode: sellerEmployeeCode, ...(projectionRead && query.stage ? { sellerEmployeeCode } : {}),
-  });
-  if (scopedShopIds === null) {
-    return readSummary(query);
-  }
-
-  if (assignedStaffIds?.length) {
-    return readSummary({ ...query, assignedStaffIds });
-  }
-
-  if (scopedShopIds.length === 0) {
-    return emptySummaryResult();
-  }
-
-  if (query.shopId && !scopedShopIds.includes(String(query.shopId))) {
-    return emptySummaryResult();
-  }
-
-  return readSummary({
-    ...query,
-    shopIds: query.shopId ? [query.shopId] : scopedShopIds,
-  });
+  const summaryRepository = projectionRead ? orderWorkbenchProjectionRepository : orderRepository;
+  const startedAt = Date.now();
+  const summaryQuery = await prepareOrderSearch({
+    ...scoped.query,
+    ...(sellerEmployeeCode && { employeeCode: sellerEmployeeCode }),
+    ...(sellerEmployeeCode && projectionRead && query.stage && { sellerEmployeeCode }),
+  }, authContext);
+  const resolved = !projectionRead && isDisplayStage(summaryQuery.stage)
+    ? await resolveSourceStage({ ...summaryQuery, tab: undefined }, authContext) : summaryQuery;
+  const tabCounts = await summaryRepository.countByTabs(resolved);
+  warnIfSummarySlow(startedAt, { projectionRead });
+  return { tabCounts };
 }
 
 async function getOrder(orderId, authContext = {}) {
@@ -758,40 +709,6 @@ async function listSourceWorkbench(query, authContext, { includeActualCosts, ...
   };
 }
 
-async function listCustomerExceptionCandidates(query = {}, authContext = {}) {
-  const orderPage = await listWorkbenchOrders(query, authContext);
-  const orders = orderPage.items || [];
-  const allItems = orders.flatMap((order) => order.items || []);
-  const itemsByOrderId = allItems.reduce((result, item) => {
-    const orderId = String(item.orderId);
-    if (!result.has(orderId)) result.set(orderId, []);
-    result.get(orderId).push(item);
-    return result;
-  }, new Map());
-  const orderItemIds = allItems.map((item) => String(item._id || item.id));
-  const [customizationByItemId, shipmentByItemId] = await Promise.all([
-    listItemCustomizations(orderItemIds, authContext),
-    listItemShipmentSummaries(orderItemIds),
-  ]);
-
-  return {
-    items: orders.map((order) => ({
-      order,
-      items: (itemsByOrderId.get(String(order._id || order.id)) || []).map((item) => {
-        const orderItemId = String(item._id || item.id);
-        return {
-          item,
-          customization: customizationByItemId.get(orderItemId) || null,
-          tracking: shipmentByItemId.get(orderItemId) || null,
-        };
-      }),
-    })),
-    total: orderPage.total,
-    page: orderPage.page,
-    limit: orderPage.limit,
-  };
-}
-
 async function listOrderItems(orderId, query = {}, authContext = {}) {
   await getOrder(orderId, authContext);
   const sellerCode = await orderAccess.personalSellerCode(authContext);
@@ -827,7 +744,6 @@ async function listOrderItemTimeline(orderItemId, query = {}, authContext = {}) 
 
 module.exports = {
   listOrders,
-  listCustomerExceptionCandidates,
   listOrderWorkbench,
   getOrderSummary,
   getOrder,

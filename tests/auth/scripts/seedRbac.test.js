@@ -81,7 +81,6 @@ test('registers department/team scoped operating roles', () => {
   expect(rolePermissions[roleCodes.SALES_LEADER]).toEqual(expect.arrayContaining([
     'ORDERS:READ',
     'ORDERS:WRITE',
-    'ORDERS:ASSIGN',
     'ORDERS:CASE_MANAGE',
   ]));
   expect(rolePermissions[roleCodes.DESIGN_LEADER]).not.toEqual(expect.arrayContaining([

@@ -36,6 +36,7 @@ jest.mock('../../../../src/modules/integration/externalOrderImport/sources/manua
 }));
 
 jest.mock('../../../../src/modules/integration/externalOrderImport/services/externalOrderImportQueue.service', () => ({
+  assertQueueEnabled: jest.fn(),
   enqueueImportJob: jest.fn(),
 }));
 
@@ -98,6 +99,20 @@ describe('externalOrderImport.service issue workflow', () => {
     mappingPublic.listFulfillmentPlansByOrderItemIds.mockResolvedValue([]);
     productionPublic.listTaskSummariesByOrderItemIds.mockResolvedValue([]);
   });
+
+  test.each(['importFromManualExcel', 'importFromEtsySoldOrderItems', 'retryImportJob'])(
+    '%s leaves jobs unchanged when the import queue is disabled',
+    async (operation) => {
+      const disabled = Object.assign(new Error('Order import queue is disabled'), { statusCode: 503 });
+      externalOrderImportQueue.assertQueueEnabled.mockImplementationOnce(() => { throw disabled; });
+      const input = operation === 'retryImportJob' ? '660000000000000000000601' : { shopId };
+      await expect(service[operation](input, { permissions: ['ORDERS:WRITE'] })).rejects.toBe(disabled);
+      expect(manualExcelImportService.prepareQueuedManualExcelOrderReport).not.toHaveBeenCalled();
+      expect(manualExcelImportService.prepareQueuedEtsySoldOrderItems).not.toHaveBeenCalled();
+      expect(jobRepository.updateStatus).not.toHaveBeenCalled();
+      expect(externalOrderImportQueue.enqueueImportJob).not.toHaveBeenCalled();
+    },
+  );
 
   describe('archived skipped rows', () => {
     const id = '660000000000000000000601';

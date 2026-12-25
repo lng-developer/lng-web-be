@@ -37,12 +37,25 @@ function toPagination(result = {}) {
   };
 }
 
-function toOrderDto(order) {
+function canReadOrderField(auth, order, action) {
+  if (!auth?.actionRbac) return true;
+  const authPublic = require('../../auth/public');
+  return authPublic.canAction(auth, action,
+    order.shopId ? { scopeType: 'shop', scopeId: String(order.shopId) } : { scopeType: 'global' })
+    || authPublic.allowedScopes(auth, action).some(({ scopeType }) =>
+      ['global', 'department', 'team', 'own'].includes(scopeType));
+}
+
+function canReadPii(auth, order) {
+  return canReadOrderField(auth, order, 'ORDERS:READ_PII');
+}
+
+function toOrderDto(order, auth) {
   if (!order) {
     return null;
   }
 
-  const validation = order.externalData?.addressValidation;
+  const validation = canReadPii(auth, order) && order.externalData?.addressValidation;
   const normalized = validation?.normalizedAddress;
   return {
     id: toId(order._id || order.id),
@@ -63,8 +76,8 @@ function toOrderDto(order) {
     shipByDate: order.shipByDate,
     deliveredByDate: order.deliveredByDate,
     deliveredAt: order.deliveredAt,
-    buyer: order.buyer || {},
-    shippingAddress: order.shippingAddress || {},
+    buyer: canReadPii(auth, order) ? order.buyer || {} : {},
+    shippingAddress: canReadPii(auth, order) ? order.shippingAddress || {} : {},
     shippingService: order.shippingService || {},
     replacementOfOrderId: toId(order.replacementOfOrderId),
     replacementOfOrderItemId: toId(order.replacementOfOrderItemId),
@@ -89,7 +102,7 @@ function toOrderDto(order) {
   };
 }
 
-function toOrderListDto(order) {
+function toOrderListDto(order, auth) {
   if (!order) {
     return null;
   }
@@ -98,7 +111,7 @@ function toOrderListDto(order) {
     id: toId(order._id || order.id),
     externalOrderId: order.externalOrderId,
     orderedAt: order.orderedAt,
-    buyer: order.buyer || {},
+    buyer: canReadPii(auth, order) ? order.buyer || {} : {},
     itemsCount: order.itemsCount || 0,
     totalAmount: order.totalAmount || 0,
     currency: order.currency || null,
@@ -137,10 +150,10 @@ function toOrderListDto(order) {
   };
 }
 
-function toPaginatedOrderDto(result = {}) {
+function toPaginatedOrderDto(result = {}, auth) {
   return {
     ...(result.batchMatched && { batchMatched: result.batchMatched }),
-    items: (result.items || []).map(toOrderListDto),
+    items: (result.items || []).map((order) => toOrderListDto(order, auth)),
     pagination: toPagination(result),
     tabCounts: result.tabCounts || {},
   };
@@ -615,13 +628,32 @@ function toWorkbenchTableItem(row, order) {
   };
 }
 
-function toOrderWorkbenchDto(result = {}, view) {
+// Personal seller workbench rows already contain only items matching the seller's SKU prefix.
+// Own and team grants cannot be inferred from a shop-only check on the client.
+function sellerItemAccess(auth, order) {
+  if (!auth?.actionRbac) return null;
+  const authPublic = require('../../auth/public');
+  if (!authPublic.personalSellerAccountId?.(auth)) return null;
+  const permits = (code) => canReadOrderField(auth, order, code)
+    || authPublic.allowedScopes(auth, code).some(({ scopeType }) => scopeType === 'own' || scopeType === 'team');
+  return { read: permits('ORDERS:READ'), editNote: permits('ORDERS:UPDATE_CS_NOTE') };
+}
+
+function toOrderWorkbenchDto(result = {}, view, auth) {
   return {
     ...(result.batchMatched && { batchMatched: result.batchMatched }),
     items: (result.items || []).map((row) => {
-      const order = view === 'table' ? toWorkbenchTableOrder(row) : toWorkbenchOrder(row);
-      const items = (row.items || []).map((item) => view === 'table'
+      const sellerAccess = sellerItemAccess(auth, row.order);
+      const table = view === 'table' || (auth?.actionPolicy === 'ORDERS:LIST'
+        && !sellerAccess?.read && !canReadOrderField(auth, row.order, 'ORDERS:READ'));
+      const order = table ? toWorkbenchTableOrder(row) : toWorkbenchOrder(row);
+      if (sellerAccess) order.sellerAccess = sellerAccess;
+      const items = (row.items || []).map((item) => table
         ? toWorkbenchTableItem(item, row.order) : toWorkbenchItem({ ...item, order: row.order }));
+      if (!canReadPii(auth, order)) {
+        order.buyer = {};
+        if (order.shippingAddress) order.shippingAddress = {};
+      }
       order.displayStatus = deriveOrderDisplayStatus(row.order, items.map(item => item.workflow.stage));
       return { order, items };
     }),
@@ -630,15 +662,15 @@ function toOrderWorkbenchDto(result = {}, view) {
   };
 }
 
-function toOrderExpandedDto(result = {}) {
+function toOrderExpandedDto(result = {}, auth) {
   const order = result.order || {};
 
   return {
     order: toExpandedOrderSummary(order),
     platform: toOrderPlatform(order),
-    buyer: order.buyer || {},
+    buyer: canReadPii(auth, order) ? order.buyer || {} : {},
     shipping: {
-      address: order.shippingAddress || {},
+      address: canReadPii(auth, order) ? order.shippingAddress || {} : {},
       service: order.shippingService || {},
     },
     items: (result.items || []).map(({

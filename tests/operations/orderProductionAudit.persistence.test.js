@@ -6,7 +6,6 @@ jest.mock('../../src/modules/auth/public', () => ({ canAccessScope: jest.fn(() =
 jest.mock('../../src/modules/hr/public', () => ({ listAssignableProfiles: jest.fn() }));
 jest.mock('../../src/modules/organization/public', () => ({
   listAccountOrganizationSummaries: jest.fn(),
-  listRoleAssignmentSource: jest.fn(),
 }));
 jest.mock('../../src/modules/vendorSubmission/public', () => ({
   getByOrderItemId: jest.fn(),
@@ -27,7 +26,6 @@ const orderPublic = require('../../src/modules/order/public');
 const Order = require('../../src/modules/order/models/order.model');
 const OrderItem = require('../../src/modules/order/models/orderItem.model');
 const ProductionTask = require('../../src/modules/production/models/productionTask.model');
-const orderAssignmentService = require('../../src/modules/order/services/orderAssignment.service');
 const orderItemCancelService = require('../../src/modules/order/services/orderItemCancel.service');
 const productionTaskService = require('../../src/modules/production/services/productionTask.service');
 const vendorSubmissionPublic = require('../../src/modules/vendorSubmission/public');
@@ -56,20 +54,6 @@ describe('Order and Production audit transaction rollback', () => {
     await Promise.all([Order.deleteMany({}), OrderItem.deleteMany({}), ProductionTask.deleteMany({})]);
     auditPublic.record.mockRejectedValue(new Error('audit unavailable'));
     vendorSubmissionPublic.getByOrderItemId.mockResolvedValue(null);
-  });
-
-  test('Order assignment rolls back when its transaction-scoped audit fails', async () => {
-    await Order.collection.insertOne({ _id: orderId, shopId, assignedStaffId: null });
-    organizationPublic.listRoleAssignmentSource.mockResolvedValue({
-      teams: [{ _id: shopId, code: 'SALE1' }],
-      memberships: [{ accountId: assigneeId, teamId: shopId, status: 'active' }],
-    });
-
-    await expect(orderAssignmentService.assignStaff(String(orderId), [String(assigneeId)], {
-      accountId: String(actorId), permissions: ['ORDERS:WRITE'],
-    })).rejects.toThrow('audit unavailable');
-
-    expect((await Order.findById(orderId).lean()).assignedStaffId).toBeNull();
   });
 
   test('Order-item cancellation rolls back when its transaction-scoped audit fails', async () => {

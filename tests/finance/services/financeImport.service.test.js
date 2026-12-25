@@ -18,6 +18,7 @@ jest.mock('../../../src/modules/order/public', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  ...jest.requireActual('../../../src/modules/auth/services/actionAccess.service'),
   canAccessScope: jest.fn(),
 }));
 
@@ -31,6 +32,7 @@ jest.mock('../../../src/modules/finance/repositories/financeImport.repository', 
   createImportBatch: jest.fn(),
   initializeImportBatchRecalculation: jest.fn(),
   findCompletedImportBatchBySourceRef: jest.fn(),
+  findCompletedSettlementImport: jest.fn(),
   findImportBatchByContentHash: jest.fn(),
   findImportBatchById: jest.fn(),
   listImportBatches: jest.fn(),
@@ -126,6 +128,50 @@ describe('financeImport.service', () => {
     sourceRef: 'transaction.csv',
   };
 
+  test.each(['ADS', 'TRANSACTIONS', 'SETTLEMENTS'])('reprocessing %s requires both grants on the batch shop before reading the asset', async sourceType => {
+    const batchId = '660000000000000000140011';
+    const reprocess = 'FINANCE_IMPORTS:REPROCESS';
+    const source = `FINANCE_IMPORTS:IMPORT_${sourceType}`;
+    repository.findImportBatchById.mockResolvedValue({ shopId, sourceType, sourceAssetId: orderId });
+    const actor = (target, permission) => authPublic.projectAction({
+      actionRbac: true,
+      scopes: [
+        { scopeType: 'shop', scopeId: shopId, permissions: [reprocess] },
+        { scopeType: 'shop', scopeId: target, permissions: [permission] },
+      ],
+    }, reprocess, ['FINANCE:WRITE']);
+    await expect(service.retryImportBatch(batchId, actor(orderId, source))).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.retryImportBatch(batchId, actor(shopId, reprocess))).rejects.toMatchObject({ statusCode: 403 });
+    expect(mediaPublic.withAssetLocalReadFile).not.toHaveBeenCalled();
+    await service.retryImportBatch(batchId, actor(shopId, source));
+    expect(mediaPublic.withAssetLocalReadFile).toHaveBeenCalledWith(orderId, expect.any(Function));
+  });
+
+  test('checks settlement completion only in the actor shop and pins extension calls to the token shop', async () => {
+    const action = 'FINANCE_IMPORTS:CHECK_SETTLEMENT';
+    const actor = authPublic.projectAction({
+      actionRbac: true, scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: [action] }],
+    }, action, ['FINANCE:WRITE']);
+    await expect(service.hasCompletedSettlementImport('1234', actor, orderId)).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.findCompletedSettlementImport).not.toHaveBeenCalled();
+    await service.hasCompletedSettlementImport('1234', actor);
+    await service.hasCompletedSettlementImport('1234', { ...actor, tokenType: 'EXTENSION' }, orderId);
+    expect(repository.findCompletedSettlementImport.mock.calls).toEqual([
+      [{ shopId, referenceId: '1234' }], [{ shopId, referenceId: '1234' }],
+    ]);
+  });
+
+  test('import reads enforce scoped shops for lists, search and individual batches', async () => {
+    const actor = { actionRbac: true, scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['FINANCE:READ'] }] };
+    repository.listImportBatches.mockResolvedValue({ items: [] });
+    await service.listImportBatches({}, actor);
+    expect(repository.listImportBatches).toHaveBeenCalledWith({ shopIds: [shopId] });
+    await expect(service.listImportedData('transactions', { shopId: orderId }, actor)).rejects.toMatchObject({ statusCode: 403 });
+    repository.findImportBatchById.mockResolvedValue({ shopId: orderId });
+    await expect(service.getImportBatch(orderItemId, actor)).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.listImportedData).not.toHaveBeenCalled();
+  });
+
   beforeEach(() => {
     jest.resetAllMocks();
     mongoose.startSession = jest.fn().mockResolvedValue({
@@ -211,6 +257,20 @@ describe('financeImport.service', () => {
       reason: 'Seller is assigned manually; campaign or portfolio name has no recognized employee code.',
     })]);
     expect(result.pagination).toEqual({ total: 1, page: 1, limit: 100 });
+  });
+
+  test('continues with seller rows after the last shop mapping and skips them for resolved queries', async () => {
+    adsUnassignedRowRepository.list.mockResolvedValue({ items: [{ _id: 'shop' }], total: 3, page: 2, limit: 2 });
+    repository.listUnassignedSellerAdsRows.mockResolvedValue({ items: [{ _id: 'first' }, { _id: 'next' }], total: 2 });
+    const auth = { permissions: ['FINANCE:READ'] };
+    const query = { page: 2, limit: 2 };
+    const result = await service.listAdsUnassignedRows(query, auth);
+    expect(repository.listUnassignedSellerAdsRows).toHaveBeenCalledWith(query, 0);
+    expect(result.items.map(row => row._id)).toEqual(['shop', 'ads-spend:first']);
+    expect(result.pagination.total).toBe(5);
+    const resolved = await service.listAdsUnassignedRows({ ...query, status: 'RESOLVED' }, auth);
+    expect(resolved.pagination.total).toBe(3);
+    expect(repository.listUnassignedSellerAdsRows).toHaveBeenCalledTimes(1);
   });
 
   test('resolved rows only use the shop repository and preserve its normalized pagination', async () => {
@@ -1292,6 +1352,9 @@ describe('financeImport.service', () => {
     await expect(service.confirmRefund(orderItemId, { accountId: '660000000000000000140099', permissions: ['FINANCE:WRITE'] }, { requestId: 'refund-confirmation' }))
       .resolves.toMatchObject({ orderItemId, status: 'REFUNDED' });
 
+    expect(auditPublic.record).toHaveBeenCalledWith(expect.objectContaining({
+      action: 'FINANCE_REFUND_CONFIRMED', entityId: orderItemId, source: 'HTTP',
+    }), {});
     expect(orderPublic.transitionItemStatus).toHaveBeenCalledWith(orderItemId, 'REFUNDED', expect.objectContaining({
       source: 'FINANCE_REFUND_CONFIRMATION',
     }));

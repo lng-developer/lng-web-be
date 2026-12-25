@@ -29,6 +29,8 @@
     "seed:demo:full": "npm run seed:auth:demo-users && npm run seed:hr:demo-profiles && npm run seed:organization:demo && npm run seed:shop:demo",
     "seed:demo:relationships": "node tools/scripts/seed/seedRelationshipDemo.js",
     "seed:rbac": "node src/modules/auth/scripts/seedRbac.js",
+    "rbac:actions": "node src/modules/auth/scripts/syncActionPermissions.js",
+    "rbac:local": "node tools/scripts/maintenance/seedLocalActionRbac.js",
     "migrate:auth:metadata-fields": "node src/modules/auth/scripts/migrateAuthMetadataFields.js",
     "migrate:auth:remove-user-profiles": "node tools/scripts/maintenance/removeUserProfiles.js",
     "migrate:audit:legacy": "node src/modules/audit/scripts/migrateLegacyAuditEvents.js",

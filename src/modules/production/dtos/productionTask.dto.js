@@ -426,7 +426,9 @@ function shippingType(task = {}) {
     || null;
 }
 
-function fulfillName(task = {}) {
+function fulfillName(task = {}, auth) {
+  if (auth?.actionRbac && !require('../../auth/public').canAction(auth, 'ORDERS:READ_PII',
+    { scopeType: 'shop', scopeId: toId(task.shopId) })) return null;
   return task.orderSnapshot?.shippingAddress?.name
     || task.orderSnapshot?.buyer?.name
     || null;
@@ -438,7 +440,7 @@ function mainListingImageUrl(task = {}) {
     || null;
 }
 
-function commonTaskFields(task = {}) {
+function commonTaskFields(task = {}, auth) {
   const salesChannelCode = task.orderItemSnapshot?.salesChannelCode || task.salesChannelCode || null;
   const marketplaceCode = task.orderItemSnapshot?.marketplaceCode || task.marketplaceCode || null;
   const ownerId = toId(task.orderSnapshot?.assignedStaffId || task.orderOwnerUser?.accountId);
@@ -456,7 +458,7 @@ function commonTaskFields(task = {}) {
     orderDate: task.orderSnapshot?.orderedAt || task.createdAt || null,
     shipByDate: task.orderSnapshot?.shipByDate || null,
     shippingType: shippingType(task),
-    fulfillName: fulfillName(task),
+    fulfillName: fulfillName(task, auth),
     mainListingImageUrl: mainListingImage,
     amazonCustomizationPreviewUrl,
     productImageUrl: mainListingImage || amazonCustomizationPreviewUrl || task.listingSnapshot?.previewAssetPreviewUrl || null,
@@ -472,26 +474,24 @@ function commonTaskFields(task = {}) {
 function assignmentUserFields(task = {}) {
   const assignedDesigner = toUserSummaryDto(task.scaleByUser, task.assignedDesignUserId);
   const qcUser = toUserSummaryDto(task.qcByUser, task.qcBy);
-  const csAssignee = toUserSummaryDto(task.csAssigneeUser, task.csAssigneeId);
   return {
     ...(assignedDesigner ? { assignedDesigner } : {}),
     ...(qcUser ? { qcUser } : {}),
-    ...(csAssignee ? { csAssignee } : {}),
   };
 }
 
-function csWorkflowFields(task = {}) {
-  return {
-    csAssigneeId: toId(task.csAssigneeId),
-    csAssignedBy: toId(task.csAssignedBy),
-    csAssignedAt: task.csAssignedAt || null,
-    csStatus: task.csStatus || 'UNASSIGNED',
-    csNote: task.csNote || null,
-  };
+function visibleTask(task, auth) {
+  if (!task.customizationSnapshot || !auth?.actionRbac) return task;
+  const authPublic = require('../../auth/public');
+  if (authPublic.canAction(auth, 'CUSTOMIZATIONS:READ', { scopeType: 'shop', scopeId: toId(task.shopId) })
+    || authPublic.canAction(auth, 'CUSTOMIZATIONS:READ', { scopeType: 'own' })
+    || auth.scopes?.some(s => s.scopeType === 'team' && authPublic.canAction(auth, 'CUSTOMIZATIONS:READ', s))) return task;
+  return { ...task, customizationSnapshot: null };
 }
 
-function toProductionTaskDto(task) {
+function toProductionTaskDto(task, auth) {
   if (!task) return null;
+  task = visibleTask(task, auth);
   return {
     id: toId(task),
     orderId: toId(task.orderId),
@@ -518,7 +518,7 @@ function toProductionTaskDto(task) {
     assignedAt: task.assignedAt || null,
     designNote: task.designNote || null,
     designAssignmentStatus: designAssignmentStatus(task),
-    ...csWorkflowFields(task),
+    csNote: task.csNote || null,
     qcBy: toId(task.qcBy),
     ...assignmentUserFields(task),
     qcAt: task.qcAt || null,
@@ -526,7 +526,7 @@ function toProductionTaskDto(task) {
     sentToVendorAt: task.sentToVendorAt || null,
     vendorSubmissionId: toId(task.vendorSubmissionId),
     vendorSubmission: toVendorSubmissionDto(task.vendorSubmission),
-    ...commonTaskFields(task),
+    ...commonTaskFields(task, auth),
   };
 }
 
@@ -538,6 +538,9 @@ function toProductionTaskTableDto(task, isQcView) {
     qcStatus: task.qcStatus,
     ...(!isQcView && {
       designType: task.designType || null,
+      ...(task.vendorSubmission?.status === 'SUBMITTED' && {
+        vendorSubmission: { id: toId(task.vendorSubmission), status: task.vendorSubmission.status },
+      }),
       scaleContext: { use: { listing: { scaleDifficulty: task.listingSnapshot?.scaleDifficulty || null } } },
     }),
     shopId: toId(task.shopId),
@@ -556,8 +559,9 @@ function toProductionTaskTableDto(task, isQcView) {
   };
 }
 
-function toProductionTaskSummaryDto(task) {
+function toProductionTaskSummaryDto(task, auth) {
   if (!task) return null;
+  task = visibleTask(task, auth);
   return {
     id: toId(task),
     orderItemId: toId(task.orderItemId),
@@ -582,16 +586,17 @@ function toProductionTaskSummaryDto(task) {
     assignedAt: task.assignedAt || null,
     designNote: task.designNote || null,
     designAssignmentStatus: designAssignmentStatus(task),
-    ...csWorkflowFields(task),
+    csNote: task.csNote || null,
     readyAt: task.readyAt || null,
     sentToVendorAt: task.sentToVendorAt || null,
     vendorSubmission: toVendorSubmissionDto(task.vendorSubmission),
-    ...commonTaskFields(task),
+    ...commonTaskFields(task, auth),
   };
 }
 
-function toQcTaskSummaryDto(task) {
+function toQcTaskSummaryDto(task, auth) {
   if (!task) return null;
+  task = visibleTask(task, auth);
   const shop = toShopDto(task);
   const assignedDesigner = toUserSummaryDto(task.scaleByUser, task.assignedDesignUserId);
   return {
@@ -608,7 +613,6 @@ function toQcTaskSummaryDto(task) {
     fulfillQty: task.fulfillQty,
     qcPreviewFileChecks: (task.fileChecks || []).map(toQcFileCheckDto),
     assignedDesignUserId: toId(task.assignedDesignUserId),
-    csAssigneeId: toId(task.csAssigneeId),
     ...(assignedDesigner ? { assignedDesigner } : {}),
     designNote: task.designNote || null,
     csNote: task.csNote || null,
@@ -617,7 +621,7 @@ function toQcTaskSummaryDto(task) {
     orderDate: task.orderSnapshot?.orderedAt || task.createdAt || null,
     shipByDate: task.orderSnapshot?.shipByDate || null,
     shippingType: shippingType(task),
-    fulfillName: fulfillName(task),
+    fulfillName: fulfillName(task, auth),
     productImageUrl: task.orderItemSnapshot?.productImageUrl
       || task.customizationSnapshot?.listingPreviewImageUrl
       || task.listingSnapshot?.productImageUrl

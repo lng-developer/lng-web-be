@@ -16,6 +16,17 @@ function mockVendorFind(ids = []) {
 }
 
 describe('vendorProduct.repository', () => {
+  test('filters unassigned products before pagination', async () => {
+    expect(await buildListFilter({ missingProductTypeGroup: true })).toEqual({ productTypeGroupId: null });
+    expect(await buildListFilter({ missingProductTypeGroup: false })).toEqual({});
+  });
+
+  test('option search matches only visible codes and names of active vendors', async () => {
+    mockVendorFind(['v']);
+    const filter = await buildListFilter({ activeVendorsOnly: true, optionsOnly: true, q: 'tee', status: 'ACTIVE' });
+    expect(filter).toEqual({ vendorId: { $in: ['v'] }, status: 'ACTIVE', $and: [{ $or: [{ code: /tee/i }, { name: /tee/i }] }] });
+  });
+
   test.each([{ productIds: ['660000000000000000000601'] }, { productIds: [] }])('filters products by active variant IDs before pagination: $productIds', async ({ productIds }) => {
     jest.spyOn(VendorCostCenter, 'distinct').mockResolvedValue(productIds);
     const filter = await buildListFilter({ hasActiveCostCenters: true });

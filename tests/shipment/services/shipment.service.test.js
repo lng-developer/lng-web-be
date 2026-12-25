@@ -21,6 +21,7 @@ jest.mock('../../../src/modules/order/public', () => ({
   appendTimelineOnce: jest.fn(),
   findById: jest.fn(),
   findItemById: jest.fn(),
+  canTransitionItemStatus: jest.fn(),
   listItemsByOrder: jest.fn(),
   markOrderDelivered: jest.fn(),
   transitionItemStatus: jest.fn(),
@@ -301,6 +302,7 @@ describe('shipment.service', () => {
     vendorPublic.getVendorIntegrationAssignment.mockResolvedValue({ providerKey: 'MERCHIZE', status: 'CONNECTED' });
     orderPublic.findById.mockResolvedValue({ _id: orderId, assignedStaffIds: [assignedStaffId] });
     orderPublic.findItemById.mockResolvedValue(item);
+    orderPublic.canTransitionItemStatus.mockReturnValue(true);
     orderPublic.listItemsByOrder.mockResolvedValue([{ _id: orderItemId, status: 'SHIPPED' }]);
     orderPublic.markOrderDelivered.mockResolvedValue({});
     orderPublic.transitionItemStatus.mockResolvedValue({});
@@ -1197,6 +1199,18 @@ describe('shipment.service', () => {
       statusCode: 400,
       code: 'VALIDATION_ERROR',
     });
+  });
+
+  test('rejects a stale item before changing shipment tracking', async () => {
+    const cancelled = { ...item, status: 'CANCELLED' };
+    orderPublic.findItemById.mockResolvedValueOnce(cancelled);
+    orderPublic.canTransitionItemStatus.mockReturnValueOnce(false);
+    await expect(service.updateTracking(shipmentId, {
+      carrier: 'USPS', trackingNumber: '940011189999',
+    }, { system: true })).rejects.toMatchObject({ statusCode: 409 });
+    expect(orderPublic.canTransitionItemStatus).toHaveBeenCalledWith('CANCELLED', 'SHIPPED', { source: 'SHIPMENT' }, cancelled);
+    expect(repository.updateTrackingIfNotDelivered).not.toHaveBeenCalled();
+    expect(orderPublic.transitionItemStatus).not.toHaveBeenCalled();
   });
 
   test('does not overwrite a delivered shipment when conditional tracking update loses a race', async () => {

@@ -58,6 +58,21 @@ function assertUserShopAccess(auth, shopId, permission) {
 function assertExtension(auth) {
   if (auth?.tokenType !== 'EXTENSION' || !auth.extensionTokenId) throw forbidden();
 }
+
+function commandScope(auth, agent, input = {}) {
+  if (!auth.actionRbac) return {};
+  const allowedTypes = Object.values(extensionCommandTypes).filter(type => {
+    if (input.trackingResults && type !== extensionCommandTypes.UPLOAD_TRACKING) return false;
+    if (input.importJobId && type !== extensionCommandTypes.IMPORT_NEW_ORDERS && !financeCommandTypes.includes(type)) return false;
+    return authPublic.extensionAllows(auth, type);
+  });
+  if (!allowedTypes.length) throw forbidden();
+  return { allowedTypes, shopId: agent.shopId };
+}
+
+function assertCommandGrant(auth, shopId, type) {
+  if (auth.actionRbac && (!type || !authPublic.canAction(auth, `EXTENSION_COMMANDS:${type}`, shopScope(shopId)))) throw forbidden();
+}
 function isOnline(agent, now) {
   return !!agent?.lastSeenAt && now.getTime() - new Date(agent.lastSeenAt).getTime() <= ONLINE_MS;
 }
@@ -186,6 +201,7 @@ async function getCurrentAgent(auth, input) {
   assertExtension(auth);
   const agent = await repository.findAgentForToken(auth.extensionTokenId, input.clientId);
   if (!agent) throw notFound('Extension agent not registered');
+  if (auth.actionRbac && (!agent.shopId || String(agent.shopId) !== String(auth.scopes?.[0]?.scopeId))) throw forbidden();
   return agent;
 }
 
@@ -227,21 +243,21 @@ async function claimNext(input, auth) {
   else await repository.releaseExpired(agent._id, now);
   if (await repository.hasInFlightCommand(agent._id)) return null;
   const leaseToken = generateRandomToken(24);
-  const command = await repository.claimNext({ ...(agent.provider === 'ETSY' ? { provider: 'ETSY' } : {}), agentId: agent._id, listingImageSync: agent.listingImageSync === true, leaseTokenHash: hashString(leaseToken), now, leaseExpiresAt: new Date(now.getTime() + LEASE_MS) });
+  const command = await repository.claimNext({ ...commandScope(auth, agent), ...(agent.provider === 'ETSY' ? { provider: 'ETSY' } : {}), agentId: agent._id, listingImageSync: agent.listingImageSync === true, leaseTokenHash: hashString(leaseToken), now, leaseExpiresAt: new Date(now.getTime() + LEASE_MS) });
   return command ? { command, leaseToken } : null;
 }
 
 async function startCommand(commandId, input, auth) {
   assertOutboundAllowed();
   const agent = await getCurrentAgent(auth, input);
-  const command = await repository.updateClaimed({ commandId, agentId: agent._id, leaseTokenHash: hashString(input.leaseToken), statuses: [extensionCommandStatuses.CLAIMED], patch: { status: extensionCommandStatuses.RUNNING, startedAt: new Date(), leaseExpiresAt: new Date(Date.now() + (agent.provider === 'ETSY' ? LEASE_MS : ACTIVE_LEASE_MS)) } });
+  const command = await repository.updateClaimed({ ...commandScope(auth, agent), commandId, agentId: agent._id, leaseTokenHash: hashString(input.leaseToken), statuses: [extensionCommandStatuses.CLAIMED], patch: { status: extensionCommandStatuses.RUNNING, startedAt: new Date(), leaseExpiresAt: new Date(Date.now() + (agent.provider === 'ETSY' ? LEASE_MS : ACTIVE_LEASE_MS)) } });
   if (!command) throw conflict('Command is no longer claimable');
   return command;
 }
 
 async function listCurrentCommands(input, auth) {
   const agent = await getCurrentAgent(auth, input);
-  return repository.listCommands({ agentId: agent._id, shopIds: [agent.shopId], page: 1, limit: 100 });
+  return repository.listCommands({ ...commandScope(auth, agent), agentId: agent._id, shopIds: [agent.shopId], page: 1, limit: 100 });
 }
 
 async function renewCommand(commandId, input, auth) {
@@ -250,6 +266,7 @@ async function renewCommand(commandId, input, auth) {
   const etsy = agent.provider === 'ETSY';
   if (etsy && input.importJobId) await validateEtsyJob(commandId, input.importJobId, agent, auth);
   const command = await repository.updateClaimed({
+    ...commandScope(auth, agent, input),
     commandId, agentId: agent._id, leaseTokenHash: hashString(input.leaseToken),
     statuses: etsy ? [extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING] : [extensionCommandStatuses.RUNNING],
     patch: { leaseExpiresAt: new Date(Date.now() + (etsy ? LEASE_MS : ACTIVE_LEASE_MS)), ...(input.importJobId ? { importJobId: input.importJobId } : {}) },
@@ -266,11 +283,12 @@ async function completeCommand(commandId, input, auth) {
     ? (verifiedCount === input.trackingResults.length ? extensionCommandStatuses.SUCCEEDED : verifiedCount ? extensionCommandStatuses.PARTIAL_FAILED : extensionCommandStatuses.FAILED)
     : (input.success ? extensionCommandStatuses.SUCCEEDED : extensionCommandStatuses.FAILED);
   let command = await repository.updateClaimed({
+    ...commandScope(auth, agent, input),
     commandId, agentId: agent._id, leaseTokenHash: hashString(input.leaseToken), statuses: [extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING, extensionCommandStatuses.WAITING_AMAZON],
     patch: { status: terminalStatus, completedAt: new Date(), leaseExpiresAt: null, ...(agent.provider === 'ETSY' ? {} : { leaseTokenHash: null }), ...(agent.provider === 'ETSY' && !input.importJobId ? {} : { importJobId: input.importJobId || null }), result: { importedCount: input.importedCount, failedCount: input.failedCount }, ...(Array.isArray(input.trackingResults) ? { trackingResults: input.trackingResults } : {}), errorMessage: terminalStatus === extensionCommandStatuses.SUCCEEDED ? null : (input.errorMessage || 'Extension task failed') }, unset: { activeOrderKey: 1 },
   });
   // A completed Etsy lease can acknowledge the same request, never reopen work.
-  if (!command && agent.provider === 'ETSY') command = await repository.findCompletedForLease({ commandId, agentId: agent._id, leaseTokenHash: hashString(input.leaseToken) });
+  if (!command && agent.provider === 'ETSY') command = await repository.findCompletedForLease({ ...commandScope(auth, agent, input), commandId, agentId: agent._id, leaseTokenHash: hashString(input.leaseToken) });
   if (!command) throw conflict('Command is no longer completable');
   if (command.trackingSubmissionId && !input.success) {
     try {
@@ -418,6 +436,7 @@ async function upsertOrderSchedule(agentId, input, auth) {
   const agent = await repository.findAgentById(agentId);
   if (!agent) throw notFound('Extension agent not found');
   assertUserShopAccess(auth, agent.shopId, 'ORDERS:WRITE');
+  if (input.enabled) assertCommandGrant(auth, agent.shopId, extensionCommandTypes.IMPORT_NEW_ORDERS);
   const now = new Date();
   const existing = await repository.findOrderScheduleByAgentId(agentId);
   const runImmediately = input.enabled && !existing?.enabled;
@@ -450,6 +469,7 @@ async function upsertFinanceSchedule(agentId, source, input, auth) {
   const agent = await repository.findAgentById(agentId);
   if (!agent) throw notFound('Extension agent not found');
   assertUserShopAccess(auth, agent.shopId, 'FINANCE:WRITE');
+  if (input.enabled) assertCommandGrant(auth, agent.shopId, financeCommandTypes.find(type => financeSourceForCommand(type) === source));
   const now = new Date();
   const nextRunAt = calculateNextRunAt({
     scheduleType: input.scheduleType,
@@ -477,6 +497,7 @@ async function requestFinanceScheduleNow(agentId, source, auth) {
   const agent = await repository.findAgentById(agentId);
   if (!agent) throw notFound('Extension agent not found');
   assertUserShopAccess(auth, agent.shopId, 'FINANCE:WRITE');
+  assertCommandGrant(auth, agent.shopId, financeCommandTypes.find(type => financeSourceForCommand(type) === source));
   assertAgentEnabled(agent);
   const schedule = await repository.findFinanceSchedule({ agentId, source });
   if (!schedule?.enabled) throw conflict('Enable this Finance schedule before requesting it');
@@ -498,6 +519,7 @@ async function upsertTrackingSchedule(agentId, input, auth) {
   const agent = await repository.findAgentById(agentId);
   if (!agent) throw notFound('Extension agent not found');
   assertUserShopAccess(auth, agent.shopId, 'ORDERS:WRITE');
+  if (input.enabled) assertCommandGrant(auth, agent.shopId, extensionCommandTypes.UPLOAD_TRACKING);
   const now = new Date();
   const nextRunAt = calculateNextRunAt({
     scheduleType: input.scheduleType,
@@ -524,6 +546,7 @@ async function requestTrackingScheduleNow(agentId, auth) {
   const agent = await repository.findAgentById(agentId);
   if (!agent) throw notFound('Extension agent not found');
   assertUserShopAccess(auth, agent.shopId, 'ORDERS:WRITE');
+  assertCommandGrant(auth, agent.shopId, extensionCommandTypes.UPLOAD_TRACKING);
   const now = new Date();
   assertAgentEnabled(agent);
   if (!isOnline(agent, now)) throw conflict('Extension agent is offline');

@@ -6,6 +6,8 @@ const authManager = require('../services/authManager.service');
 const extensionTokenService = require('../services/extensionToken.service');
 const requireAccountSetupComplete = require('./requireAccountSetupComplete');
 
+const { applyActionPolicy } = require('./actionPolicy');
+
 const pendingAccounts = new Map();
 const pendingProfiles = new Map();
 
@@ -43,6 +45,7 @@ async function authenticate(req, res, next) {
     const extensionAuth = await extensionTokenService.authenticate(token);
     if (extensionAuth) {
       req.auth = extensionAuth;
+      applyActionPolicy(req);
       next();
       return;
     }
@@ -66,7 +69,13 @@ async function authenticate(req, res, next) {
     ));
     req.auth.profileSetupRequired = !profile || !profile.isProfileUpdated;
     req.authTimings = authTimings;
-    requireAccountSetupComplete(req, res, next);
+    const setupError = requireAccountSetupComplete(req, res, error => error);
+    if (setupError) return next(setupError);
+    applyActionPolicy(req);
+    if (req.auth.actionRbac && req.baseUrl === '/api/auth') {
+      await require('../services/delegation.service').assertAdminRequest(req);
+    }
+    next();
   } catch (error) {
     if (error instanceof AppError) {
       next(error);

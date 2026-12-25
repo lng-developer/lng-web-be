@@ -5,13 +5,8 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const service = require('../services/productionTask.service');
 const {
   assignDesignTaskSchema,
-  assignCsTaskSchema,
-  bulkAssignCsTasksSchema,
   bulkAssignDesignTasksSchema,
   bulkPushVendorSchema,
-  csAssigneesQuerySchema,
-  csNoteSchema,
-  csStatusSchema,
   designNoteSchema,
   exportTasksQuerySchema,
   fileCheckParamSchema,
@@ -132,14 +127,6 @@ async function getScaleAssignees(req, res) {
   });
 }
 
-async function getCsAssignees(req, res) {
-  const query = assertValid(csAssigneesQuerySchema, req.query);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.getCsAssignees(query, req.auth),
-  });
-}
-
 async function recheckTask(req, res) {
   const { orderItemId } = assertValid(orderItemParamSchema, req.params);
   res.status(httpStatus.ACCEPTED).json({
@@ -165,28 +152,11 @@ async function assignDesignTask(req, res) {
   });
 }
 
-async function assignCsTask(req, res) {
-  const { taskId } = assertValid(taskParamSchema, req.params);
-  const payload = assertValid(assignCsTaskSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.assignCsTask(taskId, payload, auditAuth(req)),
-  });
-}
-
 async function bulkAssignDesignTasks(req, res) {
   const payload = assertValid(bulkAssignDesignTasksSchema, req.body);
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.bulkAssignDesignTasks(payload, auditAuth(req)),
-  });
-}
-
-async function bulkAssignCsTasks(req, res) {
-  const payload = assertValid(bulkAssignCsTasksSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.bulkAssignCsTasks(payload, auditAuth(req)),
   });
 }
 
@@ -230,24 +200,6 @@ async function updateDesignNote(req, res) {
   res.status(httpStatus.OK).json({
     success: true,
     data: await service.updateDesignNote(taskId, payload, auditAuth(req)),
-  });
-}
-
-async function updateCsNote(req, res) {
-  const { taskId } = assertValid(taskParamSchema, req.params);
-  const payload = assertValid(csNoteSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.updateCsNote(taskId, payload, auditAuth(req)),
-  });
-}
-
-async function updateCsStatus(req, res) {
-  const { taskId } = assertValid(taskParamSchema, req.params);
-  const payload = assertValid(csStatusSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.updateCsStatus(taskId, payload, auditAuth(req)),
   });
 }
 
@@ -365,16 +317,13 @@ module.exports = {
   addManualFileCheck,
   removeFileCheck,
   addManualScaledOutputFile,
-  assignCsTask,
   assignDesignTask,
-  bulkAssignCsTasks,
   bulkAssignDesignTasks,
   bulkPushVendor,
   claimDesignTask,
   exportTasksCsv,
   exportQcTasks,
   getScaleAssignees,
-  getCsAssignees,
   getTaskByOrderItem,
   getTaskById,
   listTasks,
@@ -386,8 +335,6 @@ module.exports = {
   summarizeTasks,
   summarizeQueueCounts,
   updateDesignNote,
-  updateCsNote,
-  updateCsStatus,
   uploadScaledFile,
   uploadScaledOutputFile,
 };

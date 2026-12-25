@@ -202,9 +202,16 @@ const vendorOrderQuerySchema = Joi.object({
 const listVendorProductsQuerySchema = Joi.object({
   vendorId: objectId,
   productTypeGroupId: objectId,
+  missingProductTypeGroup: Joi.boolean(),
   code: Joi.string().trim().uppercase().max(80),
   externalProductId: Joi.string().trim().max(120),
   status: Joi.string().valid(...Object.values(recordStatuses)),
+  q: Joi.string().trim().max(160),
+  page: Joi.number().integer().min(1),
+  limit: Joi.number().integer().min(1).max(100),
+});
+
+const listVendorProductOptionsQuerySchema = Joi.object({
   q: Joi.string().trim().max(160),
   page: Joi.number().integer().min(1),
   limit: Joi.number().integer().min(1).max(100),
@@ -222,15 +229,10 @@ const assignVendorMigrationProductTypeGroupSchema = Joi.object({
   productTypeGroupId: objectId.required(),
 });
 
-const importVendorCatalogSchema = Joi.object({
-  rows: Joi.array().items(Joi.object().unknown(true)).min(1).max(20000).required(),
-});
-
-const importVendorTemplateSchema = Joi.object({
-  vendors: Joi.array().items(Joi.object().unknown(true)).min(1).max(20000).required(),
-  vendorProducts: Joi.array().items(Joi.object().unknown(true)).min(1).max(20000).required(),
-  vendorCostCenters: Joi.array().items(Joi.object().unknown(true)).min(1).max(20000).required(),
-  dryRun: Joi.boolean().default(true),
+const importVendorProductCsvSchema = Joi.object({
+  vendorId: objectId,
+  rows: Joi.array().items(Joi.object().min(1).max(64).unknown(true)).min(1).max(20000).required(),
+  dryRun: Joi.boolean().strict().default(true),
 });
 
 const createVendorProductSchema = Joi.object({
@@ -269,11 +271,12 @@ const updateVendorProductSchema = Joi.object({
   metadata,
 }).min(1);
 
-const cloneVendorProductSchema = Joi.object({
-  vendorId: objectId.required(),
+const cloneVendorCostCenterSchema = Joi.object({
   code: Joi.string().trim().uppercase().min(1).max(80),
   name: Joi.string().trim().min(1).max(200),
 });
+
+const cloneVendorProductSchema = cloneVendorCostCenterSchema.keys({ vendorId: objectId.required() });
 
 const shippingCostSchema = Joi.object({
   economyAmount: Joi.number().integer().min(0),
@@ -399,11 +402,12 @@ module.exports = {
   listVendorProductsQuerySchema,
   listVendorMigrationReviewsQuerySchema,
   assignVendorMigrationProductTypeGroupSchema,
-  importVendorCatalogSchema,
-  importVendorTemplateSchema,
+  importVendorProductCsvSchema,
   createVendorProductSchema,
   updateVendorProductSchema,
   cloneVendorProductSchema,
+  cloneVendorCostCenterSchema,
+  listVendorProductOptionsQuerySchema,
   listVendorCostCentersQuerySchema,
   createVendorCostCenterSchema,
   updateVendorCostCenterSchema,

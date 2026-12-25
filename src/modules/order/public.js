@@ -71,6 +71,7 @@ const publicPort = {
   countSalesByListing: orderItemRepository.countSalesByListing,
   summarizeSalesByAsins: orderItemRepository.summarizeSalesByAsins,
   summarizeSalesByListingIds: orderItemRepository.summarizeSalesByListingIds,
+  canTransitionItemStatus: orderItemStatusTransitionService.canTransition,
   transitionItemStatus: orderItemStatusTransitionService.transitionItemStatus,
   updateItemStatus: orderItemStatusTransitionService.transitionItemStatus,
   markOrderDelivered: orderItemStatusTransitionService.markOrderDelivered,

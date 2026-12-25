@@ -18,7 +18,9 @@ function readScope(source, context, sellerCode) {
   const seller = sellerCode !== undefined;
   const shopIds = scopes.filter((scope) => scope.scopeType === 'shop' && scope.scopeId)
     .map((scope) => String(scope.scopeId));
-  const restrictShops = !global && !(seller && scopes.some((scope) => scope.scopeType !== 'shop'));
+  const hasOrgScope = Boolean(context.actionRbac)
+    && scopes.some((scope) => ['own', 'team', 'department'].includes(scope.scopeType));
+  const restrictShops = !global && !hasOrgScope && !(seller && scopes.some((scope) => scope.scopeType !== 'shop'));
   if (restrictShops && !shopIds.length) return null;
 
   return {
@@ -204,7 +206,11 @@ async function listOrders(query, authContext = {}, timing = {}) {
 
 async function selectPendingShipments(query, authContext, paginated) {
   const { context, sources } = await resolveSources(authContext);
-  const writeShops = (auth.isSuperAdmin(context) || context.permissions?.includes(trackingSyncPermission))
+  const hasOrgWrite = Boolean(context.actionRbac) && context.scopes.some(
+    (scope) => ['own', 'team', 'department'].includes(scope.scopeType)
+      && (scope.permissions || []).includes(trackingSyncPermission),
+  );
+  const writeShops = (auth.isSuperAdmin(context) || context.permissions?.includes(trackingSyncPermission) || hasOrgWrite)
     ? null
     : [...new Set(context.scopes
       .filter((scope) => scope.scopeType === 'shop' && (scope.permissions || []).includes(trackingSyncPermission))

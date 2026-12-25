@@ -12,7 +12,6 @@ const source = require('../../../src/modules/order/repositories/order.repository
 const projection = require('../../../src/modules/order/repositories/orderWorkbenchProjection.repository');
 const service = require('../../../src/modules/order/services/orderQuery.service');
 const cases = require('../../../src/modules/order/services/orderCase.service');
-const exceptions = require('../../../src/modules/order/services/customerException.service');
 const search = require('../../../src/modules/order/public');
 
 const oid = () => new mongoose.Types.ObjectId();
@@ -108,15 +107,6 @@ test('case batches intersect shop and case filters before pagination', async () 
   expect(page.batchMatched.sort()).toEqual(['A-0', 'A-1', 'A-3']);
   expect(await cases.listOrderCases({ batchSearch, status: 'RESOLVED' }, auth)).toMatchObject({ total: 0, batchMatched: [] });
   expect(await cases.listOrderCases({ q: 'asin-0' }, auth)).toMatchObject({ total: 1 });
-});
-
-test('customer exceptions return matches across all visible orders after reason filtering', async () => {
-  const query = { batchSearch, reason: 'OPEN_CASE', limit: 1 };
-  const page = await exceptions.listCustomerExceptions(query, auth);
-  expect(page.items).toHaveLength(1);
-  expect(page.batchMatched.sort()).toEqual(['A-0', 'A-1', 'A-3']);
-  expect(await exceptions.listCustomerExceptions({ ...query, reason: 'ADDRESS_INVALID' }, auth))
-    .toMatchObject({ items: [], batchMatched: [] });
 });
 
 test.each([source.listWorkbench, projection.findPage])('explicit order ID bypasses New Order cutoff', async list => {

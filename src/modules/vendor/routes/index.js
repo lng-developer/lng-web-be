@@ -7,6 +7,13 @@ const router = express.Router();
 const requireVendorRead = authPublic.authorizePermissions('VENDORS:READ');
 const requireVendorWrite = authPublic.authorizePermissions('VENDORS:WRITE');
 
+// Legacy users may have WRITE alone. Scoped grants cannot open a global picker.
+function requireVendorOptions(req, res, next) {
+  const authorize = req.auth?.permissions?.includes('VENDORS:WRITE') ? requireVendorWrite : requireVendorRead;
+  return authorize(req, res, next);
+}
+requireVendorOptions.authorization = { mode: 'ANY', permissions: ['VENDORS:READ', 'VENDORS:WRITE'] };
+
 router.get('/health', (req, res) => {
   res.status(200).json({ module: 'vendor', status: 'ok' });
 });
@@ -24,6 +31,9 @@ router.post(
   asyncHandler(controller.createVendor),
 );
 
+router.get('/options', authPublic.authenticate, requireVendorOptions, asyncHandler(controller.listVendorOptions));
+router.get('/products/options', authPublic.authenticate, requireVendorOptions, asyncHandler(controller.listVendorProductOptions));
+router.get('/migration/product-type-options', authPublic.authenticate, requireVendorWrite, asyncHandler(controller.listVendorProductTypeOptions));
 router.get(
   '/products',
   authPublic.authenticate,
@@ -42,19 +52,7 @@ router.get(
   requireVendorRead,
   asyncHandler(controller.exportVendorCatalog),
 );
-router.post(
-  '/products/catalog-import',
-  authPublic.authenticate,
-  requireVendorWrite,
-  asyncHandler(controller.importVendorCatalog),
-);
-router.post(
-  '/catalog-import',
-  authPublic.authenticate,
-  requireVendorWrite,
-  asyncHandler(controller.importVendorTemplate),
-);
-router.post('/products/import', authPublic.authenticate, requireVendorWrite, asyncHandler(controller.importVendorProducts));
+router.post('/products/import-csv', authPublic.authenticate, requireVendorWrite, asyncHandler(controller.importVendorProducts));
 router.get(
   '/migration/review',
   authPublic.authenticate,

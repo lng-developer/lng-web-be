@@ -72,6 +72,7 @@ async function upsertSchedule(agentId, { enabled }, auth) {
   const agent = await commands.findAgentById(agentId);
   if (!agent) throw notFound();
   assertWrite(auth, agent.shopId);
+  if (auth.actionRbac && enabled && !authPublic.canAction(auth, 'LISTING_IMAGE_SYNC:CREATE', scope(agent.shopId))) throw forbidden();
   if (enabled && !agent.listingImageSync) throw conflict('AGENT_UNSUPPORTED');
   return scheduleDto(await repository.upsertSchedule(agent, enabled, new Date()));
 }
@@ -208,6 +209,7 @@ async function ownedRunningCommand(commandId, input, auth) {
   if (auth?.tokenType !== 'EXTENSION' || !auth.extensionTokenId) throw forbidden();
   const agent = await commands.findAgentForToken(auth.extensionTokenId, input.clientId);
   if (!agent || !authPublic.canAccessScope(auth, 'ORDERS:WRITE', scope(agent.shopId))) throw forbidden();
+  if (auth.actionRbac && !authPublic.extensionAllows(auth, 'SYNC_LISTING_IMAGES')) throw forbidden();
   const command = await commands.findCommandById(commandId);
   if (!isRunningImageCommand(command) || String(command.agentId) !== String(agent._id) || String(command.shopId) !== String(agent.shopId)
     || command.leaseTokenHash !== hashString(input.leaseToken)) throw conflict('Command lease expired or does not own this batch');

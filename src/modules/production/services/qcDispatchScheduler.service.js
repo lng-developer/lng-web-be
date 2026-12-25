@@ -5,6 +5,15 @@ const logger = require('../../../shared/utils/logger');
 let timer;
 let active;
 
+async function mayDispatch(task) {
+  const auth = require('../../auth/public');
+  if (!auth.actionRbacEnabled?.()) return true;
+  if (!task.qcBy || !task.shopId) return false;
+  const account = await auth.getCurrentAccount(task.qcBy);
+  const context = auth.buildAuthContext(account);
+  return auth.canAction(context, 'VENDOR_SUBMISSIONS:SUBMIT', { scopeType: 'shop', scopeId: task.shopId });
+}
+
 async function processNext() {
   const now = Date.now();
   const claimId = randomUUID();
@@ -12,7 +21,8 @@ async function processNext() {
   if (!task) return false;
   let retryAt;
   try {
-    if (task.qcStatus === 'PASSED' && ['READY_TO_SEND_VENDOR', 'SENT_TO_VENDOR'].includes(task.status)) {
+    if (task.qcStatus === 'PASSED' && ['READY_TO_SEND_VENDOR', 'SENT_TO_VENDOR'].includes(task.status)
+      && await mayDispatch(task)) {
       const vendor = require('../../vendorSubmission/public');
       await vendor.dispatchAfterQc(String(task._id), {
         accountId: task.qcBy, system: true, source: 'PRODUCTION_QC_DISPATCH',

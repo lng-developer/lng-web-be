@@ -71,8 +71,11 @@ jest.mock('../../../src/modules/media/public', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  canAction: jest.fn(),
+  projectAction: jest.fn(),
   canAccessScope: jest.fn(),
   listTeamScopedAccountIds: jest.fn(),
+  resolveScopedMembers: jest.fn(),
   hasTeamQueueScope: jest.fn(),
 }));
 
@@ -263,7 +266,7 @@ describe('productionTask.service', () => {
   const outputAssetId = '660000000000000000000902';
   const designerId = '660000000000000000000903';
   const qcUserId = '660000000000000000000906';
-  const csAssigneeId = '660000000000000000000905';
+  const workerId = '660000000000000000000905';
   const vendorSubmissionId = '660000000000000000129001';
   const listingVariantId = '660000000000000000129003';
 
@@ -392,7 +395,6 @@ describe('productionTask.service', () => {
     ]);
     hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
       { accountId: '660000000000000000000904', fullName: 'Order Owner', employeeCode: 'CS01' },
-      { accountId: csAssigneeId, fullName: 'CS User', employeeCode: 'CS02' },
       { accountId: qcUserId, fullName: 'QC User', employeeCode: 'QC01' },
     ]);
     hrPublic.listEmployeeProfilesByEmployeeCodes.mockResolvedValue([
@@ -419,6 +421,11 @@ describe('productionTask.service', () => {
       members: [{ accountId: designerId }],
     });
     authPublic.listTeamScopedAccountIds.mockResolvedValue([qcUserId, designerId]);
+    authPublic.resolveScopedMembers.mockImplementation(async (auth, permissions) => {
+      const teamMemberIds = (await authPublic.listTeamScopedAccountIds(auth, permissions)) || [];
+      const memberIds = [...new Set([...teamMemberIds, ...(auth?.accountId ? [String(auth.accountId)] : [])])];
+      return { teamMemberIds, memberIds, employeeCodes: [] };
+    });
     authPublic.hasTeamQueueScope.mockReturnValue(false);
     vendorSubmissionPublic.createAndSubmitFromProductionTask.mockResolvedValue({
       id: vendorSubmissionId,
@@ -475,6 +482,54 @@ describe('productionTask.service', () => {
         && (grantedScope.permissions || []).includes(permission)
       ))
     ));
+  });
+
+  test('task lookup by order item loads the task and enforces matching shops', async () => {
+    const auth = { actionRbac: true, permissions: ['PRODUCTION:READ'] };
+    authPublic.canAction.mockReturnValue(false);
+    repository.findByOrderItem.mockResolvedValueOnce({ _id: taskId, orderItemId, shopId, status: 'NEED_SCALE' })
+      .mockResolvedValueOnce({ _id: taskId, orderItemId, shopId: 'different' });
+    await expect(service.getTaskByOrderItem(orderItemId, auth)).resolves.toMatchObject({ id: taskId });
+    await expect(service.getTaskByOrderItem(orderItemId, auth)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.getTaskByOrderItem(orderItemId, auth)).resolves.toBeNull();
+  });
+
+  test('production reads do not inherit customization read or require order read', async () => {
+    const auth = { actionRbac: true, permissions: ['PRODUCTION:READ'] };
+    authPublic.canAction.mockReturnValue(false);
+    const task = { _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' };
+    repository.findById.mockResolvedValueOnce(task).mockResolvedValueOnce({
+      ...task, customizationSnapshot: { customerInputs: { texts: [{ value: 'private' }] } },
+    });
+    const missing = await service.getTaskById(taskId, auth);
+    expect(missing.id).toBe(taskId);
+    expect(customizationPublic.listOrderItemCustomizationViews).not.toHaveBeenCalled();
+    const cached = await service.getTaskById(taskId, auth);
+    expect(JSON.stringify(cached)).not.toContain('private');
+  });
+
+  test('production details use a separate shop grant for customization enrichment', async () => {
+    const auth = { actionRbac: true, permissions: ['PRODUCTION:READ'] };
+    const projected = { scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['ORDERS:READ'] }] };
+    authPublic.canAction.mockImplementation((_, action, scope) =>
+      action === 'CUSTOMIZATIONS:READ' && scope.scopeType === 'shop' && scope.scopeId === shopId);
+    authPublic.projectAction.mockReturnValueOnce(projected);
+    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
+    customizationPublic.listOrderItemCustomizationViews.mockResolvedValueOnce([{ orderItemId, status: 'PARSED' }]);
+    const result = await service.getTaskById(taskId, auth);
+    expect(authPublic.projectAction).toHaveBeenCalledWith(auth, 'CUSTOMIZATIONS:READ', ['ORDERS:READ']);
+    expect(customizationPublic.listOrderItemCustomizationViews).toHaveBeenCalledWith([orderItemId], projected);
+    expect(result.customization.status).toBe('PARSED');
+  });
+
+  test('action RBAC prevents QC across teams', async () => {
+    const auth = { accountId: qcUserId, actionRbac: true, scopes: [
+      { scopeType: 'team', scopeId: 'team-a', permissions: ['PRODUCTION:QC_REVIEW'] },
+    ] };
+    authPublic.listTeamScopedAccountIds.mockResolvedValue([qcUserId, designerId]);
+    repository.findById.mockResolvedValue({ _id: taskId, shopId, orderItemId, fileChecks: [{ outputWorkerId: 'outside-the-team' }] });
+    await expect(service.submitQc(taskId, { decision: 'PASSED' }, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(repository.updateByIdIf).not.toHaveBeenCalled();
   });
 
   test.each([
@@ -1326,7 +1381,7 @@ describe('productionTask.service', () => {
     });
   });
 
-  test('syncs an order item CS note to an existing production task', async () => {
+  test('syncs the seller note and timeline in the same transaction as the Order update', async () => {
     const task = { _id: taskId, orderItemId, shopId, csNote: null };
     repository.findByOrderItem.mockResolvedValue(task);
     repository.updateById.mockResolvedValue({ ...task, csNote: 'Confirm artwork before scale' });
@@ -1335,15 +1390,17 @@ describe('productionTask.service', () => {
       orderItemId,
       'Confirm artwork before scale',
       { accountId: '660000000000000000000999' },
+      { session: mockSession },
     );
 
+    expect(repository.findByOrderItem).toHaveBeenCalledWith(orderItemId, { session: mockSession });
     expect(repository.updateById).toHaveBeenCalledWith(taskId, {
       csNote: 'Confirm artwork before scale',
-    });
+    }, { session: mockSession });
     expect(orderPublic.appendTimeline).toHaveBeenCalledWith(expect.objectContaining({
       orderItemId,
       eventType: 'PRODUCTION_CS_NOTE_SYNCED',
-    }));
+    }), { session: mockSession });
     expect(result.csNote).toBe('Confirm artwork before scale');
   });
 
@@ -2343,8 +2400,6 @@ describe('productionTask.service', () => {
       search: 'J2605',
       scaleBy: designerId,
       qcBy: '660000000000000000000904',
-      csAssigneeId,
-      csStatus: 'IN_PROGRESS',
       dateFrom: '2026-07-01T00:00:00.000Z',
       assignedAtFrom: '2026-07-03T00:00:00.000Z',
       readyAtTo: '2026-07-04T00:00:00.000Z',
@@ -2368,8 +2423,6 @@ describe('productionTask.service', () => {
       search: 'J2605',
       assignedDesignUserId: designerId,
       qcBy: '660000000000000000000904',
-      csAssigneeId,
-      csStatus: 'IN_PROGRESS',
       dateFrom: new Date('2026-07-01T00:00:00.000Z'),
       assignedAtFrom: new Date('2026-07-03T00:00:00.000Z'),
       readyAtTo: new Date('2026-07-04T00:00:00.000Z'),
@@ -2431,8 +2484,6 @@ describe('productionTask.service', () => {
       productionStatus: 'NEED_SCALE',
       assignedDesignUserId: null,
       designAssignmentStatus: 'UNASSIGNED',
-      csAssigneeId: null,
-      csStatus: 'UNASSIGNED',
       vendorSubmission: {
         id: vendorSubmissionId,
         status: 'FAILED',
@@ -2453,7 +2504,7 @@ describe('productionTask.service', () => {
       limit: 50,
     });
 
-    const result = await service.listTasks({}, scopedShopAuth(csAssigneeId, ['PRODUCTION:READ']));
+    const result = await service.listTasks({}, scopedShopAuth(workerId, ['PRODUCTION:READ']));
 
     expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({
       shopIds: [shopId],
@@ -2464,7 +2515,7 @@ describe('productionTask.service', () => {
   test('shop-scoped production read gets empty queue outside its shop', async () => {
     const result = await service.listTasks(
       { shopId: otherShopId },
-      scopedShopAuth(csAssigneeId, ['PRODUCTION:READ'], shopId),
+      scopedShopAuth(workerId, ['PRODUCTION:READ'], shopId),
     );
 
     expect(repository.list).not.toHaveBeenCalled();
@@ -2592,9 +2643,6 @@ describe('productionTask.service', () => {
       byScaleStatus: { NEED_SCALE: 3, SCALED: 4 },
       byQcStatus: { NOT_READY: 3, PENDING: 2, PASSED: 2 },
       byAssignmentStatus: { UNASSIGNED: 2, ASSIGNED: 3, OUTPUT_UPLOADED: 2 },
-      csUnassigned: 4,
-      csAssigned: 3,
-      byCsStatus: { UNASSIGNED: 4, ASSIGNED: 2, DONE: 1 },
       bySalesChannelCode: { AMAZON: 5, ETSY: 2 },
     });
 
@@ -2603,8 +2651,6 @@ describe('productionTask.service', () => {
       salesChannelCode: 'etsy',
       blocker: 'SCALED_OUTPUT_MISSING',
       search: 'J2605',
-      csStatus: 'assigned',
-      csUnassigned: true,
       shopId,
       sellerCode: 'J2605',
       tab: 'ADDRESS_INVALID',
@@ -2615,8 +2661,6 @@ describe('productionTask.service', () => {
       salesChannelCode: 'ETSY',
       blocker: 'SCALED_OUTPUT_MISSING',
       search: 'J2605',
-      csStatus: 'ASSIGNED',
-      csAssigneeId: null,
       shopId,
       sellerCode: 'J2605',
       tab: 'ADDRESS_INVALID',
@@ -2634,9 +2678,6 @@ describe('productionTask.service', () => {
       byScaleStatus: { NEED_SCALE: 3, SCALED: 4 },
       byQcStatus: { NOT_READY: 3, PENDING: 2, PASSED: 2 },
       byAssignmentStatus: { UNASSIGNED: 2, ASSIGNED: 3, OUTPUT_UPLOADED: 2 },
-      csUnassigned: 4,
-      csAssigned: 3,
-      byCsStatus: { UNASSIGNED: 4, ASSIGNED: 2, DONE: 1 },
       bySalesChannelCode: { AMAZON: 5, ETSY: 2 },
     });
   });
@@ -2782,6 +2823,28 @@ describe('productionTask.service', () => {
 
     expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId, secondShopId]);
     expect(shopPublic.findById).not.toHaveBeenCalled();
+  });
+
+  test('table exposes only submitted references for ready rows with shop mark-sent access', async () => {
+    const ready = { _id: taskId, orderItemId, shopId, orderSnapshot: order, orderItemSnapshot: item,
+      status: 'READY_TO_SEND_VENDOR' };
+    const pendingId = '660000000000000000100002';
+    repository.list.mockResolvedValueOnce({
+      items: [ready, { ...ready, _id: pendingId },
+        { ...ready, _id: '660000000000000000100003', shopId: '660000000000000000000202' },
+        { ...ready, _id: '660000000000000000100004', status: 'NEED_SCALE' }],
+      total: 4, page: 1, limit: 50,
+    });
+    authPublic.canAction.mockImplementation((_, action, scope) =>
+      action === 'PRODUCTION:MARK_SENT' && scope.scopeType === 'shop' && scope.scopeId === shopId);
+    vendorSubmissionPublic.listLatestByProductionTaskIds.mockResolvedValueOnce([
+      { id: vendorSubmissionId, productionTaskId: taskId, status: 'SUBMITTED', failureReason: 'old error' },
+      { id: '660000000000000000129002', productionTaskId: pendingId, status: 'PENDING' },
+    ]);
+    const result = await service.listTasks({ projection: 'table' }, { permissions: ['PRODUCTION:READ'] });
+    expect(vendorSubmissionPublic.listLatestByProductionTaskIds).toHaveBeenCalledWith([taskId, pendingId]);
+    expect(result.items[0].vendorSubmission).toEqual({ id: vendorSubmissionId, status: 'SUBMITTED' });
+    for (const row of result.items.slice(1)) expect(row).not.toHaveProperty('vendorSubmission');
   });
 
   test('table projection preserves row identity and skips detail enrichment', async () => {
@@ -3007,26 +3070,6 @@ describe('productionTask.service', () => {
     organizationPublic.listRoleAssignmentSource.mockResolvedValue({ departments: [], teams: [], memberships: [] });
     await expect(service.getScaleAssignees({}, { permissions: ['PRODUCTION:READ'] })).resolves.toEqual({ items: [] });
     expect(hrPublic.listAssignableProfiles).not.toHaveBeenCalled();
-  });
-
-  test('getCsAssignees returns assignable Design department employee refs', async () => {
-    hrPublic.listAssignableProfiles.mockResolvedValueOnce([
-      { accountId: designerId, fullName: 'Scale User', employeeCode: 'J2605' },
-      { accountId: qcUserId, fullName: 'QC User', employeeCode: 'J2510' },
-    ]);
-    const result = await service.getCsAssignees({ search: 'CS', limit: 10 }, {
-      permissions: ['PRODUCTION:READ'],
-    });
-
-    expect(hrPublic.listAssignableProfiles).toHaveBeenCalledWith({
-      search: 'CS',
-      limit: 10,
-      requiredPermission: 'DESIGN:WORK',
-    });
-    expect(organizationPublic.listAccountOrganizationSummaries).toHaveBeenCalledWith([designerId, qcUserId]);
-    expect(result).toEqual({
-      items: [{ id: designerId, fullName: 'Scale User', employeeCode: 'J2605' }],
-    });
   });
 
   test('production public ports reject missing auth unless system context is explicit', async () => {
@@ -3495,118 +3538,6 @@ describe('productionTask.service', () => {
     }), { session: mockSession });
   });
 
-  test('assign CS task stores assignee, actor, status, and note', async () => {
-    mockTaskUpdate({
-      _id: taskId,
-      shopId,
-      orderItemId,
-      status: 'NEED_SCALE',
-    });
-
-    const result = await service.assignCsTask(taskId, {
-      csAssigneeId,
-      csNote: 'Check address before scaling',
-    }, { permissions: ['PRODUCTION:WRITE'], accountId: designerId });
-
-    expect(hrPublic.listAssignableProfiles).toHaveBeenCalledWith({
-      accountIds: [csAssigneeId],
-      limit: 1,
-      requiredPermission: 'DESIGN:WORK',
-    });
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      csAssigneeId,
-      csAssignedBy: designerId,
-      csAssignedAt: expect.any(Date),
-      csStatus: 'ASSIGNED',
-      csNote: 'Check address before scaling',
-    }));
-    expect(result).toMatchObject({
-      csAssigneeId,
-      csStatus: 'ASSIGNED',
-      csNote: 'Check address before scaling',
-    });
-  });
-
-  test('assign CS task unassigns with null assignee', async () => {
-    mockTaskUpdate({
-      _id: taskId,
-      shopId,
-      orderItemId,
-      status: 'NEED_SCALE',
-      csAssigneeId,
-    });
-
-    const result = await service.assignCsTask(taskId, {
-      csAssigneeId: null,
-    }, { permissions: ['PRODUCTION:WRITE'], accountId: designerId });
-
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
-      csAssigneeId: null,
-      csAssignedBy: null,
-      csAssignedAt: null,
-      csStatus: 'UNASSIGNED',
-    }));
-    expect(result).toMatchObject({
-      csAssigneeId: null,
-      csStatus: 'UNASSIGNED',
-    });
-  });
-
-  test('assign CS task accepts an assignee with scale permission', async () => {
-    hrPublic.listAssignableProfiles
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ accountId: csAssigneeId }]);
-    mockTaskUpdate({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
-
-    const result = await service.assignCsTask(taskId, { csAssigneeId }, {
-      permissions: ['PRODUCTION:WRITE'],
-      accountId: designerId,
-    });
-
-    expect(hrPublic.listAssignableProfiles).toHaveBeenNthCalledWith(2, {
-      accountIds: [csAssigneeId],
-      limit: 1,
-      requiredPermission: 'PRODUCTION:SCALE_WORK',
-    });
-    expect(result).toMatchObject({ csAssigneeId, csStatus: 'ASSIGNED' });
-  });
-
-  test('scale leader can assign an eligible scale worker', async () => {
-    hrPublic.listAssignableProfiles.mockResolvedValueOnce([
-      { accountId: csAssigneeId, fullName: 'Scale Worker', employeeCode: 'SC01' },
-    ]);
-    mockTaskUpdate({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
-
-    const result = await service.assignCsTask(taskId, { csAssigneeId }, scopedShopAuth(
-      designerId,
-      ['PRODUCTION:SCALE_ASSIGN'],
-    ));
-
-    expect(result).toMatchObject({ csAssigneeId, csStatus: 'ASSIGNED' });
-  });
-
-  test('team-scoped scale leader can assign an eligible scale worker', async () => {
-    hrPublic.listAssignableProfiles.mockResolvedValueOnce([
-      { accountId: csAssigneeId, fullName: 'Scale Worker', employeeCode: 'SC01' },
-    ]);
-    mockTaskUpdate({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
-
-    await expect(service.assignCsTask(taskId, { csAssigneeId }, scopedTeamAuth(
-      designerId,
-      ['PRODUCTION:SCALE_ASSIGN'],
-    ))).resolves.toMatchObject({ csAssigneeId, csStatus: 'ASSIGNED' });
-  });
-
-  test('scale worker cannot assign another worker', async () => {
-    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE' });
-
-    await expect(service.assignCsTask(taskId, { csAssigneeId }, scopedShopAuth(
-      designerId,
-      ['PRODUCTION:SCALE_WORK'],
-    ))).rejects.toMatchObject({ statusCode: 403, code: 'AUTHORIZATION_ERROR' });
-    expect(repository.updateById).not.toHaveBeenCalled();
-  });
-
   test('assign design task rejects accounts that cannot work scale tasks', async () => {
     hrPublic.listAssignableProfiles.mockResolvedValueOnce([]);
     repository.findById.mockResolvedValueOnce({
@@ -3697,7 +3628,6 @@ describe('productionTask.service', () => {
       orderItemId,
       status: 'NEED_SCALE',
       assignedDesignUserId: null,
-      csAssigneeId,
       fileChecks: [{
         _id: fileCheckId,
         required: true,
@@ -3734,7 +3664,6 @@ describe('productionTask.service', () => {
       orderItemId,
       status: 'NEED_SCALE',
       assignedDesignUserId: designerId,
-      csAssigneeId: designerId,
       addressValidationStatus: 'VALID',
       fileChecks: [{
         _id: fileCheckId,
@@ -3748,7 +3677,6 @@ describe('productionTask.service', () => {
       orderItemId,
       status: 'NEED_SCALE',
       assignedDesignUserId: designerId,
-      csAssigneeId: designerId,
       fileChecks: [{ _id: fileCheckId, required: true, blockers: [], ...patch }],
     }));
 
@@ -3760,6 +3688,7 @@ describe('productionTask.service', () => {
     );
 
     expect(result).toMatchObject({ scaleStatus: 'SCALED' });
+    expect(repository.updateFileCheckOutputIfMutable.mock.calls[0][4]).toMatchObject({ assignedDesignUserId: designerId });
   });
 
   test('team-scoped scale designer cannot claim an unassigned task without shop scope', async () => {
@@ -3894,68 +3823,6 @@ describe('productionTask.service', () => {
       eventType: 'PRODUCTION_DESIGN_NOTE_UPDATED',
       source: 'PRODUCTION',
     }), { session: mockSession });
-  });
-
-  test('updates CS note without changing assignment', async () => {
-    mockTaskUpdate({
-      _id: taskId,
-      shopId,
-      orderItemId,
-      status: 'NEED_SCALE',
-      csAssigneeId,
-      csStatus: 'ASSIGNED',
-    });
-
-    const result = await service.updateCsNote(taskId, {
-      csNote: 'Customer image needs crop review',
-    }, { permissions: ['PRODUCTION:WRITE'] });
-
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, {
-      csNote: 'Customer image needs crop review',
-    });
-    expect(result).toMatchObject({
-      csAssigneeId,
-      csStatus: 'ASSIGNED',
-      csNote: 'Customer image needs crop review',
-    });
-  });
-
-  test('updates CS status only when task has CS assignee', async () => {
-    mockTaskUpdate({
-      _id: taskId,
-      shopId,
-      orderItemId,
-      status: 'NEED_SCALE',
-      csAssigneeId,
-      csStatus: 'ASSIGNED',
-    });
-
-    const result = await service.updateCsStatus(taskId, {
-      csStatus: 'DONE',
-    }, { permissions: ['PRODUCTION:WRITE'] });
-
-    expect(repository.updateById).toHaveBeenCalledWith(taskId, {
-      csStatus: 'DONE',
-    });
-    expect(result).toMatchObject({ csStatus: 'DONE' });
-  });
-
-  test('rejects in-progress CS status without assignee', async () => {
-    repository.findById.mockResolvedValueOnce({
-      _id: taskId,
-      shopId,
-      orderItemId,
-      status: 'NEED_SCALE',
-      csAssigneeId: null,
-    });
-
-    await expect(service.updateCsStatus(taskId, {
-      csStatus: 'IN_PROGRESS',
-    }, { permissions: ['PRODUCTION:WRITE'] })).rejects.toMatchObject({
-      statusCode: 409,
-      code: 'CONFLICT_ERROR',
-    });
-    expect(repository.updateById).not.toHaveBeenCalled();
   });
 
   test.each(['upload', 'submit', 'manual'])('assigned team Designer can %s without production management permissions', async (action) => {
@@ -4546,7 +4413,6 @@ describe('productionTask.service', () => {
       shopId,
       orderItemId,
       status: 'NEED_SCALE',
-      csAssigneeId,
       fileChecks: [{ _id: fileCheckId, required: true, blockers: ['SCALED_OUTPUT_MISSING'] }],
     });
 
@@ -5014,12 +4880,6 @@ describe('productionTask.service', () => {
         assignedDesignUserId: designerId, designNote: 'private design note',
       }, { permissions: ['PRODUCTION:WRITE'], accountId: designerId, auditContext: {} });
     }],
-    ['PRODUCTION_CS_ASSIGNED', async () => {
-      mockTaskUpdate({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE', csStatus: 'UNASSIGNED' });
-      await service.assignCsTask(taskId, {
-        csAssigneeId, csNote: 'private customer note',
-      }, { permissions: ['PRODUCTION:WRITE'], accountId: designerId, auditContext: {} });
-    }],
     ['PRODUCTION_DESIGN_CLAIMED', async () => {
       mockTaskUpdate({ _id: taskId, shopId, orderItemId, status: 'NEED_SCALE', assignedDesignUserId: null });
       await service.claimDesignTask(taskId, {
@@ -5164,25 +5024,6 @@ describe('productionTask.service', () => {
     );
   });
 
-  test('CS assignment CAS includes the note when the assignment also patches it', async () => {
-    mockTaskUpdate({
-      _id: taskId, shopId, orderItemId, status: 'NEED_SCALE',
-      csAssigneeId: null, csStatus: 'UNASSIGNED', csNote: 'first writer',
-    });
-
-    await service.assignCsTask(taskId, {
-      csAssigneeId,
-      csNote: 'assignment note',
-    }, { permissions: ['PRODUCTION:WRITE'] });
-
-    expect(repository.updateByIdIf).toHaveBeenCalledWith(
-      taskId,
-      expect.objectContaining({ csAssigneeId: null, csStatus: 'UNASSIGNED', csNote: 'first writer' }),
-      expect.objectContaining({ csNote: 'assignment note' }),
-      { session: mockSession },
-    );
-  });
-
   test('discards stored multipart media after audit rollback without masking the audit failure', async () => {
     const fs = require('fs');
     const os = require('os');
@@ -5295,22 +5136,39 @@ describe('productionTask.service', () => {
     });
   });
 
-  test('scale worker lists and reads only tasks assigned through csAssigneeId', async () => {
-    repository.list.mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 50 });
-    const authContext = { accountId: csAssigneeId, permissions: ['PRODUCTION:SCALE_WORK'], scopes: [] };
-
-    await service.listTasks({}, authContext);
-
-    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ csAssigneeId }));
-
-    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, csAssigneeId });
-    await expect(service.getTaskById(taskId, authContext)).resolves.toMatchObject({ id: taskId });
-
-    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, csAssigneeId: designerId });
-    await expect(service.getTaskById(taskId, authContext)).rejects.toMatchObject({
-      statusCode: 403,
-      code: 'AUTHORIZATION_ERROR',
+  test('seller reads the item note through SKU ownership, independent of any old CS assignment', async () => {
+    const seller = { accountId: workerId, actionRbac: true, permissions: ['PRODUCTION:READ'] };
+    orderPublic.personalSellerItemIds.mockResolvedValueOnce([orderItemId]);
+    repository.findById.mockResolvedValueOnce({
+      _id: taskId, orderItemId, shopId, csAssigneeId: designerId, csStatus: 'ASSIGNED', csNote: 'Seller instructions',
     });
+    const result = await service.getTaskById(taskId, seller);
+    expect(result.csNote).toBe('Seller instructions');
+    expect(result).not.toHaveProperty('csAssigneeId');
+    expect(result).not.toHaveProperty('csStatus');
+  });
+
+  test('Scale reads tasks by designer assignment and ignores historical CS assignments', async () => {
+    const auth = { accountId: workerId, permissions: ['PRODUCTION:SCALE_WORK'], scopes: [] };
+    repository.list.mockResolvedValueOnce({ items: [], total: 0, page: 1, limit: 50 });
+    await service.listTasks({}, auth);
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ assignedDesignUserId: workerId }));
+
+    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, assignedDesignUserId: workerId });
+    await expect(service.getTaskById(taskId, auth)).resolves.toMatchObject({ id: taskId });
+
+    repository.findById.mockResolvedValueOnce({ _id: taskId, shopId, csAssigneeId: workerId, assignedDesignUserId: designerId });
+    await expect(service.getTaskById(taskId, auth)).rejects.toMatchObject({ statusCode: 403 });
+  });
+
+  test('legacy CS assignments grant neither own-scope reads nor team scale uploads', async () => {
+    repository.findById.mockResolvedValue({ _id: taskId, shopId, orderItemId, csAssigneeId: workerId,
+      status: 'NEED_SCALE', assignedDesignUserId: designerId, fileChecks: [{ _id: fileCheckId }] });
+    const auth = { actionRbac: true, accountId: workerId, scopes: [{ scopeType: 'own', permissions: ['PRODUCTION:READ'] }] };
+    authPublic.listTeamScopedAccountIds.mockResolvedValueOnce([]);
+    await expect(service.canReadTaskById(taskId, auth)).resolves.toBe(false);
+    await expect(service.uploadScaledFile(taskId, fileCheckId, outputAssetId,
+      scopedTeamAuth(workerId, ['PRODUCTION:SCALE_WORK']))).rejects.toMatchObject({ statusCode: 403 });
   });
 
   test('scale leader sees the scale queue without gaining production administration', async () => {

@@ -297,17 +297,33 @@ Updates non-cost fields directly. `vendorProductId` and `code` are immutable. Co
 }
 ```
 
-## Standard Import Template
+## Vendor Products CSV
 
-The stable import contract is three CSV files in one directory:
+In **Portal → Vendors → Products**, use **Export CSV** to download all matching products and
+their cost centers across pages. **Import CSV** accepts the exported file or the downloadable
+template. Select a vendor to limit the import to that vendor, or supply vendorCode on each row.
+Keep exported IDs for updates. For new records, leave IDs empty and supply codes. Blank cells
+preserve existing values. Money uses integer minor units (1250 means USD 12.50).
+
+- GET `/api/vendors/products/export.csv` accepts vendorId, q, productTypeGroupId,
+  missingProductTypeGroup and status. It requires both product list and export grants.
+- POST `/api/vendors/products/import-csv` accepts an optional vendorId and 1–20,000 rows.
+  Preview is the default. Review the failed array and the creation and update counts.
+  **Apply** resubmits the rows with dryRun set to false. The server checks permissions and
+  validates all rows again before writing. After a database error, export again to check
+  which changes were saved before retrying.
+
+See [commerce permissions](../auth/action-rbac/commerce.md) for separate grants for creating
+and updating products and cost centers. **Sync Catalog** requires catalog read and import
+access for a supported vendor. **Add product** creates a single product.
+
+## Three-file migration via CLI
+
+The migration script reads three files in one directory.
 
 - `vendors.csv`
 - `vendor_products.csv`
 - `vendor_cost_centers.csv`
-
-For operators, use **Portal → Vendors → Import catalog**. Upload all three files,
-select **Validate**, then select **Import catalog** after validation succeeds. Products
-without a Product Type Group appear in **Portal → Vendors → Product Type Migration**.
 
 Use the minimal Product Migration template at
 `docs/vendor/templates/vendor-import-product-migration/`. It intentionally does not

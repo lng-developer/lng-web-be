@@ -118,6 +118,12 @@ async function deactivate(assignmentId, { session } = {}) {
   ).lean();
 }
 
+async function listActiveGlobal(accountIds, { session } = {}) {
+  return AccessAssignment.find({
+    accountId: { $in: accountIds }, scopeType: accessScopeTypes.GLOBAL, status: accessAssignmentStatuses.ACTIVE,
+  }).session(session).lean();
+}
+
 async function findGlobalOverrides(accountIds, { session } = {}) {
   return AccessAssignment.find({
     accountId: { $in: accountIds },
@@ -216,6 +222,12 @@ async function deactivateActiveByAccountId(accountId, { session } = {}) {
   );
 }
 
+async function hasActiveRole(accountId, roleId, { session } = {}) {
+  return Boolean(await AccessAssignment.exists({
+    accountId, roleId, status: accessAssignmentStatuses.ACTIVE,
+  }).session(session));
+}
+
 async function findAccountIdsByRole(roleId) {
   return AccessAssignment.find({
     roleId,
@@ -301,12 +313,14 @@ module.exports = {
   findAccountIdsByScopes,
   update,
   deactivate,
+  listActiveGlobal,
   findGlobalOverrides,
   deactivateActiveGlobalByAccount,
   upsertActiveScopedRole,
   deactivateActiveByAccountRoleScope,
   deactivateActiveByAccountScope,
   deactivateActiveByAccountId,
+  hasActiveRole,
   findAccountIdsByRole,
   findAccountIdsByRoles,
   countByRole,

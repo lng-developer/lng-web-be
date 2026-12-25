@@ -212,7 +212,7 @@ async function listHolidays(query, authContext) {
   assertHolidayAccess(authContext, calendarReadPermissions, {
     appliedDepartmentIds: query.departmentId ? [query.departmentId] : [],
     appliedTeamIds: query.teamId ? [query.teamId] : [],
-  });
+  }, { requireAll: authContext?.actionRbac });
   return toPaginatedDto(await repository.listHolidays(query), toHolidayDto);
 }
 
@@ -220,7 +220,7 @@ async function listHolidayRange(query, authContext) {
   assertHolidayAccess(authContext, calendarReadPermissions, {
     appliedDepartmentIds: query.departmentId ? [query.departmentId] : [],
     appliedTeamIds: query.teamId ? [query.teamId] : [],
-  });
+  }, { requireAll: authContext?.actionRbac });
   if (query.dateFrom > query.dateTo) throw validationError('dateFrom must be before or equal to dateTo');
   return { items: (await repository.listHolidayRange(query)).map(toHolidayDto) };
 }
@@ -229,7 +229,7 @@ async function checkHoliday(query, authContext) {
   assertHolidayAccess(authContext, calendarReadPermissions, {
     appliedDepartmentIds: query.departmentId ? [query.departmentId] : [],
     appliedTeamIds: query.teamId ? [query.teamId] : [],
-  });
+  }, { requireAll: authContext?.actionRbac });
   const holiday = await repository.findApplicable(query);
   return { dateKey: query.dateKey, holiday: toHolidayDto(holiday) };
 }
@@ -373,6 +373,22 @@ async function getTeamContext(teamId, minPresent) {
   return { members, minPresent: requiredPresent, maxOff: members.length - requiredPresent };
 }
 
+function canReplaceRotation(auth, teamId) {
+  return !auth?.actionRbac ||
+    authPublic.canAction(auth, 'HR_SATURDAY_ROTATION:UPDATE', { scopeType: 'team', scopeId: teamId });
+}
+
+async function saveRotation(payload, allowUpdate) {
+  if (allowUpdate) return repository.upsertRotation(payload);
+  // The unique team/date index also prevents a concurrent create from replacing another row.
+  try {
+    return await repository.insertRotation(payload);
+  } catch (error) {
+    if (error?.code === 11000) throw forbidden();
+    throw error;
+  }
+}
+
 async function generateRotations({ teamId, month, year, minPresent, customRotations = [] }, authContext) {
   assertTeamAccess(authContext, rotationWritePermissions, teamId);
   const { members, minPresent: requiredPresent, maxOff } = await getTeamContext(teamId, minPresent);
@@ -386,6 +402,9 @@ async function generateRotations({ teamId, month, year, minPresent, customRotati
 
   const current = await repository.listRotations({ teamId, month, year, page: 1, limit: 100 });
   const currentByDate = new Map((current.items || []).map((rotation) => [rotation.workDateKey, rotation]));
+  const allowUpdate = canReplaceRotation(authContext, teamId);
+  if (!allowUpdate && saturdays.some(day => currentByDate.has(day)
+    && (currentByDate.get(day).source !== 'MANUAL' || custom.has(day)))) throw forbidden();
 
   let cursor = 0;
   const items = [];
@@ -400,7 +419,7 @@ async function generateRotations({ teamId, month, year, minPresent, customRotati
       employeeProfileIds = Array.from({ length: maxOff }, (_, offset) => members[(cursor + offset) % members.length]);
       cursor = (cursor + Math.max(maxOff, 1)) % members.length;
     }
-    const rotation = await repository.upsertRotation({
+    const rotation = await saveRotation({
       teamId,
       workDateKey,
       month,
@@ -408,7 +427,7 @@ async function generateRotations({ teamId, month, year, minPresent, customRotati
       employeeProfileIds,
       minPresent: requiredPresent,
       source: custom.has(workDateKey) ? 'MANUAL' : 'GENERATED',
-    });
+    }, allowUpdate);
     await recordCalendarAudit(
       'HR_SATURDAY_ROTATION_GENERATED',
       'HR_SATURDAY_ROTATION',
@@ -425,7 +444,7 @@ async function createRotation({ teamId, dateKey, employeeProfileIds, minPresent 
   assertTeamAccess(authContext, rotationWritePermissions, teamId);
   if (!isSaturday(dateKey)) throw validationError('Manual rotation date must be a Saturday');
   const context = await getTeamContext(teamId, minPresent);
-  const rotation = await repository.upsertRotation({
+  const rotation = await saveRotation({
     teamId,
     workDateKey: dateKey,
     month: new Date(`${dateKey}T00:00:00.000Z`).getUTCMonth() + 1,
@@ -433,7 +452,7 @@ async function createRotation({ teamId, dateKey, employeeProfileIds, minPresent 
     employeeProfileIds: validateOffProfiles(employeeProfileIds, context.members, context.maxOff),
     minPresent: context.minPresent,
     source: 'MANUAL',
-  });
+  }, canReplaceRotation(authContext, teamId));
   await recordCalendarAudit(
     'HR_SATURDAY_ROTATION_MANUAL_CREATED',
     'HR_SATURDAY_ROTATION',

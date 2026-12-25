@@ -15,7 +15,7 @@ const listQuerySchema = Joi.object({
   shopId: objectId,
   workerId: objectId,
   taskType: Joi.string().trim().uppercase().max(100),
-  scaleDifficultyLevel: Joi.string().trim().uppercase().valid('NORMAL', 'HARD', 'SPECIAL'),
+  scaleDifficultyLevel: Joi.string().trim().uppercase().valid('EASY', 'NORMAL', 'HARD', 'SPECIAL'),
   scoreLevel: Joi.string().trim().uppercase().valid(...Object.values(workScoreLevels)),
   scoreStatus: Joi.string().trim().uppercase().valid(...Object.values(workScoreStatuses), 'ALL'),
   dateFrom: Joi.date().iso(),
@@ -46,7 +46,7 @@ const ruleSchema = Joi.object({
   taskType: Joi.string().trim().uppercase().max(100).allow(null, ''),
   priority: Joi.string().trim().uppercase().max(40).allow(null, ''),
   slotKey: Joi.any().forbidden(),
-  scaleDifficultyLevel: Joi.string().trim().uppercase().valid('NORMAL', 'HARD', 'SPECIAL').allow(null, ''),
+  scaleDifficultyLevel: Joi.string().trim().uppercase().valid('EASY', 'NORMAL', 'HARD', 'SPECIAL').allow(null, ''),
   points: Joi.number().min(0).required(),
   status: Joi.string().trim().uppercase().valid(...Object.values(workScoreRuleStatuses)).default(workScoreRuleStatuses.ACTIVE),
 }).custom((value, helpers) => {

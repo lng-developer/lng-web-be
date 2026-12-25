@@ -6,7 +6,10 @@ const { readSnapshots } = require('../../../config/systemMetricsSnapshots');
 const { toRuntimeMetricsDto } = require('../dtos/runtimeMetrics.dto');
 
 async function getRuntimeMetrics(req, res) {
-  if (!auth.isGlobalAdmin(req.auth)) {
+  const allowed = req.auth.actionRbac
+    ? auth.canAction(req.auth, 'SYSTEM:READ_RUNTIME_METRICS', { scopeType: 'global' })
+    : auth.isGlobalAdmin(req.auth);
+  if (!allowed) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   res.set('Cache-Control', 'private, no-store');

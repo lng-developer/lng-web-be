@@ -83,7 +83,7 @@ async function exportOrdersCsv(query = {}, authContext = {}) {
     { ...query, page: 1, limit: query.limit || 5000 },
     authContext,
   );
-  const dto = toOrderWorkbenchDto(result);
+  const dto = toOrderWorkbenchDto(result, undefined, authContext);
   const rows = dto.items.flatMap(toItemRows);
 
   return {
