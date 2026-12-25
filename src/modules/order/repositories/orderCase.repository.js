@@ -9,6 +9,7 @@ function toRegex(value) {
 
 function buildFilter({
   orderId,
+  orderIds,
   orderItemId,
   shopId,
   shopIds,
@@ -23,6 +24,7 @@ function buildFilter({
 } = {}) {
   const filter = {};
   if (orderId) filter.orderId = orderId;
+  if (orderIds && orderIds.length) filter.orderId = { $in: orderIds };
   if (orderItemId) filter.orderItemId = orderItemId;
   if (shopId) filter.shopId = shopId;
   if (shopIds && shopIds.length) filter.shopId = { $in: shopIds };

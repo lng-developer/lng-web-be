@@ -57,8 +57,13 @@ describe('productionTask.repository', () => {
     expect(pipeline[0].$match).toEqual({ shopId: 'shop-a' });
     expect(ProductionTask.countDocuments).toHaveBeenCalledWith(pipeline[0].$match);
     const projection = pipeline[1].$project;
-    expect(projection).toMatchObject({ 'orderItemSnapshot.externalOrderId': 1, assignedDesignUserId: 1 });
-    expect(Object.keys(projection).join(' ')).not.toMatch(/customization|fileChecks|templateSnapshot|vendor/i);
+    expect(projection).toMatchObject({
+      'orderItemSnapshot.externalOrderId': 1,
+      assignedDesignUserId: 1,
+      'fileChecks.outputWorkerId': 1,
+    });
+    expect(projection.fileChecks).toBeUndefined();
+    expect(Object.keys(projection).join(' ')).not.toMatch(/customization|templateSnapshot|vendor/i);
     const chain = mockFind();
     await repository.list({ projection: 'table' });
     expect(chain.select).toHaveBeenCalledWith(projection);
@@ -124,8 +129,11 @@ describe('productionTask.repository', () => {
       shopId: '660000000000000000000201',
     });
     const match = ProductionTask.aggregate.mock.calls[0][0][0].$match;
-    expect(match.assignedDesignUserId).toBeInstanceOf(mongoose.Types.ObjectId);
-    expect(String(match.assignedDesignUserId)).toBe('660000000000000000000903');
+    expect(match.$or).toHaveLength(2);
+    expect(match.$or[0].assignedDesignUserId).toBeInstanceOf(mongoose.Types.ObjectId);
+    expect(String(match.$or[0].assignedDesignUserId)).toBe('660000000000000000000903');
+    expect(match.$or[1]['fileChecks.outputWorkerId']).toBeInstanceOf(mongoose.Types.ObjectId);
+    expect(String(match.$or[1]['fileChecks.outputWorkerId'])).toBe('660000000000000000000903');
     expect(match.shopId).toBeInstanceOf(mongoose.Types.ObjectId);
     expect(String(match.shopId)).toBe('660000000000000000000201');
   });
@@ -466,7 +474,10 @@ describe('productionTask.repository', () => {
       createdAt: { $gte: createdFrom, $lte: createdTo },
       assignedAt: { $gte: assignedFrom },
       readyAt: { $lte: readyTo },
-      assignedDesignUserId: new mongoose.Types.ObjectId('660000000000000000000903'),
+      $or: [
+        { assignedDesignUserId: new mongoose.Types.ObjectId('660000000000000000000903') },
+        { 'fileChecks.outputWorkerId': new mongoose.Types.ObjectId('660000000000000000000903') },
+      ],
       qcBy: new mongoose.Types.ObjectId('660000000000000000000904'),
     }));
     expect(chain.sort).toHaveBeenCalledWith({ readyAt: -1, assignedAt: 1, _id: 1 });

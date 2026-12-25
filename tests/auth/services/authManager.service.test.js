@@ -31,6 +31,7 @@ jest.mock('../../../src/shared/utils/crypto', () => {
 jest.mock('../../../src/modules/hr/public', () => ({
   getEmployeeProfileByEmployeeCode: jest.fn(),
   getEmployeeProfileByAccountId: jest.fn(),
+  listEmployeeProfilesByAccountIds: jest.fn(),
 }));
 
 describe('authManager', () => {
@@ -1238,6 +1239,56 @@ describe('authManager', () => {
       await expect(authManager.loginWithMicrosoft('bad-ms-token')).rejects.toThrow(
         'Xác thực tài khoản Microsoft không hợp lệ hoặc đã hết hạn',
       );
+    });
+  });
+
+  describe('resolveScopedMembers', () => {
+    test('resolves own-scoped member when scopeType is own and scopeId is null', async () => {
+      hrPublic.listEmployeeProfilesByAccountIds.mockResolvedValue([
+        { accountId: '6ad096bb3d3775a03d8c4d0b', employeeCode: 'j2617' },
+      ]);
+
+      const result = await authManager.resolveScopedMembers(
+        {
+          accountId: '6ad096bb3d3775a03d8c4d0b',
+          scopes: [
+            {
+              scopeType: 'own',
+              scopeId: null,
+              permissions: ['PRODUCTION:LIST', 'production:read'],
+            },
+          ],
+        },
+        ['production:read'],
+      );
+
+      expect(result).toEqual({
+        teamMemberIds: [],
+        memberIds: ['6ad096bb3d3775a03d8c4d0b'],
+        employeeCodes: ['J2617'],
+      });
+    });
+
+    test('ignores own scope that unexpectedly carries a non-null scopeId', async () => {
+      const result = await authManager.resolveScopedMembers(
+        {
+          accountId: '6ad096bb3d3775a03d8c4d0b',
+          scopes: [
+            {
+              scopeType: 'own',
+              scopeId: '69ae68bbbce829dd8644253b',
+              permissions: ['production:read'],
+            },
+          ],
+        },
+        ['production:read'],
+      );
+
+      expect(result).toEqual({
+        teamMemberIds: [],
+        memberIds: [],
+        employeeCodes: [],
+      });
     });
   });
 });

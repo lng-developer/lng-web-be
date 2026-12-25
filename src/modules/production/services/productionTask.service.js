@@ -521,9 +521,16 @@ function parseEmployeeCodeFromSku(sku) {
   return employeeCode || null;
 }
 
+function effectiveScaleWorkerId(task) {
+  const assignedId = toId(task?.assignedDesignUserId);
+  if (assignedId) return assignedId;
+  const outputCheck = (task?.fileChecks || []).find((check) => toId(check?.outputWorkerId));
+  return toId(outputCheck?.outputWorkerId) || null;
+}
+
 function collectProductionUserIds(tasks = []) {
   return unique(tasks.flatMap((task) => [
-    toId(task?.assignedDesignUserId),
+    effectiveScaleWorkerId(task),
     toId(task?.qcBy),
     toId(task?.orderSnapshot?.assignedStaffId),
   ]));
@@ -579,7 +586,7 @@ async function attachProductionUsers(tasks = []) {
     .map((profile) => [String(profile.employeeCode).toUpperCase(), profile]));
   return tasks.map((task) => (task ? {
     ...task,
-    scaleByUser: profileByAccountId.get(toId(task.assignedDesignUserId)) || null,
+    scaleByUser: profileByAccountId.get(effectiveScaleWorkerId(task)) || null,
     qcByUser: profileByAccountId.get(toId(task.qcBy)) || null,
     orderOwnerUser: profileByAccountId.get(toId(task.orderSnapshot?.assignedStaffId)) || null,
     sellerUser: sellerByEmployeeCode.get(String(parseEmployeeCodeFromSku(task.orderItemSnapshot?.sku)).toUpperCase()) || null,
@@ -3419,10 +3426,19 @@ async function getScaleAssignees(query = {}, authContext) {
   const teamIds = new Set(source.teams
     .filter((team) => departmentIds.has(team.departmentId))
     .map((team) => team.id));
-  const accountIds = unique(source.memberships
+  let accountIds = unique(source.memberships
     .filter((membership) => teamIds.has(membership.teamId))
     .map((membership) => membership.accountId));
   if (!accountIds.length) return { items: [] };
+  const hasUnscopedRead = isSystemContext(authContext)
+    || hasAnyGlobalPermission(authContext, PRODUCTION_QUEUE_READ_PERMISSIONS)
+    || getScopedShopIds(authContext, PRODUCTION_QUEUE_READ_PERMISSIONS).length > 0;
+  if (!hasUnscopedRead) {
+    const { memberIds } = await authPublic.resolveScopedMembers(authContext, PRODUCTION_QUEUE_READ_PERMISSIONS);
+    const allowed = new Set((memberIds || []).map(String));
+    accountIds = accountIds.filter((id) => allowed.has(String(id)));
+    if (!accountIds.length) return { items: [] };
+  }
   const profiles = await hrPublic.listAssignableProfiles({
     accountIds,
     search: query.search,

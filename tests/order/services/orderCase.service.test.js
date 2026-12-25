@@ -21,15 +21,23 @@ jest.mock('../../../src/modules/order/repositories/orderCase.repository', () => 
 
 jest.mock('../../../src/modules/order/repositories/order.repository', () => ({
   findById: jest.fn(),
+  findIdsByAssignedStaff: jest.fn(),
   updateCaseStatus: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => ({
   findById: jest.fn(),
+  findOrderIdsBySellerCode: jest.fn(),
+  hasSellerSku: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
+  personalSellerAccountId: jest.fn(),
+}));
+
+jest.mock('../../../src/modules/hr/public', () => ({
+  getEmployeeProfileByAccountId: jest.fn(),
 }));
 
 jest.mock('../../../src/modules/order/services/orderTimeline.service', () => ({
@@ -452,5 +460,33 @@ describe('orderCase.service', () => {
     });
     expect(options).toEqual({ session: mockSession });
     expect(JSON.stringify(event)).not.toMatch(/private (case|resolution|cancellation)/);
+  });
+
+  test('listOrderCases allows own-scoped personal seller to read cases on their own order', async () => {
+    const hrPublic = require('../../../src/modules/hr/public');
+    const sellerAccountId = '6ad178c1b40911e69b5d25c8';
+    authPublic.personalSellerAccountId.mockReturnValue(sellerAccountId);
+    hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2508' });
+    orderItemRepository.hasSellerSku.mockResolvedValue(true);
+    repository.list.mockResolvedValue({
+      items: [{ _id: caseId, orderId, shopId, status: 'OPEN', title: 'Seller case' }],
+      total: 1,
+      page: 1,
+      limit: 50,
+    });
+
+    const result = await service.listOrderCases(
+      { orderId, page: 1, limit: 50 },
+      {
+        accountId: sellerAccountId,
+        actionRbac: true,
+        permissions: [],
+        scopes: [{ scopeType: 'own', scopeId: null, permissions: ['ORDERS:READ', 'ORDER_CASES:READ'] }],
+      },
+    );
+
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].id).toBe(caseId);
+    expect(repository.list).toHaveBeenCalledWith(expect.objectContaining({ orderId }));
   });
 });

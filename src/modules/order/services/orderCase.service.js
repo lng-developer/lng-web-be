@@ -135,10 +135,30 @@ function appendCaseTimeline(orderCase, eventType, authContext = {}, session) {
 }
 
 async function listOrderCases(query = {}, authContext = {}) {
-  const scopedShopIds = orderAccess.getReadableShopIds(authContext);
-  if (scopedShopIds !== null) {
-    if (!scopedShopIds.length || (query.shopId && !scopedShopIds.includes(String(query.shopId)))) return emptyCases(query);
-    query = { ...query, shopIds: query.shopId ? [query.shopId] : scopedShopIds };
+  const constraint = await orderAccess.getOrderReadConstraint(authContext);
+  if (constraint.shopIds === null) {
+    // Global read access
+  } else if (constraint.shopIds.length) {
+    if (query.shopId && !constraint.shopIds.includes(String(query.shopId))) return emptyCases(query);
+    query = { ...query, shopIds: query.shopId ? [query.shopId] : constraint.shopIds };
+  } else if (query.orderId) {
+    assertValidObjectId(query.orderId, 'orderId');
+    const order = await orderRepository.findById(query.orderId);
+    if (!order || !(await orderAccess.canReadOrder(order, authContext))) return emptyCases(query);
+    if (query.shopId && String(order.shopId) !== String(query.shopId)) return emptyCases(query);
+  } else if (constraint.sellerEmployeeCode) {
+    const readableOrderIds = await orderItemRepository.findOrderIdsBySellerCode(
+      constraint.sellerEmployeeCode,
+      query.shopId ? [query.shopId] : undefined,
+    );
+    if (!readableOrderIds.length) return emptyCases(query);
+    query = { ...query, orderIds: readableOrderIds };
+  } else if (constraint.assignedStaffIds?.length) {
+    const readableOrderIds = await orderRepository.findIdsByAssignedStaff(constraint.assignedStaffIds);
+    if (!readableOrderIds.length) return emptyCases(query);
+    query = { ...query, orderIds: readableOrderIds };
+  } else {
+    return emptyCases(query);
   }
   const prepared = await prepareOrderSearch({ ...query, search: query.q }, authContext);
   return toPaginatedOrderCaseDto(await repository.list(prepared));
