@@ -18,7 +18,8 @@ const variables = [
   ['payrollResultId', '64b00000000000000000000f'], ['adjustmentId', '64b000000000000000000010'],
   ['announcementId', '64b000000000000000000011'], ['roleId', '64b000000000000000000012'],
   ['id', '64b000000000000000000013'], ['requestId', '64b000000000000000000014'],
-  ['resultId', '64b000000000000000000015'], ['year', '2026'], ['leaveType', 'ANNUAL'],
+  ['resultId', '64b000000000000000000015'], ['mediaId', 'leave-proof-001'],
+  ['year', '2026'], ['leaveType', 'ANNUAL'],
 ];
 
 const pathVariables = {
@@ -152,7 +153,9 @@ function requestFor(route) {
     url: { raw, host: [oid('baseUrl')], path: renderedPath.split('/').filter(Boolean), ...(query.length && { query }), ...(variable.length && { variable }) },
   };
   if (route.authenticated) request.auth = { type: 'bearer', bearer: [{ key: 'token', value: oid('accessToken'), type: 'string' }] };
-  if (route.path.endsWith('/avatar') && route.method === 'POST') {
+  if (route.method === 'POST' && (
+    route.path.endsWith('/avatar') || route.path.endsWith('/attachments/upload')
+  )) {
     request.body = { mode: 'formdata', formdata: [{ key: 'file', type: 'file', src: [] }] };
   } else if (Object.hasOwn(bodyByRoute, routeId(route))) {
     request.header.push({ key: 'Content-Type', value: 'application/json' });

@@ -11,37 +11,61 @@ function minutes(value) {
   return Number.isInteger(hour) && Number.isInteger(minute) ? (hour * 60) + minute : null;
 }
 
+function workedSessions(checkIn, checkOut, { standardIn, standardOut, morningEnd, afternoonStart }) {
+  return {
+    morning: checkIn < morningEnd && checkOut > standardIn,
+    afternoon: checkIn < standardOut && checkOut > afternoonStart,
+  };
+}
+
 function calculateSwipe(swipe = {}, config = {}) {
-  const blockMinutes = config.blockMinutes ?? 15;
   const standardIn = config.standardInMin ?? 480;
   const standardOut = config.standardOutMin ?? 1050;
   const morningEnd = config.morningEndMin ?? 690;
   const afternoonStart = config.afternoonStartMin ?? 780;
-  const morningBlocks = Math.max(0, Math.round((Math.min(morningEnd, standardOut) - standardIn) / blockMinutes));
-  const afternoonBlocks = Math.max(0, Math.round((standardOut - Math.max(afternoonStart, standardIn)) / blockMinutes));
-  const totalBlocks = config.forcedTotalBlocks ?? morningBlocks + afternoonBlocks;
   const checkIn = minutes(swipe.checkIn);
   const checkOut = minutes(swipe.checkOut);
 
   if (checkIn === null && checkOut === null) return { workDayValue: 0, attendanceStatus: 'ABSENT' };
   if ((checkIn === null) !== (checkOut === null)) return { workDayValue: 0, attendanceStatus: 'ERROR' };
 
+  const morningOnly = checkOut <= morningEnd;
+  const startsInAfternoon = checkIn >= afternoonStart;
+  const startsDuringBreak = checkIn > morningEnd && checkIn < afternoonStart;
+  const attendanceStatus = morningOnly || startsInAfternoon || startsDuringBreak ? 'HALF_DAY' : 'PRESENT';
+
+  const fullDayWorkMinutes = config.fullDayWorkMinutes;
+  if (fullDayWorkMinutes > 0 && Number.isFinite(swipe.workedMinutes)) {
+    const { morning, afternoon } = workedSessions(checkIn, checkOut, { standardIn, standardOut, morningEnd, afternoonStart });
+    const morningMinutes = morning
+      ? Math.max(0, Math.min(morningEnd, standardOut) - standardIn)
+      : 0;
+    const afternoonMinutes = afternoon
+      ? Math.max(0, standardOut - Math.max(afternoonStart, standardIn))
+      : 0;
+    const creditedMinutes = Math.max(0, Math.min(swipe.workedMinutes, morningMinutes + afternoonMinutes, fullDayWorkMinutes));
+    return {
+      workDayValue: Math.round(creditedMinutes * 10_000 / fullDayWorkMinutes) / 10_000,
+      attendanceStatus: morning !== afternoon ? 'HALF_DAY' : attendanceStatus,
+    };
+  }
+
+  const blockMinutes = config.blockMinutes ?? 15;
+  const morningBlocks = Math.max(0, Math.round((Math.min(morningEnd, standardOut) - standardIn) / blockMinutes));
+  const afternoonBlocks = Math.max(0, Math.round((standardOut - Math.max(afternoonStart, standardIn)) / blockMinutes));
+  const totalBlocks = config.forcedTotalBlocks ?? morningBlocks + afternoonBlocks;
   let availableBlocks = morningBlocks + afternoonBlocks;
   let deviation = Math.max(0, checkIn - standardIn) + Math.max(0, standardOut - checkOut);
-  let attendanceStatus = 'PRESENT';
 
-  if (checkOut <= morningEnd) {
+  if (morningOnly) {
     availableBlocks = morningBlocks;
     deviation = Math.max(0, checkIn - standardIn) + Math.max(0, morningEnd - checkOut);
-    attendanceStatus = 'HALF_DAY';
-  } else if (checkIn >= afternoonStart) {
+  } else if (startsInAfternoon) {
     availableBlocks = afternoonBlocks;
     deviation = Math.max(0, checkIn - afternoonStart) + Math.max(0, standardOut - checkOut);
-    attendanceStatus = 'HALF_DAY';
-  } else if (checkIn > morningEnd && checkIn < afternoonStart) {
+  } else if (startsDuringBreak) {
     availableBlocks = afternoonBlocks;
     deviation = Math.max(0, standardOut - checkOut);
-    attendanceStatus = 'HALF_DAY';
   }
 
   const earnedBlocks = Math.max(0, availableBlocks - Math.ceil(deviation / blockMinutes));
@@ -64,7 +88,7 @@ function fixedResult(status, workDayValue, calculationReason) {
 }
 
 function leaveResult({ leave, swipe, shiftConfig, leaveValues }) {
-  const adjustedConfig = { ...shiftConfig };
+  const adjustedConfig = { ...shiftConfig, fullDayWorkMinutes: undefined };
   if (leave.leaveScope === 'MORNING') adjustedConfig.standardInMin = shiftConfig?.afternoonStartMin ?? 780;
   if (leave.leaveScope === 'AFTERNOON') adjustedConfig.standardOutMin = shiftConfig?.morningEndMin ?? 690;
   if (leave.leaveScope === 'FULL_DAY') {
@@ -119,4 +143,4 @@ function resolveAttendanceDay(input = {}) {
   };
 }
 
-module.exports = { resolveAttendanceDay };
+module.exports = { resolveAttendanceDay, workedSessions };

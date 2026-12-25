@@ -38,6 +38,9 @@ const DEFAULT_PAYROLL_SETTINGS = Object.freeze({
     name: 'LNG Group', logoUrl: null, address: '', taxCode: '',
     payrollEmail: '', payrollPhone: '', currency: 'VND',
   }),
+  payslip: Object.freeze({
+    arrearsPeriod: '',
+  }),
 });
 
 function normalizeAdjustmentValues(values, fallback) {
@@ -101,6 +104,11 @@ function loadPayrollSettings() {
     pitBrackets: Object.freeze((Array.isArray(override.pitBrackets) ? override.pitBrackets : DEFAULT_PAYROLL_SETTINGS.pitBrackets)
       .map(normalizeNumberPair)),
     company: Object.freeze({ ...DEFAULT_PAYROLL_SETTINGS.company, ...(override.company || {}) }),
+    payslip: Object.freeze({
+      ...DEFAULT_PAYROLL_SETTINGS.payslip,
+      ...(override.payslip || {}),
+      arrearsPeriod: String(override.payslip?.arrearsPeriod ?? DEFAULT_PAYROLL_SETTINGS.payslip.arrearsPeriod).trim(),
+    }),
   });
 }
 
@@ -118,6 +126,11 @@ function normalizePayrollSettings(value = {}) {
     insuranceRates: { ...environmentSettings.insuranceRates, ...(override.insuranceRates || {}) },
     pitBrackets: (override.pitBrackets || environmentSettings.pitBrackets).map(normalizeNumberPair),
     company: { ...environmentSettings.company, ...(override.company || {}) },
+    payslip: {
+      ...environmentSettings.payslip,
+      ...(override.payslip || {}),
+      arrearsPeriod: String(override.payslip?.arrearsPeriod ?? environmentSettings.payslip.arrearsPeriod).trim(),
+    },
   };
 }
 

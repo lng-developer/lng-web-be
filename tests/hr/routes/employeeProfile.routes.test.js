@@ -260,7 +260,7 @@ describe('employee profile routes', () => {
 
     const directory = await request(createServer(), {
       method: 'GET',
-      path: '/employee-profiles?page=1&limit=20',
+      path: '/employee-profiles?page=1&limit=20&includeDirectoryDetails=true',
       headers,
     });
     const detail = await request(createServer(), {
@@ -270,6 +270,10 @@ describe('employee profile routes', () => {
     });
 
     expect(directory.statusCode).toBe(200);
+    expect(service.listProfiles).toHaveBeenCalledWith(
+      expect.objectContaining({ includeDirectoryDetails: true }),
+      expect.any(Object),
+    );
     expect(detail.statusCode).toBe(403);
     expect(service.getProfile).not.toHaveBeenCalled();
   });

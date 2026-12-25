@@ -135,6 +135,22 @@ async function listByAccountIds(accountIds, { includeDeleted = false, includeSen
   return (shouldIncludeSensitive ? includeSensitive(query) : query).lean();
 }
 
+async function listByEmployeeCodes(employeeCodes = [], { includeDeleted = false, includeSensitive: shouldIncludeSensitive = false } = {}) {
+  const codes = [...new Set(employeeCodes.filter(Boolean).map((code) => String(code).trim().toUpperCase()))];
+  if (!codes.length) return [];
+  const query = EmployeeProfile.find({
+    employeeCode: { $in: codes },
+    ...(includeDeleted ? {} : { isDeleted: false }),
+  });
+  return (shouldIncludeSensitive ? includeSensitive(query) : query).lean();
+}
+
+async function listForExport(query = {}, { includeSensitive: shouldIncludeSensitive = false } = {}) {
+  const mongoQuery = EmployeeProfile.find(buildFilter(query))
+    .sort({ employeeCode: 1, _id: 1 });
+  return (shouldIncludeSensitive ? includeSensitive(mongoQuery) : mongoQuery).lean();
+}
+
 async function listPublicByEmployeeCodes(employeeCodes, { includeDeleted = false } = {}) {
   const codes = [...new Set(employeeCodes.filter(Boolean).map((code) => String(code).trim().toUpperCase()))];
   if (!codes.length) return [];
@@ -227,6 +243,8 @@ module.exports = {
   listByIds,
   listIds,
   listByAccountIds,
+  listByEmployeeCodes,
+  listForExport,
   listPublicByAccountIds,
   listPublicByEmployeeCodes,
   listPublicProfiles,

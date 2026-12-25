@@ -99,6 +99,10 @@
       "value": "64b000000000000000000015"
     },
     {
+      "key": "mediaId",
+      "value": "leave-proof-001"
+    },
+    {
       "key": "year",
       "value": "2026"
     },
@@ -333,7 +337,7 @@
         {
           "name": "GET /api/hr/attendance",
           "request": {
-            "description": "Bearer token required. Permissions (ANY): HR_ATTENDANCE:READ, HR_ATTENDANCE:MANAGE.",
+            "description": "Bearer token and HR_ATTENDANCE:READ or HR_ATTENDANCE:MANAGE required. The optional exception filter accepts LATE, ABSENT or MISSING_CHECK_OUT.",
             "method": "GET",
             "header": [],
             "url": {
@@ -639,6 +643,29 @@
                   "value": "{{accessToken}}",
                   "type": "string"
                 }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/hr/attendance/me/summary",
+          "request": {
+            "description": "Bearer token required. For the signed-in employee and selected month, returns payableWorkDays, standardWorkDays, workedMinutes, approvedOvertimeMinutes and leaveTakenDays. standardWorkDayBreakdown contains daysInMonth, sundayCount and offSaturdayCount from the employee's rotation. Leave taken counts approved workday portions through today. annualLeaveDays is the available balance for the selected year.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/attendance/me/summary?year=2026&month=8",
+              "host": ["{{baseUrl}}"],
+              "path": ["api", "hr", "attendance", "me", "summary"],
+              "query": [
+                { "key": "year", "value": "2026" },
+                { "key": "month", "value": "8" }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                { "key": "token", "value": "{{accessToken}}", "type": "string" }
               ]
             }
           }
@@ -950,6 +977,123 @@
                   "language": "json"
                 }
               }
+            }
+          }
+        },
+        {
+          "name": "GET /api/hr/employee-profiles/export",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_EMPLOYEES:READ, HR_EMPLOYEES:WRITE. Exports matching employee profiles to an import-compatible .xlsx workbook.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/employee-profiles/export?includeSensitive=false",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "employee-profiles",
+                "export"
+              ],
+              "query": [
+                {
+                  "key": "includeSensitive",
+                  "value": "false"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "GET /api/hr/employee-profiles/import/template",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_EMPLOYEES:WRITE.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/employee-profiles/import/template",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "employee-profiles",
+                "import",
+                "template"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/employee-profiles/import",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_EMPLOYEES:WRITE. Bulk create/update employee profiles by employee code from an .xlsx or .csv file.",
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/employee-profiles/import",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "employee-profiles",
+                "import"
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": ""
+                },
+                {
+                  "key": "defaultRoleId",
+                  "value": "{{roleId}}",
+                  "type": "text"
+                },
+                {
+                  "key": "dryRun",
+                  "value": "true",
+                  "type": "text"
+                }
+              ]
             }
           }
         },
@@ -2428,6 +2572,110 @@
                   "language": "json"
                 }
               }
+            }
+          }
+        },
+        {
+          "name": "GET /api/hr/leave-requests/:requestId/attachments/:mediaId",
+          "request": {
+            "description": "Bearer token required.",
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/leave-requests/{{requestId}}/attachments/{{mediaId}}?year=2026&page=1&limit=20",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "leave-requests",
+                "{{requestId}}",
+                "attachments",
+                "{{mediaId}}"
+              ],
+              "query": [
+                {
+                  "key": "year",
+                  "value": "2026"
+                },
+                {
+                  "key": "page",
+                  "value": "1"
+                },
+                {
+                  "key": "limit",
+                  "value": "20"
+                }
+              ],
+              "variable": [
+                {
+                  "key": "requestId",
+                  "value": "{{leaveRequestId}}"
+                },
+                {
+                  "key": "mediaId",
+                  "value": "{{mediaId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "name": "POST /api/hr/leave-requests/:requestId/attachments/upload",
+          "request": {
+            "description": "Bearer token required. Permissions (ANY_GLOBAL): HR_LEAVE:WRITE.",
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/api/hr/leave-requests/{{requestId}}/attachments/upload",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "api",
+                "hr",
+                "leave-requests",
+                "{{requestId}}",
+                "attachments",
+                "upload"
+              ],
+              "variable": [
+                {
+                  "key": "requestId",
+                  "value": "{{leaveRequestId}}"
+                }
+              ]
+            },
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{accessToken}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "file",
+                  "type": "file",
+                  "src": []
+                }
+              ]
             }
           }
         },

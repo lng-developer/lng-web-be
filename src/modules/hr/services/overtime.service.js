@@ -14,6 +14,7 @@ const {
 const { toOvertimeRequestDto, toPaginatedOvertimeRequestsDto } = require('../dtos/overtime.dto');
 const profileRepository = require('../repositories/employeeProfile.repository');
 const repository = require('../repositories/overtime.repository');
+const { loadApprovalProfiles } = require('./requestApprovalProfiles.service');
 const scheduleResolver = require('./scheduleResolver.service');
 const { deriveApprovedRateMinutes } = require('./overtimeRateAllocation.service');
 
@@ -188,7 +189,7 @@ function canApproveRequest(request, authContext) {
 }
 
 function requestCapabilities(request, authContext) {
-  const canApprove = request.status === hrRequestStatuses.PENDING && canApproveRequest(request, authContext);
+  const canApprove = request.status === hrRequestStatuses.PENDING && canActOnCurrentApprovalStep(request, authContext);
   return {
     view: true,
     edit: request.status === hrRequestStatuses.PENDING && isRequester(request, authContext),
@@ -416,14 +417,16 @@ async function requestPage(result, authContext) {
   const snapshots = (result.items || []).map((request) => request.requesterSnapshot || {});
   const departmentIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.departmentId)).filter(Boolean))];
   const teamIds = [...new Set(snapshots.map((snapshot) => toId(snapshot.teamId)).filter(Boolean))];
-  const [departments, teams] = await Promise.all([
+  const [departments, teams, approvalProfiles] = await Promise.all([
     organizationPublic.listDepartmentsByIds(departmentIds),
     organizationPublic.listTeamsByIds(teamIds),
+    loadApprovalProfiles(result.items),
   ]);
   const departmentsById = new Map(departments.map((department) => [toId(department), department]));
   const teamsById = new Map(teams.map((team) => [toId(team), team]));
   const page = toPaginatedOvertimeRequestsDto(result, (request) => ({
     capabilities: requestCapabilities(request, authContext),
+    approvalProfiles,
     requesterOrganization: {
       department: departmentsById.get(toId(request.requesterSnapshot?.departmentId)) || null,
       team: teamsById.get(toId(request.requesterSnapshot?.teamId)) || null,
@@ -477,14 +480,16 @@ function isGlobalApprover(authContext) {
   return hasGlobalPermission(authContext, [hrTimePermissions.OVERTIME_APPROVE]);
 }
 
-function assertCurrentApprover(request, authContext) {
-  assertCanApprove(request, authContext);
+function canActOnCurrentApprovalStep(request, authContext) {
+  if (!canApproveRequest(request, authContext)) return false;
   const step = currentApprovalStep(request);
-  if (step?.approverAccountId
-    && String(step.approverAccountId) !== String(authContext.accountId)
-    && !isGlobalApprover(authContext)) {
-    throw forbidden();
-  }
+  return !step?.approverAccountId
+    || String(step.approverAccountId) === String(authContext.accountId)
+    || isGlobalApprover(authContext);
+}
+
+function assertCurrentApprover(request, authContext) {
+  if (!canActOnCurrentApprovalStep(request, authContext)) throw forbidden();
 }
 
 function actedStepRetry(request, authContext) {

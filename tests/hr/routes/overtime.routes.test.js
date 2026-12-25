@@ -89,7 +89,7 @@ describe('overtime routes', () => {
 
     const response = await request(createServer(), {
       method: 'GET',
-      path: '/overtime-requests',
+      path: '/overtime-requests?teamId=660000000000000000000004',
       authContext: {
         accountId: '660000000000000000000002',
         permissions: [],
@@ -98,7 +98,10 @@ describe('overtime routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(service.listRequests).toHaveBeenCalledWith({}, expect.objectContaining({ scopes: expect.any(Array) }));
+    expect(service.listRequests).toHaveBeenCalledWith(
+      { teamId: '660000000000000000000004' },
+      expect.objectContaining({ scopes: expect.any(Array) }),
+    );
   });
 
   test('stores overtime durations as integer minutes and protects active minute conflicts', async () => {

@@ -12,6 +12,38 @@ const repository = require('../../../src/modules/hr/repositories/attendance.repo
 describe('attendance repository', () => {
   beforeEach(() => jest.clearAllMocks());
 
+  test('queries open punches within the work date range in newest check-in order', async () => {
+    const sort = jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+    AttendanceDaily.find.mockReturnValue({ sort });
+
+    await repository.listOpenByProfileAndDateRange('profile-1', '2026-07-16', '2026-07-19');
+
+    expect(AttendanceDaily.find).toHaveBeenCalledWith({
+      profileId: 'profile-1',
+      workDateKey: { $gte: '2026-07-16', $lte: '2026-07-19' },
+      checkInAt: { $ne: null },
+      checkOutAt: null,
+    });
+    expect(sort).toHaveBeenCalledWith({ checkInAt: -1, _id: -1 });
+  });
+
+  test('revises a checkout only while the observed punch and record are current', async () => {
+    const current = {
+      checkOutAt: new Date('2026-07-18T05:00:00.000Z'),
+      updatedAt: new Date('2026-07-18T05:30:00.000Z'),
+    };
+    const patch = { checkOutAt: new Date('2026-07-18T10:00:00.000Z') };
+    AttendanceDaily.findOneAndUpdate.mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+
+    await expect(repository.reviseCheckoutById('attendance-1', current, patch)).resolves.toBeNull();
+
+    expect(AttendanceDaily.findOneAndUpdate).toHaveBeenCalledWith(
+      { _id: 'attendance-1', ...current, isManualEdited: { $ne: true } },
+      { $set: patch },
+      { returnDocument: 'after', runValidators: true },
+    );
+  });
+
   test('returns summary counts for the filtered attendance list', async () => {
     const lean = jest.fn().mockResolvedValue([]);
     const limit = jest.fn().mockReturnValue({ lean });
@@ -81,7 +113,7 @@ describe('attendance repository', () => {
     expect(skip).toHaveBeenCalledWith(20);
   });
 
-  test('casts valid scoped team ids before using them in the aggregate summary', async () => {
+  test('combines the selected team and authorized scopes in the aggregate summary', async () => {
     const teamId = '660000000000000000000004';
     const lean = jest.fn().mockResolvedValue([]);
     const limit = jest.fn().mockReturnValue({ lean });
@@ -90,11 +122,12 @@ describe('attendance repository', () => {
     AttendanceDaily.find.mockReturnValue({ sort });
     AttendanceDaily.aggregate.mockResolvedValue([]);
 
-    await repository.list({ scopeFilters: [{ 'scheduleSnapshot.teamId': teamId }] });
+    await repository.list({ teamId, scopeFilters: [{ 'scheduleSnapshot.teamId': teamId }] });
 
     expect(AttendanceDaily.aggregate).toHaveBeenCalledWith(expect.arrayContaining([
       expect.objectContaining({
         $match: {
+          'scheduleSnapshot.teamId': new mongoose.Types.ObjectId(teamId),
           $and: [{ $or: [{ 'scheduleSnapshot.teamId': expect.any(mongoose.Types.ObjectId) }] }],
         },
       }),
@@ -139,4 +172,20 @@ test('attendance import updates only unchanged non-manual records', async () => 
     { $set: { checkOutAt: timestamp } },
     { returnDocument: 'after', runValidators: true },
   );
+});
+
+test('casts departmentId filter to ObjectId when listing attendance', async () => {
+  const departmentId = new mongoose.Types.ObjectId().toString();
+  const lean = jest.fn().mockResolvedValue([]);
+  const limit = jest.fn().mockReturnValue({ lean });
+  const skip = jest.fn().mockReturnValue({ limit });
+  const sort = jest.fn().mockReturnValue({ skip });
+  AttendanceDaily.find.mockReturnValue({ sort });
+  AttendanceDaily.aggregate.mockResolvedValue([]);
+
+  await repository.list({ departmentId, page: 1, limit: 20 });
+
+  expect(AttendanceDaily.find).toHaveBeenCalledWith({
+    'scheduleSnapshot.departmentId': new mongoose.Types.ObjectId(departmentId),
+  });
 });
