@@ -1285,4 +1285,30 @@ describe('organizationService', () => {
 
     expect(teamMembershipRepository.deactivate).not.toHaveBeenCalled();
   });
+
+  test('listTeamMembers skips memberships whose account is inactive instead of failing with 404', async () => {
+    teamRepository.findById.mockResolvedValue({
+      _id: teamId,
+      name: 'Sales Team',
+      code: 'SALES',
+      departmentId,
+      status: organizationStatuses.ACTIVE,
+    });
+    teamMembershipRepository.listActiveByTeam.mockResolvedValue([
+      { _id: '660000000000000000000901', accountId: leaderAccountId, teamId, memberType: teamMemberTypes.LEADER, status: organizationStatuses.ACTIVE },
+      { _id: '660000000000000000000902', accountId: memberAccountId, teamId, memberType: teamMemberTypes.MEMBER, status: organizationStatuses.ACTIVE },
+    ]);
+    authPublic.getCurrentAccount.mockImplementation(async (accountId) => {
+      if (String(accountId) === leaderAccountId) {
+        throw Object.assign(new Error('Account is inactive'), { code: 'AUTHENTICATION_ERROR' });
+      }
+      return { account: { _id: memberAccountId, email: 'member@lng.co', status: 'active' } };
+    });
+
+    const result = await organizationService.listTeamMembers(teamId);
+
+    expect(result.leaders).toEqual([]);
+    expect(result.members).toHaveLength(1);
+    expect(result.members[0]).toMatchObject({ accountId: memberAccountId });
+  });
 });
