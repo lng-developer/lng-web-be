@@ -617,9 +617,12 @@ async function assertAssetReadAccess(asset, authContext = {}) {
     const design = require('../../design/public');
     const production = require('../../production/public');
     const catalog = require('../../catalog/public');
-    if (await design.canReadSellerAsset(toId(asset._id), authContext)
-      || await production.canReadSellerTaskAsset(toId(asset._id), authContext)
-      || await catalog.canReadSellerAsset(toId(asset._id), authContext)) return;
+    const sellerAuth = authContext.actionGrants
+      ? { ...authContext.actionGrants, actionRbac: Boolean(authContext.actionRbac) }
+      : authContext;
+    if (await design.canReadSellerAsset(toId(asset._id), sellerAuth)
+      || await production.canReadSellerTaskAsset(toId(asset._id), sellerAuth)
+      || await catalog.canReadSellerAsset(toId(asset._id), sellerAuth)) return;
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   if (ownerType === 'CHAT' && asset.ownerId) {

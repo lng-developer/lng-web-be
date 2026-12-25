@@ -1040,11 +1040,14 @@ function scopesWithAny(authContext = {}, permissions = [], scopeTypes = [accessS
   const { expandCapabilityCodes } = require('../constants/rbacCapabilities');
   const required = normalizeList(permissions);
   const allowedTypes = new Set(scopeTypes);
-  return (authContext.scopes || []).filter((scope) => (
-    allowedTypes.has(String(scope.scopeType || '').toLowerCase())
-    && scope.scopeId && isScopeActive(scope)
-    && required.some((permission) => expandCapabilityCodes(scope.permissions || []).includes(permission))
-  ));
+  return (authContext.scopes || []).filter((scope) => {
+    const scopeType = String(scope.scopeType || '').toLowerCase();
+    const hasValidScopeId = scopeType === accessScopeTypes.OWN ? !scope.scopeId : Boolean(scope.scopeId);
+    return allowedTypes.has(scopeType)
+      && hasValidScopeId
+      && isScopeActive(scope)
+      && required.some((permission) => expandCapabilityCodes(scope.permissions || []).includes(permission));
+  });
 }
 
 function teamScopesWithAny(authContext = {}, permissions = []) {

@@ -16,12 +16,17 @@ async function personalSellerCode(auth = {}) {
 
 async function personalSellerItemIds(auth = {}, permission) {
   if (!authPublic.personalSellerAccountId?.(auth)) return undefined;
+  const useActionRbac = Boolean(auth.actionRbac && typeof authPublic.canAction === 'function');
   const permissions = [...(auth.permissions || []), ...(auth.scopes || []).flatMap(scope => scope.permissions || [])];
-  if (!permissions.includes(permission)) return [];
+  const hasPermission = permissions.includes(permission) || (useActionRbac && authPublic.canAction(auth, permission));
+  if (!hasPermission) return [];
   const code = await personalSellerCode(auth);
   if (!code) return [];
-  if (auth.actionRbac && !(auth.permissions || []).includes(permission)) {
-    const grants = (auth.scopes || []).filter(s => s.permissions?.includes(permission));
+  if (auth.actionRbac && !(auth.permissions || []).includes(permission)
+      && !(useActionRbac && authPublic.canAction(auth, permission, { scopeType: 'global' }))) {
+    const scopes = auth.actionGrants?.scopes || auth.scopes || [];
+    const grants = scopes.filter(s => s.permissions?.includes(permission)
+      || (useActionRbac && authPublic.canAction(auth, permission, s)));
     if (!grants.some(s => ['own', 'team', 'department'].includes(s.scopeType))) {
       const shopIds = grants.filter(s => s.scopeType === 'shop' && s.scopeId).map(s => s.scopeId);
       return shopIds.length ? orderItemRepository.findIdsBySellerCode(code, shopIds) : [];
