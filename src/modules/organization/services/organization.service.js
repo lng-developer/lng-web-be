@@ -552,16 +552,25 @@ async function listTeamMembers(teamId, { actorAuth } = {}) {
 
   const memberships = await teamMembershipRepository.listActiveByTeam(team._id);
   const accountIds = memberships.map((membership) => String(membership.accountId));
-  const [authModels, profiles] = await Promise.all([
-    Promise.all(memberships.map((membership) => assertActiveAccount(membership.accountId))),
+  const [resolvedAccounts, profiles] = await Promise.all([
+    Promise.all(memberships.map(async (membership) => {
+      try {
+        return { membership, authModel: await assertActiveAccount(membership.accountId) };
+      } catch (error) {
+        if (error && error.code === errorCodes.RESOURCE_NOT_FOUND) return null;
+        throw error;
+      }
+    })),
     getHrPublic().listEmployeeProfilesByAccountIds(accountIds),
   ]);
   const profilesByAccountId = new Map(profiles.map((profile) => [String(profile.accountId), profile]));
-  const members = memberships.map((membership, index) => toTeamMemberDto(
-    membership,
-    authModels[index],
-    profilesByAccountId.get(String(membership.accountId)),
-  ));
+  const members = resolvedAccounts
+    .filter(Boolean)
+    .map(({ membership, authModel }) => toTeamMemberDto(
+      membership,
+      authModel,
+      profilesByAccountId.get(String(membership.accountId)),
+    ));
 
   return {
     team: toTeamDto(team),
