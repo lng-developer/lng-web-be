@@ -3072,6 +3072,35 @@ describe('productionTask.service', () => {
     expect(hrPublic.listAssignableProfiles).not.toHaveBeenCalled();
   });
 
+  test('getScaleAssignees restricts own-scoped operator to themselves', async () => {
+    const otherDesignerId = '507f1f77bcf86cd799439099';
+    organizationPublic.listRoleAssignmentSource.mockResolvedValue({
+      departments: [{ id: 'dept-des', code: 'DES' }],
+      teams: [{ id: 'team-des', departmentId: 'dept-des' }],
+      memberships: [
+        { teamId: 'team-des', accountId: designerId },
+        { teamId: 'team-des', accountId: otherDesignerId },
+      ],
+    });
+    authPublic.resolveScopedMembers.mockResolvedValue({
+      teamMemberIds: [],
+      memberIds: [designerId],
+      employeeCodes: ['J2605'],
+    });
+
+    const result = await service.getScaleAssignees({ limit: 10 }, {
+      accountId: designerId,
+      actionRbac: true,
+      permissions: [],
+      scopes: [{ scopeType: 'own', scopeId: null, permissions: ['PRODUCTION:LIST', 'PRODUCTION:READ'] }],
+    });
+
+    expect(hrPublic.listAssignableProfiles).toHaveBeenCalledWith(expect.objectContaining({
+      accountIds: [designerId],
+    }));
+    expect(result.items.map((item) => item.id)).toEqual([designerId]);
+  });
+
   test('production public ports reject missing auth unless system context is explicit', async () => {
     repository.listSummariesByOrderItemIds.mockResolvedValueOnce([{
       _id: taskId,

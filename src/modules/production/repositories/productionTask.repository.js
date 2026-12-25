@@ -106,7 +106,7 @@ const listProjection = Object.fromEntries(LIST_SELECT.split(' ').map(field => [f
 const tableProjection = Object.fromEntries([
   '_id', 'orderId', 'orderSnapshot.orderedAt', 'orderSnapshot.shipByDate',
   'orderItemSnapshot.externalOrderId', 'orderItemSnapshot.salesChannelCode', 'orderItemSnapshot.sku',
-  'shopId', 'status', 'qcStatus', 'designType', 'assignedDesignUserId', 'listingVariantId',
+  'shopId', 'status', 'qcStatus', 'designType', 'assignedDesignUserId', 'fileChecks.outputWorkerId', 'listingVariantId',
   'listingSnapshot.scaleDifficulty.level', 'createdAt', 'updatedAt',
 ].map(field => [field, 1]));
 
@@ -433,7 +433,17 @@ function buildFilter(query = {}) {
     ] });
   }
   if (Object.prototype.hasOwnProperty.call(query, 'assignedDesignUserId')) {
-    filter.assignedDesignUserId = toObjectId(query.assignedDesignUserId);
+    const assigneeId = toObjectId(query.assignedDesignUserId);
+    if (assigneeId) {
+      andClauses.push({
+        $or: [
+          { assignedDesignUserId: assigneeId },
+          { 'fileChecks.outputWorkerId': assigneeId },
+        ],
+      });
+    } else {
+      filter.assignedDesignUserId = assigneeId;
+    }
   }
   if (query.assignedDesignUserIds && query.assignedDesignUserIds.length) {
     andClauses.push({ assignedDesignUserId: {
@@ -451,7 +461,7 @@ function buildFilter(query = {}) {
     filter.assignedDesignUserId = null;
   }
   if (query.designAssignmentStatus === 'ASSIGNED') {
-    if (!Object.prototype.hasOwnProperty.call(filter, 'assignedDesignUserId')) {
+    if (!Object.prototype.hasOwnProperty.call(query, 'assignedDesignUserId')) {
       filter.assignedDesignUserId = { $ne: null };
     }
     if (!filter.status) filter.status = { $in: DESIGN_OPEN_STATUSES };

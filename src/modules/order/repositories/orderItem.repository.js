@@ -618,6 +618,11 @@ async function findIdsBySellerCode(employeeCode, shopIds) {
   return OrderItem.distinct('_id', { ...sellerSkuFilter(employeeCode), ...(shopIds && { shopId: { $in: shopIds } }) });
 }
 
+async function findOrderIdsBySellerCode(employeeCode, shopIds) {
+  if (!employeeCode) return [];
+  return OrderItem.distinct('orderId', { ...sellerSkuFilter(employeeCode), ...(shopIds && { shopId: { $in: shopIds } }) });
+}
+
 function sellerSkuFilter(employeeCode) {
   return { sku: { $regex: `^${escapeRegex(employeeCode)}-`, $options: 'i' } };
 }
@@ -630,6 +635,7 @@ module.exports = {
   findItemListingRefs,
   updateQuantity,
   findIdsBySellerCode,
+  findOrderIdsBySellerCode,
   hasSellerSku,
   allItemsBelongToSeller,
   attachListingImage,
