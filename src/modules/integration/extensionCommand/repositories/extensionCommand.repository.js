@@ -1,4 +1,6 @@
+const mongoose = require('mongoose');
 const { getPaginationOffset, toPaginatedResult } = require('../../../../shared/utils/pagination');
+const { buildCaseInsensitiveContainsRegex } = require('../../../../shared/utils/search');
 const ExtensionAgent = require('../models/extensionAgent.model');
 const ExtensionCommand = require('../models/extensionCommand.model');
 const ExtensionOrderSchedule = require('../models/extensionOrderSchedule.model');
@@ -45,13 +47,69 @@ async function releaseUnclaimedImageCommand(commandId, parentJobId, now) {
   return result.modifiedCount === 1;
 }
 
-async function listCommands({ page, limit, shopIds, agentId }) {
-  const filter = { shopId: { $in: shopIds }, ...(agentId ? { agentId } : {}) };
-  const [items, total] = await Promise.all([
-    ExtensionCommand.find(filter).sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean(),
-    ExtensionCommand.countDocuments(filter),
+const IN_PROGRESS_STATUSES = [
+  extensionCommandStatuses.QUEUED,
+  extensionCommandStatuses.CLAIMED,
+  extensionCommandStatuses.RUNNING,
+  extensionCommandStatuses.WAITING_AMAZON,
+];
+const RUNNING_STATUSES = [
+  extensionCommandStatuses.CLAIMED,
+  extensionCommandStatuses.RUNNING,
+  extensionCommandStatuses.WAITING_AMAZON,
+];
+const NEEDS_ATTENTION_STATUSES = [
+  extensionCommandStatuses.FAILED,
+  extensionCommandStatuses.PARTIAL_FAILED,
+];
+
+function toObjectId(value) {
+  return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
+}
+
+async function listCommands({ page, limit, shopIds, agentId, provider, status, type, dateFrom, dateTo, search, searchAgentIds = [] }) {
+  const baseFilter = { shopId: { $in: shopIds.map(toObjectId) } };
+  if (agentId) baseFilter.agentId = toObjectId(agentId);
+  if (provider === 'ETSY') baseFilter.provider = 'ETSY';
+  else if (provider === 'AMAZON') baseFilter.provider = { $ne: 'ETSY' };
+  if (type) baseFilter.type = type;
+  if (dateFrom || dateTo) {
+    baseFilter.createdAt = {
+      ...(dateFrom ? { $gte: new Date(dateFrom) } : {}),
+      ...(dateTo ? { $lte: new Date(dateTo) } : {}),
+    };
+  }
+  if (search) {
+    const or = [];
+    const regex = buildCaseInsensitiveContainsRegex(search);
+    if (regex) or.push({ errorMessage: regex });
+    if (mongoose.Types.ObjectId.isValid(search)) or.push({ _id: new mongoose.Types.ObjectId(search) });
+    if (searchAgentIds.length) or.push({ agentId: { $in: searchAgentIds.map(toObjectId) } });
+    baseFilter.$or = or.length ? or : [{ _id: null }];
+  }
+  const listFilter = { ...baseFilter };
+  if (status === 'IN_PROGRESS') listFilter.status = { $in: IN_PROGRESS_STATUSES };
+  else if (status === 'NEEDS_ATTENTION') listFilter.status = { $in: NEEDS_ATTENTION_STATUSES };
+  else if (status) listFilter.status = status;
+
+  const [items, total, statusCounts] = await Promise.all([
+    ExtensionCommand.find(listFilter).sort({ createdAt: -1, _id: -1 }).skip(getPaginationOffset({ page, limit })).limit(limit).lean(),
+    ExtensionCommand.countDocuments(listFilter),
+    ExtensionCommand.aggregate([
+      { $match: baseFilter },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
+    ]),
   ]);
-  return toPaginatedResult({ items, total, page, limit });
+  const counts = Object.fromEntries(statusCounts.map((row) => [row._id, row.count]));
+  const sum = (keys) => keys.reduce((acc, key) => acc + (counts[key] || 0), 0);
+  const summary = {
+    total: Object.values(counts).reduce((acc, n) => acc + n, 0),
+    inProgress: sum(IN_PROGRESS_STATUSES),
+    running: sum(RUNNING_STATUSES),
+    succeeded: counts[extensionCommandStatuses.SUCCEEDED] || 0,
+    needsAttention: sum(NEEDS_ATTENTION_STATUSES),
+  };
+  return { ...toPaginatedResult({ items, total, page, limit }), summary };
 }
 
 async function releaseExpired(agentId, now, provider) {
@@ -308,11 +366,18 @@ function markFinanceScheduleCompleted({ agentId, source, now, success, errorMess
   );
 }
 
-async function clearOrphanOrExpiredActiveLock(agentId, now = new Date()) {
+function hasInFlightCommand(agentId) {
+  return ExtensionCommand.exists({
+    agentId,
+    status: { $in: [extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING] },
+  });
+}
+
+async function clearOrphanOrExpiredActiveLock(agentId, now = new Date(), activeKey = String(agentId)) {
   const [finished, expired] = await Promise.all([
     ExtensionCommand.updateMany(
       {
-        activeOrderKey: String(agentId),
+        activeOrderKey: activeKey,
         status: { $in: [extensionCommandStatuses.SUCCEEDED, extensionCommandStatuses.PARTIAL_FAILED, extensionCommandStatuses.FAILED] },
       },
       { $unset: { activeOrderKey: 1 } },
@@ -485,6 +550,7 @@ module.exports = {
   postponeFinanceSchedule,
   markFinanceScheduleQueued,
   markFinanceScheduleCompleted,
+  hasInFlightCommand,
   clearOrphanOrExpiredActiveLock,
   listDueTrackingSchedules,
   claimDueTrackingSchedule,

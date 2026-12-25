@@ -14,6 +14,7 @@ const {
 } = require('../constants/workScore.constants');
 
 const DESIGN_POINTS = Object.freeze({ PSD_TEMPLATE: 3, PNG_ASSET: 1, MOCKUP: 1, IDEA: 2, CLONE: 1 });
+const IDEA_DIFFICULTY_POINTS = Object.freeze({ NORMAL: 2, HARD: 3, SPECIAL: 4 });
 const PRIORITY_MULTIPLIER = Object.freeze({ LOW: 1, NORMAL: 1, HIGH: 1.25, URGENT: 1.5 });
 
 function fail(message, statusCode = httpStatus.BAD_REQUEST, code = errorCodes.VALIDATION_ERROR) {
@@ -40,8 +41,8 @@ function cleanRuleKey(value) {
   return text || null;
 }
 
-function scoreLevelFor(points, sourceType, scaleDifficultyLevel = null) {
-  if (sourceType === workScoreSourceTypes.PRODUCTION_SCALE && ['HARD', 'SPECIAL'].includes(scaleDifficultyLevel)) {
+function scoreLevelFor(points, sourceType, difficultyLevel = null) {
+  if (['HARD', 'SPECIAL'].includes(difficultyLevel)) {
     return workScoreLevels.HARD;
   }
   if (Number(points) <= 1) return workScoreLevels.BASIC;
@@ -61,10 +62,27 @@ function toRuleDto(rule) {
   };
 }
 
-async function configuredDesignPoints(taskType, priority = 'NORMAL') {
+async function configuredDesignPoints(taskType, priority = 'NORMAL', difficulty = null) {
   const sourceType = workScoreSourceTypes.DESIGN_SUBMISSION;
   const task = cleanRuleKey(taskType);
   const level = cleanRuleKey(priority);
+  const diff = cleanRuleKey(difficulty);
+  if (diff) {
+    const diffRule = await ruleRepository.findActive({
+      sourceType,
+      taskType: task,
+      priority: null,
+      scaleDifficultyLevel: diff,
+    });
+    if (diffRule) {
+      return {
+        basePoints: diffRule.points,
+        finalPoints: diffRule.points,
+        scoreLevel: scoreLevelFor(diffRule.points, sourceType, diff),
+        ruleSnapshot: { source: 'CONFIG', ruleId: String(diffRule._id), taskType: task, difficulty: diff },
+      };
+    }
+  }
   const rule = await ruleRepository.findActive({
     sourceType,
     taskType: task,
@@ -76,12 +94,23 @@ async function configuredDesignPoints(taskType, priority = 'NORMAL') {
     priority: null,
     scaleDifficultyLevel: null,
   });
-  if (!rule) return designPoints(taskType, priority);
+  if (!rule) {
+    if (task === 'IDEA' && diff && IDEA_DIFFICULTY_POINTS[diff] != null) {
+      const basePoints = IDEA_DIFFICULTY_POINTS[diff];
+      return {
+        basePoints,
+        finalPoints: basePoints,
+        scoreLevel: scoreLevelFor(basePoints, sourceType, diff),
+        ruleSnapshot: { taskType: task, difficulty: diff, basePoints },
+      };
+    }
+    return designPoints(taskType, priority);
+  }
   return {
     basePoints: rule.points,
     finalPoints: rule.points,
-    scoreLevel: scoreLevelFor(rule.points, sourceType),
-    ruleSnapshot: { source: 'CONFIG', ruleId: String(rule._id), taskType: task, priority: level },
+    scoreLevel: scoreLevelFor(rule.points, sourceType, diff),
+    ruleSnapshot: { source: 'CONFIG', ruleId: String(rule._id), taskType: task, priority: level, ...(diff ? { difficulty: diff } : {}) },
   };
 }
 
@@ -143,9 +172,10 @@ async function recordDesignSubmissionScore(input = {}) {
   } else {
     assertRequired(input, ['shopId']);
   }
+  const difficulty = input.difficulty || input.contextSnapshot?.difficulty || null;
   const [snapshot, points] = await Promise.all([
     loadWorkerSnapshot(input),
-    configuredDesignPoints(input.taskType, input.priority),
+    configuredDesignPoints(input.taskType, input.priority, difficulty),
   ]);
   return repository.upsertSourceScore({
     sourceType: workScoreSourceTypes.DESIGN_SUBMISSION,
