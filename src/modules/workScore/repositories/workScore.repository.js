@@ -41,7 +41,14 @@ function buildMatch(query = {}) {
     if (query[field]) match[field] = ['workerId', 'sourceTaskId'].includes(field) ? toObjectId(query[field]) : query[field];
   }
   if (query.taskType) match['contextSnapshot.taskType'] = query.taskType;
-  if (query.scaleDifficultyLevel) match['contextSnapshot.scaleDifficultyLevel'] = query.scaleDifficultyLevel;
+  if (query.scaleDifficultyLevel) {
+    (match.$and ??= []).push({
+      $or: [
+        { 'contextSnapshot.scaleDifficultyLevel': query.scaleDifficultyLevel },
+        { 'contextSnapshot.difficulty': query.scaleDifficultyLevel },
+      ],
+    });
+  }
   if (query.batchSearch) match[scoreField(query.batchSearch)] = { $in: query.batchSearch.values };
   const search = buildCaseInsensitiveContainsRegex(query.search);
   if (search) {

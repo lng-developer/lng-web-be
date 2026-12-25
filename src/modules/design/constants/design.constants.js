@@ -54,6 +54,12 @@ const designTaskPriorities = Object.freeze({
   URGENT: 'URGENT',
 });
 
+const designTaskDifficulties = Object.freeze({
+  NORMAL: 'NORMAL',
+  HARD: 'HARD',
+  SPECIAL: 'SPECIAL',
+});
+
 const activeDesignTaskStatuses = Object.freeze([
   designTaskStatuses.REQUESTED,
   designTaskStatuses.OPEN,
@@ -82,6 +88,7 @@ module.exports = {
   designScoreStatuses,
   designPermissions,
   designTaskOutputTypes,
+  designTaskDifficulties,
   designTaskPriorities,
   designTaskSubmissionStatuses,
   designTaskStatuses,

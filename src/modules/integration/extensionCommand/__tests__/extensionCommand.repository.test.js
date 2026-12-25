@@ -1,4 +1,4 @@
-jest.mock('../models/extensionCommand.model', () => ({ updateMany: jest.fn(), findOneAndUpdate: jest.fn(), find: jest.fn(), countDocuments: jest.fn() }));
+jest.mock('../models/extensionCommand.model', () => ({ updateMany: jest.fn(), findOneAndUpdate: jest.fn(), find: jest.fn(), countDocuments: jest.fn(), aggregate: jest.fn() }));
 
 const ExtensionCommand = require('../models/extensionCommand.model');
 const repository = require('../repositories/extensionCommand.repository');
@@ -9,6 +9,7 @@ describe('extension command leases', () => {
     const query = { sort: () => query, skip: () => query, limit: () => query, lean: async () => [] };
     ExtensionCommand.find.mockReturnValue(query);
     ExtensionCommand.countDocuments.mockResolvedValue(0);
+    ExtensionCommand.aggregate.mockResolvedValue([]);
     await repository.listCommands({ shopIds: ['shop-1'], agentId: 'agent-1', page: 1, limit: 100 });
     expect(ExtensionCommand.find).toHaveBeenCalledWith({ shopId: { $in: ['shop-1'] }, agentId: 'agent-1' });
     expect(ExtensionCommand.countDocuments).toHaveBeenCalledWith({ shopId: { $in: ['shop-1'] }, agentId: 'agent-1' });

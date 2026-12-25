@@ -89,8 +89,7 @@ test('earlier SUBMITTED tasks preserve rejection history and resubmission comple
   const hidden = await api(seller, 'get', '/tasks/' + task.id + '/submissions').expect(200);
   expect(JSON.stringify(hidden.body)).toContain(oldFile);
   await patch(v1, qc, 'reject', { submissionId: oldId, rejectReason: ' ' }, 400);
-  await patch(v1, { ...designer, permissions: ['DESIGN:REVIEW'] }, 'approve',
-    { submissionId: oldId, approvedAssetId: oldFile }, 403);
+  await patch(v1, designer, 'approve', { submissionId: oldId, approvedAssetId: oldFile }, 403);
   const rejected = await patch(v1, qc, 'reject', { submissionId: oldId, rejectReason: 'Improve contrast' });
   expect(rejected.assignedDesignerId).toBe(designer.accountId);
   expect(score.recordDesignSubmissionScore).not.toHaveBeenCalled();

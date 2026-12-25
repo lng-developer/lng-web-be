@@ -1057,7 +1057,7 @@ describe('designTask.service', () => {
     expect(repository.updateById).toHaveBeenCalledWith(taskId, { priority: 'URGENT' }, { status: 'OPEN', assignedDesignerId: null });
   });
 
-  test('Design reviewer cannot approve their own PSD submission', async () => {
+  test('Design reviewer with DESIGN:REVIEW can approve their own PSD submission', async () => {
     repository.findById.mockResolvedValueOnce({
       ...openTask,
       status: 'SUBMITTED',
@@ -1071,10 +1071,11 @@ describe('designTask.service', () => {
       }],
     });
 
-    await expect(service.approveTask(taskId, { approvedAssetId: assetId }, {
+    const result = await service.approveTask(taskId, { approvedAssetId: assetId }, {
       permissions: ['DESIGN:REVIEW'], accountId,
-    })).rejects.toMatchObject({ statusCode: 403 });
-    expect(repository.updateById).not.toHaveBeenCalled();
+    });
+    expect(result.status).toBe('APPROVED');
+    expect(repository.updateById).toHaveBeenCalled();
   });
 
   test('team-scoped designers can list their assigned tasks without shop scope', async () => {

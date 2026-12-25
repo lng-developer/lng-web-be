@@ -12,8 +12,7 @@ function allowedActions(task, { actorId, assign, selfAssign, work, review, cance
   }
   if (assigned && work && task.status === S.ASSIGNED) actions.push('START');
   if (assigned && work && [S.IN_PROGRESS, S.REJECTED].includes(task.status)) actions.push('SUBMIT');
-  const submitter = task.submittedBy || task.submissions?.at(-1)?.submittedBy || task.assignedDesignerId;
-  if (task.status === S.SUBMITTED && (requester || review) && String(submitter) !== String(actorId)) {
+  if (task.status === S.SUBMITTED && (requester || review)) {
     actions.push('APPROVE', 'REJECT');
   }
   if (cancel || (requester && beforeStart)) actions.push('CANCEL');

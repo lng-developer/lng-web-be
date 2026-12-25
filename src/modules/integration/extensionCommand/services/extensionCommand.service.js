@@ -25,21 +25,27 @@ const lockedImportTypes = [extensionCommandTypes.IMPORT_NEW_ORDERS, extensionCom
 const invalid = (message) => new AppError(message, httpStatus.BAD_REQUEST, true, errorCodes.VALIDATION_ERROR);
 function rejectEtsyAutomation() {}
 
+function buildActiveOrderKey(payload) {
+  const range = payload.dateFrom || payload.dateTo ? `:${payload.dateFrom || ''}:${payload.dateTo || ''}` : '';
+  return `${String(payload.agentId)}:${payload.type}${range}`;
+}
+
 async function createLockedImportCommand(payload) {
+  const activeKey = buildActiveOrderKey(payload);
   try {
-    return await repository.createCommand({ ...payload, activeOrderKey: String(payload.agentId) });
+    return await repository.createCommand({ ...payload, activeOrderKey: activeKey });
   } catch (error) {
     if (error?.code === 11000) {
-      const healed = await repository.clearOrphanOrExpiredActiveLock(payload.agentId, new Date());
+      const healed = await repository.clearOrphanOrExpiredActiveLock(payload.agentId, new Date(), activeKey);
       if (healed) {
         try {
-          return await repository.createCommand({ ...payload, activeOrderKey: String(payload.agentId) });
+          return await repository.createCommand({ ...payload, activeOrderKey: activeKey });
         } catch (retryError) {
-          if (retryError?.code === 11000) throw conflict('An import is already active for this extension agent');
+          if (retryError?.code === 11000) throw conflict('An identical command is already queued or running for this extension agent');
           throw retryError;
         }
       }
-      throw conflict('An import is already active for this extension agent');
+      throw conflict('An identical command is already queued or running for this extension agent');
     }
     throw error;
   }
@@ -154,8 +160,26 @@ async function createCommand(input, auth) {
 async function listCommands(input, auth) {
   if (auth?.tokenType === 'EXTENSION') throw forbidden();
   const agents = await repository.listAgents({});
-  const shopIds = accessibleShopIds(auth, agents);
-  return shopIds.length ? repository.listCommands({ ...input, shopIds }) : { items: [], total: 0, page: input.page, limit: input.limit };
+  const allShopIds = accessibleShopIds(auth, agents);
+  const emptySummary = { total: 0, inProgress: 0, running: 0, succeeded: 0, needsAttention: 0 };
+  if (!allShopIds.length) {
+    return { items: [], total: 0, page: input.page, limit: input.limit, summary: emptySummary };
+  }
+  const shopIds = input.shopId
+    ? allShopIds.filter((id) => String(id) === String(input.shopId))
+    : allShopIds;
+  if (!shopIds.length) {
+    return { items: [], total: 0, page: input.page, limit: input.limit, summary: emptySummary };
+  }
+  const search = String(input.search || '').trim();
+  const searchLower = search.toLowerCase();
+  const searchAgentIds = search
+    ? agents
+      .filter((a) => shopIds.includes(String(a.shopId))
+        && (`${a.label || ''} ${a.clientId || ''}`).toLowerCase().includes(searchLower))
+      .map((a) => String(a._id || a.id))
+    : [];
+  return repository.listCommands({ ...input, search, shopIds, searchAgentIds });
 }
 
 async function getCurrentAgent(auth, input) {
@@ -201,6 +225,7 @@ async function claimNext(input, auth) {
   const now = new Date();
   if (agent.provider === 'ETSY') await repository.releaseExpired(agent._id, now, 'ETSY');
   else await repository.releaseExpired(agent._id, now);
+  if (await repository.hasInFlightCommand(agent._id)) return null;
   const leaseToken = generateRandomToken(24);
   const command = await repository.claimNext({ ...(agent.provider === 'ETSY' ? { provider: 'ETSY' } : {}), agentId: agent._id, listingImageSync: agent.listingImageSync === true, leaseTokenHash: hashString(leaseToken), now, leaseExpiresAt: new Date(now.getTime() + LEASE_MS) });
   return command ? { command, leaseToken } : null;
