@@ -73,7 +73,7 @@ async function listTeams(req, res) {
 
 async function createTeam(req, res) {
   const payload = assertValid(teamCreateSchema, req.body);
-  const result = await organizationService.createTeam(payload);
+  const result = await organizationService.createTeam(payload, { actorAuth: req.auth });
 
   res.status(httpStatus.CREATED).json({ success: true, data: result });
 }
@@ -86,7 +86,7 @@ async function getTeam(req, res) {
 
 async function updateTeam(req, res) {
   const payload = assertValid(teamUpdateSchema, req.body);
-  const result = await organizationService.updateTeam(req.params.teamId, payload);
+  const result = await organizationService.updateTeam(req.params.teamId, payload, { actorAuth: req.auth });
 
   res.status(httpStatus.OK).json({ success: true, data: result });
 }

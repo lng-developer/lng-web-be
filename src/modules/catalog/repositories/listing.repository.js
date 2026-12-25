@@ -1,3 +1,4 @@
+const { Types } = require('mongoose');
 const readLargePage = require('../../../shared/utils/readLargePage');
 const { getPaginationOffset, toPaginatedResult } = require('../../../shared/utils/pagination');
 const { buildCaseInsensitivePrefixRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
@@ -182,6 +183,10 @@ async function listAll(filters = {}) {
 
 async function summarize(filters = {}) {
   const filter = buildFilter(filters);
+  // Aggregate does not cast the string ids supplied by the scoped auth context.
+  if (filter.shopId?.$in) filter.shopId.$in = filter.shopId.$in.map(id => new Types.ObjectId(id));
+  else if (filter.shopId) filter.shopId = new Types.ObjectId(filter.shopId);
+  if (filter._id?.$in) filter._id.$in = filter._id.$in.map(id => new Types.ObjectId(id));
   const [result = {}] = await Listing.aggregate([
     { $match: filter },
     { $facet: {

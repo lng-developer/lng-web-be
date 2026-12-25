@@ -5,6 +5,7 @@ const catalogPublic = require('../../catalog/public');
 const auditPublic = require('../../audit/public');
 const crypto = require('crypto');
 const logger = require('../../../shared/utils/logger');
+const AppError = require('../../../shared/errors/appError');
 const vendorCache = require('../../../shared/utils/referenceCache')('vendors', 300);
 const errorCodes = require('../../../shared/constants/errorCodes');
 const { printMethodValues } = require('../../../shared/constants/printMethods');
@@ -20,8 +21,10 @@ const costCenterRepository = require('../repositories/vendorCostCenter.repositor
 const integrationRepository = require('../repositories/vendorIntegrationConfig.repository');
 const migrationReviewRepository = require('../repositories/vendorMigrationReview.repository');
 const integrationAdapterRegistry = require('./vendorIntegrationAdapterRegistry.service');
+const { catalogCsvHeaders, parseProductCsvRow, newProductCsvFields, newCenterCsvFields } = require('./vendorProductCsv.service');
 const {
   toPaginatedResponse,
+  toOptionDto,
   toVendorDto,
   toVendorProductDto,
   toVendorCostCenterDto,
@@ -130,8 +133,9 @@ function normalizeString(value) {
 }
 
 function csvCell(value) {
-  const normalized = value === undefined || value === null ? '' : String(value);
-  return `"${normalized.replace(/"/g, '""')}"`;
+  const text = String(value ?? '');
+  const safe = /^[\t\r\n]|^\s*['=+\-@]/.test(text) ? `'${text}` : text;
+  return `"${safe.replace(/"/g, '""')}"`;
 }
 
 function importText(row, key) {
@@ -346,6 +350,34 @@ async function listVendors(query = {}) {
   return vendorCache.read(['list', query], async () => (
     toPaginatedResponse(await vendorRepository.list(query), toVendorDto)
   ));
+}
+
+async function listVendorOptions() {
+  const vendors = await vendorRepository.listActiveIntegrationBindings();
+  return { items: vendors.map((vendor) => {
+    const [config] = vendor.integrations;
+    const providerKey = config ? config.adapterKey || config.providerKey : vendor.providerKey;
+    return { ...toOptionDto(vendor), providerKey: providerKey || null };
+  }) };
+}
+
+async function listVendorProductTypeOptions() {
+  return { items: await catalogPublic.listActiveProductTypeGroupOptions() };
+}
+
+function syncProviderFor(product) {
+  const provider = normalizeCode(product.vendorId?.providerKey || product.vendorId?.code);
+  if (provider === 'BURGERPRINTS') return provider;
+  if (provider === 'BEEFUL' && (product.externalProductId || /^PRODUCT_.+$/.test(product.code))) return provider;
+  if (product.externalProductId && ['MANGOTEE', 'TWINKLPRINT'].includes(provider)) return provider;
+  return null;
+}
+
+async function listVendorProductOptions({ q, page = 1, limit = 100 } = {}) {
+  const result = await productRepository.list({
+    page, limit, q, status: recordStatuses.ACTIVE, activeVendorsOnly: true, optionsOnly: true,
+  });
+  return toPaginatedResponse(result, product => ({ ...toOptionDto(product), syncProvider: syncProviderFor(product) }));
 }
 
 async function getVendor(vendorId) {
@@ -708,11 +740,17 @@ async function getMerchizeReadCredential(vendorId) {
   return credential;
 }
 
+function vendorRequestFailed(error) {
+  if (error instanceof AppError || error?.code === errorCodes.OUTBOUND_BLOCKED) throw error;
+  // Vendor errors can include URLs with credentials or raw response bodies.
+  throw new AppError('Vendor request failed', 502, true, errorCodes.APP_ERROR);
+}
+
 async function getMerchizeCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
   const adapter = integrationAdapterRegistry.getAdapter('MERCHIZE');
   if (!adapter?.fetchCatalog) throw validationError('Merchize catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getMerchizeReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getMerchizeReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 function parseMerchizeAttributes(attributes = []) {
@@ -874,7 +912,7 @@ async function twinklprintCredential(vendorId) {
 
 async function getTwinklprintCatalog(vendorId, query) {
   const adapter = integrationAdapterRegistry.getAdapter('TWINKLPRINT');
-  return adapter.fetchCatalog({ credential: await twinklprintCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await twinklprintCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 async function syncTwinklprintShipping(productId, catalog, pricing, { apply = false, session } = {}) {
@@ -1010,12 +1048,12 @@ async function getBurgerprintsCatalog(vendorId, query = {}) {
       || normalizeCode(config.adapterKey || config.providerKey) !== 'BURGERPRINTS') {
       throw validationError('Connected BurgerPrints integration is required');
     }
-    return adapter.fetchCatalog({ query });
+    return adapter.fetchCatalog({ query }).catch(vendorRequestFailed);
   }
 
   const credential = await getVendorIntegrationCredential(vendorId, 'BURGERPRINTS', { refreshIfExpiring: false });
   if (!credential) throw validationError('Connected BurgerPrints credentials are required');
-  return adapter.fetchCatalog({ credential, query });
+  return adapter.fetchCatalog({ credential, query }).catch(vendorRequestFailed);
 }
 
 async function resolveBurgerprintsCatalogSkus(credential, items) {
@@ -1115,7 +1153,7 @@ async function getMangoteeCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
   const adapter = integrationAdapterRegistry.getAdapter('MANGOTEE');
   if (!adapter?.fetchCatalog) throw validationError('MangoTee catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getMangoteeReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getMangoteeReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 async function importMangoteeCatalogProducts({ vendorId, products = [] } = {}, authContext) {
@@ -1253,7 +1291,7 @@ async function getPrintwayCatalog(vendorId, query = {}) {
   await assertVendorActive(vendorId);
   const adapter = integrationAdapterRegistry.getAdapter('PRINTWAY');
   if (!adapter?.fetchCatalog) throw validationError('Printway catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getPrintwayReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getPrintwayReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 function parsePrintwayAttributes(variant = {}) {
@@ -1594,19 +1632,19 @@ async function getBeefulOrder(vendorId, orderNumber) {
 async function getLenfulCatalog(vendorId, query = {}) {
   const adapter = integrationAdapterRegistry.getAdapter('LENFUL');
   if (!adapter?.fetchCatalog) throw validationError('Lenful catalog adapter is not implemented');
-  return adapter.fetchCatalog({ credential: await getLenfulReadCredential(vendorId), query });
+  return adapter.fetchCatalog({ credential: await getLenfulReadCredential(vendorId), query }).catch(vendorRequestFailed);
 }
 
 async function getLenfulTracking(vendorId, externalOrderId) {
   const adapter = integrationAdapterRegistry.getAdapter('LENFUL');
   if (!adapter?.fetchTracking) throw validationError('Lenful tracking adapter is not implemented');
-  return adapter.fetchTracking({ credential: await getLenfulReadCredential(vendorId), externalOrderId });
+  return adapter.fetchTracking({ credential: await getLenfulReadCredential(vendorId), externalOrderId }).catch(vendorRequestFailed);
 }
 
 async function getLenfulOrder(vendorId, orderNumber) {
   const adapter = integrationAdapterRegistry.getAdapter('LENFUL');
   if (!adapter?.fetchOrder) throw validationError('Lenful order adapter is not implemented');
-  const order = await adapter.fetchOrder({ credential: await getLenfulReadCredential(vendorId), orderNumber });
+  const order = await adapter.fetchOrder({ credential: await getLenfulReadCredential(vendorId), orderNumber }).catch(vendorRequestFailed);
   if (!order) throw notFound('Lenful order not found');
   return toLenfulOrderDto(order);
 }
@@ -1616,11 +1654,15 @@ async function getVendorProductionLines(vendorId, providerKey) {
   const adapter = integrationAdapterRegistry.getAdapter(providerKey);
   if (!adapter?.fetchProductionLines) throw validationError('Production line lookup is not supported for this vendor');
   if (!credential) throw validationError('Connected vendor credentials are required');
-  return adapter.fetchProductionLines({ credential });
+  return adapter.fetchProductionLines({ credential }).catch(vendorRequestFailed);
 }
 
-function responseErrorMessage(body, fallback) {
-  return body?.message || body?.error || body?.errors?.[0]?.message || fallback;
+async function readCredentialResponse(request, failureMessage) {
+  const response = await request.catch(vendorRequestFailed);
+  const body = await response.json().catch(() => null);
+  if (response.status >= 500 || (response.ok && !body)) vendorRequestFailed();
+  if (!response.ok || body.success === false) throw conflict(failureMessage);
+  return body;
 }
 
 async function requestCredentialRefresh(config) {
@@ -1631,11 +1673,7 @@ async function requestCredentialRefresh(config) {
     if (!refreshToken) throw validationError('Printway refresh token is not configured');
     const url = new URL(`${baseUrl}/auth/refresh-token`);
     url.searchParams.set('refresh_token', refreshToken);
-    const response = await fetch(url);
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) {
-      throw conflict(responseErrorMessage(body, 'Printway token refresh failed'));
-    }
+    const body = await readCredentialResponse(fetch(url), 'Printway token refresh failed');
     return {
       accessToken: body.access_token || body.accessToken || body.data?.access_token || body.data?.token,
       expiresAt: body.expires_at || body.expiresAt || body.data?.expires_at || null,
@@ -1647,15 +1685,12 @@ async function requestCredentialRefresh(config) {
     const password = decryptSecret(config.passwordEncrypted);
     if (!username || !password) throw validationError('Lenful username/password is not configured');
     const params = new URLSearchParams({ user_name: username, password });
-    const response = await fetch(`${baseUrl}/seller/login`, {
+    const request = fetch(`${baseUrl}/seller/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: params,
     });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok || body.success === false) {
-      throw conflict(responseErrorMessage(body, 'Lenful login failed'));
-    }
+    const body = await readCredentialResponse(request, 'Lenful login failed');
     return {
       accessToken: body.access_token || body.accessToken || body.token || body.data?.access_token || body.data?.token,
       expiresAt: body.expires_at || body.expiresAt || body.data?.expires_at || null,
@@ -1748,160 +1783,253 @@ async function listVendorProducts(query = {}) {
   }, ({ product, costCenterCount }) => toVendorProductDto(product, { costCenterCount }));
 }
 
-async function* exportVendorCatalog() {
-  const headers = [
-    'vendorCode', 'productId', 'productTypeGroupId', 'productCode', 'productName', 'productExternalId',
-    'productImageUrl', 'productUrl', 'designTemplateUrl', 'minProductionDays', 'maxProductionDays',
-    'productBaseCostAmount', 'productCurrency', 'productStatus', 'costCenterId', 'costCenterCode',
-    'costCenterName', 'sku', 'lngCode', 'vendorSize', 'vendorColor', 'standardSize', 'standardColor',
-    'printMethod', 'weight', 'weightUnit', 'width', 'length', 'height', 'dimensionUnit', 'baseCostAmount',
-    'currency', 'domesticEconomyAmount', 'domesticAdditionalAmount', 'internationalEconomyAmount',
-    'internationalAdditionalAmount', 'priorityEconomyAmount', 'priorityAdditionalAmount', 'importTaxAmount',
-    'embroideryAmount', 'twoSidedPrintAmount', 'twoPositionPrintAmount', 'costCenterStatus',
+async function* exportProductBatches(filters) {
+  let batch = [];
+  for await (const product of await productRepository.cursorAllForExport(filters)) {
+    batch.push(product);
+    if (batch.length === 100) {
+      yield batch;
+      batch = [];
+    }
+  }
+  if (batch.length) yield batch;
+}
+
+function catalogCsvRow(product, costCenter = {}) {
+  const cells = [
+    product.vendorId?.code, toId(product), toId(product.productTypeGroupId), product.code, product.name,
+    product.externalProductId, product.imageUrl, product.productUrl, product.designTemplateUrl,
+    product.minProductionDays, product.maxProductionDays, product.baseCostAmount, product.currency, product.status,
+    toId(costCenter._id), costCenter.code, costCenter.name, costCenter.sku, costCenter.lngCode,
+    costCenter.vendorSize, costCenter.vendorColor, costCenter.standardSize, costCenter.standardColor,
+    costCenter.printMethod, costCenter.weight, costCenter.weightUnit, costCenter.width, costCenter.length,
+    costCenter.height, costCenter.dimensionUnit, costCenter.baseCostAmount, costCenter.currency,
+    costCenter.domesticShipping?.economyAmount, costCenter.domesticShipping?.additionalAmount,
+    costCenter.internationalShipping?.economyAmount, costCenter.internationalShipping?.additionalAmount,
+    costCenter.priorityShipping?.economyAmount, costCenter.priorityShipping?.additionalAmount,
+    costCenter.importTaxAmount, costCenter.additionalCosts?.embroideryAmount,
+    costCenter.additionalCosts?.twoSidedPrintAmount, costCenter.additionalCosts?.twoPositionPrintAmount,
+    costCenter.status,
   ];
-  yield `\uFEFF${headers.map(csvCell).join(',')}\n`;
-  const costCenterCursor = costCenterRepository.cursorAllForExport();
-  let nextCostCenter = await costCenterCursor.next();
-  for await (const product of productRepository.cursorAllForExport()) {
-    const productId = toId(product);
-    while (nextCostCenter && toId(nextCostCenter.vendorProductId) < productId) {
-      nextCostCenter = await costCenterCursor.next();
+  return `${cells.map(csvCell).join(',')}\n`;
+}
+
+async function* exportVendorCatalog(filters = {}) {
+  yield `\uFEFF${catalogCsvHeaders.map(csvCell).join(',')}\n`;
+  for await (const products of exportProductBatches(filters)) {
+    const costCenters = costCenterRepository.cursorAllForExport(products.map((product) => product._id));
+    try {
+      let costCenter = await costCenters.next();
+      for (const product of products) {
+        const productId = toId(product);
+        if (toId(costCenter?.vendorProductId) !== productId) {
+          yield catalogCsvRow(product);
+          continue;
+        }
+        while (costCenter && toId(costCenter.vendorProductId) === productId) {
+          yield catalogCsvRow(product, costCenter);
+          costCenter = await costCenters.next();
+        }
+      }
+    } finally {
+      await costCenters.close?.();
     }
-    const base = [
-      product.vendorId?.code || '', productId, toId(product.productTypeGroupId), product.code, product.name,
-      product.externalProductId, product.imageUrl, product.productUrl, product.designTemplateUrl,
-      product.minProductionDays, product.maxProductionDays, product.baseCostAmount, product.currency, product.status,
-    ];
-    let wroteCostCenter = false;
-    while (nextCostCenter && toId(nextCostCenter.vendorProductId) === productId) {
-      const costCenter = nextCostCenter;
-      yield `${[...base, [
-      toId(costCenter), costCenter.code, costCenter.name, costCenter.sku, costCenter.lngCode,
-      costCenter.vendorSize, costCenter.vendorColor, costCenter.standardSize, costCenter.standardColor,
-      costCenter.printMethod, costCenter.weight, costCenter.weightUnit, costCenter.width, costCenter.length,
-      costCenter.height, costCenter.dimensionUnit, costCenter.baseCostAmount, costCenter.currency,
-      costCenter.domesticShipping?.economyAmount, costCenter.domesticShipping?.additionalAmount,
-      costCenter.internationalShipping?.economyAmount, costCenter.internationalShipping?.additionalAmount,
-      costCenter.priorityShipping?.economyAmount, costCenter.priorityShipping?.additionalAmount,
-      costCenter.importTaxAmount, costCenter.additionalCosts?.embroideryAmount,
-      costCenter.additionalCosts?.twoSidedPrintAmount, costCenter.additionalCosts?.twoPositionPrintAmount,
-      costCenter.status,
-      ]].flat().map(csvCell).join(',')}\n`;
-      wroteCostCenter = true;
-      nextCostCenter = await costCenterCursor.next();
-    }
-    if (!wroteCostCenter) yield `${[...base, ...Array(headers.length - base.length).fill('')].map(csvCell).join(',')}\n`;
   }
 }
 
-async function importVendorCatalog(rows = [], authContext) {
-  const failed = [];
-  const updatedProductIds = new Set();
-  let updatedProducts = 0;
-  let updatedCostCenters = 0;
+async function resolveCsvProduct(row, vendorId, lookup) {
+  let product;
+  if (row.productId) {
+    product = await lookup(`product:${row.productId}`, () => productRepository.findById(row.productId));
+    if (!product) throw notFound('Vendor product not found');
+    if (row.productCode && row.productCode !== product.code) throw validationError('productCode does not match productId');
+  }
+  const id = vendorId || toId(product?.vendorId);
+  if (!id && !row.vendorCode) throw validationError('vendorCode or vendorId is required');
+  const vendor = row.vendorCode
+    ? await lookup(`vendorCode:${row.vendorCode}`, () => vendorRepository.findByCode(row.vendorCode))
+    : await lookup(`vendor:${id}`, () => assertVendorActive(id));
+  if (!vendor) throw notFound('Vendor not found');
+  if (vendor.status !== recordStatuses.ACTIVE) throw conflict('Vendor is not active');
+  if ((id && !idEquals(id, vendor)) || (row.vendorCode && row.vendorCode !== vendor.code)) {
+    throw validationError('vendorCode does not match vendorId');
+  }
+  if (!row.productId) {
+    product = await lookup(`code:${toId(vendor)}:${row.productCode}`, () => productRepository.findByCode({
+      vendorId: toId(vendor), code: row.productCode, includeInactive: true,
+    }));
+  }
+  if (product && !idEquals(product.vendorId, vendor)) throw validationError('Product does not belong to vendor');
 
-  for (const [index, row] of rows.entries()) {
+  const { productTypeGroupId: groupId, productTypeGroupCode: groupCode } = row;
+  if (groupId || groupCode) {
+    const group = groupCode
+      ? await lookup(`groupCode:${groupCode}`, () => catalogPublic.findProductTypeGroupByCode(groupCode))
+      : await lookup(`group:${groupId}`, () => assertProductTypeGroupActive(groupId));
+    if (!group || group.status !== recordStatuses.ACTIVE) throw validationError('Product type group is missing or inactive');
+    if (groupId && !idEquals(group, groupId)) throw validationError('productTypeGroupCode does not match productTypeGroupId');
+    if (!idEquals(group, product?.productTypeGroupId)) row.product.productTypeGroupId = toId(group);
+  }
+  return { existing: product, vendorId: toId(vendor), code: product?.code || row.productCode };
+}
+
+async function loadCsvCenters(group) {
+  const vendorProductId = toId(group.existing);
+  const rows = group.centerRows;
+  if (!vendorProductId || !rows.length) return;
+  if (rows.length === 1) {
+    const [row] = rows;
+    row.existing = row.costCenterId
+      ? await costCenterRepository.findById(row.costCenterId)
+      : await costCenterRepository.findByProductAndCode({ vendorProductId, code: row.costCenterCode });
+    return;
+  }
+  const centers = await costCenterRepository.listByProduct(vendorProductId);
+  const byId = new Map(centers.map(center => [toId(center), center]));
+  const byCode = new Map(centers.map(center => [center.code, center]));
+  for (const row of rows) row.existing = row.costCenterId ? byId.get(row.costCenterId) : byCode.get(row.costCenterCode);
+}
+
+function planCsvCenter(row, group, effectiveFrom) {
+  const { costCenterId, costCenterCode, patch, existing } = row;
+  if (costCenterId) {
+    if (!existing) throw notFound('Cost center not found');
+    if (costCenterCode && existing.code !== costCenterCode) throw validationError('costCenterCode does not match costCenterId');
+  }
+  if (existing && (!idEquals(existing.vendorProductId, group.existing) || !idEquals(existing.vendorId, group.vendorId))) {
+    throw validationError('Cost center does not belong to product and vendor');
+  }
+  const code = existing?.code || costCenterCode;
+  if (group.centers.has(code)) throw validationError(`Duplicate costCenterCode ${code} for product ${group.code}`);
+  if (!existing) {
+    group.centers.set(code, { patch: newCenterCsvFields(code, patch), line: row.line });
+    return;
+  }
+  for (const [key, value] of Object.entries(patch)) {
+    if (patchMatches(existing[key], value)) delete patch[key];
+    else if (typeof value === 'object') patch[key] = { ...existing[key], ...value };
+  }
+  if (Object.keys(pickCostRateFields(patch)).length) {
+    patch.costRateHistory = appendCostRate(existing, { ...patch, effectiveFrom });
+  }
+  group.centers.set(code, { id: costCenterId || toId(existing), version: existing.__v, patch, line: row.line });
+}
+
+async function importVendorProductCsv({ rows, vendorId, dryRun = true }, authContext, access = {}) {
+  const summary = { total: rows.length, createdProducts: 0, updatedProducts: 0, createdCostCenters: 0, updatedCostCenters: 0, failed: [] };
+  const groups = new Map();
+  const cache = new Map();
+  const effectiveFrom = new Date();
+  const lookup = async (key, find) => {
+    if (!cache.has(key)) cache.set(key, await find());
+    return cache.get(key);
+  };
+  function fail(line, error) {
+    if (!(error instanceof AppError) || error.statusCode >= 500) throw error;
+    summary.failed.push(`Row ${line}: ${error.message}`);
+  }
+
+  // Rebuild the entire plan on apply. Never trust a preview or an operation supplied by the client.
+  for (const [index, raw] of rows.entries()) {
+    const line = index + 2;
     try {
-      const productId = importText(row, 'productId');
-      if (!productId) throw validationError('productId is required');
-      assertValidObjectId(productId, 'productId');
-
-      if (!updatedProductIds.has(productId)) {
-        const existingProduct = await productRepository.findById(productId);
-        if (!existingProduct) throw notFound('Vendor product not found');
-        const productPatch = mutablePatch({
-          name: importText(row, 'productName'),
-          externalProductId: importText(row, 'productExternalId'),
-          imageUrl: importText(row, 'productImageUrl'),
-          productUrl: importText(row, 'productUrl'),
-          designTemplateUrl: importText(row, 'designTemplateUrl'),
-          minProductionDays: importInteger(row, 'minProductionDays'),
-          maxProductionDays: importInteger(row, 'maxProductionDays'),
-          baseCostAmount: importInteger(row, 'productBaseCostAmount'),
-          currency: importText(row, 'productCurrency')?.toUpperCase(),
-          status: importStatus(row, 'productStatus'),
-        }, [
-          'name', 'externalProductId', 'imageUrl', 'productUrl', 'designTemplateUrl', 'minProductionDays',
-          'maxProductionDays', 'baseCostAmount', 'currency', 'status',
-        ]);
-        assertProductionDaysRange({
-          minProductionDays: productPatch.minProductionDays ?? existingProduct.minProductionDays,
-          maxProductionDays: productPatch.maxProductionDays ?? existingProduct.maxProductionDays,
-        });
-        if (Object.keys(productPatch).length && hasPatchChanges(existingProduct, productPatch)) {
-          await productRepository.update(productId, productPatch);
-          updatedProducts += 1;
+      const row = parseProductCsvRow(raw);
+      const product = await resolveCsvProduct(row, vendorId?.toLowerCase(), lookup);
+      const key = `${product.vendorId}:${product.code}`;
+      if (!groups.has(key)) groups.set(key, { ...product, line, patch: {}, centerRows: [], centers: new Map() });
+      const group = groups.get(key);
+      if (!idEquals(group.existing, product.existing)) throw conflict('Product changed during import. Preview again');
+      for (const [field, value] of Object.entries(row.product)) {
+        if (value === group.existing?.[field]) continue;
+        if (Object.hasOwn(group.patch, field) && group.patch[field] !== value) {
+          throw validationError(`Conflicting ${field} for product ${group.code}`);
         }
-        updatedProductIds.add(productId);
+        group.patch[field] = value;
       }
-
-      const costCenterId = importText(row, 'costCenterId');
-      if (!costCenterId) continue;
-      assertValidObjectId(costCenterId, 'costCenterId');
-      const existingCostCenter = await costCenterRepository.findById(costCenterId);
-      if (!existingCostCenter || !idEquals(existingCostCenter.vendorProductId, productId)) {
-        throw notFound('Vendor cost center not found');
-      }
-      const domesticEconomyAmount = importInteger(row, 'domesticEconomyAmount');
-      const domesticAdditionalAmount = importInteger(row, 'domesticAdditionalAmount');
-      const internationalEconomyAmount = importInteger(row, 'internationalEconomyAmount');
-      const internationalAdditionalAmount = importInteger(row, 'internationalAdditionalAmount');
-      const priorityEconomyAmount = importInteger(row, 'priorityEconomyAmount');
-      const priorityAdditionalAmount = importInteger(row, 'priorityAdditionalAmount');
-      const embroideryAmount = importInteger(row, 'embroideryAmount');
-      const twoSidedPrintAmount = importInteger(row, 'twoSidedPrintAmount');
-      const twoPositionPrintAmount = importInteger(row, 'twoPositionPrintAmount');
-      const costCenterPatch = mutablePatch({
-        name: importText(row, 'costCenterName'), sku: importText(row, 'sku'), lngCode: importText(row, 'lngCode'),
-        vendorSize: importText(row, 'vendorSize'), vendorColor: importText(row, 'vendorColor'),
-        standardSize: importText(row, 'standardSize'), standardColor: importText(row, 'standardColor'),
-        printMethod: importText(row, 'printMethod')?.toUpperCase(), weight: importNumber(row, 'weight'),
-        weightUnit: importText(row, 'weightUnit')?.toUpperCase(), width: importNumber(row, 'width'),
-        length: importNumber(row, 'length'), height: importNumber(row, 'height'),
-        dimensionUnit: importText(row, 'dimensionUnit')?.toUpperCase(), baseCostAmount: importInteger(row, 'baseCostAmount'),
-        currency: importText(row, 'currency')?.toUpperCase(), importTaxAmount: importInteger(row, 'importTaxAmount'),
-        status: importStatus(row, 'costCenterStatus'),
-        domesticShipping: domesticEconomyAmount === undefined && domesticAdditionalAmount === undefined ? undefined : {
-          economyAmount: domesticEconomyAmount, additionalAmount: domesticAdditionalAmount,
-        },
-        internationalShipping: internationalEconomyAmount === undefined && internationalAdditionalAmount === undefined ? undefined : {
-          economyAmount: internationalEconomyAmount, additionalAmount: internationalAdditionalAmount,
-        },
-        priorityShipping: priorityEconomyAmount === undefined && priorityAdditionalAmount === undefined ? undefined : {
-          economyAmount: priorityEconomyAmount, additionalAmount: priorityAdditionalAmount,
-        },
-        additionalCosts: embroideryAmount === undefined && twoSidedPrintAmount === undefined && twoPositionPrintAmount === undefined ? undefined : {
-          embroideryAmount, twoSidedPrintAmount, twoPositionPrintAmount,
-        },
-      }, [
-        'name', 'sku', 'lngCode', 'vendorSize', 'vendorColor', 'standardSize', 'standardColor', 'printMethod',
-        'weight', 'weightUnit', 'width', 'length', 'height', 'dimensionUnit', 'baseCostAmount', 'currency',
-        'domesticShipping', 'internationalShipping', 'priorityShipping', 'importTaxAmount', 'additionalCosts', 'status',
-      ]);
-      if (Object.keys(costCenterPatch).length && hasPatchChanges(existingCostCenter, costCenterPatch)) {
-        await costCenterRepository.update(costCenterId, costCenterPatch);
-        updatedCostCenters += 1;
-      }
+      const { costCenterId, costCenterCode, center } = row;
+      if (costCenterId || costCenterCode) group.centerRows.push({ costCenterId, costCenterCode, line, patch: center });
     } catch (error) {
-      failed.push(`Row ${index + 2}: ${error.message}`);
+      fail(line, error);
     }
   }
-  if (updatedProducts || updatedCostCenters || failed.length) {
+
+  function requirePermission(line, allowed, action) {
+    if (allowed) return;
+    const message = `Missing permission to ${action}`;
+    if (!dryRun) throw new AppError(message, 403, true, errorCodes.AUTHORIZATION_ERROR);
+    summary.failed.push(`Row ${line}: ${message}`);
+  }
+  for (const group of groups.values()) {
+    try {
+      assertProductionDaysRange({ ...group.existing, ...group.patch });
+      if (!group.existing) group.patch = newProductCsvFields(group.vendorId, group.code, group.patch);
+    } catch (error) {
+      fail(group.line, error);
+      continue;
+    }
+    if (!group.existing) {
+      summary.createdProducts += 1;
+      requirePermission(group.line, access.canCreate, 'create products');
+    } else if (Object.keys(group.patch).length) {
+      summary.updatedProducts += 1;
+      requirePermission(group.line, access.canUpdate, 'update products');
+    }
+    await loadCsvCenters(group);
+    for (const row of group.centerRows) {
+      try {
+        planCsvCenter(row, group, effectiveFrom);
+      } catch (error) {
+        fail(row.line, error);
+      }
+    }
+    group.centerRows = [];
+    for (const { id, patch, line } of group.centers.values()) {
+      if (!id) {
+        summary.createdCostCenters += 1;
+        requirePermission(line, access.canCreate && access.canCreateCostCenters, 'create cost centers');
+      } else if (Object.keys(patch).length) {
+        summary.updatedCostCenters += 1;
+        requirePermission(line, access.canUpdate && access.canUpdateCostCenters, 'update cost centers');
+      }
+    }
+  }
+
+  if (dryRun || summary.failed.length) return summary;
+  try {
+    for (const group of groups.values()) {
+      let productId = toId(group.existing);
+      if (!group.existing) productId = toId(await productRepository.create(group.patch));
+      else if (Object.keys(group.patch).length && !await productRepository.update(productId, group.patch)) {
+        throw conflict('Product changed during import. Reload and preview again');
+      }
+      const additions = [];
+      for (const { id, version, patch } of group.centers.values()) {
+        if (!id) {
+          additions.push({ ...patch, vendorId: group.vendorId, vendorProductId: productId });
+        } else if (Object.keys(patch).length) {
+          const updated = patch.costRateHistory
+            ? await costCenterRepository.updateIfVersion(id, version, patch)
+            : await costCenterRepository.update(id, patch);
+          if (!updated) throw conflict('Cost center changed during import. Reload and preview again');
+        }
+      }
+      if (additions.length === 1) await costCenterRepository.create(additions[0]);
+      else if (additions.length) await costCenterRepository.createMany(additions);
+    }
+  } catch (error) {
+    await mapDuplicate(error, 'Product or cost center code already exists. Reload and preview again');
+  }
+  const { failed, ...counts } = summary;
+  if (counts.createdProducts || counts.updatedProducts || counts.createdCostCenters || counts.updatedCostCenters) {
     await recordVendorOperation({
       action: 'VENDOR_CATALOG_IMPORTED',
       entityType: 'VENDOR_CATALOG_IMPORT',
       entity: `catalog-import:${crypto.randomUUID()}`,
       authContext,
-      metadata: { total: rows.length, updatedProducts, updatedCostCenters, failedCount: failed.length },
+      metadata: { ...counts, failedCount: failed.length },
     });
   }
-  return { total: rows.length, updatedProducts, updatedCostCenters, failed };
-}
-
-async function importVendorTemplate(payload, authContext) {
-  // Kept lazy to avoid loading the command entrypoint during normal vendor operations.
-  const { importVendorTemplateRows } = require('../scripts/importVendorTemplate');
-  return importVendorTemplateRows({ ...payload, allowUnassignedProductTypes: true, skipInvalidRows: false, authContext });
+  return summary;
 }
 
 function parseMoneyAmount(value, key = 'amount') {
@@ -2761,6 +2889,22 @@ function cloneMetadata(metadata = {}) {
   return result;
 }
 
+function cloneVariantForOtherVendor(center) {
+  // Attributes can contain remote IDs, production lines and supplier pricing.
+  const attributes = Object.fromEntries(Object.entries(center.attributes || {}).filter(([key, value]) =>
+    /^(size|color|material|style|fit|finish|pattern)$/i.test(key) && ['string', 'number', 'boolean'].includes(typeof value)));
+  return {
+    code: center.code,
+    name: center.name,
+    standardSize: center.standardSize,
+    standardColor: center.standardColor,
+    printMethod: center.printMethod,
+    attributes,
+    status: recordStatuses.INACTIVE,
+    metadata: {},
+  };
+}
+
 async function cloneVendorProduct(productId, payload, authContext) {
   const source = await getVendorProductById(productId);
   if (!source) throw notFound('Vendor product not found');
@@ -2782,27 +2926,27 @@ async function cloneVendorProduct(productId, payload, authContext) {
     code,
     name: payload.name || `${source.name} Copy`,
     externalProductId: null,
-    imageUrl: source.imageUrl || null,
-    productUrl: source.productUrl || null,
-    designTemplateUrl: source.designTemplateUrl || null,
-    minProductionDays: source.minProductionDays ?? null,
-    maxProductionDays: source.maxProductionDays ?? null,
-    baseCostAmount: source.baseCostAmount,
-    unitSurchargeAmount: source.unitSurchargeAmount ?? null,
-    currency: source.currency,
-    status: source.status,
-    metadata: cloneMetadata(source.metadata),
+    ...(vendorChanged ? { status: recordStatuses.INACTIVE, metadata: {} } : {
+      imageUrl: source.imageUrl || null,
+      productUrl: source.productUrl || null,
+      designTemplateUrl: source.designTemplateUrl || null,
+      minProductionDays: source.minProductionDays ?? null,
+      maxProductionDays: source.maxProductionDays ?? null,
+      baseCostAmount: source.baseCostAmount,
+      unitSurchargeAmount: source.unitSurchargeAmount ?? null,
+      currency: source.currency,
+      status: source.status,
+      metadata: cloneMetadata(source.metadata),
+    }),
   };
   let createdProduct;
   try {
     createdProduct = await productRepository.create(productPayload);
     const costCenters = await costCenterRepository.listByProduct(productId);
     await costCenterRepository.createMany(costCenters.map(({ _id, id, vendorProductId, vendorId, createdAt, updatedAt, __v, metadata, ...costCenter }) => ({
-      ...costCenter,
+      ...(vendorChanged ? cloneVariantForOtherVendor(costCenter) : { ...costCenter, metadata: cloneMetadata(metadata) }),
       vendorProductId: createdProduct._id || createdProduct.id,
       vendorId: targetVendorId,
-      ...(vendorChanged ? { status: recordStatuses.ACTIVE } : {}),
-      metadata: cloneMetadata(metadata),
     })));
   } catch (error) {
     if (createdProduct?._id || createdProduct?.id) {
@@ -3099,7 +3243,7 @@ async function updateVendorCostCenter(productId, costCenterId, patch, authContex
   }
 }
 
-async function cloneVendorCostCenter(productId, costCenterId, authContext) {
+async function cloneVendorCostCenter(productId, costCenterId, authContext, payload = {}) {
   const product = await assertActiveVendorProduct(productId);
   assertValidObjectId(costCenterId, 'vendorCostCenterId');
   const source = await costCenterRepository.findById(costCenterId);
@@ -3107,10 +3251,11 @@ async function cloneVendorCostCenter(productId, costCenterId, authContext) {
     throw notFound('Vendor cost center not found');
   }
 
-  const requestedCode = `${normalizeCode(source.code)}-COPY`;
+  const requestedCode = normalizeCode(payload.code || `${source.code}-COPY`);
   let code = requestedCode;
   let suffix = 1;
   while (await costCenterRepository.findByProductAndCode({ vendorProductId: productId, code })) {
+    if (payload.code) throw conflict('Vendor cost center code already exists');
     code = `${requestedCode}-${suffix}`;
     suffix += 1;
   }
@@ -3122,9 +3267,9 @@ async function cloneVendorCostCenter(productId, costCenterId, authContext) {
     vendorProductId: productId,
     vendorId: product.vendorId._id || product.vendorId,
     code,
-    name: `${source.name} Copy`,
+    name: payload.name || `${source.name} Copy`,
     metadata: cloneMetadata(metadata),
-  });
+  }).catch(error => mapDuplicate(error, 'Vendor cost center code already exists'));
   await recordVendorOperation({
     action: 'VENDOR_COST_CENTER_CLONED', entityType: 'VENDOR_COST_CENTER', entity: costCenter, authContext,
     metadata: { sourceCostCenterId: String(costCenterId), vendorProductId: String(productId) },
@@ -3240,6 +3385,9 @@ async function findVendorCostCenterByLegacyId(legacyId) {
 module.exports = {
   selectCostRate,
   listVendors,
+  listVendorOptions,
+  listVendorProductOptions,
+  listVendorProductTypeOptions,
   getVendor,
   createVendor,
   updateVendor,
@@ -3281,8 +3429,7 @@ module.exports = {
   findVendorByLegacyId,
   listVendorProducts,
   exportVendorCatalog,
-  importVendorCatalog,
-  importVendorTemplate,
+  importVendorProductCsv,
   importVendorProductsUnified,
   parseMoneyAmount,
   listVendorMigrationReviews,

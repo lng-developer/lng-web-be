@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
+  hasTeamQueueScope: jest.fn().mockReturnValue(false),
 }));
 
 jest.mock('../../../src/modules/hr/public', () => ({
@@ -182,6 +183,7 @@ describe('designSubmissionScore.service', () => {
   });
 
   test('voids an active score without changing final points', async () => {
+    workScorePublic.voidScore.mockResolvedValue({ status: 'VOIDED', finalPoints: 9, scoreLevel: 'BONUS' });
     repository.findActiveByTaskSubmissionAsset.mockResolvedValue({
       _id: id(), taskId, submissionId, assetId: approvedAssetId, taskType: 'IDEA', designerId,
       basePoints: 2, finalPoints: 2.5, scoreLevel: 'HARD', status: 'ACTIVE',
@@ -199,7 +201,7 @@ describe('designSubmissionScore.service', () => {
       entityType: 'DESIGN_SCORE',
       scopeId: String(shopId),
     }));
-    expect(result).toMatchObject({ finalPoints: 2.5, status: 'VOIDED', voidReason: 'Duplicate' });
+    expect(result).toMatchObject({ finalPoints: 9, scoreLevel: 'BONUS', status: 'VOIDED', voidReason: 'Duplicate' });
   });
 
   test.each([
@@ -272,7 +274,7 @@ describe('designSubmissionScore.service', () => {
       byTaskType: [{ taskType: 'IDEA', totalPoints: 2.5, totalFiles: 1 }],
     });
 
-    await expect(service.summarizeScores({ taskType: 'IDEA' })).resolves.toEqual({
+    await expect(service.summarizeScores({ taskType: 'IDEA' }, { permissions: ['DESIGN:READ'] })).resolves.toEqual({
       totalPoints: 5.5,
       totalFiles: 2,
       byDesigner: [{
@@ -288,5 +290,14 @@ describe('designSubmissionScore.service', () => {
       byTaskType: [{ taskType: 'IDEA', totalPoints: 2.5, totalFiles: 1 }],
     });
     expect(repository.summarize).toHaveBeenCalledWith({ taskType: 'IDEA' });
+  });
+
+  test('limits score totals to the same shops as the task list', async () => {
+    repository.summarize.mockResolvedValue({});
+    await service.summarizeScores({ designerId }, {
+      actionRbac: true,
+      scopes: [{ scopeType: 'shop', scopeId: shopId, permissions: ['DESIGN:READ'] }],
+    });
+    expect(repository.summarize).toHaveBeenCalledWith({ designerId, shopIds: [String(shopId)] });
   });
 });

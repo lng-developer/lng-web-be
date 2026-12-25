@@ -1,4 +1,6 @@
 const config = require('../../../../config');
+const AppError = require('../../../../shared/errors/appError');
+const errorCodes = require('../../../../shared/constants/errorCodes');
 const logger = require('../../../../shared/utils/logger');
 const authPublic = require('../../../auth/public');
 const chatPublic = require('../../../chat/public');
@@ -32,6 +34,25 @@ function parseResource(resource = '') {
     teamsChatId: rawChatId === 'getAllMessages' ? null : rawChatId,
     teamsMessageId: messageMatch ? messageMatch[1] : null,
   };
+}
+
+async function linkCurrentAccount(accountId) {
+  const { account } = await authPublic.getCurrentAccount(accountId);
+  if (!account?.microsoftId || !account.email) {
+    throw new AppError('Sign in with Microsoft first', 409, true, errorCodes.CONFLICT_ERROR);
+  }
+  const existing = await teamsUserMappingRepository.findByAccountId(accountId);
+  if (existing?.entraUserId === account.microsoftId) return existing;
+  if (!existing) {
+    try {
+      return await teamsUserMappingRepository.linkVerifiedIdentity({
+        accountId, entraUserId: account.microsoftId, email: account.email,
+      });
+    } catch (err) {
+      if (err.code !== 11000) throw err;
+    }
+  }
+  throw new AppError('Teams account is already linked', 409, true, errorCodes.CONFLICT_ERROR);
 }
 
 async function linkUserWithEntra({ accountId, entraUserId, email, displayName, userType = TEAMS_USER_TYPES.INTERNAL, tenantId = null, refreshToken = null }) {
@@ -637,7 +658,7 @@ async function ensureWebhookSubscription() {
   }
 }
 
-async function syncInboundMessagesForConversation({ conversationId, limit = 30 }) {
+async function syncInboundMessagesForConversation({ conversationId, limit = 30 }, auth) {
   if (!config.teams.enabled) {
     return { status: 'DISABLED', syncedCount: 0 };
   }
@@ -648,6 +669,9 @@ async function syncInboundMessagesForConversation({ conversationId, limit = 30 }
   }
 
   const participantAccountIds = (conversation.participantAccountIds || []).map((id) => String(id));
+  if (auth?.actionRbac && (!auth.accountId || !participantAccountIds.includes(String(auth.accountId)))) {
+    throw new AppError('Forbidden', 403, true, errorCodes.AUTHORIZATION_ERROR);
+  }
   const teamsChatId = await resolveTeamsChat({
     conversationId: conversation.id,
     participantAccountIds,
@@ -731,6 +755,7 @@ module.exports = {
   stripHtml,
   parseResource,
   linkUserWithEntra,
+  linkCurrentAccount,
   resolveUserEntraId,
   resolveAccountForEntraUser,
   resolveTeamsChat,

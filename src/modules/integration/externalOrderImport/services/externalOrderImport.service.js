@@ -71,6 +71,7 @@ function unique(values = []) {
 async function importFromManualExcel(payload, authContext) {
   const shopId = trustedExtensionShopId(authContext) || payload.shopId;
   assertShopAccess(shopId, ORDER_WRITE_PERMISSION, authContext);
+  externalOrderImportQueue.assertQueueEnabled();
   const result = await manualExcelImportService.prepareQueuedManualExcelOrderReport({
     ...payload,
     shopId,
@@ -84,6 +85,7 @@ async function importFromManualExcel(payload, authContext) {
 
 async function importFromEtsySoldOrderItems(payload, authContext) {
   assertShopAccess(payload.shopId, ORDER_WRITE_PERMISSION, authContext);
+  externalOrderImportQueue.assertQueueEnabled();
   const result = await manualExcelImportService.prepareQueuedEtsySoldOrderItems({
     ...payload, importOrigin: authContext?.tokenType === 'EXTENSION' ? 'EXTENSION' : 'UPLOAD',
   });
@@ -261,11 +263,16 @@ async function listImportJobIssues(jobId, params, authContext) {
 }
 
 function hasGlobalOrderRead(authContext = {}) {
-  const permissions = authContext.permissions || [];
-  return authContext.system === true
-    || authPublic.isSuperAdmin(authContext)
-    || permissions.includes(ORDER_READ_PERMISSION)
-    || permissions.includes(ORDER_WRITE_PERMISSION);
+  const match = (list = []) => list.includes(ORDER_READ_PERMISSION) || list.includes(ORDER_WRITE_PERMISSION);
+  if (authContext.system === true || authPublic.isSuperAdmin(authContext) || match(authContext.permissions)) {
+    return true;
+  }
+  if (authContext.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && match(scope.permissions),
+    );
+  }
+  return false;
 }
 
 function getReadableShopIds(authContext = {}) {
@@ -584,6 +591,7 @@ async function processImportJob(jobId, authContext = {}) {
 async function retryImportJob(jobId, authContext) {
   if (authContext?.system === true) return processImportJob(jobId, authContext);
   const job = await loadAuthorizedImportJob(jobId, ORDER_WRITE_PERMISSION, authContext);
+  if (!job.skippedArchiveSha256) externalOrderImportQueue.assertQueueEnabled();
   const started = await startUnarchivedImport(job, externalOrderImportJobStatuses.PENDING, {
     startedAt: null,
     finishedAt: null,

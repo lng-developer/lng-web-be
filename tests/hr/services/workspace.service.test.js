@@ -28,6 +28,17 @@ const service = require('../../../src/modules/hr/services/workspace.service');
 describe('HR personal workspace', () => {
   afterEach(() => jest.useRealTimers());
 
+  test('does not read payroll, profile details or schedules for attendance-only access', async () => {
+    profileRepository.findByAccountId.mockResolvedValue({ _id: 'staff-1', accountId: 'account-1' });
+    attendanceRepository.findByProfileAndWorkDate.mockResolvedValue({ status: 'PRESENT' });
+    attendanceRepository.list.mockResolvedValue({ items: [] });
+    const result = await service.getMyWorkspace({ dateKey: '2026-07-01', month: 7, year: 2026 },
+      { actionRbac: true, accountId: 'account-1', permissions: ['HR_ATTENDANCE:READ_SELF'] });
+    expect(result).toMatchObject({ profile: null, schedule: [], latestPayroll: null, today: { attendance: { status: 'PRESENT' } } });
+    expect(payrollRepository.listResultsForAccount).not.toHaveBeenCalled();
+    expect(scheduleResolver.resolveWorkContexts).not.toHaveBeenCalled();
+  });
+
   test('aggregates only the authenticated employee data and important alerts', async () => {
     jest.useFakeTimers({ now: new Date('2026-07-31T06:00:00.000Z') });
     const profile = { _id: 'profile-1', accountId: 'account-1', fullName: 'Staff', employeeCode: 'J001', departmentId: 'dep-1', teamId: 'team-1' };
@@ -96,6 +107,18 @@ describe('HR team workspace scope', () => {
     leaveService.listRequests.mockResolvedValue(page);
     overtimeService.listRequests.mockResolvedValue(page);
     scheduleService.listAssignments.mockResolvedValue(page);
+  });
+
+  test('does not combine leave at team A with attendance at team B', async () => {
+    const { projectAction } = require('../../../src/modules/auth/public');
+    const auth = projectAction({ actionRbac: true, accountId: 'leader', scopes: [
+      { scopeType: 'team', scopeId: 'A', permissions: ['HR_LEAVE:READ'] },
+      { scopeType: 'team', scopeId: 'B', permissions: ['HR_ATTENDANCE:READ'] },
+    ] }, 'HR_LEAVE:READ|HR_ATTENDANCE:READ', ['HR_SCHEDULE:READ']);
+    await service.getTeamWorkspace({ teamId: 'B', dateKey: '2026-07-01' }, auth);
+    expect(leaveService.listRequests).not.toHaveBeenCalled();
+    expect(attendanceService.listAttendance).toHaveBeenCalledTimes(1);
+    expect(scheduleService.listAssignments).not.toHaveBeenCalled();
   });
 
   const leaderScope = {

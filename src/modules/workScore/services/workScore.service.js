@@ -14,7 +14,7 @@ const {
 } = require('../constants/workScore.constants');
 
 const DESIGN_POINTS = Object.freeze({ PSD_TEMPLATE: 3, PNG_ASSET: 1, MOCKUP: 1, IDEA: 2, CLONE: 1 });
-const IDEA_DIFFICULTY_POINTS = Object.freeze({ NORMAL: 2, HARD: 3, SPECIAL: 4 });
+const IDEA_DIFFICULTY_POINTS = Object.freeze({ EASY: 1, NORMAL: 2, HARD: 3, SPECIAL: 4 });
 const PRIORITY_MULTIPLIER = Object.freeze({ LOW: 1, NORMAL: 1, HIGH: 1.25, URGENT: 1.5 });
 
 function fail(message, statusCode = httpStatus.BAD_REQUEST, code = errorCodes.VALIDATION_ERROR) {
@@ -311,7 +311,12 @@ async function buildReadQuery(query = {}, auth = {}) {
     ...scopedShopIds(auth, 'WORK_SCORES:READ'),
     ...scopedShopIds(auth, 'WORK_SCORES:ADJUST'),
   ])];
-  const allOwn = Boolean(auth.accountId && canReadOwnScores(auth));
+  const allOwn = Boolean(auth.accountId && (
+    canReadOwnScores(auth)
+    || (auth.actionRbac && auth.scopes?.some((scope) => scope.scopeType === 'own'
+      && ['DESIGN:WORK', 'WORK_SCORES:READ', 'WORK_SCORES:READ_SELF', 'WORK_SCORES:SUMMARIZE_SELF']
+        .some((code) => (scope.permissions || []).includes(code))))
+  ));
   const selfShopIds = [...new Set(selfPermissions.flatMap((perm) => scopedShopIds(auth, perm)))];
   const selfRead = allOwn || (auth.accountId && selfShopIds.length > 0);
   if (scoreTeams.length || (managerShopIds.length && selfRead)) {
@@ -339,11 +344,12 @@ function assertRowAccess(score, auth, permission, allowSelf = false) {
     if (teamId && authPublic.canAccessScope(auth, permission, { scopeType: 'team', scopeId: teamId })) return;
     if (allowSelf && teamId && authPublic.canAccessScope(auth, 'WORK_SCORES:ADJUST', { scopeType: 'team', scopeId: teamId })) return;
     if (allowSelf && String(score.workerId) === String(auth.accountId)
-      && canReadOwnScores(auth)) return;
+      && (canReadOwnScores(auth) || (auth.actionRbac && authPublic.canAction(auth, 'WORK_SCORES:READ_SELF', { scopeType: 'own' })))) return;
     forbidden();
   }
   if (authPublic.canAccessScope(auth, permission, { scopeType: 'shop', scopeId: score.shopId })) return;
   if (allowSelf && String(score.workerId) === String(auth.accountId)) {
+    if (auth.actionRbac && authPublic.canAction(auth, 'WORK_SCORES:READ_SELF', { scopeType: 'own' })) return;
     if (canReadOwnScores(auth) || selfPermissions.some(perm => authPublic.canAccessScope(auth, perm, { scopeType: 'shop', scopeId: score.shopId }))) {
       return;
     }

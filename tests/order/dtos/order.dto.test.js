@@ -8,6 +8,37 @@ const {
 } = require('../../../src/modules/order/dtos/order.dto');
 
 describe('order.dto', () => {
+  test.each([
+    ['shop', 'shop-a', true],
+    ['shop', 'shop-b', false],
+    ['team', 'team-a', true],
+    ['own', null, true],
+  ])('shows Seller Note access for the personal seller scope %s %s', (scopeType, scopeId, editNote) => {
+    const auth = {
+      actionRbac: true, actionPolicy: 'ORDERS:LIST', accountId: 'seller', roles: ['SALES'],
+      permissions: ['ORDERS:READ'], scopes: [{ scopeType, scopeId, permissions: ['ORDERS:UPDATE_CS_NOTE'] }],
+    };
+    const rows = { items: [{ order: { shopId: 'shop-a' }, items: [] }] };
+    const [row] = toOrderWorkbenchDto(rows, 'table', auth).items;
+    expect(row.order.sellerAccess).toEqual({ read: true, editNote });
+    expect(toOrderWorkbenchDto(rows, 'table', { ...auth, roles: [] }).items[0].order)
+      .not.toHaveProperty('sellerAccess');
+  });
+
+  test('action RBAC redacts PII in every order view outside the granted shop', () => {
+    const auth = { actionRbac: true, scopes: [{ scopeType: 'shop', scopeId: 'A', permissions: ['ORDERS:READ_PII'] }] };
+    const order = { shopId: 'B', buyer: { name: 'private' }, shippingAddress: { city: 'private' },
+      externalData: { addressValidation: { normalizedAddress: { city: 'private' } } } };
+    const row = { order, items: [] };
+    const result = { items: [row] };
+    for (const value of [
+      toOrderDto(order, auth), toOrderExpandedDto(row, auth), toOrderListDto(order, auth),
+      toOrderWorkbenchDto(result, 'table', auth), toOrderWorkbenchDto(result, undefined, auth),
+    ]) expect(JSON.stringify(value)).not.toContain('private');
+    expect(toOrderDto({ ...order, shopId: 'A' }, auth).buyer.name).toBe('private');
+    expect(toOrderDto(order).buyer.name).toBe('private');
+  });
+
   test('table rows retain visible cost and workflow while details keep the full order', () => {
     const page = { items: [{ order: { _id: '1', shippingAddress: { city: 'Boston' } },
       items: [{ item: { _id: '2', sku: 'SKU', status: 'SHIPPED' },
@@ -16,6 +47,8 @@ describe('order.dto', () => {
     const [row] = toOrderWorkbenchDto(page, 'table').items;
     expect(detail.order.shippingAddress.city).toBe('Boston');
     expect(row.order).not.toHaveProperty('shippingAddress');
+    const listOnly = { actionRbac: true, actionPolicy: 'ORDERS:LIST', permissions: ['ORDERS:LIST'] };
+    expect(toOrderWorkbenchDto(page, undefined, listOnly).items[0].order).not.toHaveProperty('shippingAddress');
     expect(row.order.pricing.totalCostAmount).toBe(detail.order.pricing.totalCostAmount);
     expect(row.items).toEqual([{ item: { id: '2', sku: 'SKU', status: 'SHIPPED' },
       mapping: { status: 'READY' }, production: null, workflow: { stage: detail.items[0].workflow.stage } }]);

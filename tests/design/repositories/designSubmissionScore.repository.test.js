@@ -64,12 +64,31 @@ describe('designSubmissionScore.repository', () => {
       dateTo: '2026-07-31',
     });
 
-    const match = mockAggregate.mock.calls[0][0][0].$match;
-    expect(match.status).toBe(designScoreStatuses.ACTIVE);
+    const pipeline = mockAggregate.mock.calls[0][0];
+    const match = pipeline[0].$match;
+    const lookup = pipeline.findIndex((s) => s.$lookup?.from === 'workscores');
+    expect(lookup).toBeGreaterThan(0);
+    expect(pipeline.findIndex((s) => s.$match?.status === designScoreStatuses.ACTIVE)).toBeGreaterThan(lookup);
     expect(match.scoredAt).toEqual({
       $gte: new Date('2026-07-01'),
       $lte: new Date('2026-07-31T23:59:59.999Z'),
     });
+  });
+
+  test.each([
+    [{ shopIds: ['660000000000000000510001'] }, { 'task.shopId': { $in: [new mongoose.Types.ObjectId('660000000000000000510001')] } }],
+    [{ assignedDesignerIds: [] }, { 'task.assignedDesignerId': { $in: [] } }],
+    [{ sellerRequestedByAccountId: 'seller', sellerListingIds: ['listing'] },
+      { $or: [{ 'task.requestedByAccountId': 'seller' }, { 'task.listingId': { $in: ['listing'] } }] }],
+  ])('applies task scope %j before aggregating score totals and rows', async (scope, expected) => {
+    mockAggregate.mockResolvedValue([{}]);
+    await repository.summarize(scope);
+    await repository.listPsdScoreRows(scope);
+    for (const [pipeline] of mockAggregate.mock.calls) {
+      const stages = pipeline.slice(0, pipeline.findIndex((s) => s.$facet));
+      expect(stages).toContainEqual({ $unwind: '$task' });
+      expect(stages).toContainEqual({ $match: expect.objectContaining(expected) });
+    }
   });
 
   test('listPsdScoreRows always restricts the score aggregation to PSD_TEMPLATE and applies score status', async () => {
@@ -78,7 +97,10 @@ describe('designSubmissionScore.repository', () => {
     await repository.listPsdScoreRows({ scoreStatus: 'VOIDED', page: 2, limit: 10 });
 
     const pipeline = mockAggregate.mock.calls[0][0];
-    expect(pipeline[0].$match).toMatchObject({ taskType: 'PSD_TEMPLATE', status: 'VOIDED' });
+    expect(pipeline[0].$match).toMatchObject({ taskType: 'PSD_TEMPLATE' });
+    const lookup = pipeline.findIndex((s) => s.$lookup?.from === 'workscores');
+    expect(lookup).toBeGreaterThan(0);
+    expect(pipeline.findIndex((s) => s.$match?.status === 'VOIDED')).toBeGreaterThan(lookup);
     expect(JSON.stringify(pipeline)).toContain('designtasks');
     expect(JSON.stringify(pipeline)).toContain('$skip');
     expect(JSON.stringify(pipeline)).toContain('$limit');

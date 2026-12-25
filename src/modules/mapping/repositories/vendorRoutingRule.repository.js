@@ -2,10 +2,10 @@ const { getPaginationOffset, normalizePagination } = require('../../../shared/ut
 const { recordStatuses } = require('../constants/mappingRule.constants');
 const VendorRoutingRule = require('../models/vendorRoutingRule.model');
 
+const ruleShopFilter = require('./ruleShopFilter');
+
 function scopedFilter(query = {}) {
-  const filter = {};
-  if (query.shopId) filter.shopId = query.shopId;
-  if (query.shopIds) filter.$or = [{ shopId: null }, { shopId: { $in: query.shopIds } }];
+  const filter = ruleShopFilter(query);
   if (query.salesChannelCode) filter.salesChannelCode = String(query.salesChannelCode).trim().toUpperCase();
   if (query.marketplaceCode) filter.marketplaceCode = String(query.marketplaceCode).trim().toUpperCase();
   if (query.productTypeGroupId) filter.productTypeGroupId = query.productTypeGroupId;
@@ -64,27 +64,28 @@ function update(id, patch, { session } = {}) {
   }).lean();
 }
 
-function findForScopeVendor(scope = {}, vendorId, { session } = {}) {
-  const filter = {
+function scopeVendorFilter(scope, vendorId) {
+  return {
+    asin: null,
+    configCode: null,
+    normalizedSize: null,
+    normalizedColor: null,
     shopId: scope.shopId || null,
     salesChannelCode: scope.salesChannelCode || null,
     marketplaceCode: scope.marketplaceCode || null,
     productTypeGroupId: scope.productTypeGroupId,
     vendorId,
   };
-  const query = VendorRoutingRule.findOne(filter);
+}
+
+function findForScopeVendor(scope = {}, vendorId, { session } = {}) {
+  const query = VendorRoutingRule.findOne(scopeVendorFilter(scope, vendorId));
   if (session) query.session(session);
   return query.lean();
 }
 
 function upsertForScope(scope = {}, rank = {}, { session } = {}) {
-  const filter = {
-    shopId: scope.shopId || null,
-    salesChannelCode: scope.salesChannelCode || null,
-    marketplaceCode: scope.marketplaceCode || null,
-    productTypeGroupId: scope.productTypeGroupId,
-    vendorId: rank.vendorId,
-  };
+  const filter = scopeVendorFilter(scope, rank.vendorId);
   return VendorRoutingRule.findOneAndUpdate(filter, {
     $set: {
       priority: rank.priority,

@@ -122,6 +122,13 @@ const { safeRemoteFetchStream } = require('../../../src/shared/network/safeRemot
 const service = require('../../../src/modules/catalog/services/catalog.service');
 
 describe('catalog.service', () => {
+  test('vendor group options expose only active group identifiers and labels', async () => {
+    groupRepository.listActiveForOptions.mockResolvedValueOnce([
+      { _id: 'g', code: 'TEE', name: 'Tee', sortOrder: 1, printMethod: 'DTG', status: 'ACTIVE' },
+    ]);
+    await expect(service.listActiveProductTypeGroupOptions()).resolves.toEqual([{ id: 'g', code: 'TEE', name: 'Tee' }]);
+  });
+
   test('Seller can download a PSD already attached to an owned variant without a Design task', async () => {
     const variants = require('../../../src/modules/catalog/repositories/listingVariant.repository');
     hrPublic.getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode: 'J2502' });

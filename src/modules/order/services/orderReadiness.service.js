@@ -11,12 +11,6 @@ const { orderTimelineSources } = require('../constants/orderTimelineSources');
 const { recordOrderOperation, withOrderOperation } = require('./orderOperationAudit.service');
 
 const TARGET_STATUS = orderItemStatuses.FULFILLMENT_READY;
-const BAD_ITEM_STATUSES = new Set([
-  orderItemStatuses.CANCELLED,
-  orderItemStatuses.REFUNDED,
-  orderItemStatuses.FAILED,
-  orderItemStatuses.SHIPPED,
-]);
 const READY_ADDRESS_STATUSES = new Set([
   addressValidationStatuses.VALID,
   addressValidationStatuses.OVERRIDDEN,
@@ -74,16 +68,11 @@ async function getCustomizationCheck(item) {
   }
 }
 
-async function getBlockingIssuesCheck(item) {
-  const issues = await getIntegrationPublic().externalOrderImport.listOpenIssuesForExternalItem({
+function getBlockingIssues(item) {
+  return getIntegrationPublic().externalOrderImport.listOpenIssuesForExternalItem({
     externalOrderId: item.externalOrderId,
     externalItemId: item.externalItemId,
   });
-
-  return {
-    issues,
-    check: { ok: issues.length === 0, count: issues.length },
-  };
 }
 
 async function getMappingCheck(item) {
@@ -99,18 +88,20 @@ async function getMappingCheck(item) {
 
 async function getOrderItemReadiness(orderItemId, authContext) {
   const { order, item } = await loadOrderAndItem(orderItemId);
-  if (authContext) await orderAccess.assertCanReadOrder(order, authContext);
-  const [customization, mapping, { issues, check: blockingIssues }] = await Promise.all([
+  if (authContext) await orderAccess.assertCanReadOrder(order, authContext, item);
+  const [customization, mapping, issues] = await Promise.all([
     getCustomizationCheck(item),
     getMappingCheck(item),
-    getBlockingIssuesCheck(item),
+    getBlockingIssues(item),
   ]);
+  const blockingIssues = { ok: issues.length === 0, count: issues.length };
   const address = {
     ok: READY_ADDRESS_STATUSES.has(order.addressValidationStatus),
     status: order.addressValidationStatus,
   };
   const itemStatus = {
-    ok: !BAD_ITEM_STATUSES.has(item.status) && !require('./etsyOrderStatus.service').isBlocked(order),
+    ok: orderItemStatusTransitionService.canTransition(item.status, TARGET_STATUS, { source: 'ORDER_READINESS' }, item)
+      && !require('./etsyOrderStatus.service').isBlocked(order),
     status: item.status,
   };
 

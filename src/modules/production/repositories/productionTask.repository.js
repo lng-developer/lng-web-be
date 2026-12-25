@@ -5,7 +5,7 @@ const readLargePage = require('../../../shared/utils/readLargePage');
 const shareInFlight = require('../../../shared/utils/shareInFlight');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
-const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
+const { buildCodePrefixRegex, escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const { productionQcStatuses, productionTaskStatuses } = require('../constants/production.constants');
 
@@ -92,10 +92,6 @@ const LIST_SELECT = [
   'assignedDesignUserId',
   'assignedAt',
   'designNote',
-  'csAssigneeId',
-  'csAssignedBy',
-  'csAssignedAt',
-  'csStatus',
   'csNote',
   'qcBy',
   'readyAt',
@@ -150,7 +146,7 @@ async function listByOrderItemIds(orderItemIds = []) {
 
 async function listSummariesByOrderItemIds(orderItemIds = []) {
   return ProductionTask.find({ orderItemId: { $in: orderItemIds } })
-    .select('orderId orderItemId fulfillmentPlanId orderSnapshot orderItemSnapshot shopId status scaleStatus qcStatus blockers fulfillQty assignedDesignUserId assignedAt designNote csAssigneeId csAssignedBy csAssignedAt csStatus csNote qcBy readyAt sentToVendorAt vendorSubmissionId vendorProductSnapshot vendorCostCenterSnapshot fileChecks createdAt updatedAt')
+    .select('orderId orderItemId fulfillmentPlanId orderSnapshot orderItemSnapshot shopId status scaleStatus qcStatus blockers fulfillQty assignedDesignUserId assignedAt designNote csNote qcBy readyAt sentToVendorAt vendorSubmissionId vendorProductSnapshot vendorCostCenterSnapshot fileChecks createdAt updatedAt')
     .lean();
 }
 
@@ -314,11 +310,12 @@ function buildFilter(query = {}) {
   if (query.sellerOrderItemIds) andClauses.push({ orderItemId: { $in: query.sellerOrderItemIds.map(id => new mongoose.Types.ObjectId(String(id))) } });
   if (query.qcTeamAccountIds) {
     const accountIds = query.qcTeamAccountIds.map((id) => new mongoose.Types.ObjectId(String(id)));
+    const sellerSkuRegex = buildCodePrefixRegex(query.qcTeamSellerCodes);
     andClauses.push({ $or: [
       ...(query.allowNonQcTasks ? [{ qcStatus: { $nin: ['PENDING', 'PASSED', 'REJECTED'] } }] : []),
       { assignedDesignUserId: { $in: accountIds } },
-      { csAssigneeId: { $in: accountIds } },
       { 'fileChecks.outputWorkerId': { $in: accountIds } },
+      ...(sellerSkuRegex ? [{ 'orderItemSnapshot.sku': sellerSkuRegex }] : []),
       ...(query.qcReadShopIds?.length ? [{ shopId: {
         $in: query.qcReadShopIds.map((id) => new mongoose.Types.ObjectId(String(id))),
       } }] : []),
@@ -447,11 +444,6 @@ function buildFilter(query = {}) {
     } });
   }
   if (query.qcBy) filter.qcBy = toObjectId(query.qcBy);
-  if (Object.prototype.hasOwnProperty.call(query, 'csAssigneeId')) {
-    filter.csAssigneeId = toObjectId(query.csAssigneeId);
-  }
-  if (query.csUnassigned === true) filter.csAssigneeId = null;
-  if (query.csStatus) filter.csStatus = query.csStatus;
   addDateRange(filter, 'createdAt', query.dateFrom, query.dateTo);
   addDateRange(filter, 'assignedAt', query.assignedAtFrom, query.assignedAtTo);
   addDateRange(filter, 'readyAt', query.readyAtFrom, query.readyAtTo);
@@ -604,8 +596,6 @@ async function summarize(query = {}) {
                 { $eq: ['$qcStatus', 'REJECTED'] },
                 { $in: ['QC_REJECTED', { $ifNull: ['$blockers', []] }] },
               ] }, 1, 0] } },
-              csUnassigned: { $sum: { $cond: [{ $eq: [{ $ifNull: ['$csAssigneeId', null] }, null] }, 1, 0] } },
-              csAssigned: { $sum: { $cond: [{ $ne: [{ $ifNull: ['$csAssigneeId', null] }, null] }, 1, 0] } },
             },
           }],
           blockers: [
@@ -632,9 +622,6 @@ async function summarize(query = {}) {
             },
             { $group: { _id: '$assignmentStatus', count: { $sum: 1 } } },
           ],
-          csStatuses: [
-            { $group: { _id: { $ifNull: ['$csStatus', 'UNASSIGNED'] }, count: { $sum: 1 } } },
-          ],
           salesChannels: [
             { $group: { _id: '$orderItemSnapshot.salesChannelCode', count: { $sum: 1 } } },
           ],
@@ -658,12 +645,9 @@ async function summarize(query = {}) {
     cancelled: totals.cancelled || 0,
     addressInvalid: totals.addressInvalid || 0,
     failed: totals.failed || 0,
-    csUnassigned: totals.csUnassigned || 0,
-    csAssigned: totals.csAssigned || 0,
     byScaleStatus: mapCountRows(facetResult.scaleStatuses),
     byQcStatus: mapCountRows(facetResult.qcStatuses),
     byAssignmentStatus: mapCountRows(facetResult.assignmentStatuses),
-    byCsStatus: mapCountRows(facetResult.csStatuses),
     bySalesChannelCode: mapCountRows(facetResult.salesChannels),
     blockers: mapCountRows(facetResult.blockers),
   };
@@ -1054,7 +1038,7 @@ async function claimQcDispatch(now, leaseUntil, claimId) {
     $set: { 'qcDispatch.dueAt': leaseUntil, 'qcDispatch.claimId': claimId },
     $inc: { 'qcDispatch.attempts': 1 },
   }, { sort: { 'qcDispatch.dueAt': 1 }, returnDocument: 'after', timestamps: false })
-    .select('_id status qcStatus qcBy qcDispatch').lean();
+    .select('_id shopId status qcStatus qcBy qcDispatch').lean();
 }
 
 function finishQcDispatch(taskId, claimId, retryAt) {

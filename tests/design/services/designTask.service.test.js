@@ -30,6 +30,7 @@ jest.mock('../../../src/modules/mapping/public', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  canAction: require('../../../src/modules/auth/services/actionAccess.service').canAction,
   personalSellerAccountId: require('../../../src/modules/auth/services/sellerAccess.service').personalSellerAccountId,
   canAccessScope: jest.fn(),
   listAccountIdsByScopes: jest.fn(),
@@ -102,6 +103,22 @@ const { text } = require('node:stream/consumers');
 const { fromBufferPromise } = require('yauzl');
 
 describe('designTask.service', () => {
+  test('a seller requesting an approved PSD still needs the media and design grant on its shop', async () => {
+    const auth = { actionRbac: true, actionPolicy: 'MEDIA:DOWNLOAD+DESIGN:READ',
+      accountId: 'seller', roles: ['SALES'], scopes: [
+        { scopeType: 'shop', scopeId: 'a', permissions: ['MEDIA:DOWNLOAD', 'DESIGN:READ'] },
+      ] };
+    hrPublic.getEmployeeProfileByAccountId.mockResolvedValue(null);
+    authPublic.listTeamScopedAccountIds.mockResolvedValue([]);
+    const task = { taskType: 'PSD_TEMPLATE', shopId: 'a', requestedByAccountId: 'seller' };
+    repository.findApprovedPsdTaskByAsset.mockResolvedValueOnce(task)
+      .mockResolvedValueOnce({ ...task, shopId: 'b' })
+      .mockResolvedValueOnce({ ...task, requestedByAccountId: 'other' });
+    await expect(service.canReadApprovedPsdAsset('asset', auth)).resolves.toBe(true);
+    await expect(service.canReadApprovedPsdAsset('asset', auth)).resolves.toBe(false);
+    await expect(service.canReadApprovedPsdAsset('asset', auth)).resolves.toBe(false);
+  });
+
   test('approved PSD downloads require both queue scope and permission to read the task', async () => {
     const auth = { accountId: 'designer-a', permissions: ['DESIGN:WORK'] };
     const task = { taskType: 'PSD_TEMPLATE', assignedDesignerId: 'designer-a' };
@@ -1712,13 +1729,13 @@ describe('designTask.service', () => {
 
   test('workbench keeps the visible row actions and batches the shop names', async () => {
     repository.list.mockResolvedValueOnce({ items: [{ ...openTask,
-      submittedAssetIds: [assetId], note: 'legacy submission', approvedAssetId: assetId,
+      submittedAssetIds: [assetId], note: 'legacy submission', approvedAssetId: assetId, submittedBy: accountId,
     }], total: 1, page: 1, limit: 100 });
     shopPublic.findByIds.mockResolvedValueOnce([{ _id: shopId, name: 'Amazon US' }]);
     const { items: [row] } = await service.listTasks({ view: 'workbench' }, { permissions: ['DESIGN:READ'], accountId });
     expect(shopPublic.findByIds).toHaveBeenCalledWith([shopId]);
     expect(row).toMatchObject({ approvedAssetId: assetId, shop: { name: 'Amazon US' },
-      latestSubmission: { note: 'legacy submission', assets: [{ id: assetId }] } });
+      latestSubmission: { note: 'legacy submission', submittedByMe: true, assets: [{ id: assetId }] } });
     expect(row).not.toHaveProperty('history');
     expect(row).not.toHaveProperty('orderContext');
     expect(row.latestSubmission).not.toHaveProperty('submittedBy');

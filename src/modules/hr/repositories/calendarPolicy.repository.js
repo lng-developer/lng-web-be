@@ -103,6 +103,11 @@ async function listRotationsForProfileDates(profileId, teamId, workDateKeys = []
   }).select('workDateKey employeeProfileIds').lean();
 }
 
+async function insertRotation(payload) {
+  const rotation = await SaturdayRotation.create(payload);
+  return rotation.toObject();
+}
+
 async function upsertRotation(payload) {
   return SaturdayRotation.findOneAndUpdate(
     { teamId: payload.teamId, workDateKey: payload.workDateKey },
@@ -139,5 +144,6 @@ module.exports = {
   softDeleteHoliday,
   updateHoliday,
   updateRotation,
+  insertRotation,
   upsertRotation,
 };

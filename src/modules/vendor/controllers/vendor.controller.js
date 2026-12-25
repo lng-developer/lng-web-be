@@ -1,6 +1,7 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
 const { once } = require('events');
 const service = require('../services/vendor.service');
+const authPublic = require('../../auth/public');
 const {
   createVendorProductSchema,
   createVendorCostCenterSchema,
@@ -8,12 +9,13 @@ const {
   listVendorProductsQuerySchema,
   listVendorMigrationReviewsQuerySchema,
   assignVendorMigrationProductTypeGroupSchema,
-  importVendorCatalogSchema,
-  importVendorTemplateSchema,
+  importVendorProductCsvSchema,
   listVendorCostCentersQuerySchema,
   listVendorsQuerySchema,
   updateVendorProductSchema,
   cloneVendorProductSchema,
+  cloneVendorCostCenterSchema,
+  listVendorProductOptionsQuerySchema,
   updateVendorCostCenterSchema,
   updateVendorIntegrationConfigSchema,
   refreshVendorIntegrationCredentialSchema,
@@ -48,6 +50,19 @@ function auditAuth(req) {
 async function listVendors(req, res) {
   const query = assertValid(listVendorsQuerySchema, req.query);
   res.status(httpStatus.OK).json({ success: true, data: await service.listVendors(query) });
+}
+
+async function listVendorOptions(req, res) {
+  res.status(httpStatus.OK).json({ success: true, data: await service.listVendorOptions() });
+}
+
+async function listVendorProductOptions(req, res) {
+  const query = assertValid(listVendorProductOptionsQuerySchema, req.query);
+  res.status(httpStatus.OK).json({ success: true, data: await service.listVendorProductOptions(query) });
+}
+
+async function listVendorProductTypeOptions(req, res) {
+  res.status(httpStatus.OK).json({ success: true, data: await service.listVendorProductTypeOptions() });
 }
 
 async function getVendor(req, res) {
@@ -275,40 +290,28 @@ async function deleteVendorIntegrationConfig(req, res) {
 }
 
 async function exportVendorCatalog(req, res) {
+  const { page, limit, ...filters } = assertValid(listVendorProductsQuerySchema, req.query);
   res
     .set('Content-Type', 'text/csv; charset=utf-8')
     .set('Content-Disposition', 'attachment; filename="vendor-catalog.csv"')
     .status(httpStatus.OK);
-  for await (const chunk of service.exportVendorCatalog()) {
+  for await (const chunk of service.exportVendorCatalog(filters)) {
     if (!res.write(chunk)) await once(res, 'drain');
   }
   res.end();
 }
 
-async function importVendorCatalog(req, res) {
-  const payload = assertValid(importVendorCatalogSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.importVendorCatalog(payload.rows, auditAuth(req)),
-  });
-}
-
-async function importVendorTemplate(req, res) {
-  const payload = assertValid(importVendorTemplateSchema, req.body);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.importVendorTemplate(payload, auditAuth(req)),
-  });
-}
-
 async function importVendorProducts(req, res) {
-  const data = await service.importVendorProductsUnified(
-    {
-      vendorId: req.body?.vendorId,
-      rows: req.body?.rows,
-    },
-    auditAuth(req),
-  );
+  const payload = assertValid(importVendorProductCsvSchema, req.body);
+  // The route has already checked VENDORS:WRITE in legacy mode. In action mode
+  // that alias is projected, so only the original global grants may authorize writes.
+  const allowed = code => !req.auth.actionRbac || authPublic.canAction(req.auth, code, { scopeType: 'global' });
+  const data = await service.importVendorProductCsv(payload, auditAuth(req), {
+    canCreate: allowed('VENDOR_PRODUCTS:IMPORT'),
+    canUpdate: allowed('VENDOR_PRODUCTS:IMPORT_CATALOG'),
+    canCreateCostCenters: allowed('VENDOR_COST_CENTERS:IMPORT'),
+    canUpdateCostCenters: allowed('VENDOR_COST_CENTERS:UPDATE'),
+  });
   res.status(httpStatus.OK).json({ success: true, data });
 }
 
@@ -368,18 +371,23 @@ async function updateVendorCostCenter(req, res) {
 }
 
 async function cloneVendorCostCenter(req, res) {
+  const payload = assertValid(cloneVendorCostCenterSchema, req.body ?? {});
   res.status(httpStatus.CREATED).json({
     success: true,
     data: await service.cloneVendorCostCenter(
       req.params.productId,
       req.params.costCenterId,
       auditAuth(req),
+      payload,
     ),
   });
 }
 
 module.exports = {
   listVendors,
+  listVendorOptions,
+  listVendorProductOptions,
+  listVendorProductTypeOptions,
   getVendor,
   createVendor,
   updateVendor,
@@ -408,8 +416,6 @@ module.exports = {
   getLenfulOrder,
   listVendorProducts,
   exportVendorCatalog,
-  importVendorCatalog,
-  importVendorTemplate,
   listVendorMigrationReviews,
   assignVendorMigrationProductTypeGroup,
   getVendorProduct,

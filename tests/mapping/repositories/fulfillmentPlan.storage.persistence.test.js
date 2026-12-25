@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-const { MongoMemoryServer } = require('mongodb-memory-server');
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 const FulfillmentPlan = require('../../../src/modules/mapping/models/fulfillmentPlan.model');
 const repository = require('../../../src/modules/mapping/repositories/fulfillmentPlan.repository');
 const { toFulfillmentPlanDto } = require('../../../src/modules/mapping/dtos/fulfillmentPlan.dto');
@@ -12,8 +12,8 @@ let server;
 jest.setTimeout(60000);
 
 beforeAll(async () => {
-  server = await MongoMemoryServer.create();
-  await mongoose.connect(server.getUri('lng_web_be_develop'));
+  server = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  await mongoose.connect(server.getUri('lng_web_be_test'));
   await FulfillmentPlan.init();
 });
 
@@ -26,11 +26,10 @@ afterAll(async () => {
   await server?.stop();
 });
 
-test('packs only the frozen cost center and preserves Workbench reads, cost backfill and rollback', async () => {
+test('packs only the frozen cost center and preserves order reads, cost backfill and rollback', async () => {
   const orderItemId = id();
   const orderId = id();
-  const orderItems = mongoose.connection.db.collection('orderitems');
-  await orderItems.insertOne({ _id: orderItemId });
+  const shopId = id();
   const storedCost = {
     currency: 'USD',
     totalAmount: 1615,
@@ -51,14 +50,13 @@ test('packs only the frozen cost center and preserves Workbench reads, cost back
     costEstimate: null,
   };
   const plan = await repository.upsertByOrderItem(orderItemId, {
-    orderItemId, orderId, shopId: id(), salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US',
+    orderItemId, orderId, shopId, salesChannelCode: 'AMAZON', marketplaceCode: 'AMAZON_US',
     status: 'BLOCKED', selectionMode: 'AUTO', vendorProductId: id(), vendorCostCenterId: id(), snapshot,
   });
 
   const raw = () => FulfillmentPlan.collection.findOne({ _id: plan._id });
   const before = await raw();
   const batchBefore = (await repository.listByOrderItemIds([orderItemId])).map(toFulfillmentPlanDto);
-  const unmatched = await repository.listUnmatched({ q: 'OLD-ORDER-42' });
   const stats = () => mongoose.connection.db.command({ collStats: FulfillmentPlan.collection.name });
   const originalSize = (await stats()).size;
   await expect(repository.rewriteSnapshotCostCenters({ mode: 'pack' })).resolves.toMatchObject({
@@ -76,7 +74,6 @@ test('packs only the frozen cost center and preserves Workbench reads, cost back
   expect((await stats()).size).toBeLessThan(originalSize);
   await expect(repository.findByOrderItem(orderItemId)).resolves.toEqual(before);
   await expect(repository.listByOrder(orderId)).resolves.toEqual([before]);
-  await expect(repository.listUnmatched({ q: 'OLD-ORDER-42' })).resolves.toEqual(unmatched);
   await expect(repository.listBlockedOrderItemIdsForRuleScope({ configCode: 'CFG' }))
     .resolves.toEqual([{ _id: before._id, orderItemId }]);
   expect((await repository.listByOrderItemIds([orderItemId])).map(toFulfillmentPlanDto)).toEqual(batchBefore);
@@ -108,38 +105,4 @@ test('packs only the frozen cost center and preserves Workbench reads, cost back
   });
   expect(rematched.snapshot.vendorCostCenter).toBeNull();
   expect((await raw())._packedBson).toBeUndefined();
-});
-
-test('stage badges count blocked plans and match the workbench queue', async () => {
-  const shopId = id();
-  const plans = [
-    {
-      shopId,
-      orderItemId: id(),
-      status: 'BLOCKED',
-      blockingReasons: ['LISTING_NOT_FOUND', 'NO_VENDOR_PRODUCT_CANDIDATE'],
-    },
-    {
-      shopId,
-      orderItemId: id(),
-      status: 'READY',
-      blockingReasons: ['LISTING_NOT_FOUND', 'NO_VENDOR_COST_CENTER_CANDIDATE'],
-    },
-  ];
-  const orderId = id();
-  await mongoose.connection.db.collection('orderitems').insertMany(
-    plans.map(({ orderItemId }) => ({ _id: orderItemId, orderId, externalItemId: String(orderItemId) })),
-  );
-  await FulfillmentPlan.collection.insertMany(plans);
-
-  const [summary, productQueue, valueAliasesQueue] = await Promise.all([
-    repository.summarize({ shopId }),
-    repository.listUnmatched({ shopId, blockers: ['LISTING_NOT_FOUND'] }),
-    repository.listUnmatched({ shopId, blockers: ['NO_VENDOR_COST_CENTER_CANDIDATE'] }),
-  ]);
-
-  expect(summary.byStatus).toEqual({ BLOCKED: 1, READY: 1 });
-  expect(summary.byStage).toEqual({ PRODUCT_MAPPING: 1, VENDOR_ROUTING: 1 });
-  expect(summary.byStage.PRODUCT_MAPPING).toBe(productQueue.pagination.total);
-  expect(summary.byStage.VALUE_ALIASES || 0).toBe(valueAliasesQueue.pagination.total);
 });

@@ -19,6 +19,11 @@ async function listProductTypeGroups(query = {}) {
   ));
 }
 
+async function listActiveProductTypeGroupOptions() {
+  const groups = await productTypeGroupRepository.listActiveForOptions();
+  return groups.map(({ _id, code, name }) => ({ id: String(_id), code, name }));
+}
+
 async function createProductTypeGroup(payload) {
   try {
     const group = await productTypeGroupRepository.create(payload);
@@ -57,6 +62,7 @@ async function findProductTypeGroupByCode(code) {
 module.exports = {
   assertProductTypeGroupActive,
   listProductTypeGroups,
+  listActiveProductTypeGroupOptions,
   createProductTypeGroup,
   updateProductTypeGroup,
   getProductTypeGroupById,

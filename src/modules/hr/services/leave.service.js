@@ -196,13 +196,29 @@ function canCancelRequestAccess(request, authContext) {
 
 function requestCapabilities(request, authContext, review) {
   const editable = editableLeaveRequestStatuses.includes(request.status);
-  const canDecide = (request.status === hrRequestStatuses.PENDING || review?.status === hrLeaveReviewStatuses.OVERDUE)
-    && canActOnCurrentApprovalStep(request, authContext);
-  const canEdit = editable && !review && isRequester(request, authContext);
-  let canCancel = editable && review?.status !== hrLeaveReviewStatuses.VOID && isRequester(request, authContext);
+  const decide = (action) => {
+    if (!authContext.actionRbac) return canApproveRequest(request, authContext);
+    const snapshot = request.requesterSnapshot;
+    return !isRequester(request, authContext) && Boolean(authPublic.canAction(authContext, action, { scopeType: 'global' })
+      || (snapshot?.teamId && authPublic.canAction(authContext, action, { scopeType: 'team', scopeId: snapshot.teamId }))
+      || (snapshot?.departmentId && authPublic.canAction(authContext, action, { scopeType: 'department', scopeId: snapshot.departmentId })));
+  };
+  const canDecide = (action) => {
+    if (request.status !== hrRequestStatuses.PENDING && review?.status !== hrLeaveReviewStatuses.OVERDUE) return false;
+    if (!authContext.actionRbac) return canActOnCurrentApprovalStep(request, authContext);
+    if (!decide(action)) return false;
+    const step = currentApprovalStep(request);
+    return !step?.approverAccountId
+      || String(step.approverAccountId) === String(authContext.accountId)
+      || authPublic.canAction(authContext, action, { scopeType: 'global' });
+  };
+  const self = (action) => editable && isRequester(request, authContext)
+    && (!authContext.actionRbac || authPublic.canAction(authContext, action, { scopeType: 'own' }));
+  const canEdit = !review && self('HR_LEAVE:UPDATE_SELF');
+  let canCancel = review?.status !== hrLeaveReviewStatuses.VOID && self('HR_LEAVE:CANCEL_SELF');
   const activeWorkingDates = (request.workingDateSnapshots || [])
     .filter(({ dateKey }) => !(request.refundedDateKeys || []).includes(dateKey));
-  if (request.status === hrRequestStatuses.APPROVED && canApproveRequest(request, authContext)) {
+  if (request.status === hrRequestStatuses.APPROVED && decide('HR_LEAVE:CANCEL') && decide('HR_LEAVE:REFUND')) {
     const firstDate = request.workingDateSnapshots?.[0];
     canCancel = Boolean(firstDate?.scheduleSnapshot?.timezone)
       && localDateKey(new Date(), firstDate.scheduleSnapshot.timezone) < firstDate.dateKey;
@@ -210,13 +226,13 @@ function requestCapabilities(request, authContext, review) {
   return {
     view: true,
     edit: canEdit,
-    approve: canDecide && (review?.canApprove ?? true),
-    reject: canDecide && review?.status !== hrLeaveReviewStatuses.VOID,
+    approve: canDecide('HR_LEAVE:APPROVE') && (review?.canApprove ?? true),
+    reject: canDecide('HR_LEAVE:REJECT') && review?.status !== hrLeaveReviewStatuses.VOID,
     cancel: canCancel,
-    attach: canEdit && hasGlobalPermission(authContext, [hrTimePermissions.LEAVE_WRITE]),
+    attach: !review && self('HR_LEAVE:ATTACH_SELF') && (authContext.actionRbac || hasGlobalPermission(authContext, [hrTimePermissions.LEAVE_WRITE])),
     refund: request.status === hrRequestStatuses.APPROVED
       && request.leaveType === hrLeaveTypes.ANNUAL
-      && canApproveRequest(request, authContext)
+      && decide('HR_LEAVE:REFUND')
       && activeWorkingDates.length > 1,
   };
 }
@@ -681,13 +697,19 @@ async function adjustBalance(profileId, year, leaveType, payload, authContext = 
   return toLeaveBalanceDto(balance);
 }
 
-async function targetProfileIds(profileIds = []) {
-  if (profileIds.length) return [...new Set(profileIds.map(String))];
-  return (await profileRepository.listIds({ status: hrEmployeeStatuses.ACTIVE })).map(toId);
+async function targetProfileIds(profileIds = [], authContext) {
+  const ids = profileIds.length
+    ? [...new Set(profileIds.map(String))]
+    : (await profileRepository.listIds({ status: hrEmployeeStatuses.ACTIVE })).map(toId);
+  if (authContext.actionRbac) {
+    // Validate the entire selection before mutating the first balance.
+    for (const id of ids) await assertCanManageBalance(id, authContext);
+  }
+  return ids;
 }
 
 async function accrueBalances(payload, authContext = {}) {
-  const profileIds = await targetProfileIds(payload.profileIds);
+  const profileIds = await targetProfileIds(payload.profileIds, authContext);
   const items = [];
   for (const profileId of profileIds) {
     const profile = await assertCanManageBalance(profileId, authContext);
@@ -710,7 +732,7 @@ async function accrueBalances(payload, authContext = {}) {
 }
 
 async function resetBalances(payload, authContext = {}) {
-  const profileIds = await targetProfileIds(payload.profileIds);
+  const profileIds = await targetProfileIds(payload.profileIds, authContext);
   const items = [];
   for (const profileId of profileIds) {
     const profile = await assertCanManageBalance(profileId, authContext);
@@ -730,7 +752,7 @@ async function resetBalances(payload, authContext = {}) {
 
 async function carryOverBalances(payload, authContext = {}) {
   if (payload.toYear !== payload.fromYear + 1) throw invalid('toYear must follow fromYear');
-  const profileIds = await targetProfileIds(payload.profileIds);
+  const profileIds = await targetProfileIds(payload.profileIds, authContext);
   const items = [];
   for (const profileId of profileIds) {
     const profile = await assertCanManageBalance(profileId, authContext);
@@ -1197,6 +1219,13 @@ async function refundRequest(requestId, payload, authContext = {}) {
 
 async function cancelRequest(requestId, payload, authContext = {}) {
   const request = await getRequestOrThrow(requestId);
+  if (authContext.actionRbac) {
+    if (isRequester(request, authContext)) {
+      if (!authPublic.canAction(authContext, 'HR_LEAVE:CANCEL_SELF', { scopeType: 'own' })) throw forbidden();
+    } else {
+      authContext = authPublic.projectAction(authContext, 'HR_LEAVE:CANCEL+HR_LEAVE:REFUND', [hrTimePermissions.LEAVE_APPROVE]);
+    }
+  }
   assertCanCancel(request, authContext);
   if (request.status === hrRequestStatuses.CANCELLED) {
     await recordLeaveAudit(request, authContext.accountId);

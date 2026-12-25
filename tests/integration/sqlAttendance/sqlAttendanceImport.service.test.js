@@ -43,6 +43,24 @@ test('does not advance either cursor field when HR reports a failed punch', asyn
   expect(repository.state.status).toBe('FAILED');
 });
 
+test.each(['SCHEDULE_UNRESOLVED', 'PROFILE_NOT_FOUND'])('reports %s as a retryable conflict without publishing employee codes', async (reason) => {
+  const repository = stateRepository();
+  const hrPort = {
+    importAttendancePunches: jest.fn(async ({ includeFailureDetails }) => ({
+      failed: 2,
+      failures: includeFailureDetails ? [{ employeeCode: 'J2501', reason }] : [],
+    })),
+  };
+  await expect(syncPage({}, { client: { fetchPage: async () => page }, repository, hrPort }))
+    .rejects.toMatchObject({
+      code: 'SQL_ATTENDANCE_PAGE_FAILED',
+      statusCode: 409,
+      details: { failed: 2, reasons: [reason] },
+    });
+  expect(repository.state).toMatchObject({ status: 'FAILED', lastSourceTimestamp: null, lastSourceEventId: null });
+  expect(repository.state.errorMessage).not.toContain('J2501');
+});
+
 test('advances timestamp and stable event id only after the whole page succeeds', async () => {
   const repository = stateRepository();
 

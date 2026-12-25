@@ -195,14 +195,14 @@ const roleCreateSchema = Joi.object({
   code: Joi.string().trim().min(2).max(80).required(),
   name: Joi.string().trim().min(1).max(120).required(),
   description: Joi.string().trim().max(240).allow(null, '').default(null),
-  permissionIds: Joi.array().items(objectIdSchema.required()).unique().default([]),
+  permissionIds: Joi.array().items(objectIdSchema).unique().default([]),
 });
 
 const roleUpdateSchema = Joi.object({
   code: Joi.string().trim().min(2).max(80),
   name: Joi.string().trim().min(1).max(120),
   description: Joi.string().trim().max(240).allow(null, ''),
-  permissionIds: Joi.array().items(objectIdSchema.required()).unique(),
+  permissionIds: Joi.array().items(objectIdSchema).unique(),
 }).min(1);
 
 const rolePermissionSchema = Joi.object({
@@ -213,8 +213,10 @@ const scopedRolePermissionSchema = Joi.object({
   scopeType: Joi.string().valid(...registryScopeTypes).required(),
   scopeId: objectIdSchema.required(),
   roleId: objectIdSchema.required(),
-  permissionIds: Joi.array().items(objectIdSchema.required()).unique().default([]),
+  permissionIds: Joi.array().items(objectIdSchema).unique().default([]),
 });
+
+const replaceScopedPermissionsSchema = scopedRolePermissionSchema.fork('permissionIds', field => field.required());
 
 const permissionCreateSchema = Joi.object({
   code: Joi.string().trim().min(2).max(80).required(),
@@ -227,7 +229,11 @@ const permissionUpdateSchema = Joi.object({
   name: Joi.string().trim().max(120).allow(null, ''),
   description: Joi.string().trim().max(240).allow(null, ''),
 }).min(1);
+const capabilities = Joi.array().items(Joi.string().valid(...require('../middlewares/actionPolicy').extensionCapabilities))
+  .unique().min(1);
+const extensionTokenCapabilitiesSchema = Joi.object({ capabilities: capabilities.required() }).required();
 const extensionTokenCreateSchema = Joi.object({
+  capabilities: capabilities.presence(process.env.ACTION_RBAC_ENABLED === 'true' ? 'required' : 'forbidden'),
   name: Joi.string().trim().min(1).max(120).required(),
   shopId: objectIdSchema.required(),
   environment: Joi.string().valid('local', 'development', 'production').required(),
@@ -296,8 +302,10 @@ module.exports = {
   roleUpdateSchema,
   rolePermissionSchema,
   scopedRolePermissionSchema,
+  replaceScopedPermissionsSchema,
   permissionCreateSchema,
   permissionUpdateSchema,
+  extensionTokenCapabilitiesSchema,
   extensionTokenCreateSchema,
   extensionTokenListSchema,
   extensionTokenIdSchema,

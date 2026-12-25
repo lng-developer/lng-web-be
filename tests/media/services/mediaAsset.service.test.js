@@ -24,6 +24,8 @@ jest.mock('https', () => ({
 }));
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  projectAction: require('../../../src/modules/auth/services/actionAccess.service').projectAction,
+  canAction: jest.fn(),
   personalSellerAccountId: require('../../../src/modules/auth/services/sellerAccess.service').personalSellerAccountId,
   canAccessScope: jest.fn(),
 }));
@@ -65,6 +67,15 @@ const {
 } = require('../../../src/shared/network/safeRemoteFetchStream');
 
 describe('mediaAsset.service', () => {
+  test('attachment requires the upload owner and a matching shop for private uploads', async () => {
+    const auth = { actionRbac: true, accountId: 'u1' };
+    const asset = { shopId: 'A', metadata: { uploadedBy: 'u1' } };
+    await expect(service.assertAttachableAsset(asset, 'A', auth)).resolves.toBeUndefined();
+    await expect(service.assertAttachableAsset(asset, 'B', auth)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(service.assertAttachableAsset(asset, 'A', { ...auth, accountId: 'u2' }))
+      .rejects.toMatchObject({ statusCode: 403 });
+  });
+
   test('Seller file download needs an owned task reference, not only global media read', async () => {
     const design = require('../../../src/modules/design/public');
     const asset = { _id: '660000000000000000000901', metadata: { source: 'DESIGN_SUBMISSION' } };
@@ -566,6 +577,32 @@ describe('mediaAsset.service', () => {
     }
   });
 
+  test.each(['MEDIA:READ', 'MEDIA:DOWNLOAD'])('checks %s and DESIGN:READ together on the approved PSD task', async (actionPolicy) => {
+    const design = require('../../../src/modules/design/public');
+    const asset = { _id: 'asset', assetPurpose: 'PSD_TEMPLATE', uploadStatus: 'READY' };
+    repository.findById.mockResolvedValue(asset);
+    const shop = (scopeId, permissions) => ({ scopeType: 'shop', scopeId, permissions });
+    const auth = { actionRbac: true, actionPolicy, accountId: 'reader',
+      scopes: [shop('a', [actionPolicy]), shop('b', ['DESIGN:READ'])] };
+    await expect(service.getAuthorizedAsset(asset._id, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(design.canReadApprovedPsdAsset).not.toHaveBeenCalled();
+
+    const grants = { ...auth, permissions: ['DESIGN:READ'] };
+    design.canReadApprovedPsdAsset.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    await expect(service.getAuthorizedAsset(asset._id, grants)).resolves.toEqual(asset);
+    expect(design.canReadApprovedPsdAsset).toHaveBeenCalledWith(asset._id, expect.objectContaining({
+      actionPolicy: actionPolicy + '+DESIGN:READ',
+      scopes: [shop('a', [actionPolicy, 'DESIGN:READ'])],
+    }));
+    await expect(service.getAuthorizedAsset(asset._id, grants)).rejects.toMatchObject({ statusCode: 403 });
+    for (const overrides of [{ ownerId: 'other' }, { shopId: 'b' }, { uploadStatus: 'PENDING' },
+      { assetPurpose: 'OTHER' }, { discardedAt: new Date() }, { isDiscarded: true }]) {
+      repository.findById.mockResolvedValueOnce({ ...asset, ...overrides });
+      await expect(service.getAuthorizedAsset(asset._id, grants)).rejects.toMatchObject({ statusCode: 403 });
+    }
+    expect(design.canReadApprovedPsdAsset).toHaveBeenCalledTimes(2);
+  });
+
   test('only delegates ready ownerless PSD templates to the approved design task check', async () => {
     const design = require('../../../src/modules/design/public');
     const asset = { _id: '660000000000000000000901', assetPurpose: 'PSD_TEMPLATE', uploadStatus: 'READY' };
@@ -881,6 +918,26 @@ describe('mediaAsset.service', () => {
     await service.findAssetIdsByOriginalFilename('master', 5001);
 
     expect(repository.findIdsByOriginalFilename).toHaveBeenCalledWith('master', 5001);
+  });
+
+  test('media list respects owner access, separate download permission and upload status', async () => {
+    const { toMediaAssetListDto } = require('../../../src/modules/media/dtos/mediaAsset.dto');
+    const ready = { _id: 'a', shopId: 'shop-a', ownerType: 'PRODUCTION_TASK', uploadStatus: 'READY' };
+    repository.list.mockResolvedValueOnce({ items: [
+      ready,
+      { ...ready, _id: 'b', shopId: 'shop-b' },
+      { ...ready, _id: 'c', uploadStatus: 'ABORTED' },
+      { ...ready, _id: 'd', ownerType: 'DESIGN_TASK' },
+    ] });
+    authPublic.canAction.mockImplementation((_, code, scope) =>
+      code !== 'DESIGN:READ' && !(code === 'MEDIA:DOWNLOAD' && scope?.scopeId === 'shop-b'));
+    const result = await service.listAssets({}, { actionRbac: true });
+    expect(toMediaAssetListDto(result).items).toMatchObject([
+      { canRead: true, canDownload: true, downloadUrl: '/api/media/assets/a/download' },
+      { canRead: true, canDownload: false, downloadUrl: null },
+      { canRead: true, canDownload: false, downloadUrl: null },
+      { canRead: false, canDownload: false, downloadUrl: null },
+    ]);
   });
 
   test('listAssets delegates validated query to repository', async () => {

@@ -66,8 +66,14 @@ function payloadHash(payload) {
 }
 
 function hasReadPermission(authContext = {}) {
-  const permissions = authContext.permissions || [];
-  return permissions.includes(shipmentPermissions.READ) || permissions.includes(shipmentPermissions.WRITE);
+  const match = (list = []) => list.includes(shipmentPermissions.READ) || list.includes(shipmentPermissions.WRITE);
+  if (match(authContext.permissions)) return true;
+  if (authContext.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && match(scope.permissions),
+    );
+  }
+  return false;
 }
 
 function scopedShopIds(authContext = {}) {

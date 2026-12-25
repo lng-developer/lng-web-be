@@ -6,28 +6,20 @@ const orderQueryService = require('../../../src/modules/order/services/orderQuer
 const orderOperationsService = require('../../../src/modules/order/services/orderOperations.service');
 const orderItemQuantityService = require('../../../src/modules/order/services/orderItemQuantity.service');
 const orderCaseService = require('../../../src/modules/order/services/orderCase.service');
-const orderItemRecheckService = require('../../../src/modules/order/services/orderItemRecheck.service');
 const orderReplacementService = require('../../../src/modules/order/services/orderReplacement.service');
 const orderItemCancelService = require('../../../src/modules/order/services/orderItemCancel.service');
-const customerExceptionService = require('../../../src/modules/order/services/customerException.service');
-const orderWorkbenchProjectionService = require('../../../src/modules/order/services/orderWorkbenchProjection.service');
-const orderAssignmentService = require('../../../src/modules/order/services/orderAssignment.service');
 const { toOrderDto } = require('../../../src/modules/order/dtos/order.dto');
 
 jest.mock('../../../src/modules/order/services/orderQuery.service');
 jest.mock('../../../src/modules/order/services/orderOperations.service');
 jest.mock('../../../src/modules/order/services/orderItemQuantity.service');
 jest.mock('../../../src/modules/order/services/orderCase.service');
-jest.mock('../../../src/modules/order/services/orderItemRecheck.service');
 jest.mock('../../../src/modules/order/services/orderReplacement.service');
 jest.mock('../../../src/modules/order/services/orderItemCancel.service');
-jest.mock('../../../src/modules/order/services/customerException.service');
-jest.mock('../../../src/modules/order/services/orderWorkbenchProjection.service');
-jest.mock('../../../src/modules/order/services/orderAssignment.service');
 
 jest.mock('../../../src/modules/auth/public', () => ({
   authenticate: (req, res, next) => {
-    req.auth = JSON.parse(req.headers['x-test-auth'] || '{"permissions":["ORDERS:READ","ORDERS:WRITE","ORDERS:ASSIGN","ORDERS:CASE_MANAGE","ORDERS:FULFILL"],"scopes":[]}');
+    req.auth = JSON.parse(req.headers['x-test-auth'] || '{"permissions":["ORDERS:READ","ORDERS:WRITE","ORDERS:CASE_MANAGE","ORDERS:FULFILL"],"scopes":[]}');
     req.id = 'workbench-request';
     req.authTimings = { authAccount: 5420, employeeProfile: 17 };
     next();
@@ -161,10 +153,24 @@ describe('order routes', () => {
     warnSpy.mockRestore();
   });
 
+  test('GET item readiness was removed', async () => {
+    const readiness = require('../../../src/modules/order/services/orderReadiness.service');
+    const check = jest.spyOn(readiness, 'getOrderItemReadiness').mockResolvedValue({ ready: true });
+    try {
+      const res = await request(createTestServer(), { method: 'GET', path: '/items/660000000000000000000401/readiness' });
+      expect(res.statusCode).toBe(404);
+      expect(check).not.toHaveBeenCalled();
+    } finally {
+      check.mockRestore();
+    }
+  });
+
   test('GET /workbench/details returns full workbench rows for the requested batch', async () => {
     const recordIds = ['660000000000000000000301', '660000000000000000000302'];
     orderQueryService.listOrderWorkbench.mockResolvedValue({
-      items: [{ order: { _id: recordIds[0], externalOrderId: '114-1' }, items: [] }],
+      items: [{ order: { _id: recordIds[0], externalOrderId: '114-1' }, items: [{
+        item: { _id: '660000000000000000000401' },
+      }] }],
       page: 1,
       limit: 2,
       total: 1,
@@ -177,7 +183,7 @@ describe('order routes', () => {
     });
 
     expect(response.statusCode).toBe(200);
-    expect(response.body.data.items).toMatchObject([{ order: { id: recordIds[0] }, items: [] }]);
+    expect(response.body.data.items).toMatchObject([{ order: { id: recordIds[0] }, items: [{ item: { id: '660000000000000000000401' } }] }]);
     expect(orderQueryService.listOrderWorkbench).toHaveBeenCalledWith(
       { recordIds, page: 1, limit: recordIds.length },
       expect.objectContaining({ permissions: ['ORDERS:READ'] }),
@@ -320,22 +326,14 @@ describe('order routes', () => {
     );
   });
 
-  test('POST /:orderId/workbench-projection/rebuild rebuilds from source data', async () => {
-    const orderId = '660000000000000000000301';
-    orderWorkbenchProjectionService.rebuildOrderWorkbenchProjection.mockResolvedValue({ orderId });
-
+  test.each([
+    ['PATCH', 'assigned-staff'],
+    ['POST', 'workbench-projection/rebuild'],
+  ])('does not expose the retired %s /:orderId/%s action', async (method, action) => {
     const response = await request(createTestServer(), {
-      method: 'POST',
-      path: `/${orderId}/workbench-projection/rebuild`,
+      method, path: '/660000000000000000000301/' + action,
     });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body.data).toEqual({ orderId });
-    expect(orderWorkbenchProjectionService.rebuildOrderWorkbenchProjection).toHaveBeenCalledWith(
-      orderId,
-      expect.objectContaining({ permissions: expect.arrayContaining(['ORDERS:READ']) }),
-      { source: 'HTTP_ORDER_WORKBENCH_REBUILD' },
-    );
+    expect(response.statusCode).toBe(404);
   });
 
   test('GET /header is removed', async () => {
@@ -467,36 +465,12 @@ describe('order routes', () => {
     expect(JSON.stringify(response.body)).not.toContain('importedAt');
   });
 
-  test('POST /items/:orderItemId/recheck returns item recheck result', async () => {
-    const orderItemId = '660000000000000000000401';
-    orderItemRecheckService.recheckOrderItem.mockResolvedValue({
-      orderItemId,
-      statusBefore: 'MAPPING_PENDING',
-      statusAfter: 'NEED_PRODUCTION',
-      steps: {
-        customization: { ok: true, status: 'PARSED' },
-        mapping: { ok: true, status: 'READY', planId: '660000000000000000000501' },
-        production: { ok: true, status: 'NEED_PRODUCTION', taskId: '660000000000000000000601' },
-        shipment: { ok: true, status: null },
-      },
-      blockingReasons: [],
-    });
-
+  test.each(['recheck', 'mark-fulfillment-ready'])('retired item action %s is unavailable even for fulfillment users', async (action) => {
     const response = await request(createTestServer(), {
-      method: 'POST',
-      path: `/items/${orderItemId}/recheck`,
+      method: 'POST', path: '/items/660000000000000000000401/' + action,
+      permissions: ['ORDERS:FULFILL', 'ORDERS:WRITE', 'ORDERS:MARK_READY'],
     });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body.data).toMatchObject({
-      orderItemId,
-      statusBefore: 'MAPPING_PENDING',
-      statusAfter: 'NEED_PRODUCTION',
-    });
-    expect(orderItemRecheckService.recheckOrderItem).toHaveBeenCalledWith(
-      orderItemId,
-      expect.objectContaining({ permissions: expect.arrayContaining(['ORDERS:READ']) }),
-    );
+    expect(response.statusCode).toBe(404);
   });
 
   test('does not expose an Order route that creates PSD tasks', async () => {
@@ -746,84 +720,34 @@ describe('order routes', () => {
     expect(orderCaseService.addOrderCaseComment).toHaveBeenCalledWith(caseId, { body: 'Buyer confirmed' }, expect.any(Object));
   });
 
-  test('GET /customer-exceptions returns live exception queue', async () => {
-    customerExceptionService.listCustomerExceptions.mockResolvedValue({
-      items: [{
-        orderId: '660000000000000000000301',
-        orderItemId: '660000000000000000000401',
-        reason: 'CUSTOMIZATION_NOT_READY',
-        caseType: 'CUSTOMIZATION',
-        status: 'MISSING',
-      }],
-      paginationUnit: 'ORDERS',
-      orderPagination: { total: 1, page: 1, limit: 20 },
-    });
-
-    const response = await request(createTestServer(), {
-      method: 'GET',
-      path: '/customer-exceptions?caseType=CUSTOMIZATION&reason=CUSTOMIZATION_NOT_READY',
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body.data.items[0]).toMatchObject({
-      reason: 'CUSTOMIZATION_NOT_READY',
-      caseType: 'CUSTOMIZATION',
-    });
-    expect(response.body.data).toMatchObject({
-      paginationUnit: 'ORDERS',
-      orderPagination: { total: 1, page: 1, limit: 20 },
-    });
-    expect(response.body.data).not.toHaveProperty('total');
-    expect(response.body.data).not.toHaveProperty('page');
-    expect(response.body.data).not.toHaveProperty('limit');
-    expect(customerExceptionService.listCustomerExceptions).toHaveBeenCalledWith(
-      expect.objectContaining({
-        caseType: 'CUSTOMIZATION',
-        reason: 'CUSTOMIZATION_NOT_READY',
-      }),
-      expect.any(Object),
-    );
-  });
-
-  test('keeps case management and assignment out of the basic sales role', async () => {
-    const orderId = '660000000000000000000301';
+  test('keeps case management and fulfillment out of the basic sales role', async () => {
     const orderItemId = '660000000000000000000401';
     const caseId = '660000000000000000000701';
 
     const resolveCase = await request(createTestServer(), {
       method: 'POST', path: `/cases/${caseId}/resolve`, body: { resolutionNote: 'Done' }, permissions: ['ORDERS:READ', 'ORDERS:WRITE'],
     });
-    const assignStaff = await request(createTestServer(), {
-      method: 'PATCH', path: `/${orderId}/assigned-staff`, body: { assignedStaffIds: ['660000000000000000000901'] }, permissions: ['ORDERS:READ', 'ORDERS:WRITE'],
-    });
     const fulfill = await request(createTestServer(), {
-      method: 'POST', path: `/${orderId}/workbench-projection/rebuild`, permissions: ['ORDERS:READ', 'ORDERS:WRITE'],
+      method: 'POST', path: `/items/${orderItemId}/vendor-rematch-recovery`, permissions: ['ORDERS:READ', 'ORDERS:WRITE'],
     });
     const requestPsd = await request(createTestServer(), {
       method: 'POST', path: `/items/${orderItemId}/design-tasks/psd-template`, body: { note: 'Need PSD' }, permissions: ['ORDERS:READ'],
     });
 
     expect(resolveCase.statusCode).toBe(403);
-    expect(assignStaff.statusCode).toBe(403);
     expect(fulfill.statusCode).toBe(403);
     expect(requestPsd.statusCode).toBe(404);
   });
 
-  test('allows sales leaders to resolve cases and assign staff', async () => {
-    const orderId = '660000000000000000000301';
+  test('allows sales leaders to resolve cases', async () => {
     const caseId = '660000000000000000000701';
     orderCaseService.resolveOrderCase.mockResolvedValue({ id: caseId, status: 'RESOLVED' });
-    orderAssignmentService.assignStaff.mockResolvedValue({ _id: orderId, assignedStaffIds: [] });
-    const permissions = ['ORDERS:READ', 'ORDERS:WRITE', 'ORDERS:ASSIGN', 'ORDERS:CASE_MANAGE'];
+    const permissions = ['ORDERS:READ', 'ORDERS:WRITE', 'ORDERS:CASE_MANAGE'];
 
     const resolveCase = await request(createTestServer(), {
       method: 'POST', path: `/cases/${caseId}/resolve`, body: { resolutionNote: 'Done' }, permissions,
     });
-    const assignStaff = await request(createTestServer(), {
-      method: 'PATCH', path: `/${orderId}/assigned-staff`, body: { assignedStaffIds: ['660000000000000000000901'] }, permissions,
-    });
 
     expect(resolveCase.statusCode).toBe(200);
-    expect(assignStaff.statusCode).toBe(200);
   });
 });

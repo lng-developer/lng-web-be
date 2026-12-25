@@ -1,7 +1,6 @@
 jest.mock('../../../src/modules/order/public', () => ({
   findById: jest.fn(),
   findItemById: jest.fn(),
-  listItems: jest.fn(),
   listItemsByOrder: jest.fn(),
   appendTimeline: jest.fn(),
   markFulfillmentReady: jest.fn(),
@@ -74,8 +73,6 @@ jest.mock('../../../src/modules/mapping/repositories/fulfillmentPlan.repository'
   listByOrder: jest.fn(),
   updateSnapshot: jest.fn(),
   listBlockedByListingAndProductType: jest.fn(),
-  listUnmatched: jest.fn(),
-  summarize: jest.fn(),
   upsertActiveByOrderItem: jest.fn(),
   upsertByOrderItem: jest.fn(),
 }));
@@ -375,10 +372,6 @@ describe('fulfillmentPlan.service', () => {
     jest.clearAllMocks();
     vendorPublic.filterAvailableVendorCostCenters.mockImplementation(async (_vendor, rows) => rows);
     orderPublic.findItemById.mockResolvedValue(item);
-    orderPublic.listItems.mockResolvedValue({
-      items: [item],
-      pagination: { total: 1, page: 1, limit: 50 },
-    });
     orderPublic.listItemsByOrder.mockResolvedValue([item]);
     orderPublic.updateItemListingId.mockResolvedValue({ _id: orderItemId, listingId });
     orderPublic.refreshFulfillmentStatusesForOrder = jest.fn().mockResolvedValue({ _id: orderId });
@@ -438,8 +431,6 @@ describe('fulfillmentPlan.service', () => {
     repository.findByOrderItem.mockResolvedValue(null);
     repository.listByOrderItemIds.mockResolvedValue([]);
     repository.listBlockedByListingAndProductType.mockResolvedValue([]);
-    repository.listUnmatched.mockResolvedValue({ items: [], pagination: { total: 0, page: 1, limit: 20 } });
-    repository.summarize.mockResolvedValue({ total: 0, byStatus: {}, bySelectionMode: {}, byBlockingReason: {} });
     repository.upsertByOrderItem.mockImplementation(async (_orderItemId, payload) => ({
       _id: '660000000000000000006001',
       orderItemId,
@@ -483,92 +474,6 @@ describe('fulfillmentPlan.service', () => {
       valueAliases: { items: [], pagination: { total: 3, page: 1, limit: 20 } },
     });
     mappingRuleService.listVendorRoutingRules.mockResolvedValue({ items: [], pagination: { total: 4, page: 1, limit: 20 } });
-  });
-
-  test('unmatched queue reads the persisted paginated read model without scanning order items', async () => {
-    repository.listUnmatched.mockResolvedValueOnce({
-      items: [{
-        orderItemId,
-        snapshot: { orderItem: { id: orderItemId, externalOrderId: 'AMZ-1001', sku: item.sku, title: item.title } },
-        blockingReasons: ['LISTING_NOT_FOUND'],
-      }],
-      pagination: { total: 1, page: 2, limit: 10 },
-    });
-
-    const result = await service.listUnmatchedOrderItems({
-      blocker: 'LISTING_NOT_FOUND', page: 2, limit: 10,
-    }, { permissions: ['MAPPING:READ'] });
-
-    expect(result).toMatchObject({
-      items: [{ orderItemId, sku: item.sku, blockedStage: 'PRODUCT_MAPPING' }],
-      total: 1,
-      page: 2,
-      limit: 10,
-      pagination: { total: 1, page: 2, limit: 10 },
-      timing: { repositoryMs: expect.any(Number) },
-    });
-    expect(orderPublic.listItems).not.toHaveBeenCalled();
-  });
-
-  test('unmatched queue uses the same blocker groups as the pipeline stages', async () => {
-    await service.listUnmatchedOrderItems({ stage: 'PRODUCT_MAPPING' }, { permissions: ['MAPPING:READ'] });
-    await service.listUnmatchedOrderItems({ stage: 'VALUE_ALIASES' }, { permissions: ['MAPPING:READ'] });
-    await service.listUnmatchedOrderItems({ stage: 'VENDOR_ROUTING' }, { permissions: ['MAPPING:READ'] });
-
-    expect(repository.listUnmatched).toHaveBeenNthCalledWith(1, expect.objectContaining({
-      blockers: ['LISTING_NOT_FOUND', 'LISTING_VARIANT_NOT_FOUND', 'LISTING_CONFIGURATION_REQUIRED', 'SKU_CONFIG_AMBIGUOUS'],
-    }));
-    expect(repository.listUnmatched).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      blockers: ['NO_VENDOR_COST_CENTER_CANDIDATE'],
-    }));
-    expect(repository.listUnmatched).toHaveBeenNthCalledWith(3, expect.objectContaining({
-      blockers: ['NO_VENDOR_PRODUCT_CANDIDATE'],
-    }));
-  });
-
-  test('summary maps exact persisted blocker counts without scanning order items', async () => {
-    repository.summarize.mockResolvedValueOnce({
-      total: 9,
-      byStatus: { READY: 5, CONFIRMED: 1, BLOCKED: 3 },
-      bySelectionMode: { AUTO: 4, MANUAL: 2 },
-      byBlockingReason: {
-        LISTING_NOT_FOUND: 2,
-        CUSTOMIZATION_NOT_READY: 1,
-        NO_VENDOR_PRODUCT_CANDIDATE: 1,
-        NO_VENDOR_COST_CENTER_CANDIDATE: 2,
-        SKU_CONFIG_AMBIGUOUS: 1,
-      },
-      byStage: {
-        PRODUCT_MAPPING: 3,
-        INPUT_SEMANTICS: 1,
-        VALUE_ALIASES: 2,
-        VENDOR_ROUTING: 1,
-      },
-    });
-
-    const result = await service.summarizeMapping({ shopId }, { permissions: ['MAPPING:READ'] });
-
-    expect(result).toEqual({
-      readyPlanCount: 5,
-      confirmedPlanCount: 1,
-      totalPlanCount: 9,
-      blockedSampleCount: 3,
-      missingSkuConfigCount: 2,
-      missingSemanticRuleCount: 1,
-      missingVendorProductCount: 1,
-      missingVendorCostCenterCount: 2,
-      ambiguousSkuConfigCount: 1,
-      stageCounts: {
-        SKU_CLEANUP: 0,
-        PRODUCT_MAPPING: 3,
-        INPUT_SEMANTICS: 1,
-        VALUE_ALIASES: 2,
-        VENDOR_ROUTING: 1,
-      },
-      byStatus: { READY: 5, CONFIRMED: 1, BLOCKED: 3 },
-      bySelectionMode: { AUTO: 4, MANUAL: 2 },
-    });
-    expect(orderPublic.listItems).not.toHaveBeenCalled();
   });
 
   test('recheck returns READY plan when auto match exists', async () => {
@@ -1079,76 +984,6 @@ describe('fulfillmentPlan.service', () => {
       'SKU_CONFIG_AMBIGUOUS',
       'LISTING_CONFIGURATION_REQUIRED',
     ]));
-  });
-
-  test('batch recheck caps limit and skips existing READY plan', async () => {
-    repository.findByOrderItem.mockResolvedValueOnce({
-      _id: '660000000000000000006001',
-      orderItemId,
-      status: 'READY',
-      vendorProductId,
-      vendorCostCenterId: costCenterId,
-      snapshot: {},
-      blockingReasons: [],
-    });
-
-    const result = await service.recheckUnmatchedFulfillmentPlans({
-      shopId,
-      limit: 500,
-    }, { permissions: ['MAPPING:WRITE'] });
-
-    expect(orderPublic.listItems).toHaveBeenCalledWith(expect.objectContaining({
-      shopId,
-      limit: 100,
-    }));
-    expect(result).toMatchObject({
-      checked: 1,
-      resolved: 0,
-      blocked: 0,
-      skippedExisting: 1,
-    });
-    expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ source: 'MAPPING' }));
-    expect(result.items[0]).toMatchObject({
-      orderItemId,
-      status: 'SKIPPED_EXISTING',
-    });
-  });
-
-  test('batch recheck defaults to ten items', async () => {
-    await service.recheckUnmatchedFulfillmentPlans({ shopId }, { permissions: ['MAPPING:WRITE'] });
-
-    expect(orderPublic.listItems).toHaveBeenCalledWith(expect.objectContaining({ shopId, limit: 10 }));
-  });
-
-  test('batch recheck creates production and updates order status once', async () => {
-    const result = await service.recheckUnmatchedFulfillmentPlans({ shopId }, { permissions: ['MAPPING:WRITE'] });
-
-    expect(result).toMatchObject({ checked: 1, resolved: 1 });
-    expect(orderPublic.markFulfillmentReady).toHaveBeenCalledWith(orderItemId);
-    expect(productionPublic.createOrRecheckTaskForOrderItem).toHaveBeenCalledWith(orderItemId, expect.objectContaining({ system: true, source: 'MAPPING' }));
-    expect(orderPublic.updateCostCenterStatusForOrder).toHaveBeenCalledTimes(1);
-    expect(orderPublic.updateCostCenterStatusForOrder).toHaveBeenCalledWith(orderId);
-    expect(orderPublic.updatePsdStatusForOrder).toHaveBeenCalledTimes(1);
-    expect(orderPublic.updatePsdStatusForOrder).toHaveBeenCalledWith(orderId);
-  });
-
-  test('batch keeps unmatched items out of production', async () => {
-    vendorPublic.listActiveVendorCostCenterMatchProbesByProductIds.mockResolvedValue([]);
-    const result = await service.recheckUnmatchedFulfillmentPlans({ shopId }, { permissions: ['MAPPING:WRITE'] });
-    expect(result).toMatchObject({ resolved: 0, blocked: 1 });
-    expect(productionPublic.createOrRecheckTaskForOrderItem).not.toHaveBeenCalled();
-  });
-
-  test('batch queues production without releasing incomplete customization', async () => {
-    const queue = require('../../../src/modules/mapping/services/fulfillmentSideEffectQueue.service');
-    const enqueue = jest.spyOn(queue, 'enqueueFulfillmentSideEffects').mockResolvedValue({ queued: true });
-    customizationPublic.assertCustomizationReady.mockRejectedValue(new Error('missing photo asset'));
-    try {
-      await service.recheckUnmatchedFulfillmentPlans({ shopId }, { permissions: ['MAPPING:WRITE'] });
-      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ orderItemId, orderId, triggerProduction: true, markReady: false }));
-      expect(productionPublic.createOrRecheckTaskForOrderItem).not.toHaveBeenCalled();
-      expect(orderPublic.markFulfillmentReady).not.toHaveBeenCalled();
-    } finally { enqueue.mockRestore(); }
   });
 
   test.each(['READY', 'BLOCKED'])('durable %s mapping leaves order projections to workers during queue outage', async (status) => {

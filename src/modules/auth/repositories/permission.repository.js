@@ -32,12 +32,14 @@ async function listByCodes(codes = []) {
   return Permission.find({ code: { $in: codes } }).select('code').lean();
 }
 
-async function list({ search, page = 1, limit = 100 } = {}) {
+async function list({ search, codes, page = 1, limit = 100 } = {}) {
   const filter = {};
 
   const searchRegex = buildPrefixRegex(normalizeSearchTerm(search).toUpperCase());
 
-  if (searchRegex) {
+  if (Array.isArray(codes)) {
+    filter.code = searchRegex ? { $in: codes, $regex: searchRegex } : { $in: codes };
+  } else if (searchRegex) {
     filter.code = searchRegex;
   }
 

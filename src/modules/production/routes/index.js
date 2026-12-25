@@ -34,7 +34,6 @@ const requireProductionRead = authPublic.authorizeAnyPermission(
   'DESIGN:REVIEW',
 );
 const requireProductionWrite = authPublic.authorizeAnyPermission('PRODUCTION:WRITE');
-const requireScaleAssign = authPublic.authorizeAnyPermission('PRODUCTION:WRITE', 'PRODUCTION:SCALE_ASSIGN');
 const requireDesignAssign = authPublic.authorizeAnyPermission('PRODUCTION:WRITE', 'DESIGN:REVIEW');
 const requireDesignWork = authPublic.authorizeAnyPermission('PRODUCTION:WRITE', 'DESIGN:WORK');
 const requireScaleWork = authPublic.authorizeAnyPermission('PRODUCTION:WRITE', 'PRODUCTION:SCALE_WORK', 'DESIGN:WORK');
@@ -72,25 +71,11 @@ router.get(
   asyncHandler(controller.getScaleAssignees),
 );
 
-router.get(
-  '/tasks/cs-assignees',
-  authPublic.authenticate,
-  requireProductionRead,
-  asyncHandler(controller.getCsAssignees),
-);
-
 router.patch(
   '/tasks/bulk-assign',
   authPublic.authenticate,
   requireDesignAssign,
   asyncHandler(controller.bulkAssignDesignTasks),
-);
-
-router.patch(
-  '/tasks/bulk-assign-cs',
-  authPublic.authenticate,
-  requireScaleAssign,
-  asyncHandler(controller.bulkAssignCsTasks),
 );
 
 router.post(
@@ -136,13 +121,6 @@ router.patch(
 );
 
 router.patch(
-  '/tasks/:taskId/assign-cs',
-  authPublic.authenticate,
-  requireScaleAssign,
-  asyncHandler(controller.assignCsTask),
-);
-
-router.patch(
   '/tasks/:taskId/claim',
   authPublic.authenticate,
   requireDesignWork,
@@ -154,20 +132,6 @@ router.patch(
   authPublic.authenticate,
   requireProductionWrite,
   asyncHandler(controller.updateDesignNote),
-);
-
-router.patch(
-  '/tasks/:taskId/cs-note',
-  authPublic.authenticate,
-  requireProductionWrite,
-  asyncHandler(controller.updateCsNote),
-);
-
-router.patch(
-  '/tasks/:taskId/cs-status',
-  authPublic.authenticate,
-  requireProductionWrite,
-  asyncHandler(controller.updateCsStatus),
 );
 
 router.get(

@@ -68,8 +68,14 @@ function conflict(message, details) {
 }
 
 function hasGlobalPermission(authContext = {}, permission) {
-  const permissions = authContext.permissions || [];
-  return permissions.includes(permission) || (permission === MAPPING_READ && permissions.includes(MAPPING_WRITE));
+  const match = (list = []) => list.includes(permission) || (permission === MAPPING_READ && list.includes(MAPPING_WRITE));
+  if (match(authContext.permissions)) return true;
+  if (authContext.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && match(scope.permissions),
+    );
+  }
+  return false;
 }
 
 function getScopedShopIds(authContext = {}, permission) {
@@ -418,16 +424,25 @@ async function listNormalizationRuleGroups(query = {}, authContext = {}) {
   };
 }
 
+function assertNormalizationKind(rule, authContext) {
+  if (!authContext.actionRbac) return;
+  const resource = authContext.actionPolicy?.split(':')[0];
+  if (resource === 'SEMANTIC_RULES' && rule.matchTarget !== 'LABEL') throw forbidden();
+  if (resource === 'VALUE_ALIASES' && (rule.matchTarget !== 'VALUE' || !rule.normalizedValue)) throw forbidden();
+}
+
 async function getNormalizationRule(ruleId, authContext = {}) {
   assertValidObjectId(ruleId, 'ruleId');
   const rule = await normalizationRepository.findById(ruleId);
   if (!rule) throw notFound('Normalization rule not found');
+  assertNormalizationKind(rule, authContext);
   if (rule.shopId) assertCanAccessShop(rule.shopId, MAPPING_READ, authContext);
   return toNormalizationRuleDto(rule);
 }
 
 async function createNormalizationRule(payload, authContext = {}) {
   const normalized = normalizeRulePayload(payload, { defaults: true });
+  assertNormalizationKind(normalized, authContext);
   assertRuleWriteAccess(normalized.shopId, authContext);
   const created = await withTransaction(async (session) => {
     const rule = await normalizationRepository.create(normalized, { session });
@@ -458,6 +473,8 @@ async function updateNormalizationRule(ruleId, patch, authContext = {}) {
   const updated = await withTransaction(async (session) => {
     const existing = await normalizationRepository.findById(ruleId, { session });
     if (!existing) throw notFound('Normalization rule not found');
+    assertNormalizationKind(existing, authContext);
+    assertNormalizationKind({ ...existing, ...updatePatch }, authContext);
     assertRuleWriteAccess(existing.shopId, authContext);
     const rule = await normalizationRepository.update(ruleId, updatePatch, { session });
     await recordRuleAudit('normalization', ruleId, auditEventForChange('normalization', existing, rule), existing, rule, authContext, session);
@@ -545,6 +562,16 @@ async function reorderVendorRoutingRules(payload = {}, authContext = {}) {
     for (const rank of ranks) {
       await assertActiveVendor(rank.vendorId);
       const before = await routingRepository.findForScopeVendor(scope, rank.vendorId, { session });
+      if (rank.ruleId && (rank.ruleId !== toId(before) || before?.status !== recordStatuses.ACTIVE)) {
+        throw validationError('Routing rule has changed. Refresh and try again.', { field: 'vendorRanks' });
+      }
+      if (authContext.actionRbac && before?.status !== recordStatuses.ACTIVE) {
+        const permission = before ? 'VENDOR_ROUTING_RULES:UPDATE' : 'VENDOR_ROUTING_RULES:CREATE';
+        const target = scope.shopId
+          ? { scopeType: SHOP_SCOPE_TYPE, scopeId: scope.shopId }
+          : { scopeType: 'global' };
+        if (!authPublic.canAction(authContext, permission, target)) throw forbidden();
+      }
       const rule = await routingRepository.upsertForScope(scope, {
         vendorId: rank.vendorId,
         priority: rank.priority,
@@ -564,7 +591,7 @@ async function reorderVendorRoutingRules(payload = {}, authContext = {}) {
     return updated;
   });
   return {
-    items: items.sort((a, b) => (a.priority || 100) - (b.priority || 100)).map(toVendorRoutingRuleDto),
+    items: items.sort((a, b) => (a.priority ?? 100) - (b.priority ?? 100)).map(toVendorRoutingRuleDto),
   };
 }
 

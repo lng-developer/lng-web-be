@@ -119,6 +119,11 @@ async function listShops(query = {}, authContext = {}) {
   const shopIds = getScopedReadableShopIds(authContext);
 
   if (shopIds.length === 0) {
+    if (authContext?.actionRbac
+      && (authPublic.canAction(authContext, 'SHOPS:LOOKUP') || authPublic.canAction(authContext, 'SHOPS:LIST'))) {
+      const result = await shopRepository.list(query);
+      return toPaginatedResponse(result, toShopDto);
+    }
     return emptyPaginatedShopResult(query);
   }
 

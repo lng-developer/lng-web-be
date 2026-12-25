@@ -1,17 +1,13 @@
 const httpStatus = require('../../../shared/constants/httpStatus');
-const { performance } = require('node:perf_hooks');
 const config = require('../../../config');
 const service = require('../services/fulfillmentPlan.service');
 const {
   manualProductSearchSchema,
-  recheckUnmatchedSchema,
   manualVendorProductOptionsSchema,
   manualVendorProductsSchema,
   manualVendorSearchSchema,
   searchVendorCandidatesSchema,
   selectFulfillmentPlanSchema,
-  summaryQuerySchema,
-  unmatchedOrderItemsQuerySchema,
 } = require('../validators/fulfillmentPlan.validator');
 const { assertValid } = require('./requestValidation');
 
@@ -25,45 +21,10 @@ async function previewFulfillmentPlan(req, res) {
   });
 }
 
-async function resolveFulfillmentPlan(req, res) {
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.resolveFulfillmentPlan(req.params.orderItemId, req.body || {}, req.auth),
-  });
-}
-
 async function recheckFulfillmentPlan(req, res) {
   res.status(httpStatus.ACCEPTED).json({
     success: true,
     data: await require('../../order/public').requestRecheckJob(req.params.orderItemId, 'MAPPING', req.auth),
-  });
-}
-
-async function recheckUnmatchedFulfillmentPlans(req, res) {
-  const payload = assertValid(recheckUnmatchedSchema, req.body || {});
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.recheckUnmatchedFulfillmentPlans(payload, req.auth),
-  });
-}
-
-async function summarizeMapping(req, res) {
-  const query = assertValid(summaryQuerySchema, req.query || {});
-  res.status(httpStatus.OK).json({
-    success: true,
-    data: await service.summarizeMapping(query, req.auth),
-  });
-}
-
-async function listUnmatchedOrderItems(req, res) {
-  const query = assertValid(unmatchedOrderItemsQuerySchema, req.query || {});
-  const startedAt = performance.now();
-  const data = await service.listUnmatchedOrderItems(query, req.auth);
-  const appMs = Math.round(performance.now() - startedAt);
-  res.set('Server-Timing', `app;dur=${appMs}, mongo;dur=${data.timing?.repositoryMs || 0}`);
-  res.status(httpStatus.OK).json({
-    success: true,
-    data,
   });
 }
 
@@ -131,15 +92,11 @@ async function getFulfillmentPlanForOrderItem(req, res) {
 module.exports = {
   searchManualVendorProducts,
   getFulfillmentPlanForOrderItem,
-  listUnmatchedOrderItems,
   searchManualVendors,
   listManualVendorProducts,
   getManualVendorProductOptions,
   previewFulfillmentPlan,
   recheckFulfillmentPlan,
-  recheckUnmatchedFulfillmentPlans,
-  resolveFulfillmentPlan,
   searchVendorCandidates,
   selectFulfillmentPlan,
-  summarizeMapping,
 };

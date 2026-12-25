@@ -40,10 +40,29 @@ function buildCaseInsensitiveContainsRegex(value) {
   return new RegExp(escapeRegex(normalizedValue), 'i');
 }
 
+function buildCodePrefixRegex(codes = []) {
+  const escaped = [...new Set(
+    (codes || []).map((code) => escapeRegex(String(code || '').trim())).filter(Boolean),
+  )];
+  if (!escaped.length) return null;
+  return new RegExp(`^(?:${escaped.join('|')})(?:-|$)`, 'i');
+}
+
+function matchesCodePrefix(value, codes = []) {
+  const upper = String(value || '').trim().toUpperCase();
+  if (!upper || !codes?.length) return false;
+  return codes.some((code) => {
+    const prefix = String(code || '').trim().toUpperCase();
+    return Boolean(prefix) && (upper === prefix || upper.startsWith(`${prefix}-`));
+  });
+}
+
 module.exports = {
   normalizeSearchTerm,
   escapeRegex,
   buildPrefixRegex,
   buildCaseInsensitivePrefixRegex,
   buildCaseInsensitiveContainsRegex,
+  buildCodePrefixRegex,
+  matchesCodePrefix,
 };

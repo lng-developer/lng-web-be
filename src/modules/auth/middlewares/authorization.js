@@ -2,6 +2,7 @@ const AppError = require('../../../shared/errors/appError');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const { roleCodes } = require('../constants/auth.constants');
+const { expandCapabilityCodes } = require('../constants/rbacCapabilities');
 
 function normalizeValues(values) {
   return values.map((value) => String(value).toUpperCase());
@@ -95,13 +96,16 @@ function canAccessScope(authContext, permission, scope) {
   }
 
   const requiredPermission = normalizePermission(permission);
-  const globalPermissions = authContext.permissions || [];
+  const globalPermissions = expandCapabilityCodes(authContext.permissions || []);
 
   if (globalPermissions.includes(requiredPermission)) {
     return true;
   }
 
   const requiredScope = normalizeScope(scope);
+  const requiredTypeLower = String(requiredScope.scopeType || '').toLowerCase();
+  const allowOrgFallback = (Boolean(authContext.actionRbac) || process.env.ACTION_RBAC_ENABLED === 'true')
+    && (requiredTypeLower === 'shop' || requiredTypeLower === 'vendor');
   const scopes = authContext.scopes || [];
 
   return scopes.some((grantedScope) => {
@@ -109,8 +113,16 @@ function canAccessScope(authContext, permission, scope) {
       return false;
     }
 
-    const grantedPermissions = grantedScope.permissions || [];
-    return scopeMatches(grantedScope, requiredScope) && grantedPermissions.includes(requiredPermission);
+    const grantedPermissions = expandCapabilityCodes(grantedScope.permissions || []);
+    if (!grantedPermissions.includes(requiredPermission)) {
+      return false;
+    }
+
+    if (scopeMatches(grantedScope, requiredScope)) {
+      return true;
+    }
+
+    return allowOrgFallback && ['own', 'team', 'department'].includes(String(grantedScope.scopeType || '').toLowerCase());
   });
 }
 
@@ -118,7 +130,8 @@ function authorizePermissions(...requiredPermissions) {
   const normalizedPermissions = normalizeValues(requiredPermissions);
 
   const middleware = function authorizePermissionsMiddleware(req, res, next) {
-    const grantedPermissions = req.auth ? req.auth.permissions || [] : [];
+    const scopedRoute = req.auth?.actionRbac && /^(EXTENSION_TOKENS:|TEAMS:(CREATE|UPDATE)$)/.test(req.auth.actionPolicy);
+    const grantedPermissions = scopedRoute ? getGrantedPermissions(req.auth) : req.auth?.permissions || [];
     const hasAllPermissions = isSuperAdmin(req.auth)
       || normalizedPermissions.every((permission) => grantedPermissions.includes(permission));
 
@@ -179,7 +192,7 @@ function authorizeAnyGlobalPermission(...candidatePermissions) {
     const grantedPermissions = [
       ...(req.auth?.permissions || []),
       ...((req.auth?.scopes || [])
-        .filter((scope) => String(scope.scopeType || '').toLowerCase() !== 'team')
+        .filter((scope) => req.auth.actionRbac || String(scope.scopeType || '').toLowerCase() !== 'team')
         .filter(isScopeActive)
         .flatMap((scope) => scope.permissions || [])),
     ];

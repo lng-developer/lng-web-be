@@ -389,7 +389,10 @@ describe('media routes', () => {
     const response = await request(createServer(), { method: 'GET', path: '/assets?q=' });
 
     expect(response.statusCode).toBe(200);
-    expect(mediaAssetService.listAssets).toHaveBeenCalledWith(expect.objectContaining({ page: 1, limit: 20 }));
+    expect(mediaAssetService.listAssets).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, limit: 20 }),
+      expect.objectContaining({ accountId: '660000000000000000000901', permissions: ['MEDIA:READ'] }),
+    );
     expect(response.body.data.items[0]).toEqual(expect.objectContaining({
       originalFilename: 'scaled.png',
       ownerType: 'ORDER_ITEM',

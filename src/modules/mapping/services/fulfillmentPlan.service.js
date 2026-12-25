@@ -1,5 +1,4 @@
 const AppError = require('../../../shared/errors/appError');
-const { performance } = require('node:perf_hooks');
 const mongoose = require('mongoose');
 const config = require('../../../config');
 const errorCodes = require('../../../shared/constants/errorCodes');
@@ -23,7 +22,6 @@ const {
   fulfillmentBlockingReasons,
   fulfillmentCheckStatuses,
   fulfillmentPlanSelectionModes,
-  fulfillmentPipelineStageBlockers,
   fulfillmentPlanStatuses,
   fulfillmentTimelineEvents,
   fulfillmentTimelineSources,
@@ -70,8 +68,6 @@ const PRIORITY_NEGATIVE_VALUE_PATTERNS = Object.freeze([
   /\bNOT\s+NEED\b/,
   /\bDONT\s+NEED\b/,
 ]);
-const RECHECK_BATCH_DEFAULT_LIMIT = 10;
-const RECHECK_BATCH_MAX_LIMIT = 100;
 
 function appError(message, statusCode, code, details) {
   return new AppError(message, statusCode, true, code, details);
@@ -125,18 +121,14 @@ function conflict(message, details) {
 
 function hasGlobalPermission(authContext = {}, permission) {
   if (authContext.system) return true;
-  const permissions = authContext.permissions || [];
-  return permissions.includes(permission) || (permission === MAPPING_READ && permissions.includes(MAPPING_WRITE));
-}
-
-function getScopedShopIds(authContext = {}, permission) {
-  return [...new Set((authContext.scopes || [])
-    .filter((scope) => (
-      scope.scopeType === SHOP_SCOPE_TYPE
-      && scope.scopeId
-      && (scope.permissions || []).includes(permission)
-    ))
-    .map((scope) => String(scope.scopeId)))];
+  const match = (list = []) => list.includes(permission) || (permission === MAPPING_READ && list.includes(MAPPING_WRITE));
+  if (match(authContext.permissions)) return true;
+  if (authContext.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && match(scope.permissions),
+    );
+  }
+  return false;
 }
 
 function assertCanAccessShop(shopId, permission, authContext) {
@@ -148,41 +140,6 @@ function assertCanAccessShop(shopId, permission, authContext) {
 
 function isReadyPlan(plan) {
   return plan && [fulfillmentPlanStatuses.READY, fulfillmentPlanStatuses.CONFIRMED].includes(plan.status);
-}
-
-function recommendedFixTypes(blockingReasons = []) {
-  const fixes = new Set();
-  blockingReasons.forEach((reason) => {
-    if ([
-      fulfillmentBlockingReasons.SKU_CONFIG_AMBIGUOUS,
-      fulfillmentBlockingReasons.LISTING_NOT_FOUND,
-      fulfillmentBlockingReasons.LISTING_VARIANT_NOT_FOUND,
-      fulfillmentBlockingReasons.LISTING_CONFIGURATION_REQUIRED,
-    ].includes(reason)) {
-      fixes.add('SKU_CONFIG');
-    }
-    if (['TEMPLATE_REQUIRED_INPUT_MISSING', fulfillmentBlockingReasons.CUSTOMIZATION_NOT_READY].includes(reason)) {
-      fixes.add('SEMANTIC_RULE');
-    }
-    if (reason === fulfillmentBlockingReasons.NO_VENDOR_PRODUCT_CANDIDATE) fixes.add('VENDOR_PRODUCT');
-    if (reason === fulfillmentBlockingReasons.NO_VENDOR_COST_CENTER_CANDIDATE) {
-      fixes.add('VALUE_ALIAS');
-      fixes.add('VENDOR_COST_CENTER');
-    }
-    if (reason === 'SELECTED_OPTION_OUT_OF_STOCK') fixes.add('CUSTOMIZATION_REVIEW');
-  });
-  return [...fixes];
-}
-
-function blockedStageFor(blockingReasons = []) {
-  const fixType = recommendedFixTypes(blockingReasons)[0];
-  return {
-    SKU_CONFIG: 'PRODUCT_MAPPING',
-    SEMANTIC_RULE: 'INPUT_SEMANTICS',
-    VALUE_ALIAS: 'VALUE_ALIASES',
-    VENDOR_PRODUCT: 'VENDOR_ROUTING',
-    VENDOR_COST_CENTER: 'VENDOR_ROUTING',
-  }[fixType] || null;
 }
 
 function pushBlock(preview, reason) {
@@ -1494,149 +1451,6 @@ async function previewFulfillmentPlan(orderItemId, options = {}, authContext) {
   return toPreviewDto(await buildPreview(orderItemId, authContext), options);
 }
 
-function emptyOrderItemPage(page = 1, limit = 20) {
-  return { items: [], pagination: { total: 0, page, limit } };
-}
-
-async function listOrderItemsForMapping(query = {}, authContext = {}, permission = MAPPING_READ) {
-  const limit = Math.min(Number(query.limit) || RECHECK_BATCH_DEFAULT_LIMIT, RECHECK_BATCH_MAX_LIMIT);
-  const page = Math.max(Number(query.page) || 1, 1);
-  const itemQuery = {
-    shopId: query.shopId,
-    salesChannelCode: query.salesChannelCode,
-    marketplaceCode: query.marketplaceCode,
-    q: query.q,
-    status: query.status,
-    dateFrom: query.dateFrom,
-    dateTo: query.dateTo,
-    page,
-    limit,
-  };
-
-  if (itemQuery.shopId) {
-    assertCanAccessShop(itemQuery.shopId, permission, authContext);
-    return orderPublic.listItems(itemQuery);
-  }
-
-  if (hasGlobalPermission(authContext, permission)) return orderPublic.listItems(itemQuery);
-
-  const shopIds = getScopedShopIds(authContext, permission);
-  if (!shopIds.length) return emptyOrderItemPage(page, limit);
-  return orderPublic.listItems({ ...itemQuery, shopIds });
-}
-
-function toUnmatchedSample(preview) {
-  return {
-    id: toId(preview.orderItemId),
-    orderItemId: toId(preview.orderItemId),
-    externalOrderId: preview.item?.externalOrderId || null,
-    sku: preview.item ? preview.item.sku || null : null,
-    title: preview.item?.title || null,
-    createdAt: preview.item?.createdAt || null,
-    blockingReasons: preview.blockingReasons || [],
-    skuNormalization: preview.skuNormalization || null,
-    skuMapping: preview.skuMapping || null,
-    normalizedInputs: preview.normalizedInputs || [],
-    recommendedFixTypes: recommendedFixTypes(preview.blockingReasons || []),
-    blockedStage: blockedStageFor(preview.blockingReasons || []),
-  };
-}
-
-function toLightUnmatchedSample(item, plan) {
-  const blockingReasons = plan?.blockingReasons || [];
-  return {
-    id: toId(item._id || item.id),
-    orderItemId: toId(item._id || item.id),
-    externalOrderId: item.externalOrderId || null,
-    sku: item.sku || null,
-    title: item.title || null,
-    createdAt: item.createdAt || null,
-    blockingReasons,
-    skuNormalization: null,
-    skuMapping: null,
-    normalizedInputs: [],
-    recommendedFixTypes: recommendedFixTypes(blockingReasons),
-    blockedStage: blockedStageFor(blockingReasons),
-  };
-}
-
-async function listUnmatchedOrderItems(query = {}, authContext = {}) {
-  const page = Math.max(Number(query.page) || 1, 1);
-  const limit = Math.min(Number(query.limit) || 20, RECHECK_BATCH_MAX_LIMIT);
-  const persistedQuery = { ...query, page, limit };
-  if (persistedQuery.shopId) {
-    assertCanAccessShop(persistedQuery.shopId, MAPPING_READ, authContext);
-  } else if (!hasGlobalPermission(authContext, MAPPING_READ)) {
-    persistedQuery.shopIds = getScopedShopIds(authContext, MAPPING_READ);
-    if (!persistedQuery.shopIds.length) return { items: [], limit, page, pagination: { limit, page, total: 0 }, total: 0 };
-  }
-  if (query.stage) persistedQuery.blockers = fulfillmentPipelineStageBlockers[query.stage] || ['__NO_MATCH__'];
-
-  const repositoryStartedAt = performance.now();
-  const result = await repository.listUnmatched(persistedQuery);
-  const repositoryMs = Math.round(performance.now() - repositoryStartedAt);
-  const items = (result.items || []).map((plan) => toLightUnmatchedSample(plan.snapshot?.orderItem || {}, plan));
-  const total = result.pagination?.total || 0;
-
-  return {
-    items,
-    limit,
-    page,
-    pagination: { limit, page, total },
-    total,
-    timing: { repositoryMs },
-  };
-}
-
-async function summarizeMapping(query = {}, authContext = {}) {
-  const persistedQuery = { ...query };
-  if (persistedQuery.shopId) {
-    assertCanAccessShop(persistedQuery.shopId, MAPPING_READ, authContext);
-  } else if (!hasGlobalPermission(authContext, MAPPING_READ)) {
-    persistedQuery.shopIds = getScopedShopIds(authContext, MAPPING_READ);
-    if (!persistedQuery.shopIds.length) {
-      return {
-        readyPlanCount: 0,
-        confirmedPlanCount: 0,
-        totalPlanCount: 0,
-        blockedSampleCount: 0,
-        missingSkuConfigCount: 0,
-        missingSemanticRuleCount: 0,
-        missingVendorProductCount: 0,
-        missingVendorCostCenterCount: 0,
-        ambiguousSkuConfigCount: 0,
-        byStatus: {},
-        bySelectionMode: {},
-      };
-    }
-  }
-
-  const planSummary = await repository.summarize(persistedQuery);
-  const blockerCounts = planSummary.byBlockingReason || {};
-
-  return {
-    readyPlanCount: planSummary.byStatus?.[fulfillmentPlanStatuses.READY] || 0,
-    confirmedPlanCount: planSummary.byStatus?.[fulfillmentPlanStatuses.CONFIRMED] || 0,
-    totalPlanCount: planSummary.total || 0,
-    blockedSampleCount: planSummary.byStatus?.[fulfillmentPlanStatuses.BLOCKED] || 0,
-    missingSkuConfigCount: blockerCounts[fulfillmentBlockingReasons.LISTING_NOT_FOUND] || 0,
-    missingSemanticRuleCount: (blockerCounts.TEMPLATE_REQUIRED_INPUT_MISSING || 0)
-      + (blockerCounts[fulfillmentBlockingReasons.CUSTOMIZATION_NOT_READY] || 0),
-    missingVendorProductCount: blockerCounts[fulfillmentBlockingReasons.NO_VENDOR_PRODUCT_CANDIDATE] || 0,
-    missingVendorCostCenterCount: blockerCounts[fulfillmentBlockingReasons.NO_VENDOR_COST_CENTER_CANDIDATE] || 0,
-    ambiguousSkuConfigCount: blockerCounts[fulfillmentBlockingReasons.SKU_CONFIG_AMBIGUOUS] || 0,
-    stageCounts: {
-      SKU_CLEANUP: 0,
-      PRODUCT_MAPPING: planSummary.byStage?.PRODUCT_MAPPING || 0,
-      INPUT_SEMANTICS: planSummary.byStage?.INPUT_SEMANTICS || 0,
-      VALUE_ALIASES: planSummary.byStage?.VALUE_ALIASES || 0,
-      VENDOR_ROUTING: planSummary.byStage?.VENDOR_ROUTING || 0,
-    },
-    byStatus: planSummary.byStatus || {},
-    bySelectionMode: planSummary.bySelectionMode || {},
-  };
-}
-
 function assertSelectionPayload(payload = {}) {
   if (!payload.vendorProductId) throw validationError('vendorProductId is required', { field: 'vendorProductId' });
   if (!payload.vendorCostCenterId) throw validationError('vendorCostCenterId is required', { field: 'vendorCostCenterId' });
@@ -1979,6 +1793,7 @@ async function persistReadyPlan(orderItemId, payload = {}, authContext, selectio
   }
 
   const plan = await repository.upsertByOrderItem(orderItemId, planFields);
+  if (!plan) return null;
 
   timing.mark('planWrite');
   await syncWorkbenchFulfillmentPlan(plan);
@@ -2128,6 +1943,7 @@ async function resolveFulfillmentPlan(orderItemId, options = {}, authContext) {
       resolvedBy: null,
       resolvedAt: null,
     });
+    if (!plan) return null;
     await syncWorkbenchFulfillmentPlan(plan);
     if (!options.deferSideEffects) {
       if (!config.mapping?.durableSideEffectsEnabled && typeof orderPublic.refreshFulfillmentStatusesForOrder === 'function') {
@@ -2226,73 +2042,6 @@ async function recheckBlockedFulfillmentPlansForListingVariant(listingId, produc
   return result;
 }
 
-async function recheckUnmatchedFulfillmentPlans(query = {}, authContext = {}) {
-  const limit = Math.min(Number(query.limit) || RECHECK_BATCH_DEFAULT_LIMIT, RECHECK_BATCH_MAX_LIMIT);
-  const page = await listOrderItemsForMapping({ ...query, limit }, authContext, MAPPING_WRITE);
-  const result = {
-    checked: 0,
-    resolved: 0,
-    blocked: 0,
-    skippedExisting: 0,
-    items: [],
-  };
-  const touchedOrderIds = new Set();
-
-  for (const item of page.items || []) {
-    const orderItemId = toId(item);
-    result.checked += 1;
-    const existing = await repository.findByOrderItem(orderItemId);
-    if (isReadyPlan(existing)) {
-      // A saved match does not prove the production handoff completed.
-      await scheduleFulfillmentSideEffects(orderItemId, toId(item.orderId) || toId(existing.orderId), {
-        triggerProduction: true,
-        deferOrderRefresh: true,
-      }, authContext);
-      result.skippedExisting += 1;
-      result.items.push({
-        orderItemId,
-        status: 'SKIPPED_EXISTING',
-        fulfillmentPlanId: toId(existing),
-      });
-      continue;
-    }
-
-    const resolved = await recheckFulfillmentPlan(orderItemId, { deferSideEffects: true }, authContext);
-    const touchedOrderId = toId(item.orderId) || toId(resolved?.orderId);
-    if (touchedOrderId) touchedOrderIds.add(touchedOrderId);
-    if (resolved && resolved.status === fulfillmentPlanStatuses.READY) {
-      await scheduleFulfillmentSideEffects(orderItemId, touchedOrderId, {
-        markReady: !(resolved.blockingReasons || []).includes(fulfillmentBlockingReasons.CUSTOMIZATION_NOT_READY),
-        triggerProduction: true,
-        deferOrderRefresh: true,
-      }, authContext);
-      result.resolved += 1;
-      result.items.push({
-        orderItemId,
-        status: 'RESOLVED',
-        fulfillmentPlanId: toId(resolved),
-      });
-      continue;
-    }
-
-    const blockingReasons = resolved.blockingReasons || [];
-    result.blocked += 1;
-    result.items.push({
-      orderItemId,
-      status: 'BLOCKED',
-      blockingReasons,
-      recommendedFixTypes: recommendedFixTypes(blockingReasons),
-    });
-  }
-
-  for (const orderId of touchedOrderIds) {
-    await orderPublic.updateCostCenterStatusForOrder(orderId);
-    await orderPublic.updatePsdStatusForOrder(orderId);
-  }
-
-  return result;
-}
-
 async function getFulfillmentPlanForOrderItem(orderItemId, authContext) {
   const item = await loadOrderItem(orderItemId);
   assertCanAccessShop(item.shopId, MAPPING_READ, authContext);
@@ -2369,12 +2118,10 @@ module.exports = {
   searchManualVendorProducts,
   allocateOrderCostEstimates,
   buildCostEstimate,
-  listUnmatchedOrderItems,
   parseInternalSku,
   previewFulfillmentPlan,
   recheckFulfillmentPlan,
   recheckBlockedFulfillmentPlansForListingVariant,
-  recheckUnmatchedFulfillmentPlans,
   applyFulfillmentSideEffects,
   resolveFulfillmentPlan,
   searchVendorCandidatesForOrderItem,
@@ -2382,7 +2129,6 @@ module.exports = {
   listManualVendorProducts,
   getManualVendorProductOptions,
   selectFulfillmentPlan,
-  summarizeMapping,
   getFulfillmentPlanForOrderItem,
   resetFulfillmentPlanForVendorRematch,
   listFulfillmentPlansForOrderItems,

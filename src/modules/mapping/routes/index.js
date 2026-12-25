@@ -13,24 +13,10 @@ router.get('/health', (req, res) => {
 });
 
 router.get(
-  '/summary',
-  authPublic.authenticate,
-  requireMappingRead,
-  asyncHandler(controller.summarizeMapping),
-);
-
-router.get(
   '/authorable-shops',
   authPublic.authenticate,
   requireMappingWrite,
   asyncHandler(ruleController.listAuthorableShops),
-);
-
-router.post(
-  '/recheck-unmatched',
-  authPublic.authenticate,
-  requireMappingWrite,
-  asyncHandler(controller.recheckUnmatchedFulfillmentPlans),
 );
 
 router.post(
@@ -258,13 +244,6 @@ router.post(
 );
 
 router.get(
-  '/order-items/unmatched',
-  authPublic.authenticate,
-  requireMappingRead,
-  asyncHandler(controller.listUnmatchedOrderItems),
-);
-
-router.get(
   '/vendors',
   authPublic.authenticate,
   requireMappingRead,
@@ -297,13 +276,6 @@ router.post(
   authPublic.authenticate,
   requireMappingRead,
   asyncHandler(controller.searchVendorCandidates),
-);
-
-router.post(
-  '/order-items/:orderItemId/resolve',
-  authPublic.authenticate,
-  requireMappingWrite,
-  asyncHandler(controller.resolveFulfillmentPlan),
 );
 
 router.post(

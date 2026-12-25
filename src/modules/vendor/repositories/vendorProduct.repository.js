@@ -50,6 +50,7 @@ function buildFilter({
 
 async function buildListFilter(filters = {}) {
   const filter = buildFilter(filters);
+  if (filters.missingProductTypeGroup) filter.productTypeGroupId = null;
   if (filters.hasActiveCostCenters) {
     filter._id = { $in: await VendorCostCenter.distinct('vendorProductId', { status: recordStatuses.ACTIVE }) };
   }
@@ -62,6 +63,7 @@ async function buildListFilter(filters = {}) {
 
   const tokenFilters = await Promise.all(tokens.map(async (token) => {
     const regex = buildCaseInsensitiveContainsRegex(token);
+    if (filters.optionsOnly) return { $or: [{ code: regex }, { name: regex }] };
     const vendorIds = await findVendorIdsByToken(token);
     const clauses = [{ code: regex }, { name: regex }, { externalProductId: regex }];
     if (filters.activeVendorsOnly) {
@@ -214,7 +216,7 @@ async function listUnassignedForMigration({ page = 1, limit = 100, q, vendorId }
 async function list({ page = 1, limit = 20, ...filters } = {}) {
   const filter = await buildListFilter(filters);
   const [items, total] = await Promise.all([
-    withVendor(VendorProduct.find(filter))
+    withVendor(VendorProduct.find(filter, filters.optionsOnly ? 'code name vendorId externalProductId' : undefined))
       .sort({ code: 1, _id: 1 })
       .skip(getPaginationOffset({ page, limit }))
       .limit(limit)
@@ -225,8 +227,10 @@ async function list({ page = 1, limit = 20, ...filters } = {}) {
   return toPaginatedResult({ items, total, page, limit });
 }
 
-function cursorAllForExport() {
-  return withVendor(VendorProduct.find({}).sort({ _id: 1 })).lean().cursor();
+async function cursorAllForExport(filters = {}) {
+  const filter = await buildListFilter(filters);
+  return withVendor(VendorProduct.find(filter).select('-metadata').sort({ _id: 1 }))
+    .lean().cursor({ batchSize: 100 });
 }
 
 async function listActiveByProductTypeGroup(productTypeGroupId) {

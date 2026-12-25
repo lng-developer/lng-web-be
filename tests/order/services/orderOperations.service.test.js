@@ -20,7 +20,9 @@ jest.mock('../../../src/modules/order/repositories/orderItem.repository', () => 
 
 jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
+  personalSellerAccountId: jest.fn(),
 }));
+jest.mock('../../../src/modules/hr/public', () => ({ getEmployeeProfileByAccountId: jest.fn() }));
 jest.mock('../../../src/modules/audit/public', () => ({ record: jest.fn() }));
 
 jest.mock('../../../src/modules/production/public', () => ({
@@ -47,6 +49,7 @@ describe('orderOperations.service', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    authPublic.personalSellerAccountId.mockReturnValue(null);
     authPublic.canAccessScope.mockReturnValue(true);
     orderRepository.findById.mockResolvedValue({
       _id: orderId,
@@ -127,7 +130,29 @@ describe('orderOperations.service', () => {
     expect(projectionService.updateOrderWorkbenchOrder).not.toHaveBeenCalled();
   });
 
-  test('updates CS note on an order item within the caller shop scope', async () => {
+  test.each([
+    ['A1-RED', 'A1', true, true],
+    ['A10-RED', 'A1', true, false],
+    ['B2-RED', 'A1', true, false],
+    ['A1-RED', null, true, false],
+    ['A1-RED', 'A1', false, false],
+  ])('seller note checks only the target SKU %s for employee %s with shop write %s', async (sku, employeeCode, allowed, permitted) => {
+    authPublic.personalSellerAccountId.mockReturnValue('seller');
+    authPublic.canAccessScope.mockReturnValue(allowed);
+    require('../../../src/modules/hr/public').getEmployeeProfileByAccountId.mockResolvedValue({ employeeCode });
+    orderItemRepository.findById.mockResolvedValueOnce({ _id: orderItemId, orderId, shopId, sku });
+    const save = service.updateOrderItemCsNote(orderItemId, 'Seller instructions', { actionRbac: true });
+    if (permitted) {
+      await expect(save).resolves.toBeDefined();
+      expect(orderItemRepository.updateCsNote).toHaveBeenCalledTimes(1);
+    } else {
+      await expect(save).rejects.toMatchObject({ statusCode: 403 });
+      expect(orderItemRepository.updateCsNote).not.toHaveBeenCalled();
+      expect(productionPublic.syncCsNoteFromOrderItem).not.toHaveBeenCalled();
+    }
+  });
+
+  test('updates Seller note on an order item within the caller shop scope', async () => {
     const result = await service.updateOrderItemCsNote(
       orderItemId,
       'Ask customer to confirm the photo',
@@ -141,22 +166,24 @@ describe('orderOperations.service', () => {
     expect(orderItemRepository.updateCsNote).toHaveBeenCalledWith(
       orderItemId,
       'Ask customer to confirm the photo',
+      { session: mockSession },
     );
     expect(result.csNote).toBe('Ask customer to confirm the photo');
     expect(productionPublic.syncCsNoteFromOrderItem).toHaveBeenCalledWith(
       orderItemId,
       'Ask customer to confirm the photo',
       expect.any(Object),
+      { session: mockSession },
     );
     expect(projectionService.updateOrderWorkbenchItem).toHaveBeenCalledWith(
       orderId,
       orderItemId,
       { 'item.csNote': 'Ask customer to confirm the photo' },
-      { source: 'ORDER_ITEM_CS_NOTE' },
+      { source: 'ORDER_ITEM_CS_NOTE', session: mockSession },
     );
   });
 
-  test('clears a CS note in the projection when the canonical note is cleared', async () => {
+  test('clears a Seller note in the projection when the canonical note is cleared', async () => {
     orderItemRepository.findById.mockResolvedValueOnce({
       _id: orderItemId, orderId, shopId, csNote: 'Old note',
     });
@@ -167,7 +194,7 @@ describe('orderOperations.service', () => {
     await service.updateOrderItemCsNote(orderItemId, null, { permissions: ['ORDERS:WRITE'] });
 
     expect(projectionService.updateOrderWorkbenchItem).toHaveBeenCalledWith(
-      orderId, orderItemId, { 'item.csNote': null }, { source: 'ORDER_ITEM_CS_NOTE' },
+      orderId, orderItemId, { 'item.csNote': null }, { source: 'ORDER_ITEM_CS_NOTE', session: mockSession },
     );
   });
 });

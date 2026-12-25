@@ -128,7 +128,7 @@ function normalizeQueryAliases(query = {}) {
 function assertCanAccessShop(shopId, permission, authContext = {}) {
   if (isSystemContext(authContext)) return;
   if (hasGlobalPermission(authContext, permission)) return;
-  if (hasTeamScopedPermission(authContext, permission)) return;
+  if (!authContext.actionRbac && hasTeamScopedPermission(authContext, permission)) return;
   if (!authPublic.canAccessScope(authContext, permission, { scopeType: SHOP_SCOPE_TYPE, scopeId: shopId })) {
     throw forbidden();
   }
@@ -137,7 +137,7 @@ function assertCanAccessShop(shopId, permission, authContext = {}) {
 function assertCanAccessShopAny(shopId, permissions, authContext = {}) {
   if (isSystemContext(authContext)) return;
   if (permissions.some((permission) => hasGlobalPermission(authContext, permission))) return;
-  if (permissions.some((permission) => hasTeamScopedPermission(authContext, permission))) return;
+  if (!authContext.actionRbac && permissions.some((permission) => hasTeamScopedPermission(authContext, permission))) return;
   if (permissions.some((permission) => (
     authPublic.canAccessScope(authContext, permission, { scopeType: SHOP_SCOPE_TYPE, scopeId: shopId })
   ))) return;
@@ -177,6 +177,18 @@ async function assertCanAccessPsdRequesterTask(task, authContext = {}) {
   if (!requesterAccountIds.includes(String(task.requestedByAccountId))) throw forbidden();
 }
 
+async function assertActionTask(task, auth, targetDesignerId) {
+  if (!auth?.actionRbac || auth.system) return;
+  const codes = auth.actionPolicy.split('+');
+  if (codes.every(code => authPublic.canAction(auth, code, { scopeType: 'shop', scopeId: task.shopId }))) return;
+  if (auth.scopes.some(s => s.scopeType === 'own') && isAssignedToActor(task, auth)
+    && (!targetDesignerId || String(targetDesignerId) === String(auth.accountId))) return;
+  const members = await authPublic.listTeamScopedAccountIds(auth, codes);
+  const assignedId = toId(task.assignedDesignerId);
+  if (!members.length || (assignedId && !members.includes(assignedId))
+    || (targetDesignerId && !members.includes(String(targetDesignerId)))) throw forbidden();
+}
+
 async function assertCanReadTask(task, authContext = {}, scopedQuery = {}, actionsFor) {
   if (authPublic.personalSellerAccountId?.(authContext)) {
     const scope = await sellerPsdScope(authContext);
@@ -185,6 +197,7 @@ async function assertCanReadTask(task, authContext = {}, scopedQuery = {}, actio
         && !scope.sellerListingIds.map(String).includes(String(task.listingId)))) throw forbidden();
     return;
   }
+  if (authContext.actionRbac) return assertActionTask(task, authContext);
   if (!task.assignedDesignerId && canClaim(authContext)
     && (actionsFor ?? await taskActionsFor(authContext))(task).includes('SELF_ASSIGN')) return;
   if (hasFullRead(authContext)) {
@@ -237,8 +250,12 @@ async function taskActionsFor(auth = {}) {
   };
 }
 
-async function requireAction(task, auth, action) {
+async function requireAction(task, auth, action, targetDesignerId) {
   if (auth?.system && action === 'CANCEL') return;
+  if (auth?.actionRbac) {
+    if (['APPROVE', 'REJECT'].includes(action) && authPublic.personalSellerAccountId?.(auth)) throw forbidden();
+    return assertActionTask(task, auth, targetDesignerId);
+  }
   if (authPublic.personalSellerAccountId?.(auth)) await assertCanReadTask(task, auth);
   if (!(await taskActionsFor(auth))(task).includes(action)) throw forbidden();
 }
@@ -281,6 +298,21 @@ async function applyReadAccessFilter(query = {}, authContext = {}, { fileReport 
   if (!fileReport && query.taskType === designTaskTypes.IDEA && (sellerScope
     || (!hasFullRead(authContext) && hasPsdRequesterPermission(authContext)))) throw forbidden();
   if (sellerScope) return { ...normalizedQuery, ...sellerScope, taskType: designTaskTypes.PSD_TEMPLATE };
+  if (authContext.actionRbac && !hasGlobalAnyPermission(authContext, DESIGN_READ_SCOPE_PERMISSIONS)) {
+    const shopIds = scopedShopIds(authContext, DESIGN_READ_SCOPE_PERMISSIONS);
+    if (shopIds.length) return { ...normalizedQuery, shopIds: normalizedQuery.shopId
+      ? shopIds.filter(id => id === String(normalizedQuery.shopId)) : shopIds };
+    const { teamMemberIds, memberIds, employeeCodes } = await authPublic.resolveScopedMembers(
+      authContext,
+      DESIGN_READ_SCOPE_PERMISSIONS,
+    );
+    return {
+      ...normalizedQuery,
+      scopedMemberIds: memberIds,
+      scopedSellerCodes: employeeCodes,
+      ...(teamMemberIds.length && !normalizedQuery.assignedDesignerId ? { includeUnassignedDesigner: true } : {}),
+    };
+  }
   if (!fileReport && canClaim(authContext) && !hasTeamQueueScope(authContext)
     && !hasGlobalAnyPermission(authContext, DESIGN_READ_SCOPE_PERMISSIONS)
     && (hasGlobalAnyPermission(authContext, [designPermissions.WORK])
@@ -405,9 +437,12 @@ function expectedOutputsForTask(payload = {}) {
   return [...outputs];
 }
 
-async function assertMediaAssetsExist(mediaAssetIds = []) {
-  const ids = uniqueIds(mediaAssetIds);
-  await Promise.all(ids.map((mediaAssetId) => mediaPublic.assertMediaAssetExists(mediaAssetId)));
+async function validateDesignAssets(mediaAssetIds, shopId, auth, check) {
+  const ids = uniqueIds(mediaAssetIds || []);
+  await Promise.all(ids.map(async (assetId) => {
+    const asset = await check(assetId);
+    if (auth?.actionRbac) await mediaPublic.assertAttachableAsset(asset, shopId, auth);
+  }));
   return ids;
 }
 
@@ -692,7 +727,11 @@ async function listListingTasks(query, authContext, { paginate = true, includePr
   const response = toPaginatedResponse({
     ...result,
     items,
-    dtoOptions: { actionsFor, ...(pageDtoOptions || await buildDtoOptions(items, { batchOrderContext: true, table, workbench })), scaleFileSummariesByChannel, table, workbench },
+    dtoOptions: {
+      actionsFor,
+      ...(pageDtoOptions || await buildDtoOptions(items, { batchOrderContext: true, table, workbench })),
+      scaleFileSummariesByChannel, table, workbench, viewerId: authContext?.accountId,
+    },
   });
   if (includeOrderCount) response.priorityTotals = await summarizePsdPriorityTotals(items, scopedQuery);
   if (includeDesignerTotals) {
@@ -715,7 +754,7 @@ async function listScaleFileSummaries(items, scopedQuery, authContext, includeOr
     const groups = salesChannelCode === 'AMAZON'
       ? await repository.listAsinGroups({ ...summaryQuery, asins: externalIds }, { paginate: false })
       : await repository.listListingGroups(summaryQuery, { paginate: false, salesChannelCode, externalIds });
-    if (hasFullRead(authContext) && !scopedQuery.sellerRequestedByAccountId) {
+    if (!authContext?.actionRbac && hasFullRead(authContext) && !scopedQuery.sellerRequestedByAccountId) {
       groups.items.forEach((group) => group.listings.forEach(({ shopId }) =>
         assertCanAccessShopAny(shopId, DESIGN_READ_SCOPE_PERMISSIONS, authContext)));
     }
@@ -1223,7 +1262,8 @@ async function createTask(payload = {}, authContext) {
     if (!sourceTemplate) throw notFound('Source internal template not found');
   }
 
-  const referenceAssetIds = await assertMediaAssetsExist(payload.referenceAssetIds);
+  const referenceAssetIds = await validateDesignAssets(payload.referenceAssetIds, pickId(listing.shopId),
+    authContext, mediaPublic.assertMediaAssetExists);
   const expectedOutputs = expectedOutputsForTask(payload);
 
   const existing = await repository.findActiveByListingAndType(payload.listingId, payload.taskType);
@@ -1502,11 +1542,15 @@ async function assignTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'ASSIGN', payload, authContext);
   if (payload.revision !== undefined) throw validationError('Revision is only valid for team Ideas');
-  const self = String(payload.assignedDesignerId).toLowerCase() === String(authContext.accountId).toLowerCase();
-  await requireAction(task, authContext, self ? 'SELF_ASSIGN' : 'ASSIGN');
-  if (!self && !authPublic.canAccessScope(authContext, designPermissions.ASSIGN, { scopeType: 'shop', scopeId: task.shopId })) {
-    const members = await authPublic.listTeamScopedAccountIds(authContext, [designPermissions.ASSIGN]);
-    if (!members.includes(String(payload.assignedDesignerId))) throw forbidden();
+  if (authContext?.actionRbac) {
+    await assertActionTask(task, authContext, payload.assignedDesignerId);
+  } else {
+    const self = String(payload.assignedDesignerId).toLowerCase() === String(authContext.accountId).toLowerCase();
+    await requireAction(task, authContext, self ? 'SELF_ASSIGN' : 'ASSIGN');
+    if (!self && !authPublic.canAccessScope(authContext, designPermissions.ASSIGN, { scopeType: 'shop', scopeId: task.shopId })) {
+      const members = await authPublic.listTeamScopedAccountIds(authContext, [designPermissions.ASSIGN]);
+      if (!members.includes(String(payload.assignedDesignerId))) throw forbidden();
+    }
   }
   assertStatus(task, [designTaskStatuses.REQUESTED, designTaskStatuses.OPEN, designTaskStatuses.ASSIGNED], 'assigned');
   if (task.status === designTaskStatuses.ASSIGNED
@@ -1557,7 +1601,9 @@ async function assignTask(taskId, payload = {}, authContext) {
 
 async function updateTaskPriority(taskId, priority, authContext) {
   const task = await loadTask(taskId);
-  if (hasPermission(authContext, designPermissions.WRITE)) {
+  if (authContext?.actionRbac) {
+    await assertActionTask(task, authContext);
+  } else if (hasPermission(authContext, designPermissions.WRITE)) {
     assertCanAccessShop(task.shopId, designPermissions.WRITE, authContext);
   } else {
     await assertCanAccessPsdRequesterTask(task, authContext);
@@ -1676,6 +1722,7 @@ async function approveTask(taskId, payload = {}, authContext) {
   const approvedAssetId = String(payload.approvedAssetId || '');
   const submissions = getSubmissions(task);
   const submission = selectSubmittedSubmission(submissions, payload);
+  if (authContext?.actionRbac && String(submission.submittedBy) === String(authContext.accountId)) throw forbidden();
   if (!(submission.assetIds || []).map(String).includes(approvedAssetId)) {
     throw validationError('approvedAssetId must be one of submittedAssetIds');
   }
@@ -1904,6 +1951,8 @@ async function canReadApprovedPsdAsset(assetId, authContext = {}) {
     const query = await applyReadAccessFilter({ taskType: designTaskTypes.PSD_TEMPLATE }, authContext);
     const task = await repository.findApprovedPsdTaskByAsset(assetId, query);
     if (!task) return false;
+    // Seller ownership narrows task visibility but cannot replace the media grant for its scope.
+    if (authPublic.personalSellerAccountId?.(authContext)) await assertActionTask(task, authContext);
     await assertCanReadTask(task, authContext);
     return true;
   } catch (error) {
@@ -1920,6 +1969,7 @@ async function canReadSellerAsset(assetId, authContext) {
 }
 
 module.exports = {
+  applyReadAccessFilter,
   getIdeaOptions: idea.getIdeaOptions,
   authorizeIdeaUpload, assertIdeaOutputUpload, canReadIdeaAsset: idea.canReadIdeaAsset,
   updateIdeaTask,

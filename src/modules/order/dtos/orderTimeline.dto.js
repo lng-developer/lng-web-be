@@ -16,7 +16,7 @@ function sanitizeMetadata(metadata = {}) {
   return safeMetadata;
 }
 
-function toOrderTimelineDto(event) {
+function toOrderTimelineDto(event, auth) {
   if (!event) {
     return null;
   }
@@ -40,14 +40,15 @@ function toOrderTimelineDto(event) {
       employeeCode: event.actor.employeeCode || null,
       displayName: event.actor.displayName || event.actor.fullName || event.actor.employeeCode || null,
     } : null,
-    metadata: sanitizeMetadata(event.metadata),
+    metadata: !auth?.actionRbac || require('../../auth/public').canAction(auth, 'ORDERS:READ_PII',
+      { scopeType: 'shop', scopeId: toId(event.shopId) }) ? sanitizeMetadata(event.metadata) : {},
     createdAt: event.createdAt,
   };
 }
 
-function toPaginatedOrderTimelineDto(result = {}) {
+function toPaginatedOrderTimelineDto(result = {}, auth) {
   return {
-    items: (result.items || []).map(toOrderTimelineDto),
+    items: (result.items || []).map((event) => toOrderTimelineDto(event, auth)),
     pagination: {
       total: result.total,
       page: result.page,

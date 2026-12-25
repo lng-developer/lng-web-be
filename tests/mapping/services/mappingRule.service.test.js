@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 
 jest.mock('../../../src/modules/auth/public', () => ({
+  canAction: jest.fn(),
   canAccessScope: jest.fn(),
   listScopes: jest.fn(),
 }));
@@ -824,6 +825,27 @@ describe('mappingRule.service', () => {
 
     expect(result).toHaveLength(1);
     expect(result[0]).toMatchObject({ vendorId, specificity: 1 });
+  });
+
+  test.each([
+    [null, 'VENDOR_ROUTING_RULES:CREATE'],
+    [{ status: 'INACTIVE' }, 'VENDOR_ROUTING_RULES:UPDATE'],
+  ])('reorder alone cannot add or reactivate a rule (%j)', async (before, permission) => {
+    routingRepository.findForScopeVendor.mockResolvedValueOnce(before);
+    const auth = { permissions: ['MAPPING:WRITE'], actionRbac: true };
+    await expect(service.reorderVendorRoutingRules({
+      shopId, productTypeGroupId, vendorRanks: [{ vendorId, priority: 0 }],
+    }, auth)).rejects.toMatchObject({ statusCode: 403 });
+    expect(authPublic.canAction).toHaveBeenCalledWith(auth, permission, { scopeType: 'shop', scopeId: shopId });
+    expect(routingRepository.upsertForScope).not.toHaveBeenCalled();
+  });
+
+  test('refuses to reorder a stale routing rule', async () => {
+    routingRepository.findForScopeVendor.mockResolvedValueOnce(null);
+    await expect(service.reorderVendorRoutingRules({
+      shopId, productTypeGroupId, vendorRanks: [{ vendorId, priority: 0, ruleId: '660000000000000000004001' }],
+    }, { permissions: ['MAPPING:WRITE'] })).rejects.toMatchObject({ statusCode: 400 });
+    expect(routingRepository.upsertForScope).not.toHaveBeenCalled();
   });
 
   test('reorderVendorRoutingRules upserts vendor priorities for one scope', async () => {

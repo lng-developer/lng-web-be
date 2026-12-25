@@ -38,14 +38,24 @@ async function assertExtensionAgent(auth, clientId) {
   if (auth?.tokenType !== 'EXTENSION' || !auth.extensionTokenId) throw forbidden();
   const agent = await extensionCommandRepository.findAgentForToken(auth.extensionTokenId, clientId);
   if (!agent) throw notFound('Extension agent not registered');
+  if (auth.actionRbac && (!agent.shopId || String(agent.shopId) !== String(auth.scopes?.[0]?.scopeId)
+    || !authPublic.extensionAllows(auth, extensionCommandTypes.UPLOAD_TRACKING))) throw forbidden();
   return agent;
 }
 
-async function validateCommandLease(commandId, agentId, leaseToken) {
+async function validateCommandLease(commandId, agent, leaseToken, auth, submissionId, allowTerminal = false) {
   const command = await extensionCommandRepository.findCommandById(commandId);
   if (!command) throw notFound('Command not found');
-  if (String(command.agentId) !== String(agentId)) throw forbidden();
+  if (String(command.agentId) !== String(agent._id)) throw forbidden();
   if (command.leaseTokenHash !== hashString(leaseToken)) throw forbidden();
+  if (auth.actionRbac) {
+    if (command.type !== extensionCommandTypes.UPLOAD_TRACKING || String(command.shopId) !== String(agent.shopId)
+      || (submissionId && String(command.trackingSubmissionId) !== String(submissionId))) throw forbidden();
+    const leased = [extensionCommandStatuses.CLAIMED, extensionCommandStatuses.RUNNING].includes(command.status)
+      && command.leaseExpiresAt > new Date();
+    if (!leased && command.status !== extensionCommandStatuses.WAITING_AMAZON
+      && !(allowTerminal && terminalStatuses.includes(command.status))) throw conflict('Tracking command lease expired');
+  }
   return command;
 }
 
@@ -712,9 +722,10 @@ async function previewSubmission(payload, authContext) {
 
 async function getLeasedPayload(commandId, body, authContext) {
   const agent = await assertExtensionAgent(authContext, body.clientId);
-  const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
+  const command = await validateCommandLease(commandId, agent, body.leaseToken, authContext);
   const submission = await repository.findByCommandId(command._id);
   if (!submission) throw notFound('Tracking submission not found for command');
+  if (authContext.actionRbac && String(submission.shopId) !== String(agent.shopId)) throw forbidden();
   if (!submission.explicitTrackingData) throw conflict('Recreate this tracking batch with explicit shipping details before uploading.');
   await assertStoredMarketplaceQuantities(submission);
   return toLeasedPayloadDto(submission);
@@ -748,7 +759,7 @@ async function assertStoredMarketplaceQuantities(submission) {
 
 async function markSubmitted(commandId, submissionId, body, authContext) {
   const agent = await assertExtensionAgent(authContext, body.clientId);
-  await validateCommandLease(commandId, agent._id, body.leaseToken);
+  await validateCommandLease(commandId, agent, body.leaseToken, authContext, submissionId);
   const submission = await repository.findById(submissionId);
   if (!submission) throw notFound('Submission not found');
   const updated = await repository.updateById(submissionId, {
@@ -761,7 +772,7 @@ async function markSubmitted(commandId, submissionId, body, authContext) {
 
 async function markWaiting(commandId, submissionId, body, authContext) {
   const agent = await assertExtensionAgent(authContext, body.clientId);
-  await validateCommandLease(commandId, agent._id, body.leaseToken);
+  await validateCommandLease(commandId, agent, body.leaseToken, authContext, submissionId);
   const submission = await repository.findById(submissionId);
   if (!submission) throw notFound('Submission not found');
 
@@ -784,7 +795,7 @@ async function markWaiting(commandId, submissionId, body, authContext) {
 
 async function recordAmazonBatch(commandId, submissionId, body, authContext) {
   const agent = await assertExtensionAgent(authContext, body.clientId);
-  await validateCommandLease(commandId, agent._id, body.leaseToken);
+  await validateCommandLease(commandId, agent, body.leaseToken, authContext, submissionId);
   const submission = await repository.findById(submissionId);
   if (!submission) throw notFound('Submission not found');
 
@@ -797,7 +808,7 @@ async function recordAmazonBatch(commandId, submissionId, body, authContext) {
 
 async function receiveReport(commandId, submissionId, body, authContext, file) {
   const agent = await assertExtensionAgent(authContext, body.clientId);
-  const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
+  const command = await validateCommandLease(commandId, agent, body.leaseToken, authContext, submissionId, true);
   let submission = await repository.findById(submissionId);
   if (!submission || String(submission.commandId) !== String(commandId)) throw notFound('Submission not found for command');
   if (command.type !== extensionCommandTypes.UPLOAD_TRACKING || !body.amazonBatchId
@@ -840,7 +851,7 @@ async function withReportFile(submission) {
 
 async function markTerminal(commandId, submissionId, body, authContext) {
   const agent = await assertExtensionAgent(authContext, body.clientId);
-  const command = await validateCommandLease(commandId, agent._id, body.leaseToken);
+  const command = await validateCommandLease(commandId, agent, body.leaseToken, authContext, submissionId, true);
   const submission = await repository.findById(submissionId);
   if (!submission || String(submission.commandId) !== String(commandId)) throw notFound('Submission not found for command');
   if (submission.reportJob?.nextAttemptAt) throw conflict('Tracking report is already being processed');
@@ -1016,10 +1027,15 @@ async function listSubmissions(query, authContext) {
     if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: query.shopId })) throw forbidden();
     shopIds = [query.shopId];
   } else if (!canReadSubmission(authContext, { scopeType: 'global', scopeId: null })) {
-    shopIds = [...new Set((authContext?.scopes || [])
-      .filter((scope) => scope.scopeType === 'shop' && scope.scopeId && canReadSubmission(authContext, scope))
-      .map((scope) => String(scope.scopeId)))];
-    if (!shopIds.length) return { items: [], total: 0, page: query.page, limit: query.limit };
+    const hasOrgRead = Boolean(authContext?.actionRbac) && (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && canReadSubmission(authContext, scope),
+    );
+    if (!hasOrgRead) {
+      shopIds = [...new Set((authContext?.scopes || [])
+        .filter((scope) => scope.scopeType === 'shop' && scope.scopeId && canReadSubmission(authContext, scope))
+        .map((scope) => String(scope.scopeId)))];
+      if (!shopIds.length) return { items: [], total: 0, page: query.page, limit: query.limit };
+    }
   }
   const result = await repository.listSubmissions({ shopIds, page: query.page, limit: query.limit });
   return { ...result, items: result.items.map(toSubmissionDto) };

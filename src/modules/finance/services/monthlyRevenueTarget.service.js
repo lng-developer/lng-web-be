@@ -4,10 +4,16 @@ const errorCodes = require('../../../shared/constants/errorCodes');
 const authPublic = require('../../auth/public');
 const repository = require('../repositories/monthlyRevenueTarget.repository');
 
+function canAccess(authContext, write) {
+  if (authPublic.personalSellerAccountId(authContext)) return false;
+  if (authContext?.actionRbac) {
+    return authPublic.canAction(authContext, write ? 'REVENUE_TARGETS:UPDATE' : 'REVENUE_TARGETS:READ', { scopeType: 'global' });
+  }
+  return authContext?.permissions?.includes('REPORTS:READ') && (!write || authPublic.isGlobalAdmin(authContext));
+}
+
 function assertAccess(authContext, write = false) {
-  const hasReportAccess = authContext?.permissions?.includes('REPORTS:READ')
-    && !authPublic.personalSellerAccountId(authContext);
-  if (!hasReportAccess || (write && !authPublic.isGlobalAdmin(authContext))) {
+  if (!canAccess(authContext, write)) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
 }
@@ -15,7 +21,7 @@ function assertAccess(authContext, write = false) {
 async function getTarget(month, authContext) {
   assertAccess(authContext);
   const target = await repository.findByMonth(month);
-  return { target, canEdit: authPublic.isGlobalAdmin(authContext) };
+  return { target, canEdit: canAccess(authContext, true) };
 }
 
 async function saveTarget(month, targetAmount, authContext) {

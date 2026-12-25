@@ -10,9 +10,21 @@ const vendorPublic = require('../../src/modules/vendor/public');
 const mediaPublic = require('../../src/modules/media/public');
 const shopPublic = require('../../src/modules/shop/public');
 
-jest.mock('../../src/modules/auth/public', () => ({
-  canAccessScope: jest.fn(),
-  hasTeamQueueScope: jest.fn(() => false),
+jest.mock('../../src/modules/auth/public', () => {
+  const access = require('../../src/modules/auth/services/actionAccess.service');
+  return {
+    canAction: access.canAction,
+    allowedScopes: access.allowedScopes,
+    canAccessScope: jest.fn(),
+    hasTeamQueueScope: jest.fn(() => false),
+    resolveScopedMembers: jest.fn(async () => ({ teamMemberIds: [], memberIds: [], employeeCodes: [] })),
+  };
+});
+
+jest.mock('../../src/modules/organization/public', () => ({
+  listAccountOrganizationSummaries: async (accountIds) => accountIds.map(accountId => ({
+    accountId, department: { status: 'active', code: 'DESIGN' },
+  })),
 }));
 
 jest.mock('../../src/modules/hr/public', () => ({
@@ -35,6 +47,7 @@ jest.mock('../../src/modules/order/public', () => ({
   findById: jest.fn(),
   findItemById: jest.fn(),
   listItemsByOrder: jest.fn(),
+  canTransitionItemStatus: jest.requireActual('../../src/modules/order/services/orderItemStatusTransition.service').canTransition,
   markFulfillmentReady: jest.fn(),
   markOrderDelivered: jest.fn(),
   transitionItemStatus: jest.fn(),
@@ -709,16 +722,16 @@ describe('order fulfillment E2E contract', () => {
           { assignedDesignUserId: options?.assignedDesignUserId }));
     }
 
-    await productionService.assignCsTask(productionTaskId, {
-      csAssigneeId: scaleWorkerId,
+    await productionService.assignDesignTask(productionTaskId, {
+      assignedDesignUserId: scaleWorkerId,
     }, {
       accountId: scaleLeaderId,
-      permissions: ['PRODUCTION:SCALE_ASSIGN'],
+      permissions: ['DESIGN:REVIEW'],
     });
 
     const scaleAuthContext = {
       accountId: scaleWorkerId,
-      permissions: ['PRODUCTION:SCALE_WORK'],
+      permissions: ['DESIGN:WORK'],
     };
     const qcAuthContext = {
       accountId: qcReviewerId,
@@ -833,6 +846,7 @@ describe('order fulfillment E2E contract', () => {
   }, 60000);
 
   test('delivers the parent order when a sibling is cancelled', async () => {
+    item.status = 'TRACKING_PENDING';
     const cancelledItem = {
       ...item,
       _id: '660000000000000000200013',

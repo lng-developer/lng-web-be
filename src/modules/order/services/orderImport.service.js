@@ -3,7 +3,7 @@ const config = require('../../../config');
 const { withOrderOperation } = require('./orderOperationAudit.service');
 const { isDuplicateKeyError } = require('../../../shared/utils/mongo');
 const shopPublic = require('../../shop/public');
-const hrPublic = require('../../hr/public');
+const { resolveSkuAssignments, refreshSkuAssignments } = require('./orderAssignment.service');
 const catalogPublic = require('../../catalog/public');
 const logger = require('../../../shared/utils/logger');
 const { orderTimelineEventTypes } = require('../constants/orderTimelineEventTypes');
@@ -27,19 +27,9 @@ const {
   hasCustomization,
   normalizeAmazonAsin,
   normalizeTrimmed,
-  listEmployeeCodesFromItems,
   parseEmployeeCodeFromSku,
   validateDto,
 } = require('./orderImport.helpers');
-
-async function resolveSkuAssignments(items) {
-  const employeeCodes = listEmployeeCodesFromItems(items);
-  const profiles = employeeCodes.length
-    ? await hrPublic.listEmployeeProfilesByEmployeeCodes(employeeCodes)
-    : [];
-  const assignedStaffIds = [...new Set((profiles || []).map((profile) => profile.accountId).filter(Boolean).map(String))];
-  return { profiles: profiles || [], assignedStaffIds };
-}
 
 async function syncWorkbenchSellers(orderId, items, profiles = [], patch = {}, options = { source: 'ORDER_IMPORT' }) {
   const profilesByCode = new Map((profiles || [])
@@ -294,9 +284,7 @@ async function applyAsinSeller(item, asin, normalization) {
       expectedSku: item.sku, expectedAsin: item.asin, normalization, session,
     });
     if (!saved) throw conflictError('Order item changed during ASIN mapping', { orderItemId });
-    const items = await orderItemRepository.listAllByOrder(item.orderId, { select: 'sku', session });
-    const { profiles, assignedStaffIds } = await resolveSkuAssignments(items);
-    await orderRepository.updateAssignedStaffIds(item.orderId, assignedStaffIds, { session });
+    const { profiles, assignedStaffIds } = await refreshSkuAssignments(item.orderId, session);
     const options = { source: 'ORDER_ITEM_ASIN', session };
     await orderWorkbenchProjectionService.updateOrderWorkbenchOrder(
       item.orderId, { assignedStaffIds, 'order.assignedStaffIds': assignedStaffIds }, options,

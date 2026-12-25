@@ -41,12 +41,30 @@ test('fails closed when the stable SQL event id column is not configured and com
 
   await expect(client.fetchPage({ limit: 1 })).rejects.toMatchObject({
     code: 'SQL_ATTENDANCE_EVENT_ID_REQUIRED',
+    statusCode: 503,
+    message: 'Attendance sync is not configured',
   });
 
   if (previousColumn === undefined) delete process.env.DB_ATTENDANCE_EVENT_ID_COLUMN;
   else process.env.DB_ATTENDANCE_EVENT_ID_COLUMN = previousColumn;
   if (previousComposite === undefined) delete process.env.DB_ATTENDANCE_USE_COMPOSITE_ID;
   else process.env.DB_ATTENDANCE_USE_COMPOSITE_ID = previousComposite;
+});
+
+test('returns a controlled error before connecting when the server is absent', async () => {
+  const env = jest.replaceProperty(process, 'env', {
+    ...process.env, DB_SERVER: '', DB_ATTENDANCE_EVENT_ID_COLUMN: 'EventID',
+  });
+  try {
+    const client = require('../../../src/modules/integration/sqlAttendance/services/sqlAttendanceClient.service');
+    await expect(client.fetchPage({ limit: 1 })).rejects.toMatchObject({
+      code: 'SQL_ATTENDANCE_NOT_CONFIGURED',
+      statusCode: 503,
+      message: 'Attendance sync is not configured',
+    });
+  } finally {
+    env.restore();
+  }
 });
 
 test('resolves event id expression using column name or composite expression', () => {

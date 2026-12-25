@@ -2,7 +2,7 @@
   "info": {
     "_postman_id": "7bd1a9ee-7b38-4a08-a40a-3f85d05f0a73",
     "name": "LNG Web BE - Mapping",
-    "description": "Mapping rules, fulfillment preview, auto resolve, and manual select APIs.",
+    "description": "Mapping rules, fulfillment preview, mapping recheck, and manual select APIs.",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
@@ -140,11 +140,11 @@
       }
     },
     {
-      "name": "Auto Resolve Fulfillment Plan",
+      "name": "Recheck Fulfillment Plan",
       "request": {
         "method": "POST",
         "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
-        "url": "{{baseUrl}}/api/mapping/order-items/{{orderItemId}}/resolve"
+        "url": "{{baseUrl}}/api/mapping/order-items/{{orderItemId}}/recheck"
       }
     },
     {
@@ -160,21 +160,6 @@
           "raw": "{\n  \"vendorProductId\": \"{{vendorProductId}}\",\n  \"vendorCostCenterId\": \"{{vendorCostCenterId}}\"\n}"
         },
         "url": "{{baseUrl}}/api/mapping/order-items/{{orderItemId}}/select"
-      }
-    },
-    {
-      "name": "Confirm Alias - Deprecated",
-      "request": {
-        "method": "POST",
-        "header": [
-          { "key": "Authorization", "value": "Bearer {{accessToken}}" },
-          { "key": "Content-Type", "value": "application/json" }
-        ],
-        "body": {
-          "mode": "raw",
-          "raw": "{\n  \"vendorProductId\": \"{{vendorProductId}}\",\n  \"vendorCostCenterId\": \"{{vendorCostCenterId}}\"\n}"
-        },
-        "url": "{{baseUrl}}/api/mapping/order-items/{{orderItemId}}/confirm"
       }
     },
     {

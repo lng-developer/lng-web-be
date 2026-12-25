@@ -22,6 +22,7 @@ function toDto(token) {
     shopId: String(token.shopId),
     environment: token.environment,
     tokenHint: token.tokenHint,
+    ...(token.capabilities && { capabilities: token.capabilities }),
     createdAt: token.createdAt,
     lastUsedAt: token.lastUsedAt || null,
     expiresAt: token.expiresAt || null,
@@ -33,7 +34,7 @@ function matchesRuntimeEnvironment(environment) {
   return environment === config.env || (config.env === 'development' && environment === 'local');
 }
 
-async function create({ name, shopId, environment, expiresAt = null, createdByAccountId }) {
+async function create({ name, shopId, environment, expiresAt = null, createdByAccountId, capabilities }) {
   await shopPort.assertShopIsActive(shopId);
   const token = `lng_ext_${generateRandomToken(32)}`;
   const tokenExpiresAt = expiresAt || new Date(Date.now() + DEFAULT_EXTENSION_TOKEN_TTL_MS);
@@ -44,6 +45,7 @@ async function create({ name, shopId, environment, expiresAt = null, createdByAc
     expiresAt: tokenExpiresAt,
     createdByAccountId,
     tokenHash: hashString(token),
+    ...(capabilities && { capabilities }),
     tokenHint: token.slice(-4),
   });
 
@@ -68,6 +70,7 @@ async function authenticate(token) {
     accountId: null,
     email: null,
     tokenType: 'EXTENSION',
+    ...(record.capabilities && { capabilities: record.capabilities }),
     extensionTokenId: String(record._id),
     mustChangePassword: false,
     profileSetupRequired: false,
@@ -78,7 +81,7 @@ async function authenticate(token) {
       scopeType: 'shop',
       scopeId: String(record.shopId),
       roles: [],
-      permissions: ['ORDERS:WRITE', 'FINANCE:WRITE'],
+      permissions: process.env.ACTION_RBAC_ENABLED === 'true' ? [] : ['ORDERS:WRITE', 'FINANCE:WRITE'],
     }],
   };
 }
@@ -108,4 +111,18 @@ async function getIdentity(auth) {
   return require('../dtos/auth.dto').toExtensionIdentityDto(shop);
 }
 
-module.exports = { create, authenticate, list, getMetadataByIds, revoke, getIdentity };
+async function assignLegacyCapabilities(id, capabilities, auth) {
+  const { canAction, forbidden, actionRbacEnabled } = require('./actionAccess.service');
+  if (!actionRbacEnabled() || !auth?.actionRbac || auth.tokenType === 'EXTENSION') forbidden();
+  const token = await repository.findById(id);
+  if (!token || !matchesRuntimeEnvironment(token.environment)) forbidden();
+  const scope = { scopeType: 'shop', scopeId: String(token.shopId) };
+  if (!canAction(auth, 'EXTENSION_TOKENS:LIST', scope) || !canAction(auth, 'EXTENSION_TOKENS:CREATE', scope)) forbidden();
+  require('../middlewares/actionPolicy').assertCapabilityGrants(auth, token.shopId, capabilities);
+  await shopPort.assertShopIsActive(token.shopId);
+  const saved = await repository.assignLegacyCapabilities(id, token.shopId, token.environment, capabilities);
+  if (!saved) throw new AppError('Token expired, revoked or already configured', httpStatus.CONFLICT, true, errorCodes.CONFLICT_ERROR);
+  return toDto(saved);
+}
+
+module.exports = { assignLegacyCapabilities, create, authenticate, list, getMetadataByIds, revoke, getIdentity };

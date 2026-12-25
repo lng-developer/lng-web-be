@@ -67,12 +67,18 @@ function toObjectId(value) {
   return mongoose.Types.ObjectId.isValid(value) ? new mongoose.Types.ObjectId(value) : value;
 }
 
-async function listCommands({ page, limit, shopIds, agentId, provider, status, type, dateFrom, dateTo, search, searchAgentIds = [] }) {
+async function listCommands({ page, limit, shopIds, agentId, allowedTypes, provider, status, type, dateFrom, dateTo, search, searchAgentIds = [] }) {
   const baseFilter = { shopId: { $in: shopIds.map(toObjectId) } };
   if (agentId) baseFilter.agentId = toObjectId(agentId);
   if (provider === 'ETSY') baseFilter.provider = 'ETSY';
   else if (provider === 'AMAZON') baseFilter.provider = { $ne: 'ETSY' };
-  if (type) baseFilter.type = type;
+  if (allowedTypes && type) {
+    baseFilter.type = allowedTypes.includes(type) ? type : { $in: [] };
+  } else if (allowedTypes) {
+    baseFilter.type = { $in: allowedTypes };
+  } else if (type) {
+    baseFilter.type = type;
+  }
   if (dateFrom || dateTo) {
     baseFilter.createdAt = {
       ...(dateFrom ? { $gte: new Date(dateFrom) } : {}),
@@ -129,9 +135,11 @@ async function releaseExpired(agentId, now, provider) {
   ]);
 }
 
-function claimNext({ agentId, provider, leaseTokenHash, now, leaseExpiresAt, listingImageSync = false }) {
+function claimNext({ agentId, provider, leaseTokenHash, now, leaseExpiresAt, listingImageSync = false, allowedTypes, shopId }) {
   return ExtensionCommand.findOneAndUpdate(
-    { agentId, status: extensionCommandStatuses.QUEUED, ...(provider === 'ETSY'
+    { agentId, status: extensionCommandStatuses.QUEUED,
+      ...(allowedTypes ? { shopId, $and: [{ type: { $in: allowedTypes } }] } : {}),
+      ...(provider === 'ETSY'
       ? {
         provider: 'ETSY',
         $or: [
@@ -148,7 +156,7 @@ function claimNext({ agentId, provider, leaseTokenHash, now, leaseExpiresAt, lis
   ).select('+leaseTokenHash').lean();
 }
 
-function updateClaimed({ commandId, agentId, leaseTokenHash, patch, unset, statuses }) {
+function updateClaimed({ commandId, agentId, leaseTokenHash, patch, unset, statuses, allowedTypes, shopId }) {
   const hasWaitingAmazon = Array.isArray(statuses) && statuses.includes(extensionCommandStatuses.WAITING_AMAZON);
   const leaseCondition = hasWaitingAmazon
     ? {
@@ -160,13 +168,16 @@ function updateClaimed({ commandId, agentId, leaseTokenHash, patch, unset, statu
     : { leaseExpiresAt: { $gt: new Date() } };
 
   return ExtensionCommand.findOneAndUpdate(
-    { _id: commandId, agentId, leaseTokenHash, status: { $in: statuses }, ...leaseCondition },
+    { _id: commandId, agentId, leaseTokenHash, status: { $in: statuses }, ...leaseCondition,
+      ...(allowedTypes ? { shopId, type: { $in: allowedTypes } } : {}) },
     { $set: patch, ...(unset ? { $unset: unset } : {}) }, { returnDocument: 'after', runValidators: true },
   ).lean();
 }
 
-function findCompletedForLease({ commandId, agentId, leaseTokenHash }) {
-  return ExtensionCommand.findOne({ _id: commandId, agentId, provider: 'ETSY', leaseTokenHash, status: { $in: [extensionCommandStatuses.SUCCEEDED, extensionCommandStatuses.PARTIAL_FAILED, extensionCommandStatuses.FAILED] } }).lean();
+function findCompletedForLease({ commandId, agentId, leaseTokenHash, allowedTypes, shopId }) {
+  return ExtensionCommand.findOne({ _id: commandId, agentId, provider: 'ETSY', leaseTokenHash,
+    ...(allowedTypes ? { shopId, type: { $in: allowedTypes } } : {}),
+    status: { $in: [extensionCommandStatuses.SUCCEEDED, extensionCommandStatuses.PARTIAL_FAILED, extensionCommandStatuses.FAILED] } }).lean();
 }
 
 function listDueOrderSchedules(now) {

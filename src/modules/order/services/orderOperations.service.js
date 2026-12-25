@@ -77,29 +77,27 @@ async function updateShippingService(orderId, patch, authContext = {}) {
 }
 
 async function updateOrderItemCsNote(orderItemId, csNote, authContext = {}) {
-  const item = await orderItemRepository.findById(orderItemId);
-  if (!item) throw notFound('Order item not found');
-  const order = await orderRepository.findById(item.orderId);
-  if (!order) throw notFound('Order not found');
-  await orderAccess.assertCanWriteOrder(order, authContext);
-  if ((item.csNote || null) === (csNote || null)) return item;
+  return withOrderOperation(async (session) => {
+    const item = await orderItemRepository.findById(orderItemId, { session });
+    if (!item) throw notFound('Order item not found');
+    const order = await orderRepository.findById(item.orderId, { session });
+    if (!order) throw notFound('Order not found');
+    await orderAccess.assertCanWriteSellerNote(order, item, authContext);
+    if ((item.csNote || null) === (csNote || null)) return item;
 
-  const result = await orderItemRepository.updateCsNote(orderItemId, csNote);
-  if (!result) throw notFound('Order item not found');
-
-  const productionPublic = require('../../production/public');
-  await productionPublic.syncCsNoteFromOrderItem(orderItemId, csNote, authContext);
-  await orderWorkbenchProjectionService.updateOrderWorkbenchItem(
-    result.orderId,
-    orderItemId,
-    { 'item.csNote': result.csNote },
-    { source: 'ORDER_ITEM_CS_NOTE' },
-  );
-  await recordOrderOperation({
-    action: 'ORDER_ITEM_CS_NOTE_UPDATED', entityType: 'ORDER_ITEM', entityId: orderItemId,
-    shopId: item.shopId, authContext, metadata: { notePresent: Boolean(csNote) },
+    const result = await orderItemRepository.updateCsNote(orderItemId, csNote, { session });
+    if (!result) throw notFound('Order item not found');
+    const productionPublic = require('../../production/public');
+    await productionPublic.syncCsNoteFromOrderItem(orderItemId, result.csNote, authContext, { session });
+    await orderWorkbenchProjectionService.updateOrderWorkbenchItem(
+      result.orderId, orderItemId, { 'item.csNote': result.csNote }, { source: 'ORDER_ITEM_CS_NOTE', session },
+    );
+    await recordOrderOperation({
+      action: 'ORDER_ITEM_CS_NOTE_UPDATED', entityType: 'ORDER_ITEM', entityId: orderItemId,
+      shopId: item.shopId, authContext, metadata: { notePresent: Boolean(result.csNote) }, session,
+    });
+    return result;
   });
-  return result;
 }
 
 module.exports = {

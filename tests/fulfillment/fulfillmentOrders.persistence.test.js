@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const request = require('supertest');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const auth = require('../../src/modules/auth/public');
+const { applyActionPolicy } = require('../../src/modules/auth/middlewares/actionPolicy');
 
 const id = () => new mongoose.Types.ObjectId();
 const shopA = id();
@@ -99,6 +100,7 @@ beforeAll(async () => {
   ]);
   jest.spyOn(auth, 'authenticate').mockImplementation((req, _res, next) => {
     req.auth = contexts[req.get('x-test-account')];
+    if (req.auth.actionRbac) applyActionPolicy(req);
     next();
   });
   app = require('../../src/app')();
@@ -174,8 +176,8 @@ test('the table view keeps the information required for tracking, handoff and ro
   });
   expect(table.items[0].submissions[0]).not.toHaveProperty('vendorCost');
   const api = table.items[0].submissions.find(row => row.status === 'SUBMITTED');
-  expect(api).toMatchObject({ vendorId: String(apiVendor), vendorName: 'Print', sku: 'S1-Red' });
-  for (const key of ['manual', 'orderItemId', 'payloadSnapshot']) expect(api).not.toHaveProperty(key);
+  expect(api).toMatchObject({ orderItemId: String(mixedItem), vendorId: String(apiVendor), vendorName: 'Print', sku: 'S1-Red' });
+  for (const key of ['manual', 'payloadSnapshot']) expect(api).not.toHaveProperty(key);
   const pending = table.items[0].shipments.find(row => row.status === 'TRACKING_PENDING');
   expect(pending.marketplaceConfirmationStatus).toBe('SUBMITTED');
   expect(pending).not.toHaveProperty('updatedAt');
@@ -574,6 +576,70 @@ test('materialized table matches source counts, tracking, filters and source-spe
     spy.mockRestore();
     if (previous === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
     else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous;
+  }
+});
+
+test('item handoff keeps every submission identity and enforces shop-specific list and detail grants', async () => {
+  const service = require('../../src/modules/fulfillment/services/fulfillmentOrder.service');
+  const previous = { rbac: process.env.ACTION_RBAC_ENABLED, snapshot: process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED };
+  const scope = (shopId, ...permissions) => ({ scopeType: 'shop', scopeId: String(shopId), permissions });
+  const grant = (...scopes) => { contexts.handoff = { actionRbac: true, scopes }; };
+  const fulfill = 'FULFILLMENT:LIST';
+  const handoff = 'VENDOR_SUBMISSIONS:LIST';
+  const shipments = 'SHIPMENTS:LIST';
+  const orderId = id();
+  const records = ['READY', 'FAILED', 'NEEDS_REVIEW', 'CANCELLED', 'SUBMITTED'].map((status) => submission({
+    status, orderId, orderItemId: id(), provider: 'TWINKLPRINT',
+    payloadSnapshot: {
+      orderItem: { sku: 'SKU-' + status }, vendorProduct: { vendor: { id: String(apiVendor), name: 'Print' } },
+    },
+    vendorExternalOrderId: status === 'SUBMITTED' ? 'external' : null,
+    submittedResponse: { message: 'Vendor error', awaitingPaymentAmount: 2500, secret: 'hidden' },
+  }));
+  const collection = mongoose.connection.collection('vendorsubmissions');
+  const detail = value => request(app).get('/api/vendor-submissions/' + value).set('x-test-account', 'handoff');
+  try {
+    process.env.ACTION_RBAC_ENABLED = 'true';
+    process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = 'true';
+    await collection.insertMany(records);
+    await service.rebuildSnapshot();
+    grant(scope(shopA, fulfill));
+    await list({}, 'handoff').expect(403);
+    grant(scope(shopA, fulfill), scope(shopB, handoff, shipments));
+    await list({}, 'handoff').expect(403);
+    grant(scope(shopA, fulfill, handoff), scope(shopB, fulfill, shipments));
+    for (const fresh of [false, true]) {
+      const response = await list({ view: 'table', fresh }, 'handoff').expect(200);
+      expect(response.headers['server-timing']).toContain(fresh ? 'fulfillment-source' : 'fulfillment-snapshot');
+      const { items } = response.body.data;
+      const order = items.find(row => row.orderId === String(orderId));
+      expect(order.submissions).toHaveLength(records.length);
+      expect(order.shipments).toEqual([]);
+      for (const record of records) {
+        const { status } = record;
+        const item = order.submissions.find(row => row.id === String(record._id));
+        expect(item).toMatchObject({
+          orderItemId: String(record.orderItemId), status, sku: 'SKU-' + status, vendorId: String(apiVendor), vendorName: 'Print',
+        });
+        if (status === 'SUBMITTED') expect(item.awaitingPaymentAmount).toBe(2500);
+        if (status === 'FAILED') expect(item.failureDetails[0].message).toBe('Vendor error');
+        expect(item).not.toHaveProperty('payloadSnapshot');
+        expect(item).not.toHaveProperty('submittedResponse');
+      }
+      expect(items.find(row => row.orderId === String(deliveredOrder)).submissions).toEqual([]);
+    }
+    await detail(records[0]._id).expect(403);
+    grant(scope(shopA, fulfill, handoff, 'VENDOR_SUBMISSIONS:READ'));
+    const result = await detail(records[0]._id).expect(200);
+    expect(result.body.data).not.toHaveProperty('payloadSnapshot');
+    await detail(deliveredSubmission).expect(403);
+  } finally {
+    delete contexts.handoff;
+    if (previous.rbac === undefined) delete process.env.ACTION_RBAC_ENABLED;
+    else process.env.ACTION_RBAC_ENABLED = previous.rbac;
+    if (previous.snapshot === undefined) delete process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED;
+    else process.env.FULFILLMENT_ORDER_SNAPSHOT_ENABLED = previous.snapshot;
+    await collection.deleteMany({ orderId });
   }
 });
 

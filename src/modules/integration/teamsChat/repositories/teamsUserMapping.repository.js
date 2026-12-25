@@ -24,6 +24,15 @@ async function upsertMapping(data) {
   ).lean();
 }
 
+async function linkVerifiedIdentity({ accountId, entraUserId, email }) {
+  // A different owner must hit the unique Entra index, never update their existing grant.
+  return TeamsUserMapping.findOneAndUpdate(
+    { accountId, entraUserId },
+    { $setOnInsert: { accountId, entraUserId, email } },
+    { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
+  ).lean();
+}
+
 async function getWithRefreshToken(entraUserId) {
   if (!entraUserId) return null;
   return TeamsUserMapping.findOne({ entraUserId }).select('+encryptedRefreshToken').lean();
@@ -50,6 +59,7 @@ module.exports = {
   findByEntraUserId,
   findByEmail,
   upsertMapping,
+  linkVerifiedIdentity,
   getWithRefreshToken,
   updateRefreshToken,
   listMappings,

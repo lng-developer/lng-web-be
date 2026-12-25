@@ -1,5 +1,4 @@
 jest.mock('../../../src/modules/mapping/models/fulfillmentPlan.model', () => ({
-  aggregate: jest.fn(),
   find: jest.fn(),
   findOne: jest.fn(),
   findOneAndUpdate: jest.fn(),
@@ -28,57 +27,6 @@ describe('fulfillmentPlan.repository read models', () => {
       { $set: { snapshot: { orderItem: { quantity: 2 } } }, $unset: { _packedBson: 1 } },
       { session, returnDocument: 'after', runValidators: true },
     );
-  });
-
-  test('listUnmatched returns one facet page with an exact total', async () => {
-    FulfillmentPlan.aggregate.mockResolvedValueOnce([{
-      items: [{ orderItemId: '660000000000000000001001', blockingReasons: ['LISTING_NOT_FOUND'] }],
-      total: [{ count: 3 }],
-    }]);
-
-    const result = await repository.listUnmatched({
-      page: 2,
-      limit: 1,
-      blocker: 'LISTING_NOT_FOUND',
-      q: 'AMZ-1',
-    });
-
-    expect(result).toEqual({
-      items: [{ orderItemId: '660000000000000000001001', blockingReasons: ['LISTING_NOT_FOUND'] }],
-      pagination: { total: 3, page: 2, limit: 1 },
-    });
-    const pipeline = FulfillmentPlan.aggregate.mock.calls[0][0];
-    expect(pipeline).toEqual(expect.arrayContaining([
-      expect.objectContaining({ $match: expect.objectContaining({ status: 'BLOCKED', blockingReasons: 'LISTING_NOT_FOUND' }) }),
-      { $lookup: { from: 'orderitems', localField: 'orderItemId', foreignField: '_id', as: '_orderItem' } },
-      { $match: { '_orderItem.0': { $exists: true } } },
-      { $unset: '_orderItem' },
-      { $sort: { updatedAt: -1, _id: -1 } },
-      { $facet: { items: [{ $skip: 1 }, { $limit: 1 }], total: [{ $count: 'count' }] } },
-    ]));
-  });
-
-  test('summarize returns status, selection, blocker, and pipeline-stage counts from one aggregation', async () => {
-    FulfillmentPlan.aggregate.mockResolvedValueOnce([{
-      total: [{ count: 4 }],
-      byStatus: [{ _id: 'BLOCKED', count: 3 }, { _id: 'READY', count: 1 }],
-      bySelectionMode: [{ _id: 'AUTO', count: 1 }],
-      byBlockingReason: [{ _id: 'LISTING_NOT_FOUND', count: 2 }],
-      byStage: [{ _id: 'PRODUCT_MAPPING', count: 2 }],
-    }]);
-
-    await expect(repository.summarize({})).resolves.toEqual({
-      total: 4,
-      byStatus: { BLOCKED: 3, READY: 1 },
-      bySelectionMode: { AUTO: 1 },
-      byBlockingReason: { LISTING_NOT_FOUND: 2 },
-      byStage: { PRODUCT_MAPPING: 2 },
-    });
-    expect(FulfillmentPlan.aggregate.mock.calls[0][0]).toEqual(expect.arrayContaining([
-      { $lookup: { from: 'orderitems', localField: 'orderItemId', foreignField: '_id', as: '_orderItem' } },
-      { $match: { '_orderItem.0': { $exists: true } } },
-      { $unset: '_orderItem' },
-    ]));
   });
 
   test('batch plan reads include listing variant identity for PSD readiness', async () => {
