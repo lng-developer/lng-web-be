@@ -22,7 +22,7 @@ async function personalSellerItemIds(auth = {}, permission) {
   if (!code) return [];
   if (auth.actionRbac && !(auth.permissions || []).includes(permission)) {
     const grants = (auth.scopes || []).filter(s => s.permissions?.includes(permission));
-    if (!grants.some(s => ['own', 'team'].includes(s.scopeType))) {
+    if (!grants.some(s => ['own', 'team', 'department'].includes(s.scopeType))) {
       const shopIds = grants.filter(s => s.scopeType === 'shop' && s.scopeId).map(s => s.scopeId);
       return shopIds.length ? orderItemRepository.findIdsBySellerCode(code, shopIds) : [];
     }
@@ -81,6 +81,10 @@ function getTeamScopeIds(authContext = {}, permission) {
 
 async function getTeamAssignedStaffIds(authContext = {}, permission) {
   if (!authContext.accountId) return [];
+
+  if (authContext.actionRbac) {
+    return authPublic.listTeamScopedAccountIds(authContext, permission);
+  }
 
   const teamScopeIds = getTeamScopeIds(authContext, permission);
   if (!teamScopeIds.length) return [];

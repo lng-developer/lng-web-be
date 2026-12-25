@@ -61,7 +61,7 @@ const resourceRead = {
 };
 
 function canChat(auth, action, conversation) {
-  const scope = conversation.shopId ? { scopeType: 'shop', scopeId: String(conversation.shopId) } : { scopeType: 'own' };
+  const scope = conversation.shopId ? { scopeType: 'shop', scopeId: String(conversation.shopId) } : undefined;
   if (!authPublic.canAction(auth, action, scope)) return false;
   const type = conversation.relatedResource?.id ? conversation.relatedResource.type : conversation.type;
   if (type === 'DIRECT') return !conversation.relatedResource?.id;

@@ -481,8 +481,11 @@ function assignmentUserFields(task = {}) {
 }
 
 function visibleTask(task, auth) {
-  if (!task.customizationSnapshot || !auth?.actionRbac || require('../../auth/public').canAction(auth,
-    'CUSTOMIZATIONS:READ', { scopeType: 'shop', scopeId: toId(task.shopId) })) return task;
+  if (!task.customizationSnapshot || !auth?.actionRbac) return task;
+  const authPublic = require('../../auth/public');
+  if (authPublic.canAction(auth, 'CUSTOMIZATIONS:READ', { scopeType: 'shop', scopeId: toId(task.shopId) })
+    || authPublic.canAction(auth, 'CUSTOMIZATIONS:READ', { scopeType: 'own' })
+    || auth.scopes?.some(s => s.scopeType === 'team' && authPublic.canAction(auth, 'CUSTOMIZATIONS:READ', s))) return task;
   return { ...task, customizationSnapshot: null };
 }
 

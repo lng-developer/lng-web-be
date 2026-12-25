@@ -1,6 +1,7 @@
 const { assertLocalTarget, planScopes } = require('../../../tools/scripts/maintenance/seedLocalActionRbac');
 const roles = require('../../../src/modules/auth/constants/localActionRoles');
-const { actionCodes, globalOnly } = require('../../../src/modules/auth/services/actionAccess.service');
+const { CAPABILITY_CODES } = require('../../../src/modules/auth/constants/rbacCapabilities');
+const { globalOnly, ownOnly } = require('../../../src/modules/auth/services/actionAccess.service');
 
 test('local migration rejects remote connections, mixed seeds and business databases', () => {
   const connection = (name, host, seeds = [host]) => ({
@@ -38,22 +39,24 @@ test.each(['department', 'team', 'vendor'])('retires stale %s entries without ch
     .toEqual({ sync: [], retire: [active] });
 });
 
-test('starter roles reference current actions compatible with their intended scope', () => {
+test('starter roles reference current capabilities compatible with their intended scope', () => {
   expect(new Set(roles.map(r => r.code)).size).toBe(roles.length);
   for (const { scope, permissions } of roles) {
     expect(new Set(permissions).size).toBe(permissions.length);
     for (const code of permissions) {
-      expect(actionCodes).toContain(code);
+      expect(CAPABILITY_CODES).toContain(code);
       if (scope !== 'global') expect(globalOnly(code)).toBe(false);
-      if (code.endsWith('_SELF')) expect(scope).toBe('own');
+      if (ownOnly(code)) expect(scope).toBe('own');
     }
   }
   const grants = code => roles.find(r => r.code === code).permissions;
   expect(grants('USER')).toEqual([]);
-  expect(grants('SALES')).not.toContain('ORDERS:CANCEL_ITEM');
-  expect(grants('SALES')).toContain('ORDERS:UPDATE_CS_NOTE');
+  expect(grants('STAFF_SELF')).toEqual(['HR_SELF:VIEW', 'HR_SELF:SUBMIT_REQUESTS']);
+  expect(grants('SALES')).toContain('ORDERS:VIEW');
   expect(grants('SALES')).toContain('DESIGN:CREATE');
-  expect(grants('HR_OFFICER')).not.toContain('HR_PAYROLL:FINALIZE');
-  expect(grants('TEAM_LEADER')).toContain('HR_LEAVE:APPROVE');
-  expect(grants('DEPARTMENT_MANAGER')).toContain('HR_EMPLOYEES:READ');
+  expect(grants('SALES')).not.toContain('FINANCE:VIEW');
+  expect(grants('DESIGN_LEADER')).toContain('DESIGN:ASSIGN');
+  expect(grants('DESIGN_LEADER')).toContain('PRODUCTION:QC_REVIEW');
+  expect(grants('HR_MANAGER')).toContain('HR_ADMIN:MANAGE_PAYROLL');
+  expect(grants('DEPARTMENT_MANAGER')).toContain('HR_ADMIN:APPROVE_REQUESTS');
 });

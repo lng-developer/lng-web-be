@@ -34,6 +34,14 @@ function selectBranch(expression, req) {
   if (req.baseUrl === '/api/fulfillment' && expression === 'SHIPMENTS:RECHECK+SHIPMENTS:BULK_RECHECK') {
     return expression + '+SHIPMENTS:LIST';
   }
+  if (expression.startsWith('SHIPMENTS:RECHECK|VENDOR_REFUNDS:')) {
+    if (body.refundReview === undefined) return 'SHIPMENTS:RECHECK';
+    const read = 'VENDOR_REFUNDS:READ+FINANCE_SNAPSHOTS:READ_COST';
+    return body.refundReview?.adjustment === undefined ? read : read + '+VENDOR_REFUNDS:ADJUST';
+  }
+  if (expression === 'ORDERS:RECOVER_VENDOR_MATCH' && body.shipped) {
+    return expression + '+FINANCE_SNAPSHOTS:READ+FINANCE_SNAPSHOTS:READ_COST';
+  }
   if (expression.startsWith('EXTENSION_COMMANDS:IMPORT_')) {
     const action = 'EXTENSION_COMMANDS:' + body.type;
     if (!expression.split('|').includes(action)) forbidden();
@@ -91,6 +99,7 @@ function selectBranch(expression, req) {
 function servicePermissions(branch, legacy) {
   const [code] = branch;
   if (branch.includes('SHIPMENTS:LIST') && legacy.includes('SHIPMENTS:WRITE')) return ['SHIPMENTS:READ', ...legacy];
+  if (code === 'VENDOR_REFUNDS:READ') return ['SHIPMENTS:WRITE', 'FINANCE:WRITE'];
   if (code === 'FULFILLMENT:LIST') return [branch.includes('SHIPMENTS:LIST') ? 'SHIPMENTS:READ' : 'VENDOR_SUBMISSIONS:READ'];
   if (code.startsWith('WORK_SCORES:') && !legacy.length) return [code.endsWith('_SELF') ? 'DESIGN:WORK' : 'WORK_SCORES:READ'];
   if (code === 'DESIGN:UPLOAD_IDEA_REFERENCE') return ['DESIGN:IDEA_REQUEST'];
@@ -128,13 +137,17 @@ function applyActionPolicy(req) {
     const shopId = method === 'GET' ? req.query?.shopId : req.body?.shopId;
     if (!shopId || !canAction(req.auth, policy, { scopeType: 'shop', scopeId: shopId })) forbidden();
     if (method === 'POST' && Array.isArray(req.body.capabilities)) {
-      for (const purpose of req.body.capabilities) {
-        const type = Object.keys(purposes).find(key => purposes[key] === purpose);
-        const command = type === 'SYNC_LISTING_IMAGES' ? 'LISTING_IMAGE_SYNC:CREATE' : 'EXTENSION_COMMANDS:' + type;
-        if (!type || !canAction(req.auth, command, { scopeType: 'shop', scopeId: shopId })) forbidden();
-      }
+      assertCapabilityGrants(req.auth, shopId, req.body.capabilities);
     }
   }
 }
 
-module.exports = { applyActionPolicy, extensionAllows, extensionCapabilities };
+function assertCapabilityGrants(auth, shopId, capabilities) {
+  for (const purpose of capabilities) {
+    const type = Object.keys(purposes).find(key => purposes[key] === purpose);
+    const command = type === 'SYNC_LISTING_IMAGES' ? 'LISTING_IMAGE_SYNC:CREATE' : 'EXTENSION_COMMANDS:' + type;
+    if (!type || !canAction(auth, command, { scopeType: 'shop', scopeId: String(shopId) })) forbidden();
+  }
+}
+
+module.exports = { applyActionPolicy, extensionAllows, extensionCapabilities, assertCapabilityGrants };

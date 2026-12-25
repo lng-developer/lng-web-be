@@ -38,8 +38,12 @@ function toPagination(result = {}) {
 }
 
 function canReadOrderField(auth, order, action) {
-  return !auth?.actionRbac || require('../../auth/public').canAction(auth, action,
-    order.shopId ? { scopeType: 'shop', scopeId: String(order.shopId) } : { scopeType: 'global' });
+  if (!auth?.actionRbac) return true;
+  const authPublic = require('../../auth/public');
+  return authPublic.canAction(auth, action,
+    order.shopId ? { scopeType: 'shop', scopeId: String(order.shopId) } : { scopeType: 'global' })
+    || authPublic.allowedScopes(auth, action).some(({ scopeType }) =>
+      ['global', 'department', 'team', 'own'].includes(scopeType));
 }
 
 function canReadPii(auth, order) {

@@ -583,7 +583,7 @@ async function assertAssetReadAccess(asset, authContext = {}) {
     throw new AppError('Forbidden', httpStatus.FORBIDDEN, true, errorCodes.AUTHORIZATION_ERROR);
   }
   if (authContext.actionRbac && ['MEDIA:READ', 'MEDIA:DOWNLOAD'].includes(authContext.actionPolicy)) {
-    const scope = asset.shopId ? { scopeType: 'shop', scopeId: String(asset.shopId) } : { scopeType: 'global' };
+    const scope = asset.shopId ? { scopeType: 'shop', scopeId: String(asset.shopId) } : undefined;
     const own = authContext.accountId && String(asset.metadata?.uploadedBy) === String(authContext.accountId);
     const can = code => authPublic.canAction(authContext, code, scope);
     if (ownerType === 'CHAT' && asset.ownerId) {

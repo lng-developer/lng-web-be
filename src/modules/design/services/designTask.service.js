@@ -184,7 +184,8 @@ async function assertActionTask(task, auth, targetDesignerId) {
   if (auth.scopes.some(s => s.scopeType === 'own') && isAssignedToActor(task, auth)
     && (!targetDesignerId || String(targetDesignerId) === String(auth.accountId))) return;
   const members = await authPublic.listTeamScopedAccountIds(auth, codes);
-  if (!members.includes(toId(task.assignedDesignerId))
+  const assignedId = toId(task.assignedDesignerId);
+  if (!members.length || (assignedId && !members.includes(assignedId))
     || (targetDesignerId && !members.includes(String(targetDesignerId)))) throw forbidden();
 }
 
@@ -301,10 +302,16 @@ async function applyReadAccessFilter(query = {}, authContext = {}, { fileReport 
     const shopIds = scopedShopIds(authContext, DESIGN_READ_SCOPE_PERMISSIONS);
     if (shopIds.length) return { ...normalizedQuery, shopIds: normalizedQuery.shopId
       ? shopIds.filter(id => id === String(normalizedQuery.shopId)) : shopIds };
-    const ids = await authPublic.listTeamScopedAccountIds(authContext, DESIGN_READ_SCOPE_PERMISSIONS);
-    if (authContext.scopes.some(s => s.scopeType === 'own')) ids.push(String(authContext.accountId));
-    return { ...normalizedQuery, assignedDesignerIds: normalizedQuery.assignedDesignerId
-      ? ids.filter(id => id === String(normalizedQuery.assignedDesignerId)) : ids };
+    const { teamMemberIds, memberIds, employeeCodes } = await authPublic.resolveScopedMembers(
+      authContext,
+      DESIGN_READ_SCOPE_PERMISSIONS,
+    );
+    return {
+      ...normalizedQuery,
+      scopedMemberIds: memberIds,
+      scopedSellerCodes: employeeCodes,
+      ...(teamMemberIds.length && !normalizedQuery.assignedDesignerId ? { includeUnassignedDesigner: true } : {}),
+    };
   }
   if (!fileReport && canClaim(authContext) && !hasTeamQueueScope(authContext)
     && !hasGlobalAnyPermission(authContext, DESIGN_READ_SCOPE_PERMISSIONS)
@@ -436,6 +443,12 @@ async function validateDesignAssets(mediaAssetIds, shopId, auth, check) {
     const asset = await check(assetId);
     if (auth?.actionRbac) await mediaPublic.assertAttachableAsset(asset, shopId, auth);
   }));
+  return ids;
+}
+
+async function assertMediaAssetsReady(mediaAssetIds = []) {
+  const ids = uniqueIds(mediaAssetIds);
+  await Promise.all(ids.map((mediaAssetId) => mediaPublic.assertMediaAssetReady(mediaAssetId)));
   return ids;
 }
 
@@ -741,7 +754,7 @@ async function listScaleFileSummaries(items, scopedQuery, authContext, includeOr
     const groups = salesChannelCode === 'AMAZON'
       ? await repository.listAsinGroups({ ...summaryQuery, asins: externalIds }, { paginate: false })
       : await repository.listListingGroups(summaryQuery, { paginate: false, salesChannelCode, externalIds });
-    if (hasFullRead(authContext) && !scopedQuery.sellerRequestedByAccountId) {
+    if (!authContext?.actionRbac && hasFullRead(authContext) && !scopedQuery.sellerRequestedByAccountId) {
       groups.items.forEach((group) => group.listings.forEach(({ shopId }) =>
         assertCanAccessShopAny(shopId, DESIGN_READ_SCOPE_PERMISSIONS, authContext)));
     }

@@ -1,6 +1,7 @@
 const { cases } = require('./actionRbacCases');
 const { applyActionPolicy } = require('../../src/modules/auth/middlewares/actionPolicy');
 const { actionCodes } = require('../../src/modules/auth/services/actionAccess.service');
+const { expandCapabilityCodes } = require('../../src/modules/auth/constants/rbacCapabilities');
 
 const shopId = '0123456789abcdef01234567';
 const scenarios = cases(shopId, '123456789abcdef012345678');
@@ -33,12 +34,17 @@ test.each(scenarios)('$method $route with $grants', scenario => {
     return;
   }
   check(scenario, { permissions: grants });
-  // Keep other actions on the resource to catch an accidental fallback to a sibling permission.
+  // Keep other actions on the resource to catch an accidental fallback to a sibling permission,
+  // excluding canonical capability codes that intentionally expand to a required grant.
+  const expressionCodes = expression.split(/[+|]/);
   const siblings = actionCodes.filter(code => code.split(':')[0] === grants[0].split(':')[0]
     && !(grants.includes('REPORTS:READ_DAILY') && code === 'REPORTS:READ_DAILY_PROFIT')
-    && !expression.split(/[+|]/).includes(code) && !grants.includes(code));
+    && !expressionCodes.includes(code) && !grants.includes(code)
+    && !expandCapabilityCodes([code]).some(expanded => expressionCodes.includes(expanded) || grants.includes(expanded)));
   for (const missing of grants) {
-    const permissions = [...siblings, ...grants.filter(code => code !== missing)];
+    const remaining = grants.filter(code => code !== missing);
+    if (expandCapabilityCodes(remaining).includes(missing)) continue;
+    const permissions = [...siblings, ...remaining];
     expect(() => check(scenario, { permissions })).toThrow('Forbidden');
   }
 });

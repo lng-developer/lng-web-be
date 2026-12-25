@@ -1027,10 +1027,15 @@ async function listSubmissions(query, authContext) {
     if (!canReadSubmission(authContext, { scopeType: 'shop', scopeId: query.shopId })) throw forbidden();
     shopIds = [query.shopId];
   } else if (!canReadSubmission(authContext, { scopeType: 'global', scopeId: null })) {
-    shopIds = [...new Set((authContext?.scopes || [])
-      .filter((scope) => scope.scopeType === 'shop' && scope.scopeId && canReadSubmission(authContext, scope))
-      .map((scope) => String(scope.scopeId)))];
-    if (!shopIds.length) return { items: [], total: 0, page: query.page, limit: query.limit };
+    const hasOrgRead = Boolean(authContext?.actionRbac) && (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && canReadSubmission(authContext, scope),
+    );
+    if (!hasOrgRead) {
+      shopIds = [...new Set((authContext?.scopes || [])
+        .filter((scope) => scope.scopeType === 'shop' && scope.scopeId && canReadSubmission(authContext, scope))
+        .map((scope) => String(scope.scopeId)))];
+      if (!shopIds.length) return { items: [], total: 0, page: query.page, limit: query.limit };
+    }
   }
   const result = await repository.listSubmissions({ shopIds, page: query.page, limit: query.limit });
   return { ...result, items: result.items.map(toSubmissionDto) };

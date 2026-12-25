@@ -68,8 +68,14 @@ function conflict(message, details) {
 }
 
 function hasGlobalPermission(authContext = {}, permission) {
-  const permissions = authContext.permissions || [];
-  return permissions.includes(permission) || (permission === MAPPING_READ && permissions.includes(MAPPING_WRITE));
+  const match = (list = []) => list.includes(permission) || (permission === MAPPING_READ && list.includes(MAPPING_WRITE));
+  if (match(authContext.permissions)) return true;
+  if (authContext.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && match(scope.permissions),
+    );
+  }
+  return false;
 }
 
 function getScopedShopIds(authContext = {}, permission) {

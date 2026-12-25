@@ -236,6 +236,7 @@ function maskSnapshotAmounts(row, { cost, profit }) {
     }
     if (row.actualVendorCost) {
       result.actualVendorCost = { ...row.actualVendorCost, allocation: null };
+      delete result.actualVendorCost.refundReview;
       hideAmounts(result.actualVendorCost, ['baseCostAmount', 'shippingAmount', 'taxAmount', 'totalAmount']);
     }
   }

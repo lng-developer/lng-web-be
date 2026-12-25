@@ -65,7 +65,14 @@ function forbidden() {
 
 function hasGlobalPermission(authContext, permission) {
   if (authContext && authContext.system) return true;
-  return Boolean(authContext && (authContext.permissions || []).includes(permission));
+  if (authContext && (authContext.permissions || []).includes(permission)) return true;
+  if (authContext?.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType)
+        && (scope.permissions || []).includes(permission),
+    );
+  }
+  return false;
 }
 
 function getScopedShopIds(authContext = {}, permission) {

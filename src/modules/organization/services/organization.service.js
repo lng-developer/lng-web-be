@@ -121,7 +121,7 @@ function assertTeamAction(auth, action, team) {
 }
 
 function assertCanManageTeam(team, actorAuth, memberType) {
-  if (!actorAuth) {
+  if (!actorAuth || actorAuth.actionRbac) {
     return;
   }
 

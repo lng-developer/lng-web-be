@@ -130,11 +130,16 @@ function forbidden() {
 }
 
 function hasPermission(authContext = {}, permission) {
-  const permissions = authContext.permissions || [];
-  return permissions.includes(permission) || (
-    permission === vendorSubmissionPermissions.READ
-    && permissions.includes(vendorSubmissionPermissions.WRITE)
+  const match = (list = []) => list.includes(permission) || (
+    permission === vendorSubmissionPermissions.READ && list.includes(vendorSubmissionPermissions.WRITE)
   );
+  if (match(authContext.permissions)) return true;
+  if (authContext.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && match(scope.permissions),
+    );
+  }
+  return false;
 }
 
 function assertCanAccessShop(shopId, permission, authContext) {

@@ -10,6 +10,7 @@ const { normalizePagination } = require('../../../shared/utils/pagination');
 const { MAX_REPORT_ROWS, assertReportSize, reportCsv } = require('../../../shared/utils/reportCsv');
 const operationTimings = require('../../../shared/utils/operationTimings');
 const logger = require('../../../shared/utils/logger');
+const { matchesCodePrefix } = require('../../../shared/utils/search');
 const authPublic = require('../../auth/public');
 const hrPublic = require('../../hr/public');
 const catalogPublic = require('../../catalog/public');
@@ -327,12 +328,11 @@ function assertCanScaleTask(task, authContext) {
 
 async function assertCanReviewTask(task, authContext) {
   if (authContext?.actionRbac && !authContext.system) {
-    const actor = String(authContext.accountId);
-    if (toId(task.assignedDesignUserId) === actor
-      || (task.fileChecks || []).some(check => toId(check.outputWorkerId) === actor)) throw forbidden();
     if (QC_REVIEW_PERMISSIONS.some(permission => canAccessScopedShop(authContext, permission, task.shopId))) return;
-    const qcTeamAccountIds = await authPublic.listTeamScopedAccountIds(authContext, QC_REVIEW_PERMISSIONS);
-    if (!taskMatchesScopedReadQuery(task, { qcTeamAccountIds })) throw forbidden();
+    const { memberIds, employeeCodes } = await authPublic.resolveScopedMembers(authContext, QC_REVIEW_PERMISSIONS);
+    if (!taskMatchesScopedReadQuery(task, { qcTeamAccountIds: memberIds, qcTeamSellerCodes: employeeCodes })) {
+      throw forbidden();
+    }
     return;
   }
   if (hasAnyTeamScopedPermission(authContext, QC_REVIEW_PERMISSIONS)) return;
@@ -342,7 +342,8 @@ async function assertCanReviewTask(task, authContext) {
 async function assertActionAssignment(task, assignee, authContext, permissions) {
   if (permissions.some(permission => canAccessScopedShop(authContext, permission, task.shopId))) return;
   const qcTeamAccountIds = await authPublic.listTeamScopedAccountIds(authContext, permissions);
-  if (!taskMatchesScopedReadQuery(task, { qcTeamAccountIds })
+  if (!qcTeamAccountIds.length
+    || (toId(task.assignedDesignUserId) && !taskMatchesScopedReadQuery(task, { qcTeamAccountIds }))
     || (assignee && !qcTeamAccountIds.includes(String(assignee)))) throw forbidden();
 }
 
@@ -402,13 +403,21 @@ async function applyReadScope(query, authContext) {
 
   if (authContext?.actionRbac) {
     if (hasAnyGlobalPermission(authContext, PRODUCTION_QUEUE_READ_PERMISSIONS)) return query;
-    // Match precisely the same contributor predicate in list, export and single-task checks.
+    // Match precisely the same contributor + seller-owner predicate in list, export and single-task checks.
     const qcReadShopIds = getScopedShopIds(authContext, PRODUCTION_QUEUE_READ_PERMISSIONS);
-    const members = await authPublic.listTeamScopedAccountIds(authContext, PRODUCTION_QUEUE_READ_PERMISSIONS);
-    if (authContext.accountId && authContext.scopes?.some(scope => scope.scopeType === 'own')) {
-      members.push(String(authContext.accountId));
-    }
-    return members.length || qcReadShopIds.length ? { ...query, qcTeamAccountIds: members, qcReadShopIds } : null;
+    const { teamMemberIds, memberIds, employeeCodes } = await authPublic.resolveScopedMembers(
+      authContext,
+      PRODUCTION_QUEUE_READ_PERMISSIONS,
+    );
+    return memberIds.length || qcReadShopIds.length
+      ? {
+        ...query,
+        qcTeamAccountIds: memberIds,
+        qcTeamSellerCodes: employeeCodes,
+        qcReadShopIds,
+        ...(teamMemberIds.length && query.view !== 'QC' ? { allowNonQcTasks: true } : {}),
+      }
+      : null;
   }
 
   if (query.view === 'QC') {
@@ -1219,14 +1228,24 @@ async function attachVendorFacilities(tasks = []) {
   });
 }
 
+function canReadTaskCustomization(task, authContext) {
+  if (!authContext?.actionRbac) return true;
+  if (authPublic.canAction(authContext, 'CUSTOMIZATIONS:READ', { scopeType: 'shop', scopeId: toId(task.shopId) })) return true;
+  if (authPublic.canAction(authContext, 'CUSTOMIZATIONS:READ', { scopeType: 'own' })) return true;
+  return Boolean(authContext.scopes?.some(s => s.scopeType === 'team' && authPublic.canAction(authContext, 'CUSTOMIZATIONS:READ', s)));
+}
+
 async function attachCustomizationSnapshots(tasks = [], authContext) {
   const missing = tasks.filter(task => task && !task.customizationSnapshot && task.orderItemId
-    && (!authContext?.actionRbac || authPublic.canAction(authContext, 'CUSTOMIZATIONS:READ',
-      { scopeType: 'shop', scopeId: toId(task.shopId) })));
+    && canReadTaskCustomization(task, authContext));
   if (missing.length === 0) return tasks;
+  const shopAuthorized = missing.every(task =>
+    authPublic.canAction(authContext, 'CUSTOMIZATIONS:READ', { scopeType: 'shop', scopeId: toId(task.shopId) }));
   const views = await customizationPublic.listOrderItemCustomizationViews(
     missing.map((task) => toId(task.orderItemId)),
-    authContext?.actionRbac ? authPublic.projectAction(authContext, 'CUSTOMIZATIONS:READ', ['ORDERS:READ']) : authContext,
+    authContext?.actionRbac
+      ? (shopAuthorized ? authPublic.projectAction(authContext, 'CUSTOMIZATIONS:READ', ['ORDERS:READ']) : { ...authContext, system: true })
+      : authContext,
   );
   const byOrderItemId = new Map((views || []).map((view) => [toId(view.orderItemId), toCustomizationSnapshot(view)]));
   return tasks.map((task) => (
@@ -2144,6 +2163,7 @@ function taskMatchesScopedReadQuery(task = {}, query = {}) {
     const contributors = [task.assignedDesignUserId,
       ...(task.fileChecks || []).map((check) => check.outputWorkerId)].map(toId).filter(Boolean);
     const canReadQc = contributors.some((id) => query.qcTeamAccountIds.map(String).includes(id))
+      || matchesCodePrefix(task.orderItemSnapshot?.sku, query.qcTeamSellerCodes)
       || (query.qcReadShopIds || []).map(String).includes(toId(task.shopId));
     const isNonQc = ![productionQcStatuses.PENDING, productionQcStatuses.PASSED, productionQcStatuses.REJECTED]
       .includes(task.qcStatus);

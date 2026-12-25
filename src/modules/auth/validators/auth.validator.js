@@ -229,9 +229,11 @@ const permissionUpdateSchema = Joi.object({
   name: Joi.string().trim().max(120).allow(null, ''),
   description: Joi.string().trim().max(240).allow(null, ''),
 }).min(1);
+const capabilities = Joi.array().items(Joi.string().valid(...require('../middlewares/actionPolicy').extensionCapabilities))
+  .unique().min(1);
+const extensionTokenCapabilitiesSchema = Joi.object({ capabilities: capabilities.required() }).required();
 const extensionTokenCreateSchema = Joi.object({
-  capabilities: Joi.array().items(Joi.string().valid(...require('../middlewares/actionPolicy').extensionCapabilities))
-    .unique().min(1).presence(process.env.ACTION_RBAC_ENABLED === 'true' ? 'required' : 'forbidden'),
+  capabilities: capabilities.presence(process.env.ACTION_RBAC_ENABLED === 'true' ? 'required' : 'forbidden'),
   name: Joi.string().trim().min(1).max(120).required(),
   shopId: objectIdSchema.required(),
   environment: Joi.string().valid('local', 'development', 'production').required(),
@@ -303,6 +305,7 @@ module.exports = {
   replaceScopedPermissionsSchema,
   permissionCreateSchema,
   permissionUpdateSchema,
+  extensionTokenCapabilitiesSchema,
   extensionTokenCreateSchema,
   extensionTokenListSchema,
   extensionTokenIdSchema,

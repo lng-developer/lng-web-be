@@ -5,7 +5,7 @@ const readLargePage = require('../../../shared/utils/readLargePage');
 const shareInFlight = require('../../../shared/utils/shareInFlight');
 const mongoose = require('mongoose');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
-const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
+const { buildCodePrefixRegex, escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 const { packBsonFields, unpackBsonFields } = require('../../../shared/utils/packedBson');
 const { productionQcStatuses, productionTaskStatuses } = require('../constants/production.constants');
 
@@ -310,10 +310,12 @@ function buildFilter(query = {}) {
   if (query.sellerOrderItemIds) andClauses.push({ orderItemId: { $in: query.sellerOrderItemIds.map(id => new mongoose.Types.ObjectId(String(id))) } });
   if (query.qcTeamAccountIds) {
     const accountIds = query.qcTeamAccountIds.map((id) => new mongoose.Types.ObjectId(String(id)));
+    const sellerSkuRegex = buildCodePrefixRegex(query.qcTeamSellerCodes);
     andClauses.push({ $or: [
       ...(query.allowNonQcTasks ? [{ qcStatus: { $nin: ['PENDING', 'PASSED', 'REJECTED'] } }] : []),
       { assignedDesignUserId: { $in: accountIds } },
       { 'fileChecks.outputWorkerId': { $in: accountIds } },
+      ...(sellerSkuRegex ? [{ 'orderItemSnapshot.sku': sellerSkuRegex }] : []),
       ...(query.qcReadShopIds?.length ? [{ shopId: {
         $in: query.qcReadShopIds.map((id) => new mongoose.Types.ObjectId(String(id))),
       } }] : []),

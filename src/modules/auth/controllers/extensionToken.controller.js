@@ -3,6 +3,7 @@ const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const service = require('../services/extensionToken.service');
 const {
+  extensionTokenCapabilitiesSchema,
   extensionTokenCreateSchema,
   extensionTokenIdSchema,
   extensionTokenListSchema,
@@ -49,4 +50,11 @@ async function revoke(req, res) {
   res.status(200).json({ success: true, data: token });
 }
 
-module.exports = { create, list, revoke };
+async function assignLegacyCapabilities(req, res) {
+  const { tokenId } = input(extensionTokenIdSchema, req.params);
+  const { capabilities } = input(extensionTokenCapabilitiesSchema, req.body);
+  const data = await service.assignLegacyCapabilities(tokenId, capabilities, req.auth);
+  res.status(httpStatus.OK).json({ success: true, data });
+}
+
+module.exports = { assignLegacyCapabilities, create, list, revoke };

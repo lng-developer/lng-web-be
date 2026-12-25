@@ -13,12 +13,23 @@ function notFound() {
   return new AppError('Customer not found', 404, true, errorCodes.RESOURCE_NOT_FOUND);
 }
 
+const NON_SHOP_SCOPES = new Set(['own', 'team', 'department']);
+
+function hasOrgScopedCustomerPerm(authContext = {}, permList) {
+  return Boolean(authContext?.actionRbac) && (authContext.scopes || []).some(
+    (scope) => NON_SHOP_SCOPES.has(String(scope.scopeType).toLowerCase())
+      && (scope.permissions || []).some((p) => permList.includes(p)),
+  );
+}
+
 function scopedParams(params = {}, authContext = {}) {
   const permissions = authContext.permissions || [];
-  if (['CUSTOMERS:READ', 'CUSTOMERS:WRITE', 'CUSTOMERS:MANAGE'].some((permission) => permissions.includes(permission))) return params;
+  const readPerms = ['CUSTOMERS:READ', 'CUSTOMERS:WRITE', 'CUSTOMERS:MANAGE'];
+  if (readPerms.some((permission) => permissions.includes(permission))) return params;
+  if (hasOrgScopedCustomerPerm(authContext, readPerms)) return params;
   const shopIds = (authContext.scopes || [])
     .filter((scope) => String(scope.scopeType).toLowerCase() === 'shop')
-    .filter((scope) => (scope.permissions || []).some((permission) => ['CUSTOMERS:READ', 'CUSTOMERS:WRITE', 'CUSTOMERS:MANAGE'].includes(permission)))
+    .filter((scope) => (scope.permissions || []).some((permission) => readPerms.includes(permission)))
     .map((scope) => String(scope.scopeId))
     .filter(Boolean);
   if (authContext.actionRbac) return { ...params, allowedShopIds: shopIds };
@@ -28,6 +39,9 @@ function scopedParams(params = {}, authContext = {}) {
 function allows(authContext, permission, shopIds) {
   if (!authContext?.actionRbac) return true;
   if (auth.canAction(authContext, permission, { scopeType: 'global' })) return true;
+  if (auth.allowedScopes(authContext, permission).some(({ scopeType }) => NON_SHOP_SCOPES.has(scopeType))) {
+    return true;
+  }
   return Boolean(shopIds?.length) && shopIds.every(id => id
     && auth.canAction(authContext, permission, { scopeType: 'shop', scopeId: String(id) }));
 }

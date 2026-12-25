@@ -5,7 +5,7 @@ const workScoreRuleSchema = new mongoose.Schema({
   sourceType: { type: String, enum: Object.values(workScoreSourceTypes), required: true, index: true },
   taskType: { type: String, trim: true, uppercase: true, default: null, index: true },
   priority: { type: String, trim: true, uppercase: true, default: null, index: true },
-  scaleDifficultyLevel: { type: String, enum: ['NORMAL', 'HARD', 'SPECIAL'], default: null, index: true },
+  scaleDifficultyLevel: { type: String, enum: ['EASY', 'NORMAL', 'HARD', 'SPECIAL'], default: null, index: true },
   points: { type: Number, min: 0, required: true },
   status: { type: String, enum: Object.values(workScoreRuleStatuses), default: workScoreRuleStatuses.ACTIVE, index: true },
 }, { timestamps: true });

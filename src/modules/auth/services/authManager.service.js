@@ -1019,10 +1019,10 @@ async function filterAssignableAccountIds(accountIds = [], requiredPermission, r
         || (requiredScope.includeOwn && canAccessScope(model, permission, { scopeType: 'own', scopeId: accountId }));
       return allowed ? [accountId] : [];
     }
-    const permissions = [
+    const permissions = require('../constants/rbacCapabilities').expandCapabilityCodes([
       ...(model?.permissions || []),
       ...(model?.scopes || []).flatMap((scope) => scope.permissions || []),
-    ];
+    ]);
     return permissions.includes(permission) ? [String(active[index]._id)] : [];
   });
 }
@@ -1036,17 +1036,33 @@ function normalizeList(values = []) {
   return (Array.isArray(values) ? values : [values]).filter(Boolean).map(String);
 }
 
-function teamScopesWithAny(authContext = {}, permissions = []) {
+function scopesWithAny(authContext = {}, permissions = [], scopeTypes = [accessScopeTypes.TEAM]) {
+  const { expandCapabilityCodes } = require('../constants/rbacCapabilities');
   const required = normalizeList(permissions);
+  const allowedTypes = new Set(scopeTypes);
   return (authContext.scopes || []).filter((scope) => (
-    String(scope.scopeType || '').toLowerCase() === accessScopeTypes.TEAM
+    allowedTypes.has(String(scope.scopeType || '').toLowerCase())
     && scope.scopeId && isScopeActive(scope)
-    && required.some((permission) => (scope.permissions || []).includes(permission))
+    && required.some((permission) => expandCapabilityCodes(scope.permissions || []).includes(permission))
   ));
 }
 
+function teamScopesWithAny(authContext = {}, permissions = []) {
+  return scopesWithAny(authContext, permissions, [accessScopeTypes.TEAM]);
+}
+
 async function listTeamScopedAccountIds(authContext = {}, permissions = []) {
-  const teamIds = [...new Set(teamScopesWithAny(authContext, permissions).map((scope) => String(scope.scopeId)))];
+  const directTeamIds = teamScopesWithAny(authContext, permissions).map((scope) => String(scope.scopeId));
+  const deptIds = authContext?.actionRbac
+    ? [...new Set(scopesWithAny(authContext, permissions, [accessScopeTypes.DEPARTMENT]).map((scope) => String(scope.scopeId)))]
+    : [];
+  const deptTeamIds = deptIds.length
+    ? (await Promise.all(deptIds.map((deptId) => getOrganizationPublic().listTeamsByDepartment(deptId))))
+      .flat()
+      .map((team) => String(team._id || team.id))
+      .filter(Boolean)
+    : [];
+  const teamIds = [...new Set([...directTeamIds, ...deptTeamIds])];
   if (!teamIds.length) return [];
   const ids = new Set();
   await Promise.all(teamIds.map(async (teamId) => {
@@ -1059,13 +1075,31 @@ async function listTeamScopedAccountIds(authContext = {}, permissions = []) {
   return [...ids];
 }
 
+async function resolveScopedMembers(authContext = {}, permissions = []) {
+  const teamMemberIds = await listTeamScopedAccountIds(authContext, permissions);
+  const hasOwn = Boolean(
+    authContext?.accountId
+    && scopesWithAny(authContext, permissions, [accessScopeTypes.OWN]).length > 0,
+  );
+  const memberIds = [...new Set([...teamMemberIds, ...(hasOwn ? [String(authContext.accountId)] : [])])];
+  if (!memberIds.length) return { teamMemberIds: [], memberIds: [], employeeCodes: [] };
+  const hrPublic = require('../../hr/public');
+  const profiles = await hrPublic.listEmployeeProfilesByAccountIds(memberIds);
+  const employeeCodes = [...new Set(
+    (profiles || []).map((p) => String(p?.employeeCode || '').trim().toUpperCase()).filter(Boolean),
+  )];
+  return { teamMemberIds, memberIds, employeeCodes };
+}
+
 function hasTeamQueueScope(authContext = {}, { roles = ['TEAM_LEADER'], permissions = [] } = {}) {
+  const { expandCapabilityCodes } = require('../constants/rbacCapabilities');
   const roleSet = new Set(normalizeList(roles));
   const permissionSet = new Set(normalizeList(permissions));
   return (authContext.scopes || []).some((scope) => (
     String(scope.scopeType || '').toLowerCase() === accessScopeTypes.TEAM
-    && ((scope.roles || []).some((role) => roleSet.has(String(role)))
-      || (scope.permissions || []).some((permission) => permissionSet.has(String(permission))))
+    && isScopeActive(scope)
+    && ((!authContext.actionRbac && (scope.roles || []).some((role) => roleSet.has(String(role))))
+      || expandCapabilityCodes(scope.permissions || []).some((permission) => permissionSet.has(String(permission))))
   ));
 }
 
@@ -1191,6 +1225,7 @@ module.exports = {
   listMigrationAccounts,
   listAccountIdsByScopes,
   listTeamScopedAccountIds,
+  resolveScopedMembers,
   hasTeamQueueScope,
   hasPermissionCodes,
   findAccountByMicrosoftId,

@@ -8,7 +8,7 @@ const {
   designTaskTypes,
 } = require('../constants/design.constants');
 const { getPaginationOffset, normalizePagination, toPaginatedResult } = require('../../../shared/utils/pagination');
-const { escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
+const { buildCodePrefixRegex, escapeRegex, normalizeSearchTerm } = require('../../../shared/utils/search');
 
 const SORT_FIELDS = Object.freeze(['createdAt', 'updatedAt', 'submittedAt', 'priority', 'status', 'dueAt', 'difficulty']);
 const pendingIdeaPages = new Map();
@@ -112,6 +112,18 @@ function buildFilter(query = {}) {
     { assignedDesignerId: toObjectId(query.claimableBy) },
     { assignedDesignerId: null, status: { $in: [designTaskStatuses.REQUESTED, designTaskStatuses.OPEN] } },
   ] });
+  if (query.scopedMemberIds) {
+    if (!query.scopedMemberIds.length) return emptyFilter();
+    const memberOids = query.scopedMemberIds.map(toObjectId);
+    const sellerSkuRegex = buildCodePrefixRegex(query.scopedSellerCodes);
+    (filter.$and ??= []).push({
+      $or: [
+        { assignedDesignerId: { $in: [...memberOids, ...(query.includeUnassignedDesigner ? [null] : [])] } },
+        { requestedByAccountId: { $in: memberOids } },
+        ...(sellerSkuRegex ? [{ 'listingSnapshot.sku': sellerSkuRegex }] : []),
+      ],
+    });
+  }
   if (query.assignedDesignerId) filter.assignedDesignerId = toObjectId(query.assignedDesignerId);
   if (query.assignedDesignerIds) {
     if (!query.assignedDesignerIds.length) return emptyFilter();
@@ -271,7 +283,7 @@ async function list(query = {}, { paginate = true, maxLimit = 100 } = {}) {
       ]
       : difficultySort
         ? [
-          { $set: { sortRank: { $indexOfArray: [['NORMAL', 'HARD', 'SPECIAL'], { $ifNull: ['$difficulty', 'NORMAL'] }] } } },
+          { $set: { sortRank: { $indexOfArray: [['EASY', 'NORMAL', 'HARD', 'SPECIAL'], { $ifNull: ['$difficulty', 'NORMAL'] }] } } },
           { $sort: { sortRank: direction, createdAt: -1, _id: -1 } },
         ]
         : [{ $sort: buildSort(query) }];

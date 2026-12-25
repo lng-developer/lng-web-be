@@ -209,11 +209,16 @@ test('only an order extension can poll its shop import progress without user gra
   }
 });
 
-test('an unrelated local leader role never lifts a seller restriction', () => {
-  const actor = { accountId: 'seller', permissions: ['ORDERS:LIST'], scopes: [
-    { ...shop('a'), roles: ['SALES'] }, { ...shop('b'), roles: ['SALES_LEADER'] },
+test('personal seller restriction follows own vs team/global ORDERS:LIST scope', () => {
+  const ownSeller = { accountId: 'seller', scopes: [{ scopeType: 'own', scopeId: null, roles: ['SALES'], permissions: ['ORDERS:VIEW'] }] };
+  const teamLeader = { accountId: 'leader', scopes: [
+    { scopeType: 'own', scopeId: null, roles: ['SALES'], permissions: ['ORDERS:VIEW'] },
+    { scopeType: 'team', scopeId: 'team1', roles: ['SALES_LEADER'], permissions: ['ORDERS:VIEW'] },
   ] };
-  expect(personalSellerAccountId(projectAction(actor, 'ORDERS:LIST'))).toBe('seller');
+  const globalViewer = { accountId: 'viewer', permissions: ['ORDERS:VIEW'], scopes: [] };
+  expect(personalSellerAccountId(projectAction(ownSeller, 'ORDERS:LIST'))).toBe('seller');
+  expect(personalSellerAccountId(projectAction(teamLeader, 'ORDERS:LIST'))).toBeNull();
+  expect(personalSellerAccountId(projectAction(globalViewer, 'ORDERS:LIST'))).toBeNull();
 });
 
 test('account and mixed-scope report fields are projected without changing the shared source', () => {
@@ -270,4 +275,91 @@ test('finance refund conflict read grant cannot preview or resolve conflicts', (
     .toEqual(expect.arrayContaining(['REFUNDS:RESOLVE_CONFLICTS', 'FINANCE:WRITE']));
   expect(request('POST /api/finance/refund-conflicts/resolve', resolver).scopes[0].permissions)
     .toEqual(expect.arrayContaining(['REFUNDS:RESOLVE_CONFLICTS', 'FINANCE:WRITE']));
+});
+
+test('vendor refund review and adjustment require cost and the matching action on the same shop', () => {
+  const route = 'POST /api/shipments/:id/recheck';
+  const read = ['VENDOR_REFUNDS:READ', 'FINANCE_SNAPSHOTS:READ_COST'];
+  const edit = 'VENDOR_REFUNDS:ADJUST';
+  const preview = { refundReview: {} };
+  const save = { refundReview: { adjustment: {} } };
+  const scoped = (...scopes) => ({ scopes });
+  const recheck = scoped(shop('a', 'SHIPMENTS:RECHECK'));
+  expect(request(route, recheck).scopes[0].permissions).not.toContain('FINANCE:WRITE');
+  expect(() => request(route, recheck, preview)).toThrow('Forbidden');
+  expect(() => request(route, scoped(shop('a', ...read)), save)).toThrow('Forbidden');
+  expect(() => request(route, scoped(shop('a', ...read), shop('b', edit)), save)).toThrow('Forbidden');
+  expect(request(route, scoped(shop('a', ...read)), preview).scopes[0].permissions).toContain('SHIPMENTS:WRITE');
+  expect(request(route, scoped(shop('a', ...read, edit)), save).scopes[0].permissions).toContain('FINANCE:WRITE');
+  expect(() => request(route, scoped(shop('a', ...read, edit)))).toThrow('Forbidden');
+  const rematch = 'POST /api/orders/items/:orderItemId/vendor-rematch-recovery';
+  const recover = 'ORDERS:RECOVER_VENDOR_MATCH';
+  expect(() => request(rematch, scoped(shop('a', recover)), { shipped: {} })).toThrow('Forbidden');
+  expect(request(rematch, scoped(shop('a', recover, 'FINANCE_SNAPSHOTS:READ', read[1])), { shipped: {} }).scopes[0].permissions).toContain('FINANCE:WRITE');
+  process.env.ACTION_RBAC_ENABLED = 'false';
+  expect(request(route, recheck, save)).toBe(recheck);
+});
+
+test('nested vendor refunds cannot reconstruct hidden cost or mutate cached data', () => {
+  const { maskSnapshotAmounts } = require('../../src/modules/finance/dtos/financeSnapshot.dto');
+  const original = { actualVendorCost: { totalAmount: 270, refundReview: { originalAmount: 770, refundAmount: 500 } } };
+  const hidden = maskSnapshotAmounts(original, { cost: false, profit: false });
+  expect(hidden.actualVendorCost).not.toHaveProperty('refundReview');
+  expect(hidden.actualVendorCost.totalAmount).toBeNull();
+  expect(maskSnapshotAmounts(original, { cost: true, profit: false }).actualVendorCost.refundReview.refundAmount).toBe(500);
+});
+
+test('legacy extension capabilities are assigned once on the stored shop and never inferred', async () => {
+  const service = require('../../src/modules/auth/services/extensionToken.service');
+  const repo = require('../../src/modules/auth/repositories/extensionToken.repository');
+  const shopPort = require('../../src/modules/shop/public');
+  const row = { _id: 'token', shopId: 'a', environment: require('../../src/config').env, tokenHash: 'private' };
+  const admin = ['EXTENSION_TOKENS:CREATE', 'EXTENSION_TOKENS:LIST'];
+  const cmd = 'EXTENSION_COMMANDS:IMPORT_NEW_ORDERS';
+  const actor = (scope) => request('PATCH /api/auth/extension-tokens/:tokenId/capabilities', { scopes: [shop('a', ...admin), shop(scope, cmd)] });
+  const lookup = jest.spyOn(repo, 'findById').mockResolvedValue(row);
+  const save = jest.spyOn(repo, 'assignLegacyCapabilities').mockResolvedValueOnce({ ...row, capabilities: ['ORDERS'] }).mockResolvedValue(null);
+  const active = jest.spyOn(shopPort, 'assertShopIsActive').mockResolvedValue({});
+  try {
+    const grant = (auth, ops = ['ORDERS']) => service.assignLegacyCapabilities('token', ops, auth);
+    await expect(grant(actor('b'))).rejects.toMatchObject({ statusCode: 403 });
+    await expect(grant(actor('a'), ['ADS'])).rejects.toMatchObject({ statusCode: 403 });
+    expect(save).not.toHaveBeenCalled();
+    const user = actor('a');
+    const result = await grant(user);
+    expect(result.capabilities).toEqual(['ORDERS']);
+    expect(result).not.toHaveProperty('tokenHash');
+    await expect(grant(user)).rejects.toMatchObject({ statusCode: 409 });
+    process.env.ACTION_RBAC_ENABLED = 'false';
+    await expect(grant(user)).rejects.toMatchObject({ statusCode: 403 });
+  } finally {
+    lookup.mockRestore();
+    save.mockRestore();
+    active.mockRestore();
+  }
+});
+
+test('canonical RBAC capabilities cover 100% of action codes and all starter roles use valid capabilities', () => {
+  const { RBAC_CAPABILITIES, isCapabilityCode } = require('../../src/modules/auth/constants/rbacCapabilities');
+  const localRoles = require('../../src/modules/auth/constants/localActionRoles');
+
+  const covered = new Set(RBAC_CAPABILITIES.flatMap((cap) => cap.actions));
+  const uncovered = actionCodes.filter((code) => !covered.has(code));
+  expect(uncovered).toEqual([]);
+
+  const invalidRolePerms = [];
+  for (const role of localRoles) {
+    for (const code of role.permissions) {
+      if (!isCapabilityCode(code)) invalidRolePerms.push(`${role.code}:${code}`);
+    }
+  }
+  expect(invalidRolePerms).toEqual([]);
+
+  // Runtime capability expansion respects globalOnly & ownOnly boundaries
+  const staffOwn = { accountId: 'u1', scopes: [{ scopeType: 'own', scopeId: null, permissions: ['HR_SELF:VIEW', 'SYSTEM_ADMIN:MANAGE_ROLES'] }] };
+  expect(canAction(staffOwn, 'HR_EMPLOYEES:READ_SELF')).toBe(true);
+  expect(canAction(staffOwn, 'CHAT:LIST_PARTICIPANTS')).toBe(true);
+  expect(canAction(staffOwn, 'ROLES:CREATE')).toBe(false);
+  expect(visibleSession(staffOwn).scopes[0].permissions).toContain('HR_EMPLOYEES:READ_SELF');
+  expect(visibleSession(staffOwn).scopes[0].permissions).not.toContain('ROLES:CREATE');
 });

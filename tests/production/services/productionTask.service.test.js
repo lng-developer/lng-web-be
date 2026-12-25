@@ -75,6 +75,7 @@ jest.mock('../../../src/modules/auth/public', () => ({
   projectAction: jest.fn(),
   canAccessScope: jest.fn(),
   listTeamScopedAccountIds: jest.fn(),
+  resolveScopedMembers: jest.fn(),
   hasTeamQueueScope: jest.fn(),
 }));
 
@@ -420,6 +421,11 @@ describe('productionTask.service', () => {
       members: [{ accountId: designerId }],
     });
     authPublic.listTeamScopedAccountIds.mockResolvedValue([qcUserId, designerId]);
+    authPublic.resolveScopedMembers.mockImplementation(async (auth, permissions) => {
+      const teamMemberIds = (await authPublic.listTeamScopedAccountIds(auth, permissions)) || [];
+      const memberIds = [...new Set([...teamMemberIds, ...(auth?.accountId ? [String(auth.accountId)] : [])])];
+      return { teamMemberIds, memberIds, employeeCodes: [] };
+    });
     authPublic.hasTeamQueueScope.mockReturnValue(false);
     vendorSubmissionPublic.createAndSubmitFromProductionTask.mockResolvedValue({
       id: vendorSubmissionId,
@@ -516,15 +522,13 @@ describe('productionTask.service', () => {
     expect(result.customization.status).toBe('PARSED');
   });
 
-  test('action RBAC prevents QC across teams or on the reviewer’s own output', async () => {
+  test('action RBAC prevents QC across teams', async () => {
     const auth = { accountId: qcUserId, actionRbac: true, scopes: [
       { scopeType: 'team', scopeId: 'team-a', permissions: ['PRODUCTION:QC_REVIEW'] },
     ] };
     authPublic.listTeamScopedAccountIds.mockResolvedValue([qcUserId, designerId]);
-    for (const outputWorkerId of [qcUserId, 'outside-the-team']) {
-      repository.findById.mockResolvedValue({ _id: taskId, shopId, orderItemId, fileChecks: [{ outputWorkerId }] });
-      await expect(service.submitQc(taskId, { decision: 'PASSED' }, auth)).rejects.toMatchObject({ statusCode: 403 });
-    }
+    repository.findById.mockResolvedValue({ _id: taskId, shopId, orderItemId, fileChecks: [{ outputWorkerId: 'outside-the-team' }] });
+    await expect(service.submitQc(taskId, { decision: 'PASSED' }, auth)).rejects.toMatchObject({ statusCode: 403 });
     expect(repository.updateByIdIf).not.toHaveBeenCalled();
   });
 

@@ -5,6 +5,8 @@ const { designPermissions: P } = require('../constants/design.constants');
 
 const teamScope = id => ({ scopeType: 'team', scopeId: String(id) });
 const has = (auth, permission, id) => authPublic.canAccessScope(auth, permission, teamScope(id));
+const can = (auth, code, scope) => authPublic.canAction(auth, code, scope);
+const canAnyScope = (auth, code) => authPublic.canAction(auth, code);
 
 async function memberships(accountId) {
   const rows = await organization.listAccountOrganizationSummaries([String(accountId)]);
@@ -17,13 +19,17 @@ function hasOwn(auth, permission) {
 }
 
 async function getIdeaOptions(auth) {
-  if (!auth?.accountId || (!hasOwn(auth, P.IDEA_REQUEST) && !auth.scopes?.some(row =>
-    row.scopeType === 'team' && row.scopeId && has(auth, P.IDEA_REQUEST, row.scopeId)))) {
-    return { ownerTeams: [], designTeams: [], canCreate: false };
-  }
+  if (!auth?.accountId) return { ownerTeams: [], designTeams: [], canCreate: false };
+  const canRequest = auth.actionRbac
+    ? canAnyScope(auth, 'DESIGN:CREATE')
+    : hasOwn(auth, P.IDEA_REQUEST) || auth.scopes?.some(row =>
+      row.scopeType === 'team' && row.scopeId && has(auth, P.IDEA_REQUEST, row.scopeId));
+  if (!canRequest) return { ownerTeams: [], designTeams: [], canCreate: false };
   const [teams, design] = await Promise.all([memberships(auth.accountId), organization.listDesignTeams()]);
   const option = ({ id, name }) => ({ id: String(id), name });
-  const ownerTeams = teams.filter(team => hasOwn(auth, P.IDEA_REQUEST) || has(auth, P.IDEA_REQUEST, team.id)).map(option);
+  const ownerTeams = teams.filter(team => (auth.actionRbac
+    ? can(auth, 'DESIGN:CREATE', { scopeType: 'global' }) || can(auth, 'DESIGN:CREATE', { scopeType: 'own' }) || can(auth, 'DESIGN:CREATE', teamScope(team.id))
+    : hasOwn(auth, P.IDEA_REQUEST) || has(auth, P.IDEA_REQUEST, team.id))).map(option);
   const designTeams = design.filter(team => team.status === 'active').map(option);
   return { ownerTeams, designTeams, canCreate: Boolean(ownerTeams.length && designTeams.length) };
 }
@@ -32,6 +38,37 @@ async function resolveIdeaScope(auth = {}) {
   const scope = { ownerTeamIds: [], designTeamIds: [], workerTeamIds: [] };
   if (!auth.accountId) return scope;
   const accountId = String(auth.accountId);
+  if (auth.actionRbac) {
+    const activeTeams = (await memberships(accountId)).map(team => String(team.id));
+    if (canAnyScope(auth, 'DESIGN:CREATE') || canAnyScope(auth, 'DESIGN:UPDATE_IDEA')) {
+      scope.requesterId = accountId;
+    }
+    scope.allDesign = authPublic.isSuperAdmin(auth) || can(auth, 'DESIGN:LIST', { scopeType: 'global' });
+    for (const grant of authPublic.allowedScopes(auth, 'DESIGN:LIST')) {
+      if (grant.scopeType === 'team' && grant.scopeId) {
+        scope.designTeamIds.push(String(grant.scopeId));
+        scope.ownerTeamIds.push(String(grant.scopeId));
+      } else if (grant.scopeType === 'department' && grant.scopeId) {
+        const deptTeams = await organization.listTeamsByDepartment(String(grant.scopeId));
+        for (const t of deptTeams || []) {
+          const tid = String(t._id || t.id);
+          if (tid) {
+            scope.designTeamIds.push(tid);
+            scope.ownerTeamIds.push(tid);
+          }
+        }
+      }
+    }
+    const canWorkAny = canAnyScope(auth, 'DESIGN:START') || canAnyScope(auth, 'DESIGN:SUBMIT');
+    if (canWorkAny) {
+      scope.workerId = accountId;
+      scope.assignedOnlyWorker = true;
+      scope.workerTeamIds = activeTeams.filter(id =>
+        can(auth, 'DESIGN:START', { scopeType: 'own' }) || can(auth, 'DESIGN:SUBMIT', { scopeType: 'own' })
+        || can(auth, 'DESIGN:START', teamScope(id)) || can(auth, 'DESIGN:SUBMIT', teamScope(id)));
+    }
+    return scope;
+  }
   const teams = (auth.scopes || []).filter(row => row.scopeType === 'team' && row.scopeId && authPublic.isScopeActive(row));
   const hasTeam = permission => teams.some(row => row.permissions?.includes(permission));
   // DESIGNER bundles READ with WORK. It must not grant a team-wide queue to every worker.
@@ -71,6 +108,26 @@ function allowedIdeaActions(task, auth, scope) {
   const { status, designTeamId } = task;
   if (status === 'APPROVED') return ['DOWNLOAD_APPROVED'];
   if (status === 'CANCELLED') return [];
+  const requester = scope.requesterId === String(task.requestedByAccountId);
+  if (auth.actionRbac) {
+    const actions = [];
+    const canWork = canWorkIdea(task, scope);
+    const team = designTeamId ? teamScope(designTeamId) : { scopeType: 'global' };
+    const ownerTeam = task.ownerTeamId ? teamScope(task.ownerTeamId) : null;
+    const canReview = (code) => can(auth, code, team)
+      || (ownerTeam && can(auth, code, ownerTeam))
+      || (requester && can(auth, code, { scopeType: 'own' }));
+    if (requester && status === 'REQUESTED' && (canAnyScope(auth, 'DESIGN:UPDATE_IDEA') || canAnyScope(auth, 'DESIGN:CREATE'))) actions.push('EDIT');
+    if (can(auth, 'DESIGN:CANCEL', team) || (ownerTeam && can(auth, 'DESIGN:CANCEL', ownerTeam)) || (requester && status === 'REQUESTED' && canAnyScope(auth, 'DESIGN:CANCEL'))) actions.push('CANCEL');
+    if (can(auth, 'DESIGN:ASSIGN', team) && ['REQUESTED', 'ASSIGNED'].includes(status)) actions.push('ASSIGN');
+    if (canWork && status === 'ASSIGNED' && canAnyScope(auth, 'DESIGN:START')) actions.push('START');
+    if (canWork && ['IN_PROGRESS', 'REJECTED'].includes(status) && canAnyScope(auth, 'DESIGN:SUBMIT')) actions.push('SUBMIT');
+    if (status === 'SUBMITTED') {
+      if (canReview('DESIGN:APPROVE')) actions.push('APPROVE');
+      if (canReview('DESIGN:REJECT')) actions.push('REJECT');
+    }
+    return actions;
+  }
   const assign = has(auth, P.ASSIGN, designTeamId);
   const mayClaim = assign && !task.assignedDesignerId && scope.workerTeamIds.includes(String(designTeamId));
   const actions = allowedActions(task, {
@@ -81,7 +138,7 @@ function allowedIdeaActions(task, auth, scope) {
     review: has(auth, P.REVIEW, designTeamId),
     cancel: has(auth, P.CANCEL, designTeamId),
   });
-  if (scope.requesterId === String(task.requestedByAccountId) && status === 'REQUESTED') actions.unshift('EDIT');
+  if (requester && status === 'REQUESTED') actions.unshift('EDIT');
   return actions;
 }
 

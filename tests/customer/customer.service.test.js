@@ -1,9 +1,10 @@
 jest.mock('../../src/modules/customer/repositories/customer.repository', () => ({
   summarize: jest.fn(), findById: jest.fn(), listCustomers: jest.fn(), saveCustomer: jest.fn(),
 }));
-jest.mock('../../src/modules/auth/public', () => ({
-  canAction: require('../../src/modules/auth/services/actionAccess.service').canAction,
-}));
+jest.mock('../../src/modules/auth/public', () => {
+  const access = require('../../src/modules/auth/services/actionAccess.service');
+  return { canAction: access.canAction, allowedScopes: access.allowedScopes };
+});
 
 const repository = require('../../src/modules/customer/repositories/customer.repository');
 const service = require('../../src/modules/customer/services/customer.service');

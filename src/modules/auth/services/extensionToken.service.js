@@ -111,4 +111,18 @@ async function getIdentity(auth) {
   return require('../dtos/auth.dto').toExtensionIdentityDto(shop);
 }
 
-module.exports = { create, authenticate, list, getMetadataByIds, revoke, getIdentity };
+async function assignLegacyCapabilities(id, capabilities, auth) {
+  const { canAction, forbidden, actionRbacEnabled } = require('./actionAccess.service');
+  if (!actionRbacEnabled() || !auth?.actionRbac || auth.tokenType === 'EXTENSION') forbidden();
+  const token = await repository.findById(id);
+  if (!token || !matchesRuntimeEnvironment(token.environment)) forbidden();
+  const scope = { scopeType: 'shop', scopeId: String(token.shopId) };
+  if (!canAction(auth, 'EXTENSION_TOKENS:LIST', scope) || !canAction(auth, 'EXTENSION_TOKENS:CREATE', scope)) forbidden();
+  require('../middlewares/actionPolicy').assertCapabilityGrants(auth, token.shopId, capabilities);
+  await shopPort.assertShopIsActive(token.shopId);
+  const saved = await repository.assignLegacyCapabilities(id, token.shopId, token.environment, capabilities);
+  if (!saved) throw new AppError('Token expired, revoked or already configured', httpStatus.CONFLICT, true, errorCodes.CONFLICT_ERROR);
+  return toDto(saved);
+}
+
+module.exports = { assignLegacyCapabilities, create, authenticate, list, getMetadataByIds, revoke, getIdentity };

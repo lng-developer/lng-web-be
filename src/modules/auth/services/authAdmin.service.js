@@ -65,6 +65,7 @@ const {
   assertDelegableAssignments, assertGlobalReplacement, assertScopedRuleChange,
   permissionDelegationCheck, scopedDelegationCheck,
 } = require('./delegation.service');
+const { CAPABILITY_CODES } = require('../constants/rbacCapabilities');
 
 function isSuperAdmin(authContext) {
   return (authContext?.roles || []).includes(roleCodes.SUPER_ADMIN);
@@ -1450,6 +1451,7 @@ async function deleteRole(roleId, authContext, httpContext) {
 async function listPermissions(query = {}, actor) {
   const result = await permissionRepository.list({
     ...query,
+    ...(actor?.actionRbac ? { codes: CAPABILITY_CODES } : {}),
     ...normalizePagination(query),
   });
 

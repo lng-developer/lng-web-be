@@ -2,6 +2,7 @@ const AppError = require('../../../shared/errors/appError');
 const httpStatus = require('../../../shared/constants/httpStatus');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const { roleCodes } = require('../constants/auth.constants');
+const { expandCapabilityCodes } = require('../constants/rbacCapabilities');
 
 function normalizeValues(values) {
   return values.map((value) => String(value).toUpperCase());
@@ -95,13 +96,16 @@ function canAccessScope(authContext, permission, scope) {
   }
 
   const requiredPermission = normalizePermission(permission);
-  const globalPermissions = authContext.permissions || [];
+  const globalPermissions = expandCapabilityCodes(authContext.permissions || []);
 
   if (globalPermissions.includes(requiredPermission)) {
     return true;
   }
 
   const requiredScope = normalizeScope(scope);
+  const requiredTypeLower = String(requiredScope.scopeType || '').toLowerCase();
+  const allowOrgFallback = (Boolean(authContext.actionRbac) || process.env.ACTION_RBAC_ENABLED === 'true')
+    && (requiredTypeLower === 'shop' || requiredTypeLower === 'vendor');
   const scopes = authContext.scopes || [];
 
   return scopes.some((grantedScope) => {
@@ -109,8 +113,16 @@ function canAccessScope(authContext, permission, scope) {
       return false;
     }
 
-    const grantedPermissions = grantedScope.permissions || [];
-    return scopeMatches(grantedScope, requiredScope) && grantedPermissions.includes(requiredPermission);
+    const grantedPermissions = expandCapabilityCodes(grantedScope.permissions || []);
+    if (!grantedPermissions.includes(requiredPermission)) {
+      return false;
+    }
+
+    if (scopeMatches(grantedScope, requiredScope)) {
+      return true;
+    }
+
+    return allowOrgFallback && ['own', 'team', 'department'].includes(String(grantedScope.scopeType || '').toLowerCase());
   });
 }
 

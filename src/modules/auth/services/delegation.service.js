@@ -14,7 +14,8 @@ function permissionDelegationCheck(actor, scope) {
   if (!restricted(actor)) return () => true;
   const allowed = new Set((process.env.ACTION_RBAC_DELEGABLE || '').split(',').map(code => code.trim()).filter(Boolean));
   return code => allowed.has(code)
-    && !/^(ACCESS_ASSIGNMENTS|SCOPED_ROLES|ACCOUNTS|ROLES|PERMISSIONS|SCOPES|EXTENSION_TOKENS):/.test(code)
+    && !/^(ACCESS_ASSIGNMENTS|SCOPED_ROLES|ACCOUNTS|ROLES|PERMISSIONS|SCOPES|EXTENSION_TOKENS|SYSTEM_ADMIN):/.test(code)
+    && code !== 'EXTENSIONS:MANAGE_TOKENS'
     && canAction(actor, code, scope);
 }
 

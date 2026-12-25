@@ -170,20 +170,25 @@ async function edit(task, payload, auth) {
   return detail(updated, auth, scope);
 }
 
-async function eligibleDesigners(designTeamId, { search, accountId } = {}) {
+async function eligibleDesigners(designTeamId, { search, accountId, auth } = {}) {
   const members = await organization.listTeamMemberAccess(designTeamId);
   const accountIds = members.map(member => member.accountId).filter(id => !accountId || accountId === id);
   if (!accountIds.length) return [];
   const profiles = await hr.listAssignableProfiles({ accountIds, search, limit: 100 });
-  const eligible = await authPublic.filterAssignableAccountIds(profiles.map(row => String(row.accountId)), P.WORK,
+  const required = auth?.actionRbac ? 'DESIGN:START' : P.WORK;
+  const eligible = await authPublic.filterAssignableAccountIds(profiles.map(row => String(row.accountId)), required,
     { scopeType: 'team', scopeId: designTeamId, includeOwn: true });
   return profiles.filter(row => eligible.includes(String(row.accountId)) && accountIds.includes(String(row.accountId)));
 }
 
 async function assignees({ designTeamId, search }, auth) {
-  if (!authPublic.canAccessScope(auth, P.ASSIGN, { scopeType: 'team', scopeId: designTeamId })) throw forbidden();
-  const query = await scopedQuery({ taskType: 'IDEA', designTeamId }, auth);
-  const [profiles, counts] = await Promise.all([eligibleDesigners(designTeamId, { search }), repository.countActiveByDesigner(query)]);
+  const canList = auth?.actionRbac
+    ? authPublic.canAction(auth, 'DESIGN:LIST_ASSIGNEES', { scopeType: 'team', scopeId: designTeamId })
+      || authPublic.canAction(auth, 'DESIGN:ASSIGN', { scopeType: 'team', scopeId: designTeamId })
+    : authPublic.canAccessScope(auth, P.ASSIGN, { scopeType: 'team', scopeId: designTeamId });
+  if (!canList) throw forbidden();
+  const query = await scopedQuery({ taskType: 'IDEA', ideaScope: 'TEAM', designTeamId }, auth);
+  const [profiles, counts] = await Promise.all([eligibleDesigners(designTeamId, { search, auth }), repository.countActiveByDesigner(query)]);
   const totals = Object.fromEntries(counts.map(row => [row.assignedDesignerId, row.activeTaskCount]));
   return { items: profiles.map(row => ({
     id: String(row.accountId), fullName: row.fullName, avatarUrl: row.avatarUrl || null,
@@ -204,11 +209,11 @@ async function checkOutputs(task, outputs, uploader) {
   })));
 }
 
-async function transitionPatch(task, action, payload, actorId) {
+async function transitionPatch(task, action, payload, actorId, auth) {
   const now = new Date();
   if (action === 'ASSIGN' || action === 'SELF_ASSIGN') {
     const assignedDesignerId = String(payload.assignedDesignerId);
-    const designers = await eligibleDesigners(toId(task.designTeamId), { accountId: assignedDesignerId });
+    const designers = await eligibleDesigners(toId(task.designTeamId), { accountId: assignedDesignerId, auth });
     if (!designers.length) throw invalid('Designer is not eligible for this team');
     return { assignedDesignerId, assignedAt: now, status: 'ASSIGNED', ...(payload.difficulty ? { difficulty: payload.difficulty } : {}) };
   }
@@ -276,9 +281,9 @@ async function notifyTransition(task, previous, actorAccountId) {
 }
 
 async function transition(task, action, payload, auth) {
-  if (action === 'ASSIGN' && String(payload.assignedDesignerId).toLowerCase() === String(auth.accountId).toLowerCase()) action = 'SELF_ASSIGN';
+  if (!auth?.actionRbac && action === 'ASSIGN' && String(payload.assignedDesignerId).toLowerCase() === String(auth.accountId).toLowerCase()) action = 'SELF_ASSIGN';
   const scope = await assertAction(task, auth, action, payload.revision);
-  const patch = await transitionPatch(task, action, payload, auth.accountId);
+  const patch = await transitionPatch(task, action, payload, auth.accountId, auth);
   const updated = await save(task, auth, action, patch, payload.rejectReason || payload.cancelReason);
   const warnings = [];
   if (updated.status === 'APPROVED') {

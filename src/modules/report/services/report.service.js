@@ -88,7 +88,10 @@ function applyReportScope(query = {}, authContext = {}, { financeDimensions = fa
       ? query
       : null;
   }
-  if (shopIds.length === 0) return null;
+  if (shopIds.length === 0) {
+    if (authContext?.actionRbac && conditions.length > 0) return { ...query, accessOr: conditions };
+    return null;
+  }
   return { ...query, shopIds };
 }
 

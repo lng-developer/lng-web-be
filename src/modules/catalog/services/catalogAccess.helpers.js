@@ -6,12 +6,27 @@ const SHOP_SCOPE_TYPE = 'shop';
 const CATALOG_READ = 'CATALOG:READ';
 const CATALOG_WRITE = 'CATALOG:WRITE';
 
+const NON_SHOP_SCOPES = new Set(['own', 'team', 'department']);
+
 function hasGlobalPermission(authContext = {}, permission) {
   const permissions = authContext.permissions || [];
-  return permissions.includes(permission) || (
+  if (permissions.includes(permission) || (
     permission === CATALOG_READ
     && permissions.includes(CATALOG_WRITE)
-  );
+  )) {
+    return true;
+  }
+  if (authContext.actionRbac && !authPublic.personalSellerAccountId?.(authContext)) {
+    return (authContext.scopes || []).some(
+      (scope) => NON_SHOP_SCOPES.has(scope.scopeType) && hasScopedPermission(scope, permission),
+    );
+  }
+  if (authContext.actionRbac && permission === CATALOG_READ) {
+    return (authContext.scopes || []).some(
+      (scope) => NON_SHOP_SCOPES.has(scope.scopeType) && hasScopedPermission(scope, permission),
+    );
+  }
+  return false;
 }
 
 function hasScopedPermission(scope = {}, permission) {

@@ -581,7 +581,7 @@ function canReadCatalogOverview(authContext = {}) {
 
 async function getAssignedListingIds(authContext = {}) {
   if (authContext.actionRbac && !authContext.scopes?.some(scope =>
-    ['own', 'team'].includes(scope.scopeType) && scope.permissions?.some(code => [CATALOG_READ, CATALOG_WRITE].includes(code)))) return [];
+    ['own', 'team', 'department'].includes(scope.scopeType) && scope.permissions?.some(code => [CATALOG_READ, CATALOG_WRITE].includes(code)))) return [];
   const sellerAccountId = authPublic.personalSellerAccountId?.(authContext);
   if (sellerAccountId) {
     const profile = await hrPublic.getEmployeeProfileByAccountId(sellerAccountId);

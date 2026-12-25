@@ -45,6 +45,11 @@ function scopedQuery(query = {}, auth, permission = financePermissions.READ) {
 function settlementScopedQuery(query = {}, auth, permission = financePermissions.READ) {
   if (authPublic.personalSellerAccountId?.(auth)) return { ...query, shopIds: [] };
   if (hasGlobal(auth, permission)) return query;
+  if (auth?.actionRbac && (auth.scopes || []).some(
+    (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && scopeHas(scope, permission),
+  )) {
+    return query;
+  }
   const shopIds = (auth.scopes || [])
     .filter((scope) => scope.scopeType === 'shop' && scope.scopeId && scopeHas(scope, permission))
     .map((scope) => String(scope.scopeId));
@@ -56,6 +61,11 @@ function settlementScopedQuery(query = {}, auth, permission = financePermissions
 function accessibleShopIds(auth = {}, permission = financePermissions.READ) {
   if (authPublic.personalSellerAccountId?.(auth)) return [];
   if (hasGlobal(auth, permission)) return null;
+  if (auth?.actionRbac && (auth.scopes || []).some(
+    (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && scopeHas(scope, permission),
+  )) {
+    return null;
+  }
   return (auth.scopes || [])
     .filter((scope) => scope.scopeType === 'shop' && scopeHas(scope, permission) && scope.scopeId)
     .map((scope) => String(scope.scopeId));

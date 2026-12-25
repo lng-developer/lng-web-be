@@ -85,11 +85,16 @@ function asDateOrNull(value) {
 }
 
 function hasPermission(authContext = {}, permission) {
-  const permissions = authContext.permissions || [];
-  return permissions.includes(permission) || (
-    permission === shipmentPermissions.READ
-    && permissions.includes(shipmentPermissions.WRITE)
+  const match = (list = []) => list.includes(permission) || (
+    permission === shipmentPermissions.READ && list.includes(shipmentPermissions.WRITE)
   );
+  if (match(authContext.permissions)) return true;
+  if (authContext.actionRbac) {
+    return (authContext.scopes || []).some(
+      (scope) => ['own', 'team', 'department'].includes(scope.scopeType) && match(scope.permissions),
+    );
+  }
+  return false;
 }
 
 function assertCanAccessShop(shopId, permission, authContext) {

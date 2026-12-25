@@ -1,6 +1,13 @@
 const AppError = require('../../../shared/errors/appError');
 const errorCodes = require('../../../shared/constants/errorCodes');
 const routes = require('../constants/actionRoutes');
+const {
+  CAPABILITY_CODES,
+  expandCapabilityCodes,
+  isCapabilityCode,
+  isCapabilityGlobalOnly,
+  isCapabilityOwnOnly,
+} = require('../constants/rbacCapabilities');
 const { isSuperAdmin, isScopeActive } = require('../middlewares/authorization');
 
 const additionalActions = [
@@ -26,15 +33,29 @@ const globalActions = new Set([
   'SHIPMENTS:READ_SYNC_CONFIG', 'SHIPMENTS:UPDATE_SYNC_CONFIG', 'SHIPMENTS:RUN_SYNC',
   'HR_PAYROLL:LIST_RUNS', 'HR_PAYROLL:READ_RUN', 'HR_PAYROLL:RUN', 'HR_PAYROLL:FINALIZE',
   'HR_PAYROLL:PAY', 'HR_PAYROLL:EMAIL', 'DEPARTMENTS:CREATE', 'DEPARTMENTS:UPDATE',
-  'TEAM_MEMBERS:LIST_CANDIDATES', 'CHAT:LIST_PARTICIPANTS', 'CHAT:READ_PRESENCE',
+  'TEAM_MEMBERS:LIST_CANDIDATES',
   'TEAMS:READ_STATUS', 'TEAMS:ENSURE_SUBSCRIPTION', 'MEDIA:LIST', 'SHOPS:CREATE',
 ]);
 
+const expandedCache = new WeakMap();
+
+function expandedSet(list) {
+  if (!Array.isArray(list) || !list.length) return null;
+  let cached = expandedCache.get(list);
+  if (!cached || cached.len !== list.length) {
+    cached = { len: list.length, set: new Set(expandCapabilityCodes(list)) };
+    expandedCache.set(list, cached);
+  }
+  return cached.set;
+}
+
 function ownOnly(code) {
+  if (isCapabilityCode(code)) return isCapabilityOwnOnly(code);
   return code.endsWith('_SELF') || code === 'TEAMS:LINK_ACCOUNT';
 }
 
 function globalOnly(code) {
+  if (isCapabilityCode(code)) return isCapabilityGlobalOnly(code);
   return globalActions.has(code) || globalResources.has(code.split(':')[0])
     || (code.startsWith('HR_ANNOUNCEMENTS:') && code !== 'HR_ANNOUNCEMENTS:READ_SELF');
 }
@@ -51,8 +72,13 @@ function sourceOf(auth) {
   return auth?.actionGrants || auth || {};
 }
 
-function sameScope(a, b) {
-  return a.scopeType === b.scopeType && String(a.scopeId ?? '') === String(b.scopeId ?? '');
+const ORG_SCOPES = new Set(['own', 'team', 'department']);
+
+function sameScope(required, grant) {
+  if (required.scopeType === grant.scopeType && String(required.scopeId ?? '') === String(grant.scopeId ?? '')) {
+    return true;
+  }
+  return (required.scopeType === 'shop' || required.scopeType === 'vendor') && ORG_SCOPES.has(grant.scopeType);
 }
 
 function activeScopes(auth) {
@@ -61,25 +87,30 @@ function activeScopes(auth) {
       : ['shop', 'vendor', 'team', 'department'].includes(scope.scopeType) && scope.scopeId));
 }
 
+function isKnownCode(code) {
+  return actions.has(code) || isCapabilityCode(code);
+}
+
 function canAction(context, code, scope) {
   const auth = sourceOf(context);
-  if (!actions.has(code) || auth.tokenType === 'EXTENSION') return false;
-  if (isSuperAdmin(auth) || auth.permissions?.includes(code)) return true;
+  if (!isKnownCode(code) || auth.tokenType === 'EXTENSION') return false;
+  if (isSuperAdmin(auth) || expandedSet(auth.permissions)?.has(code)) return true;
   if (globalOnly(code)) return false;
   return activeScopes(auth).some(grant => (!scope || sameScope(scope, grant))
-    && (!ownOnly(code) || grant.scopeType === 'own') && grant.permissions?.includes(code));
+    && (!ownOnly(code) || grant.scopeType === 'own') && expandedSet(grant.permissions)?.has(code));
 }
 
 function visibleSession(session) {
   if (!actionRbacEnabled()) return session;
   // Old module permissions may coexist in the database during the pilot.
+  // Expand canonical capability codes into underlying action codes so FE guards work seamlessly.
   return {
     ...session,
     actionRbac: true,
-    permissions: (session.permissions || []).filter(code => actions.has(code)),
+    permissions: expandCapabilityCodes(session.permissions).filter(isKnownCode),
     scopes: activeScopes(session).map(scope => ({
       ...scope,
-      permissions: (scope.permissions || []).filter(code => actions.has(code) && !globalOnly(code)
+      permissions: expandCapabilityCodes(scope.permissions).filter(code => isKnownCode(code) && !globalOnly(code)
         && (!ownOnly(code) || scope.scopeType === 'own')),
     })),
   };
@@ -116,6 +147,8 @@ function projectAction(context, expression, legacy = []) {
 }
 
 module.exports = {
-  actionCodes: Object.freeze([...actions].sort()), globalOnly, ownOnly, actionRbacEnabled,
+  actionCodes: Object.freeze([...actions].sort()),
+  capabilityCodes: CAPABILITY_CODES,
+  globalOnly, ownOnly, actionRbacEnabled,
   canAction, allowedScopes, projectAction, visibleSession, forbidden,
 };

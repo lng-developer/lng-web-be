@@ -42,6 +42,7 @@ const publicPort = {
   listOperatingCostAccounts: authManager.listOperatingCostAccounts,
   listAccountIdsByScopes: authManager.listAccountIdsByScopes,
   listTeamScopedAccountIds: authManager.listTeamScopedAccountIds,
+  resolveScopedMembers: authManager.resolveScopedMembers,
   hasTeamQueueScope: authManager.hasTeamQueueScope,
   listMigrationAccounts: authManager.listMigrationAccounts,
   migrateLegacyIdentities: authMigration.migrateLegacyIdentities,

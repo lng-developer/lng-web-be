@@ -32,4 +32,11 @@ function revoke(id) {
   ).lean();
 }
 
-module.exports = { create, findActiveByHash, markUsed, list, findById, findByIds, revoke };
+function assignLegacyCapabilities(id, shopId, environment, capabilities) {
+  return ExtensionToken.findOneAndUpdate({
+    _id: id, shopId, environment, revokedAt: null, capabilities: { $exists: false },
+    $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }],
+  }, { $set: { capabilities } }, { returnDocument: 'after', runValidators: true }).lean();
+}
+
+module.exports = { assignLegacyCapabilities, create, findActiveByHash, markUsed, list, findById, findByIds, revoke };

@@ -28,6 +28,7 @@ router.post('/me/initial-password', limitLogin, authenticate, asyncHandler(authC
 router.post('/me/change-password', authenticate, asyncHandler(authController.changeOwnPassword));
 router.get('/extension-tokens', authenticate, requireAuthWrite, asyncHandler(extensionTokenController.list));
 router.post('/extension-tokens', authenticate, requireAuthWrite, asyncHandler(extensionTokenController.create));
+router.patch('/extension-tokens/:tokenId/capabilities', authenticate, requireAuthWrite, asyncHandler(extensionTokenController.assignLegacyCapabilities));
 router.delete('/extension-tokens/:tokenId', authenticate, requireAuthWrite, asyncHandler(extensionTokenController.revoke));
 
 router.get(
