@@ -56,7 +56,7 @@ describe('extension order schedules', () => {
       agentId: 'agent-1',
       numDays: 7,
       createdByAccountId: null,
-      activeOrderKey: 'agent-1',
+      activeOrderKey: 'agent-1:IMPORT_NEW_ORDERS',
     });
     expect(repository.markOrderScheduleQueued).toHaveBeenCalledWith('schedule-1', now);
   });
@@ -100,7 +100,7 @@ describe('extension finance schedules', () => {
       type: 'IMPORT_TRANSACTIONS',
       dateFrom: '2026-09-02',
       dateTo: '2026-09-08',
-      activeOrderKey: 'agent-1',
+      activeOrderKey: 'agent-1:IMPORT_TRANSACTIONS:2026-09-02:2026-09-08',
     }));
   });
 
@@ -203,7 +203,7 @@ describe('extension finance schedules', () => {
       dateFrom: '2026-09-06',
       dateTo: '2026-09-08',
       deferredDateFrom: '2026-08-10',
-      activeOrderKey: 'agent-1',
+      activeOrderKey: 'agent-1:IMPORT_TRANSACTIONS:2026-09-06:2026-09-08',
     }));
   });
 
