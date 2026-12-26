@@ -15,6 +15,7 @@ const shopPublic = require('../../shop/public');
 const workScorePublic = require('../../workScore/public');
 const logger = require('../../../shared/utils/logger');
 const {
+  activeDesignTaskStatuses,
   designPermissions,
   designTaskOutputTypes,
   designTaskPriorities,
@@ -226,6 +227,30 @@ function canClaim(auth) {
 }
 
 async function taskActionsFor(auth = {}) {
+  if (auth?.actionRbac) {
+    const isPersonalSeller = Boolean(authPublic.personalSellerAccountId?.(auth));
+    const can = (task, code) => authPublic.canAction(auth, code, { scopeType: SHOP_SCOPE_TYPE, scopeId: toId(task.shopId) });
+    return (task) => {
+      if (!auth.accountId || !activeDesignTaskStatuses.includes(task.status)) return [];
+      const actions = [];
+      const assigned = String(task.assignedDesignerId) === String(auth.accountId);
+      const beforeStart = !task.startedAt
+        && [designTaskStatuses.REQUESTED, designTaskStatuses.OPEN, designTaskStatuses.ASSIGNED].includes(task.status);
+      if (beforeStart && can(task, 'DESIGN:ASSIGN')) actions.push('ASSIGN');
+      if (assigned && task.status === designTaskStatuses.ASSIGNED && can(task, 'DESIGN:START')) actions.push('START');
+      if (assigned
+        && [designTaskStatuses.IN_PROGRESS, designTaskStatuses.REJECTED].includes(task.status)
+        && can(task, 'DESIGN:SUBMIT')) {
+        actions.push('SUBMIT');
+      }
+      if (task.status === designTaskStatuses.SUBMITTED && !isPersonalSeller) {
+        if (can(task, 'DESIGN:APPROVE')) actions.push('APPROVE');
+        if (can(task, 'DESIGN:REJECT')) actions.push('REJECT');
+      }
+      if (can(task, 'DESIGN:CANCEL')) actions.push('CANCEL');
+      return actions;
+    };
+  }
   const teams = new Map();
   const { ASSIGN, REVIEW, CANCEL, WORK, SELF_ASSIGN } = designPermissions;
   await Promise.all([ASSIGN, REVIEW, CANCEL, WORK, SELF_ASSIGN].map(async permission => {
