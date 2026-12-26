@@ -1738,6 +1738,23 @@ async function submitTask(taskId, payload = {}, authContext) {
   return toDesignTaskDto(updated, { detail: true, actionsFor: await taskActionsFor(authContext) });
 }
 
+const SELF_APPROVE_ROLES = new Set(['SUPER_ADMIN', 'ADMIN', 'DESIGN_LEADER']);
+
+function canSelfApproveSubmission(authContext = {}) {
+  if (authPublic.isGlobalAdmin?.(authContext) || authPublic.isSuperAdmin?.(authContext)) {
+    return true;
+  }
+  const isActive = (scope) => (authPublic.isScopeActive ? authPublic.isScopeActive(scope) : true);
+  const scopes = authContext.scopes?.length
+    ? authContext.scopes
+    : (authContext.actionGrants?.scopes || []);
+  const grantedRoles = [
+    ...(authContext.roles || []),
+    ...scopes.filter(isActive).flatMap((scope) => scope.roles || []),
+  ];
+  return grantedRoles.some((role) => SELF_APPROVE_ROLES.has(String(role).toUpperCase()));
+}
+
 async function approveTask(taskId, payload = {}, authContext) {
   const task = await loadTask(taskId, { allowIdea: true });
   if (task.ideaScope === 'TEAM') return idea.transition(task, 'APPROVE', payload, authContext);
@@ -1747,7 +1764,13 @@ async function approveTask(taskId, payload = {}, authContext) {
   const approvedAssetId = String(payload.approvedAssetId || '');
   const submissions = getSubmissions(task);
   const submission = selectSubmittedSubmission(submissions, payload);
-  if (authContext?.actionRbac && String(submission.submittedBy) === String(authContext.accountId)) throw forbidden();
+  if (
+    authContext?.actionRbac
+    && String(submission.submittedBy) === String(authContext.accountId)
+    && !canSelfApproveSubmission(authContext)
+  ) {
+    throw forbidden();
+  }
   if (!(submission.assetIds || []).map(String).includes(approvedAssetId)) {
     throw validationError('approvedAssetId must be one of submittedAssetIds');
   }
