@@ -1185,6 +1185,67 @@ describe('designTask.service', () => {
     }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
   });
 
+  test('actionRbac allows ADMIN and DESIGN_LEADER to self-approve their own submission while blocking regular designers', async () => {
+    const selfSubmittedTask = {
+      ...openTask,
+      status: 'SUBMITTED',
+      assignedDesignerId: accountId,
+      submittedBy: accountId,
+      submittedAssetIds: [assetId],
+      submissions: [{
+        _id: '660000000000000000510022',
+        version: 1,
+        status: 'SUBMITTED',
+        submittedBy: accountId,
+        assetIds: [assetId],
+      }],
+    };
+
+    // Regular designer (even with DESIGN:APPROVE) cannot self-approve
+    repository.findById.mockResolvedValueOnce(selfSubmittedTask);
+    await expect(service.approveTask(taskId, { approvedAssetId: assetId }, {
+      accountId,
+      actionRbac: true,
+      actionPolicy: 'DESIGN:APPROVE',
+      roles: [],
+      permissions: [],
+      scopes: [{ scopeType: 'team', scopeId: designTeamId, roles: ['DESIGNER'], permissions: ['DESIGN:APPROVE'] }],
+    })).rejects.toMatchObject({ statusCode: 403 });
+
+    // Global ADMIN can self-approve
+    repository.findById.mockResolvedValueOnce(selfSubmittedTask);
+    await service.approveTask(taskId, { approvedAssetId: assetId }, {
+      accountId,
+      actionRbac: true,
+      actionPolicy: 'DESIGN:APPROVE',
+      roles: ['ADMIN'],
+      permissions: ['DESIGN:APPROVE'],
+      scopes: [],
+    });
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
+      status: 'APPROVED',
+      approvedAssetId: assetId,
+      approvedBy: accountId,
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
+
+    // Team-scoped DESIGN_LEADER can self-approve
+    repository.updateById.mockClear();
+    repository.findById.mockResolvedValueOnce(selfSubmittedTask);
+    await service.approveTask(taskId, { approvedAssetId: assetId }, {
+      accountId,
+      actionRbac: true,
+      actionPolicy: 'DESIGN:APPROVE',
+      roles: [],
+      permissions: [],
+      scopes: [{ scopeType: 'team', scopeId: designTeamId, roles: ['DESIGN_LEADER'], permissions: ['DESIGN:APPROVE'] }],
+    });
+    expect(repository.updateById).toHaveBeenCalledWith(taskId, expect.objectContaining({
+      status: 'APPROVED',
+      approvedAssetId: assetId,
+      approvedBy: accountId,
+    }), { status: 'SUBMITTED', reviewLockUntil: expect.any(Date) });
+  });
+
   test('approve PSD template task updates variant PSD through catalog public', async () => {
     const productionTaskId = '660000000000000000510010';
     const orderItemId = '660000000000000000510011';
