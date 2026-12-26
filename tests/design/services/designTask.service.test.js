@@ -35,6 +35,7 @@ jest.mock('../../../src/modules/auth/public', () => ({
   canAccessScope: jest.fn(),
   listAccountIdsByScopes: jest.fn(),
   listTeamScopedAccountIds: jest.fn(),
+  resolveScopedMembers: jest.fn().mockResolvedValue({ teamMemberIds: [], memberIds: [], employeeCodes: [] }),
   hasTeamQueueScope: jest.fn(),
 }));
 
@@ -2134,5 +2135,94 @@ describe('designTask.service', () => {
 
     expect(cancelled).toEqual([]);
     expect(repository.updateById).not.toHaveBeenCalled();
+  });
+
+  test('listTasks computes allowedActions from actionGrants under actionRbac for team-scoped design leader', async () => {
+    const teamId = '660000000000000000000901';
+    const leaderId = '660000000000000000000902';
+    const designerId = '660000000000000000000903';
+    authPublic.resolveScopedMembers.mockResolvedValueOnce({
+      teamMemberIds: [leaderId, designerId],
+      memberIds: [leaderId, designerId],
+      employeeCodes: [],
+    });
+    repository.list.mockResolvedValueOnce({
+      items: [
+        { ...openTask, _id: '660000000000000000000911', status: 'REQUESTED', assignedDesignerId: null, startedAt: null },
+        { ...openTask, _id: '660000000000000000000912', status: 'SUBMITTED', assignedDesignerId: designerId },
+        { ...openTask, _id: '660000000000000000000913', status: 'APPROVED', assignedDesignerId: designerId },
+      ],
+      total: 3,
+      page: 1,
+      limit: 20,
+    });
+    const projectedAuth = {
+      accountId: leaderId,
+      roles: ['USER'],
+      permissions: [],
+      scopes: [{ scopeType: 'team', scopeId: teamId, permissions: ['DESIGN:LIST', 'DESIGN:READ'] }],
+      actionRbac: true,
+      actionPolicy: 'DESIGN:LIST',
+      actionGrants: {
+        accountId: leaderId,
+        roles: ['USER'],
+        permissions: [],
+        scopes: [{
+          scopeType: 'team',
+          scopeId: teamId,
+          permissions: ['DESIGN:VIEW', 'DESIGN:ASSIGN', 'DESIGN:REVIEW', 'DESIGN:CANCEL', 'DESIGN:WORK'],
+        }],
+      },
+    };
+
+    const result = await service.listTasks({ taskType: 'PSD_TEMPLATE' }, projectedAuth);
+
+    expect(result.items.map((item) => item.allowedActions)).toEqual([
+      ['ASSIGN', 'CANCEL'],
+      ['APPROVE', 'REJECT', 'CANCEL'],
+      [],
+    ]);
+  });
+
+  test('listTasks computes START/SUBMIT allowedActions under actionRbac for own-scoped designer', async () => {
+    const designerId = '660000000000000000000921';
+    const otherDesignerId = '660000000000000000000922';
+    authPublic.resolveScopedMembers.mockResolvedValueOnce({
+      teamMemberIds: [],
+      memberIds: [designerId],
+      employeeCodes: [],
+    });
+    repository.list.mockResolvedValueOnce({
+      items: [
+        { ...openTask, _id: '660000000000000000000931', status: 'ASSIGNED', assignedDesignerId: designerId, startedAt: null },
+        { ...openTask, _id: '660000000000000000000932', status: 'IN_PROGRESS', assignedDesignerId: designerId },
+        { ...openTask, _id: '660000000000000000000933', status: 'ASSIGNED', assignedDesignerId: otherDesignerId, startedAt: null },
+      ],
+      total: 3,
+      page: 1,
+      limit: 20,
+    });
+    const projectedAuth = {
+      accountId: designerId,
+      roles: ['USER'],
+      permissions: [],
+      scopes: [{ scopeType: 'own', scopeId: null, permissions: ['DESIGN:LIST', 'DESIGN:READ'] }],
+      actionRbac: true,
+      actionPolicy: 'DESIGN:LIST',
+      actionGrants: {
+        accountId: designerId,
+        roles: ['USER'],
+        permissions: [],
+        scopes: [{ scopeType: 'own', scopeId: null, permissions: ['DESIGN:VIEW', 'DESIGN:WORK'] }],
+      },
+    };
+
+    const result = await service.listTasks({ taskType: 'PSD_TEMPLATE' }, projectedAuth);
+
+    expect(result.items.map((item) => item.allowedActions)).toEqual([
+      ['START'],
+      ['SUBMIT'],
+      [],
+    ]);
   });
 });
